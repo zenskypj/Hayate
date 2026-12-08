@@ -44,7 +44,7 @@ pub(super) enum Method {
 }
 
 #[derive(Hash, Eq, PartialEq, Debug)]
-enum Key {
+pub(super) enum Key {
     Undefined,
     Null,
     Boolean(bool),
@@ -277,6 +277,30 @@ impl Realm {
             unreachable!()
         };
         collection
+    }
+
+    /// Populate [[MapData]] without invoking a page-replaced constructor or
+    /// insertion method. GroupBy has already canonicalized keys and order.
+    pub(super) fn map_from_groups(
+        &mut self,
+        prototype: ObjectId,
+        groups: impl Iterator<Item = (Value, ObjectId)>,
+    ) -> RuntimeResult<Value> {
+        let mut collection = Collection {
+            kind: Kind::Map,
+            indices: HashMap::new(),
+            entries: Vec::new(),
+        };
+        for (key, group) in groups {
+            self.allocate()?;
+            collection
+                .indices
+                .insert(Key::from(&key), collection.entries.len());
+            collection.entries.push(Some((key, Value::Object(group))));
+        }
+        let id = self.object(ObjectKind::Collection(Box::new(collection)))?;
+        self.objects[id.0].prototype = Some(prototype);
+        Ok(Value::Object(id))
     }
 
     pub(super) fn collection_native(

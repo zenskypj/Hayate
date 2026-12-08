@@ -91,15 +91,8 @@ impl Drop for FetchBudgetGuard {
     }
 }
 
-fn append_body(
-    bytes: &mut Vec<u8>,
-    chunk: &[u8],
-    limit: usize,
-) -> Result<(), &'static str> {
-    let length = bytes
-        .len()
-        .checked_add(chunk.len())
-        .ok_or(NETWORK_ERROR)?;
+fn append_body(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), &'static str> {
+    let length = bytes.len().checked_add(chunk.len()).ok_or(NETWORK_ERROR)?;
     if length > limit {
         return Err(NETWORK_ERROR);
     }
@@ -177,6 +170,7 @@ pub(crate) struct FetchContext {
     source: Url,
     pub(crate) user_agent: &'static str,
     cancel: Arc<AtomicBool>,
+    preflight_cache: Arc<cors::PreflightCache>,
 }
 
 impl FetchContext {
@@ -190,6 +184,7 @@ impl FetchContext {
             source: self.source.clone(),
             user_agent: self.user_agent,
             cancel: Arc::new(AtomicBool::new(false)),
+            preflight_cache: Arc::default(),
         }
     }
 
@@ -219,6 +214,7 @@ impl FetchContext {
             source,
             user_agent,
             cancel: Arc::default(),
+            preflight_cache: Arc::default(),
         }
     }
 
@@ -238,6 +234,7 @@ impl FetchContext {
         let network = self.network.clone();
         let source = self.source.clone();
         let user_agent = self.user_agent;
+        let preflight_cache = Arc::clone(&self.preflight_cache);
         let request_cancel = Arc::new(AtomicBool::new(false));
         let cancel = Cancellation {
             page: Arc::clone(&self.cancel),
@@ -257,7 +254,20 @@ impl FetchContext {
             .name("kaze-fetch".into())
             .spawn(move || {
                 let _slot = slot;
-                let result = exchange(&network, &source, url, request, user_agent, &cancel);
+                let result = exchange(
+                    &network,
+                    &source,
+                    url,
+                    request,
+                    user_agent,
+                    &cancel,
+                    &preflight_cache,
+                );
+                // Network/CORS failures invalidate previously granted permissions. Clearing
+                // the document's cache is deliberately more conservative than URL-only eviction.
+                if result.is_err() {
+                    preflight_cache.clear();
+                }
                 let _ = sender.send(result);
             })
             .map_err(|_| "Cannot start the request")?;
@@ -366,6 +376,7 @@ fn exchange(
     mut request: FetchRequest,
     user_agent: &str,
     cancel: &Cancellation,
+    preflight_cache: &cors::PreflightCache,
 ) -> FetchResult {
     let deadline = Instant::now() + Duration::from_secs(35);
     let source_origin = source.origin();
@@ -406,6 +417,7 @@ fn exchange(
                 include,
                 time_left(deadline)?,
                 &identity,
+                preflight_cache,
             )?;
             cancel.check()?;
         }
@@ -426,10 +438,7 @@ fn exchange(
         if !headers.contains_key("user-agent") {
             headers.insert(
                 "user-agent",
-                identity
-                    .user_agent
-                    .parse()
-                    .map_err(|_| NETWORK_ERROR)?,
+                identity.user_agent.parse().map_err(|_| NETWORK_ERROR)?,
             );
         }
         if !headers.contains_key("sec-fetch-site") {
@@ -610,6 +619,8 @@ fn send(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn fetch_body_reading_stops_at_the_limit() {
         let mut bytes = Vec::new();
@@ -629,5 +640,34 @@ mod tests {
         assert!(budget.reserve(4).is_none());
         drop(first);
         assert!(budget.reserve(8).is_some());
+    }
+
+    #[test]
+    fn invalid_configured_user_agent_returns_an_error_instead_of_panicking() {
+        let network = Network {
+            preferences: Some(Arc::default()),
+            ..Network::default()
+        };
+        let context = FetchContext::new(
+            network,
+            Url::parse("http://127.0.0.1:65530/").unwrap(),
+            "Kaze\r\nX-Injected: yes",
+        );
+        let request = FetchRequest {
+            method: Method::GET,
+            headers: HeaderMap::new(),
+            body: None,
+            credentials: Credentials::Omit,
+            same_origin_only: false,
+            redirect: Redirect::Follow,
+        };
+        let task = context.start(context.source.clone(), request).unwrap();
+        assert_eq!(
+            task.receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap_err(),
+            "Network request failed"
+        );
     }
 }

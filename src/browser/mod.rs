@@ -110,12 +110,12 @@ impl From<ureq::Error> for LoadError {
 }
 
 pub fn address(input: &str) -> Result<Url, LoadError> {
-    address_with_search(input, settings::SearchEngine::default())
+    address_with_search(input, &Settings::default())
 }
 
 pub(crate) fn address_with_search(
     input: &str,
-    engine: settings::SearchEngine,
+    preferences: &Settings,
 ) -> Result<Url, LoadError> {
     let input = input.trim();
     if input.is_empty() || input == HOME {
@@ -147,7 +147,7 @@ pub(crate) fn address_with_search(
     if let Ok(url) = Url::parse(input) {
         return validate(url);
     }
-    Ok(engine.search(input))
+    Ok(preferences.search_url(input))
 }
 
 fn home_url() -> Url {
@@ -1963,6 +1963,29 @@ mod loading_tests {
     use super::*;
 
     #[test]
+    fn custom_search_is_used_by_the_address_bar_and_home_form() {
+        let settings = Arc::new(Settings {
+            search_engine: settings::SearchEngine::Custom,
+            custom_search_url: Some("https://search.example/search?lang=ja&query=%s".into()),
+            ..Settings::default()
+        });
+        let address = address_with_search("猫 & 鳥", &settings).unwrap();
+        assert_eq!(address.host_str(), Some("search.example"));
+        assert_eq!(address.query_pairs().last().unwrap(), ("query".into(), "猫 & 鳥".into()));
+        assert_eq!(address, settings.search_url("猫 & 鳥"));
+        let mut home = Page::home(settings.clone());
+        let form = home.document().walk(Document::ROOT)
+            .find(|(_, node)| crate::html::forms::is_html(node, "form"))
+            .unwrap().0;
+        home.scripts().evaluate("document.querySelector('input').value = '猫 & 鳥'").unwrap();
+        assert_eq!(home.form_submission(form, None).unwrap().unwrap().url(), &address);
+        for input in ["https://example.org/path", "http://localhost:8765/", "kaze:settings"] {
+            assert_eq!(address_with_search(input, &settings).unwrap().as_str(), input);
+        }
+        assert_eq!(address_with_search("", &settings).unwrap().as_str(), HOME);
+    }
+
+    #[test]
     fn configured_search_provider_handles_queries_and_home_submissions() {
         use settings::SearchEngine::*;
 
@@ -1971,12 +1994,16 @@ mod loading_tests {
             (Google, "www.google.com", "q"),
             (Bing, "www.bing.com", "q"),
             (YahooJapan, "search.yahoo.co.jp", "p"),
+            (Brave, "search.brave.com", "q"),
+            (Ecosia, "www.ecosia.org", "q"),
+            (Wikipedia, "ja.wikipedia.org", "search"),
         ] {
-            let address = address_with_search("猫 & 鳥", engine).unwrap();
+            let settings = Arc::new(Settings { search_engine: engine, ..Settings::default() });
+            let address = address_with_search("猫 & 鳥", &settings).unwrap();
             assert_eq!(address.host_str(), Some(host));
             assert_eq!(address.query_pairs().next().unwrap(), (key.into(), "猫 & 鳥".into()));
 
-            let mut home = Page::home(Arc::new(Settings { search_engine: engine, ..Settings::default() }));
+            let mut home = Page::home(settings);
             let form = home.document().walk(Document::ROOT)
                 .find(|(_, node)| crate::html::forms::is_html(node, "form"))
                 .unwrap().0;

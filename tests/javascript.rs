@@ -2816,8 +2816,10 @@ fn intl_segmenter_and_clipboard_item_match_the_platform_shapes() {
         item.getType("text/plain").then(blob => {
             if (blob.size !== 2 || blob.type !== "text/plain") throw "getType";
             return navigator.clipboard.write([item]);
-        }).then(() => navigator.clipboard.read()).then(items => {
-            if (!Array.isArray(items) || items.length !== 0) throw "clipboard.read";
+        }).then(() => {
+            throw "clipboard write must not claim success without a host broker";
+        }, error => {
+            if (error.name !== "NotAllowedError") throw error;
             document.body.setAttribute("data-platform", "PASS");
         }).catch(error => {
             document.body.setAttribute("data-platform", "ERR:" + (error && error.message || error));

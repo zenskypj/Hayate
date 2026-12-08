@@ -833,7 +833,7 @@ impl Session {
                 );
                 return;
             }
-            Action::Address(input, offset) => match address_with_search(&input, self.network.preferences().search_engine) {
+            Action::Address(input, offset) => match address_with_search(&input, &self.network.preferences()) {
                 Ok(url) => (url, HistoryAction::Push(offset)),
                 Err(error) => {
                     self.status = error.to_string();
@@ -1749,8 +1749,8 @@ impl Session {
         cancel: &AtomicBool,
     ) {
         let page = self.page.as_mut().unwrap();
-        let search_engine = self.network.preferences().search_engine;
-        match page.form_submission_with_search(form, submitter, search_engine) {
+        let settings = self.network.preferences();
+        match page.form_submission_with_search(form, submitter, &settings) {
             Ok(Some(submission)) => {
                 self.load_target(
                     submission.url().clone(),
