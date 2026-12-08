@@ -127,6 +127,8 @@ pub(super) enum DomMethod {
     CheckValidity,
     ReportValidity,
     SetCustomValidity,
+    Submit,
+    RequestSubmit,
     GetBoundingClientRect,
     ScrollIntoView,
     ElementFromPoint,
@@ -224,6 +226,8 @@ impl DomMethod {
             Self::CheckValidity => "checkValidity",
             Self::ReportValidity => "reportValidity",
             Self::SetCustomValidity => "setCustomValidity",
+            Self::Submit => "submit",
+            Self::RequestSubmit => "requestSubmit",
             Self::GetBoundingClientRect => "getBoundingClientRect",
             Self::ScrollIntoView => "scrollIntoView",
             Self::ElementFromPoint => "elementFromPoint",
@@ -293,9 +297,11 @@ impl DomMethod {
                     | Self::QuerySelectorAll
                     | Self::GetElementsByTagNameNs
             ),
-            _ => common
-                || matches!(self, Self::Animate)
-                || matches!(self, Self::GetAnimations | Self::GetElementsByTagNameNs),
+            _ => {
+                common
+                    || matches!(self, Self::Animate)
+                    || matches!(self, Self::GetAnimations | Self::GetElementsByTagNameNs)
+            }
         }
     }
 
@@ -325,6 +331,7 @@ impl DomMethod {
             | Self::AdoptNode
             | Self::ElementFromPoint => matches!(node.kind, NodeKind::Document),
             Self::GetElementById => matches!(node.kind, NodeKind::Document | NodeKind::Fragment),
+            Self::Submit | Self::RequestSubmit => forms::is_html(node, "form"),
             Self::CheckValidity | Self::ReportValidity => {
                 ["form", "input", "select", "textarea", "button"]
                     .iter()
@@ -402,9 +409,7 @@ impl DomMethod {
             | Self::DeleteData
             | Self::ReplaceData => matches!(
                 node.kind,
-                NodeKind::Text(_)
-                    | NodeKind::Comment(_)
-                    | NodeKind::ProcessingInstruction { .. }
+                NodeKind::Text(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }
             ),
             Self::CreateDocument | Self::CreateDocumentType => false,
             Self::XmlSerializer | Self::SerializeHtml => true,
@@ -2176,6 +2181,8 @@ impl Realm {
             DomMethod::CheckValidity,
             DomMethod::ReportValidity,
             DomMethod::SetCustomValidity,
+            DomMethod::Submit,
+            DomMethod::RequestSubmit,
             DomMethod::GetBoundingClientRect,
             DomMethod::ScrollIntoView,
             DomMethod::ElementFromPoint,
@@ -2913,7 +2920,6 @@ impl Realm {
             NodeKind::Comment(_) => dom.comment_prototype,
             NodeKind::Doctype { .. } => dom.doctype_prototype,
             NodeKind::ProcessingInstruction { .. } => dom.instruction_prototype,
-            _ => dom.node_prototype,
         });
         dom.wrappers.insert(node, id);
         Ok(id)
@@ -3226,14 +3232,16 @@ impl Realm {
             }),
             "namespaceURI" => match dom.document.node_namespace(node) {
                 Some(uri) => Value::String(uri.into()),
-                None => Value::String(match entry.namespace() {
-                    None => return Ok(Value::Null),
-                    Some(Namespace::Html) => "http://www.w3.org/1999/xhtml",
-                    Some(Namespace::Svg) => "http://www.w3.org/2000/svg",
-                    Some(Namespace::MathMl) => "http://www.w3.org/1998/Math/MathML",
-                    Some(Namespace::Other) => "",
-                }
-                .into()),
+                None => Value::String(
+                    match entry.namespace() {
+                        None => return Ok(Value::Null),
+                        Some(Namespace::Html) => "http://www.w3.org/1999/xhtml",
+                        Some(Namespace::Svg) => "http://www.w3.org/2000/svg",
+                        Some(Namespace::MathMl) => "http://www.w3.org/1998/Math/MathML",
+                        Some(Namespace::Other) => "",
+                    }
+                    .into(),
+                ),
             },
             "localName" if element => Value::String(entry.name().unwrap().into()),
             "nodeName" => Value::String(match &entry.kind {
@@ -3330,6 +3338,50 @@ impl Realm {
             "pattern" | "min" | "max" | "step" | "accept" if forms::is_html(entry, "input") => {
                 Value::String(entry.attribute(&name).unwrap_or("").into())
             }
+            "placeholder"
+                if ["input", "textarea"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("placeholder").unwrap_or("").into())
+            }
+            "alt"
+                if ["img", "area", "input"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("alt").unwrap_or("").into())
+            }
+            "action" | "method" | "enctype" | "target" if forms::is_html(entry, "form") => {
+                Value::String(entry.attribute(&name).unwrap_or("").into())
+            }
+            "target"
+                if ["a", "area", "base", "link"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("target").unwrap_or("").into())
+            }
+            "htmlFor"
+                if ["label", "output"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("for").unwrap_or("").into())
+            }
+            "autofocus"
+                if ["input", "select", "textarea", "button", "form", "output"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::Boolean(entry.attribute("autofocus").is_some())
+            }
+            "tabIndex" if element => Value::Number(
+                entry
+                    .attribute("tabindex")
+                    .and_then(|value| value.trim().parse::<f64>().ok())
+                    .unwrap_or(-1.0),
+            ),
             "minLength" | "maxLength"
                 if forms::is_html(entry, "input") || forms::is_html(entry, "textarea") =>
             {
@@ -3499,9 +3551,7 @@ impl Realm {
                 };
                 Value::String(target.as_str().into())
             }
-            "name" | "publicId" | "systemId"
-                if matches!(entry.kind, NodeKind::Doctype { .. }) =>
-            {
+            "name" | "publicId" | "systemId" if matches!(entry.kind, NodeKind::Doctype { .. }) => {
                 let NodeKind::Doctype {
                     name: doctype_name,
                     public_id,
@@ -3715,7 +3765,11 @@ impl Realm {
             }
             "contentType" if is_document => {
                 let value = if node == Document::ROOT {
-                    if dom.document.is_html() { "text/html" } else { "application/xml" }
+                    if dom.document.is_html() {
+                        "text/html"
+                    } else {
+                        "application/xml"
+                    }
                 } else {
                     let root = dom.document.document_element(node);
                     if root.is_some_and(|root| {
@@ -4093,7 +4147,10 @@ impl Realm {
             | Collection::TagNs { .. }
             | Collection::Images(_)
             | Collection::Name(..) => document.node_count(),
-            Collection::Static(_) | Collection::Named(_) | Collection::Class { .. } | Collection::Options(..) => {
+            Collection::Static(_)
+            | Collection::Named(_)
+            | Collection::Class { .. }
+            | Collection::Options(..) => {
                 unreachable!()
             }
         };
@@ -4174,16 +4231,13 @@ impl Realm {
                     let namespace_matches = match namespace.as_deref() {
                         None => true,
                         Some("") => node.namespace().is_none(),
-                        Some(uri) => doc
-                            .node_namespace(id)
-                            .map_or_else(
-                                || {
-                                    node.namespace().is_some_and(|namespace| {
-                                        namespace_uri(namespace) == Some(uri)
-                                    })
-                                },
-                                |stored| stored == uri,
-                            ),
+                        Some(uri) => doc.node_namespace(id).map_or_else(
+                            || {
+                                node.namespace()
+                                    .is_some_and(|namespace| namespace_uri(namespace) == Some(uri))
+                            },
+                            |stored| stored == uri,
+                        ),
                     };
                     (namespace_matches && (local == "*" || tag == local)).then_some(id)
                 });
@@ -4193,7 +4247,10 @@ impl Realm {
                     (None, nodes.count())
                 }
             }
-            Collection::Static(_) | Collection::Named(_) | Collection::Class { .. } | Collection::Options(..) => {
+            Collection::Static(_)
+            | Collection::Named(_)
+            | Collection::Class { .. }
+            | Collection::Options(..) => {
                 unreachable!()
             }
         })
@@ -4382,6 +4439,69 @@ impl Realm {
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.set_dom_attribute(node, name, Some(text));
+            }
+            "placeholder" | "alt" | "action" | "method" | "enctype" | "target" | "for"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.set_dom_attribute(node, name, Some(text));
+            }
+            "htmlFor"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.set_dom_attribute(node, "for".to_owned(), Some(text));
+            }
+            "autofocus"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                self.set_dom_attribute(
+                    node,
+                    "autofocus".to_owned(),
+                    value.truthy().then(String::new),
+                );
+            }
+            "tabIndex"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let number = self.as_number(value)?;
+                if number.is_nan() {
+                    self.set_dom_attribute(node, "tabindex".to_owned(), None);
+                } else {
+                    self.set_dom_attribute(
+                        node,
+                        "tabindex".to_owned(),
+                        Some(format!("{}", number as i64)),
+                    );
+                }
             }
             "minLength" | "maxLength"
                 if ["input", "textarea"].iter().any(|tag| {
@@ -4680,7 +4800,10 @@ impl Realm {
                 .transpose()?;
             return self.create_html_document(title);
         }
-        if matches!(method, DomMethod::CreateDocument | DomMethod::CreateDocumentType) {
+        if matches!(
+            method,
+            DomMethod::CreateDocument | DomMethod::CreateDocumentType
+        ) {
             if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation))
             {
                 return Err(
@@ -4710,7 +4833,10 @@ impl Realm {
             )?;
             return self.dom_value(Some(created));
         }
-        if matches!(method, DomMethod::CollectionItem | DomMethod::CollectionNamedItem) {
+        if matches!(
+            method,
+            DomMethod::CollectionItem | DomMethod::CollectionNamedItem
+        ) {
             let Value::Object(id) = receiver else {
                 return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
             };
@@ -4956,7 +5082,9 @@ impl Realm {
                     DomMethod::SubstringData => {
                         let end = offset.saturating_add(count).min(length);
                         Ok(Value::String(
-                            String::from_utf16_lossy(&characters[offset..end]).as_str().into(),
+                            String::from_utf16_lossy(&characters[offset..end])
+                                .as_str()
+                                .into(),
                         ))
                     }
                     DomMethod::AppendData => {
@@ -5022,7 +5150,8 @@ impl Realm {
             DomMethod::CreateProcessingInstruction => {
                 let target = self.as_string(arg(0))?.to_string_lossy();
                 let data = self.as_string(arg(1))?.to_string_lossy();
-                if !valid_name(&target) || target.contains(':') && target.split(':').any(str::is_empty)
+                if !valid_name(&target)
+                    || target.contains(':') && target.split(':').any(str::is_empty)
                 {
                     let error = self.dom_exception(
                         "InvalidCharacterError".into(),
@@ -5037,30 +5166,8 @@ impl Realm {
                     )?;
                     return Err(Fault::Throw(error));
                 }
-                let created = self
-                    .create_dom_node(
-                        NodeKind::ProcessingInstruction { target, data },
-                        Document::ROOT,
-                    )?;
-                self.dom_value(Some(created))
-            }
-            DomMethod::CreateDocumentType => {
-                let name = self.as_string(arg(0))?.to_string_lossy();
-                let public_id = self.as_string(arg(1))?.to_string_lossy();
-                let system_id = self.as_string(arg(2))?.to_string_lossy();
-                if !valid_name(&name) {
-                    let error = self.dom_exception(
-                        "InvalidCharacterError".into(),
-                        "invalid document type name".into(),
-                    )?;
-                    return Err(Fault::Throw(error));
-                }
                 let created = self.create_dom_node(
-                    NodeKind::Doctype {
-                        name,
-                        public_id: (!public_id.is_empty()).then_some(public_id),
-                        system_id: (!system_id.is_empty()).then_some(system_id),
-                    },
+                    NodeKind::ProcessingInstruction { target, data },
                     Document::ROOT,
                 )?;
                 self.dom_value(Some(created))
@@ -5615,6 +5722,38 @@ impl Realm {
                     dom.forms.custom_validity.insert(node, message);
                 }
                 dom.forms.revision += 1;
+                Ok(Value::Undefined)
+            }
+            DomMethod::Submit => {
+                // Real navigation is driven by the desktop session, so from the
+                // engine's point of view submit() only has to stay silent: it
+                // must not fire the submit event and must not validate.
+                Ok(Value::Undefined)
+            }
+            DomMethod::RequestSubmit => {
+                let submitter = match arg(0) {
+                    Value::Object(id) => match self.objects[id.0].kind {
+                        ObjectKind::DomNode(target) => Some(target),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let novalidate = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .attribute("novalidate")
+                    .is_some();
+                if !novalidate && !self.validate_control(node, true)? {
+                    return Ok(Value::Undefined);
+                }
+                let wrapper = self.dom_wrapper(node)?;
+                let submitter = submitter
+                    .map(|target| self.dom_wrapper(target))
+                    .transpose()?;
+                self.fire_event(wrapper, "submit", true, submitter, &[], false);
                 Ok(Value::Undefined)
             }
             DomMethod::Focus => {

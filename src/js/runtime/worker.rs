@@ -197,7 +197,9 @@ impl Realm {
             let endings = if matches!(arg(1), Value::Object(_)) {
                 let endings = self.read_property(&arg(1), &"endings".into())?;
                 match endings {
-                    Value::String(text) if super::is_ascii(text.units(), "transparent") => Some(false),
+                    Value::String(text) if super::is_ascii(text.units(), "transparent") => {
+                        Some(false)
+                    }
                     Value::String(text) if super::is_ascii(text.units(), "native") => Some(true),
                     _ => None,
                 }

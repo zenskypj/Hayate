@@ -4895,3 +4895,57 @@ fn form_control_values_normalize_newlines() {
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
+
+#[test]
+fn form_submission_helpers_and_extra_idl_reflection() {
+    let mut page = ScriptPage::parse("<form id=f></form>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const form = document.getElementById("f");
+        const input = document.createElement("input");
+        form.append(input);
+        input.placeholder = "type here";
+        input.alt = "picture";
+        input.autofocus = true;
+        input.tabIndex = 3;
+        form.action = "/submit";
+        form.method = "post";
+        form.enctype = "multipart/form-data";
+        form.target = "_self";
+        if (input.placeholder !== "type here" || input.alt !== "picture" ||
+            input.autofocus !== true || input.tabIndex !== 3 ||
+            form.action !== "/submit" || form.method !== "post" ||
+            form.enctype !== "multipart/form-data" || form.target !== "_self" ||
+            input.getAttribute("placeholder") !== "type here" ||
+            input.getAttribute("tabindex") !== "3" ||
+            form.getAttribute("action") !== "/submit") throw "reflection";
+        input.autofocus = false;
+        input.tabIndex = -1;
+        if (input.autofocus !== false || input.getAttribute("autofocus") !== null ||
+            input.tabIndex !== -1) throw "boolean reflection";
+        const label = document.createElement("label");
+        label.htmlFor = "field";
+        if (label.htmlFor !== "field" || label.getAttribute("for") !== "field")
+            throw "label htmlFor";
+
+        let submits = 0;
+        form.addEventListener("submit", (event) => { submits++; event.preventDefault(); });
+        form.noValidate = true;
+        form.requestSubmit();
+        if (submits !== 1) throw "requestSubmit fires submit";
+        form.noValidate = false;
+        input.required = true;
+        form.requestSubmit();
+        if (submits !== 1) throw "requestSubmit validates first";
+        input.value = "ok";
+        form.requestSubmit();
+        if (submits !== 2) throw "requestSubmit after valid";
+        form.submit();
+        if (submits !== 2) throw "submit stays silent";
+        true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
