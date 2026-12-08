@@ -24,7 +24,7 @@ jobs:
       - name: Install rendering runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential libgtk-3-0t64 fonts-noto-cjk
+          sudo apt-get install --yes build-essential libgtk-3-0t64 libpulse0 fonts-noto-cjk
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Run unit and local integration tests
