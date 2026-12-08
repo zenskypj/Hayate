@@ -33,14 +33,15 @@ impl Page {
         form: NodeId,
         submitter: Option<NodeId>,
     ) -> Result<Option<Submission>, LoadError> {
-        self.form_submission_with_search(form, submitter, self.preferences.search_engine)
+        let settings = self.preferences.clone();
+        self.form_submission_with_search(form, submitter, &settings)
     }
 
     pub(crate) fn form_submission_with_search(
         &mut self,
         form: NodeId,
         submitter: Option<NodeId>,
-        search_engine: super::settings::SearchEngine,
+        settings: &super::settings::Settings,
     ) -> Result<Option<Submission>, LoadError> {
         let doc = self.document();
         if !forms::is_html(doc.node(form), "form")
@@ -129,7 +130,7 @@ impl Page {
             if input.is_empty() {
                 return Ok(None);
             }
-            url = super::address_with_search(input, search_engine)?;
+            url = super::address_with_search(input, settings)?;
             return Ok(Some(Submission {
                 url,
                 post: None,

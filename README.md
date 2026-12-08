@@ -61,7 +61,7 @@ CSS と DOM のセレクターは `:nth-child()`、`:nth-last-child()`、`:nth-o
 
 `:focus`、`:focus-within`、絶対配置要素の `clip: rect(...)` に対応します。フォーカス時に表示するスキップリンクは、通常時の描画とクリック判定から外れます。
 
-`@import` は相対 URL、入れ子、メディアクエリ、`supports()` の条件に対応します。`@layer` は名前付き・匿名・入れ子のレイヤー、順序宣言、`!important` による優先順位の反転、`@import ... layer(...)` を扱います。`revert-layer`、`revert`、`all` による値の巻き戻しとリセットに対応します。レイヤーの CSSOM、Shadow DOM、アニメーションは未対応です。`@supports` と `CSS.supports()` は実装済みのプロパティ・値とセレクターを確認できます。`application/xhtml+xml` は XML として解析して描画できます。XHTML のスクリプト実行、内部 DTD、外部エンティティの読み込みは未対応です。
+`@import` は相対 URL、入れ子、メディアクエリ、`supports()` の条件に対応します。`@layer` は名前付き・匿名・入れ子のレイヤー、順序宣言、`!important` による優先順位の反転、`@import ... layer(...)` を扱います。`revert-layer`、`revert`、`all` による値の巻き戻しとリセットに対応します。CSSOM は `CSSStyleSheet`、`cssRules`、`insertRule()` / `deleteRule()`、構築可能スタイルシートと文書の `adoptedStyleSheets` に部分対応します。レイヤー専用の CSSOM インターフェースは未対応です。`@keyframes` と `animation-*`、`Element.animate()` は `opacity`・`transform`・`width`・`height` の基本的な補間に対応します。Shadow DOM は `attachShadow()` と独立した DOM ツリー、基本的な composed event 配信に部分対応しますが、slot による要素割り当てと Shadow ツリーのスタイル・レイアウトは未対応です。`@supports` と `CSS.supports()` は実装済みのプロパティ・値とセレクターを確認できます。`application/xhtml+xml` は XML として解析して描画できます。XHTML のスクリプト実行、内部 DTD、外部エンティティの読み込みは未対応です。
 
 独自 JavaScript 実行系は UTF-16 文字列、演算と型変換、関数・クロージャー、例外、配列、プロトタイプなどを実装しています。オプショナルチェーン（`?.`）、式の埋め込みとタグ付きテンプレート、`String.raw()`、オブジェクトの getter・setter、残余引数、配列と関数呼び出しのスプレッドにも対応します。Promise の連鎖と基本的な静的メソッド、`queueMicrotask()` を利用できます。
 
@@ -71,7 +71,7 @@ CSS と DOM のセレクターは `:nth-child()`、`:nth-last-child()`、`:nth-o
 
 `Function()` はグローバルスコープで実行する関数を作成できます。`Function.prototype.bind()` は引数と呼び出し時の `this` を束縛し、コンストラクターとして使う場合は元の関数でインスタンスを作ります。`apply()` は配列風オブジェクトから引数を読み取ります。関数の引数は、入れ子・既定値・残余プロパティ付きのオブジェクト分割代入に対応します。
 
-クラス宣言・式、`extends`、`super()`、`super` によるプロパティアクセス、静的メソッド、getter/setter、公開フィールドに対応します。private 要素、static 初期化ブロック、クラス内の strict モード全体は未対応です。
+クラス宣言・式、`extends`、`super()`、`super` によるプロパティアクセス、静的メソッド、getter/setter、公開フィールドに対応します。private フィールド・メソッド・アクセサー、`#name in` によるブランド確認、static 初期化ブロックを実装しています。クラス内の strict semantics 全体は引き続き検証が必要です。
 
 文字列の `charAt()`、`charCodeAt()`、`substring()`、`substr()`、`slice()` は UTF-16 単位で動きます。`match()`、`split()`、`replace()` は対応範囲内の正規表現と、それぞれ `Symbol.match`／`Symbol.split`／`Symbol.replace` を扱います。`Date` は `now()`、`UTC()`、ISO 形式の解析と出力、基本的な時刻取得と `setTime()` に対応します。ホストのタイムゾーン情報を取得できない場合は UTC を使います。
 
@@ -100,15 +100,15 @@ DOM の主要操作として `innerHTML` / `outerHTML`（取得・設定）、`i
 
 `matchMedia()` は CSS と共通の評価器を使い、ビューポートの幅・高さ・縦横比・向きを確認できます。比較演算子による範囲、条件の組み合わせ、サイズ変更に伴う `change` イベントに対応します。ウィンドウや iframe のビューポートの幅・高さは `innerWidth` と `innerHeight` で取得できます。端末設定に依存するメディア機能は未対応です。
 
-`performance.now()` はページ内の単調増加時計をミリ秒単位で返し、`performance.timeOrigin` で起点を取得できます。`new Image()` は `img` 要素を作成し、`src`、`alt`、`width`、`height` を属性に反映します。画像は文書に挿入された場合に読み込み対象になります。Performance のエントリ取得や、未挿入画像の非同期読み込みは未対応です。
+`performance.now()` はページ内の単調増加時計をミリ秒単位で返し、`performance.timeOrigin` で起点を取得できます。`mark()`、`measure()`、`getEntries()`、`getEntriesByName()`、`getEntriesByType()`、`clearMarks()`、`clearMeasures()` を実装しています。Resource / Navigation Timing の実測値と PerformanceObserver は未対応です。`new Image()` は文書に未挿入でも `src` の設定で読み込み対象になり、`load` / `error`、`naturalWidth` / `naturalHeight`、`complete` を扱います。
 
-インラインスクリプトと通常の外部スクリプトは解析順に実行し、外部スクリプトの `defer` に対応します。要素の検索・作成・更新、解析中の `document.write`、基本的なイベントを利用できます。JavaScript の `async` 関数と基本的な `await`、非同期ジェネレーターの `next()` に対応します。モジュール、`for await…of`、Promise の未処理拒否イベント、ページ処理のサンドボックスは今後の実装です。
+インラインスクリプトと通常の外部スクリプトは解析順に実行し、外部スクリプトの `defer` に対応します。要素の検索・作成・更新、解析中の `document.write`、基本的なイベントを利用できます。JavaScript の `async` 関数・`await`、非同期ジェネレーター、`for await…of` に対応します。モジュールは静的 `import` / `export`、動的 `import()`、`import.meta.url`、基本的な import map と依存グラフの評価を実装しています。top-level await、import map の `scopes`、モジュールの strict semantics 全体と namespace exotic object の完全準拠、Promise の未処理拒否イベントは未対応です。ページ処理の分離については後述のサンドボックスの説明を参照してください。
 
 `Element.classList` は元の `class` 属性と同期し、トークンの読み取り、追加、削除、切り替え、置換、反復に対応します。
 
-ページスクリプトは `Event`、`CustomEvent`、`EventTarget` と `dispatchEvent()` を使えます。DOM のイベント配信はキャプチャ・ターゲット・バブリングの順に行い、伝播の停止と既定動作のキャンセルを扱います。リスナーには `capture`、`once`、`passive` を指定できます。メディアクエリの変更は `MediaQueryListEvent` で通知します。Shadow DOM のイベント経路、マウス・キーボードイベントの専用インターフェースは未対応です。
+ページスクリプトは `Event`、`CustomEvent`、`EventTarget` と `dispatchEvent()` を使えます。DOM のイベント配信はキャプチャ・ターゲット・バブリングの順に行い、伝播の停止と既定動作のキャンセルを扱います。リスナーには `capture`、`once`、`passive` を指定できます。メディアクエリの変更は `MediaQueryListEvent` で通知します。Shadow DOM 境界をまたぐ基本的な composed event 配信と retargeting は部分対応です。イベント経路全体と入力イベントの詳細は継続して検証しています。
 
-HTTP の `Set-Cookie` と `document.cookie` に対応します。Cookie はタブ（ページ処理プロセス）単位で保持し、別タブや再起動後には引き継がれません。Cookie のディスク保存には未対応です。`fetch()` は、Cookie、テキストの送信、HTTP ステータスとヘッダーの参照、`response.text()` と `response.json()` に対応します。通信を別スレッドで処理し、受信後に Promise のコールバックを実行します。別オリジンには CORS の許可判定、プリフライト、レスポンスヘッダーの公開範囲を適用します。プリフライトのキャッシュ、`no-cors` モード、レスポンスのストリーミングは未対応です。
+HTTP の `Set-Cookie` と `document.cookie` に対応します。Cookie はタブ（ページ処理プロセス）単位で保持し、別タブや再起動後には引き継がれません。Cookie のディスク保存には未対応です。`fetch()` は、Cookie、テキストの送信、HTTP ステータスとヘッダーの参照、`response.text()` と `response.json()` に対応します。通信を別スレッドで処理し、受信後に Promise のコールバックを実行します。別オリジンには CORS の許可判定、プリフライト、レスポンスヘッダーの公開範囲を適用します。成功したプリフライトは文書内でキャッシュします。`Access-Control-Max-Age` に従い最大2時間、256件まで保持し、オリジン・URL・メソッド・ヘッダー名・資格情報モードが一致する場合だけ再利用します。実レスポンスの CORS 判定は毎回行います。文書をまたぐキャッシュ共有、`no-cors` モード、レスポンスのストリーミングは未対応です。
 
 `AbortController` と `AbortSignal` は `fetch()` の中断とイベントリスナーの一括解除に使えます。`AbortSignal.abort()`、`timeout()`、`any()`、`throwIfAborted()` に対応します。`fetch()` は中断時に指定された理由で Promise を拒否し、受信済みで未読のレスポンス本文にも中断を適用します。通信ワーカーは送受信の区切りで中断を検知し、ブロック中の I/O には既存の通信タイムアウトが適用されます。
 
@@ -126,7 +126,9 @@ Web Storage はオリジンごとに管理します。GTK 版の `localStorage` 
 
 `Ctrl++` と `Ctrl+-` でタブごとにページを 50〜300% に拡大・縮小できます。`Ctrl+0` またはアドレスバーの横に表示される倍率を押すと 100% に戻ります。ツールバーの `+` と `-` でも倍率を変更できます。ズームは CSS のビューポート幅と高さにも反映されます。
 
-ブラウザーのスクロール範囲はページのレイアウト全体から計算し、表示する部分をコンテンツ領域内で描画します。HTML・外部 CSS・外部 JavaScript・画像の転送と Fetch には固定バイト上限を設けません。画像のデコード、スクリプト実行、分離ワーカーには個別の処理上限があります。
+ブラウザーのスクロール範囲はページのレイアウト全体から計算し、表示する部分をコンテンツ領域内で描画します。通常のページ・リソース取得では1レスポンスの本文を64 MiB、JavaScriptの Fetch では32 MiBまでに制限します。Fetch応答の受け渡しにはタブ単位の64 MiB予算も設けていますが、受信中とJavaScript側に渡した後を含む総メモリ会計は継続課題です。隔離画像ワーカーの符号化済み入力は64 MiBまでです。画像のデコード、スクリプト実行、分離ワーカーには個別の処理上限があります。
+
+設定で7種類の検索先またはカスタム URL を選べます。検索パラメーターの値に `%s` を1つ置く HTTP(S) テンプレートを、アドレスバー・新規タブ・選択文字の検索で共用します。検索語句は URL エンコードされます。
 
 ツールバーの `⋮` メニューから新しいタブ、ブックマークと履歴、ダウンロード、設定、全画面表示、終了を選べます。メニューやポップオーバーは外側をクリックすると閉じます。
 
@@ -158,6 +160,8 @@ target/debug/kaze --enable-extension firefox uBlock0@raymondhill.net
 有効な拡張機能の `content_scripts` に宣言された CSS とクラシック JavaScript を、URL が一致するトップレベルの HTML ページに読み込みます。JavaScript のグローバル変数は拡張機能ごとに分離され、ページと DOM を共有します。Manifest V2 の `background.scripts`、`background.page`、および ES モジュールのバックグラウンドも読み込み、ページの解析前に起動します。`runtime` のメッセージイベント、`storage.local`/`sync`、`i18n`、`browserAction`、`tabs`、`webNavigation`、`menus`、`alarms`、`privacy`、`dns` の基本 API を提供します。`webRequest.onBeforeRequest` の `cancel` と `redirectUrl` は、スクリプト、スタイルシート、画像、フレームの読み込み前に適用します。拡張機能パッケージ内のファイルは `moz-extension://` URL の `fetch()` で読めます。
 
 制限もあります。バックグラウンドはタブ（ドキュメント）ごとに起動し、タブをまたいで常駐しません。`webRequest` の遮断はページ読み込みとリソース取得が対象で、ページ内 JavaScript の `fetch()`/XHR と CSS の背景画像はまだ対象外です。`onBeforeSendHeaders`/`onHeadersReceived` によるヘッダー操作、ブラウザーアクションのポップアップ UI、`i18n` の実メッセージ、自動更新は未実装です。uBlock Origin 1.57 のバックグラウンドは起動を確認していますが、アイコン更新経路で 1 件のエラーが残ります。静的 `declarativeNetRequest` は引き続き利用できます。
+
+拡張APIには実処理が未接続の部分もあります。`alarms`・`privacy`・`dns`の一部、`tabs.insertCSS()` / `executeScript()`、Portの送信・切断などは、名前空間や戻り値の形だけを提供しています。`storage.local` / `sync` / `session`も同じbackendを参照する段階です。API名の存在だけで、その機能を利用可能とは判断しないでください。
 
 ### 分離ワーカー
 
@@ -385,3 +389,7 @@ export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
 ```
 
 3形式のビルド、ライセンス生成、公開ファイルの検査が成功すると、版番号のタグからダウンロード案内付きの GitHub プレリリースを公開します。タグがまだない場合は、ビルドしたコミットに作成します。
+
+## 査読と改善計画
+
+性能・Web仕様・日常利用機能の実装状況、今回の改善と検証、継続課題は [2026年12月9日の査読](docs/review-2026-12-09.md) にまとめています。API名が存在するだけの実装は仕様対応に数えず、実測のない Chrome 同等性能を主張しません。

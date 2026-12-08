@@ -26,6 +26,7 @@ pub struct Settings {
     pub bookmark_bar_compact: bool,
     pub bookmark_label_width: u16,
     pub search_engine: SearchEngine,
+    pub custom_search_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -81,27 +82,62 @@ pub enum SearchEngine {
     Google,
     Bing,
     YahooJapan,
+    Brave,
+    Ecosia,
+    Wikipedia,
+    Custom,
 }
 
 impl SearchEngine {
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 4] = [
+    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 8] = [
         (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
         (Self::Google, "google", "Google"),
         (Self::Bing, "bing", "Bing"),
         (Self::YahooJapan, "yahoojapan", "Yahoo! JAPAN"),
+        (Self::Brave, "brave", "Brave Search"),
+        (Self::Ecosia, "ecosia", "Ecosia"),
+        (Self::Wikipedia, "wikipedia", "Wikipedia（日本語）"),
+        (Self::Custom, "custom", "カスタム"),
     ];
 
-    pub(crate) fn search(self, query: &str) -> url::Url {
+    fn search(self, query: &str) -> url::Url {
         let (endpoint, key) = match self {
-            Self::DuckDuckGo => ("https://duckduckgo.com/html/", "q"),
+            Self::DuckDuckGo | Self::Custom => ("https://duckduckgo.com/html/", "q"),
             Self::Google => ("https://www.google.com/search", "q"),
             Self::Bing => ("https://www.bing.com/search", "q"),
             Self::YahooJapan => ("https://search.yahoo.co.jp/search", "p"),
+            Self::Brave => ("https://search.brave.com/search", "q"),
+            Self::Ecosia => ("https://www.ecosia.org/search", "q"),
+            Self::Wikipedia => ("https://ja.wikipedia.org/w/index.php", "search"),
         };
         let mut url = url::Url::parse(endpoint).unwrap();
         url.query_pairs_mut().append_pair(key, query);
         url
     }
+}
+
+// A placeholder is supported only inside a query parameter value, so search
+// terms cannot change the scheme, authority, path, fragment, or parameter names.
+fn custom_search_template(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() > 4096
+        || value.matches("%s").count() != 1
+        || value.chars().any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !url.query()?.split('&').any(|pair| {
+            pair.split_once('=').is_some_and(|(_, value)| value.contains("%s"))
+        })
+    {
+        return None;
+    }
+    Some(url.into())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +279,7 @@ impl Default for Settings {
             bookmark_bar_compact: false,
             bookmark_label_width: 24,
             search_engine: SearchEngine::default(),
+            custom_search_url: None,
         }
     }
 }
@@ -277,7 +314,7 @@ impl Settings {
     }
 
     pub fn apply_query(&mut self, query: &str) -> bool {
-        let mut changed = false;
+        let previous = self.clone();
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             match key.as_ref() {
                 "theme" => {
@@ -286,7 +323,6 @@ impl Settings {
                         "dark" => Theme::Dark,
                         _ => continue,
                     };
-                    changed |= self.theme != theme;
                     self.theme = theme;
                 }
                 "zoom" => {
@@ -296,14 +332,12 @@ impl Settings {
                     if !ZOOM_STEPS.contains(&zoom) {
                         continue;
                     }
-                    changed |= self.zoom != zoom;
                     self.zoom = zoom;
                 }
                 "language" => {
                     let value = value.trim();
                     let next = language(value);
                     if value.is_empty() || next.is_some() {
-                        changed |= self.language != next;
                         self.language = next;
                     }
                 }
@@ -311,7 +345,6 @@ impl Settings {
                     let value = value.trim();
                     let next = time_zone(value);
                     if value.is_empty() || next.is_some() {
-                        changed |= self.time_zone != next;
                         self.time_zone = next;
                     }
                 }
@@ -319,34 +352,28 @@ impl Settings {
                     if let Some((platform, _, _)) =
                         Platform::OPTIONS.iter().find(|(_, key, _)| *key == value)
                     {
-                        changed |= self.platform != *platform;
                         self.platform = *platform;
                     }
                 }
                 "ai_sidebar" if value == "0" || value == "1" => {
                     let enabled = value == "1";
-                    changed |= self.ai_sidebar != enabled;
                     self.ai_sidebar = enabled;
                 }
                 "social_embeds" if value == "0" || value == "1" => {
                     let allow = value == "1";
-                    changed |= self.social_embeds != allow;
                     self.social_embeds = allow;
                 }
                 "bookmarks_bar" => {
                     if let Some(mode) = BookmarksBar::parse(&value) {
-                        changed |= self.bookmarks_bar != mode;
                         self.bookmarks_bar = mode;
                     }
                 }
                 "bookmark_bar_compact" if value == "0" || value == "1" => {
                     let compact = value == "1";
-                    changed |= self.bookmark_bar_compact != compact;
                     self.bookmark_bar_compact = compact;
                 }
                 "bookmark_label_width" => {
                     if let Ok(width @ (16 | 24 | 36)) = value.parse::<u16>() {
-                        changed |= self.bookmark_label_width != width;
                         self.bookmark_label_width = width;
                     }
                 }
@@ -354,19 +381,27 @@ impl Settings {
                     if let Some((engine, _, _)) =
                         SearchEngine::OPTIONS.iter().find(|(_, key, _)| *key == value)
                     {
-                        changed |= self.search_engine != *engine;
                         self.search_engine = *engine;
+                    }
+                }
+                "custom_search_url" => {
+                    let value = value.trim();
+                    let next = custom_search_template(value);
+                    if value.is_empty() || next.is_some() {
+                        self.custom_search_url = next;
                     }
                 }
                 "reset" if value == "1" => {
                     let defaults = Self::default();
-                    changed |= *self != defaults;
                     *self = defaults;
                 }
                 _ => {}
             }
         }
-        changed
+        // Validate the pair after reading every field: form order must not
+        // affect whether a newly configured custom provider can be selected.
+        self.normalize();
+        *self != previous
     }
 
     fn normalize(&mut self) {
@@ -378,6 +413,22 @@ impl Settings {
             self.bookmark_label_width = 24;
         }
         self.time_zone = self.time_zone.as_deref().and_then(time_zone);
+        self.custom_search_url = self.custom_search_url.as_deref().and_then(custom_search_template);
+        if self.search_engine == SearchEngine::Custom && self.custom_search_url.is_none() {
+            self.search_engine = SearchEngine::default();
+        }
+    }
+
+    pub(crate) fn search_url(&self, query: &str) -> url::Url {
+        if self.search_engine == SearchEngine::Custom
+            && let Some(template) = self.custom_search_url.as_deref().and_then(custom_search_template)
+        {
+            let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+            if let Ok(url) = url::Url::parse(&template.replace("%s", &encoded)) {
+                return url;
+            }
+        }
+        self.search_engine.search(query)
     }
 
     pub(crate) fn preferred_language(&self) -> String {
@@ -471,6 +522,95 @@ fn time_zone(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn search_query(template: &str) -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("search_engine", "custom")
+            .append_pair("custom_search_url", template)
+            .finish()
+    }
+
+    #[test]
+    fn custom_search_preserves_unicode_and_cannot_inject_url_components() {
+        let mut settings = Settings::default();
+        assert!(settings.apply_query(&search_query("https://search.example/search?lang=ja&q=%s#results")));
+        let query = "猫 と 鳥 &admin=1#fragment? / + %s 😀\0";
+        let url = settings.search_url(query);
+        assert_eq!(url.origin().ascii_serialization(), "https://search.example");
+        assert_eq!(url.path(), "/search");
+        assert_eq!(url.fragment(), Some("results"));
+        assert_eq!(url.query_pairs().collect::<Vec<_>>(), vec![("lang".into(), "ja".into()), ("q".into(), query.into())]);
+        assert!(!url.as_str().contains('\0'));
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.search_url(query), url);
+    }
+
+    #[test]
+    fn custom_search_settings_are_independent_of_form_field_order() {
+        let template = "http://localhost:8080/search?term=prefix:%s:suffix&view=all";
+        let mut first = Settings::default();
+        assert!(first.apply_query(&search_query(template)));
+        let reverse = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("custom_search_url", template)
+            .append_pair("search_engine", "custom")
+            .finish();
+        let mut second = Settings::default();
+        assert!(second.apply_query(&reverse));
+        assert_eq!(first, second);
+        assert!(!second.apply_query(&reverse));
+        assert_eq!(second.search_url("a+b & c").query_pairs().next().unwrap().1, "prefix:a+b & c:suffix");
+    }
+
+    #[test]
+    fn invalid_custom_search_templates_do_not_replace_a_working_provider() {
+        let mut settings = Settings::default();
+        settings.apply_query(&search_query("https://search.example/?q=%s"));
+        let saved = settings.clone();
+        for template in [
+            "javascript:alert('%s')",
+            "data:text/plain,%s",
+            "file:///tmp/search?q=%s",
+            "https://user:password@search.example/?q=%s",
+            "https://search.example/?q=missing",
+            "https://search.example/?q=%s&other=%s",
+            "https://search.example/%s?q=%25s",
+            "https://search.example/?%s=value",
+            "https://search.example/?q=fixed#%s",
+            "https://search.example/\n?q=%s",
+            "https://search.example/path with spaces?q=%s",
+            "https://search.example\\other/?q=%s",
+        ] {
+            assert!(!settings.apply_query(&search_query(template)), "{template}");
+            assert_eq!(settings, saved, "{template}");
+        }
+        let oversized = format!("https://search.example/?q=%s&x={}", "a".repeat(4096));
+        assert!(!settings.apply_query(&search_query(&oversized)));
+        assert_eq!(settings, saved);
+    }
+
+    #[test]
+    fn clearing_or_invalid_saved_custom_search_falls_back_to_the_default() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.search_engine, SearchEngine::DuckDuckGo);
+        assert!(settings.custom_search_url.is_none());
+        assert!(!settings.apply_query("search_engine=custom"));
+        assert!(settings.apply_query(&search_query("https://search.example/?q=%s")));
+        assert!(settings.apply_query("custom_search_url="));
+        assert_eq!(settings.search_engine, SearchEngine::DuckDuckGo);
+        assert!(settings.custom_search_url.is_none());
+        assert_eq!(settings.search_url("cat").host_str(), Some("duckduckgo.com"));
+
+        settings.search_engine = SearchEngine::Custom;
+        settings.custom_search_url = Some("javascript:alert('%s')".into());
+        // Public Settings fields and manually edited JSON also pass through
+        // validation when used, even before load() normalizes the profile.
+        assert_eq!(settings.search_url("cat").host_str(), Some("duckduckgo.com"));
+        settings.normalize();
+        assert_eq!(settings, Settings::default());
+        settings.apply_query(&search_query("https://search.example/?q=%s"));
+        assert!(settings.apply_query("reset=1"));
+        assert_eq!(settings, Settings::default());
+    }
 
     #[test]
     fn ai_sidebar_requires_opt_in_on_old_profiles_and_can_be_disabled() {

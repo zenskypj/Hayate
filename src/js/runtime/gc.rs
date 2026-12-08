@@ -345,6 +345,7 @@ impl Realm {
             ObjectKind::Iterator(cursor) => cursor.trace(mark),
             ObjectKind::CollectionIterator(cursor) => cursor.trace(mark),
             ObjectKind::Collection(collection) => collection.trace(mark),
+            ObjectKind::IntlCollator(instance) => instance.trace(mark),
             ObjectKind::WebUrl(url) => url.trace(mark),
             ObjectKind::SearchParams(params) => params.trace(mark),
             ObjectKind::ParamsIterator(iterator) => iterator.trace(mark),
@@ -401,7 +402,6 @@ impl Realm {
             | ObjectKind::Location
             | ObjectKind::IntlLocale(_)
             | ObjectKind::IntlFormat(_)
-            | ObjectKind::IntlCollator(_)
             | ObjectKind::MediaList(_)
             | ObjectKind::ResizeObserverSize(_)
             | ObjectKind::EventTarget
@@ -574,11 +574,39 @@ impl Realm {
         }
     }
 }
-/// Native functions close over promise/resumable state, so those embedded
-/// ids are real references even though they live outside `properties`.
+/// Native functions capture prototypes, receivers and asynchronous state.
+/// These embedded ids are references even outside `properties`.
 impl Native {
     fn trace(&self, mark: &mut Mark) {
         match self {
+            Self::Modern(super::modern::Method::MapGroupBy(prototype)) => mark.object(*prototype),
+            Self::Proxy(super::proxy::Method::Revoke(id)) => mark.object(*id),
+            Self::Stream(super::streams::Method::SourceReady(id, _)) => mark.object(*id),
+            Self::DomParser(super::dom::parser::Method::Constructor(prototype)) => {
+                mark.object(*prototype);
+            }
+            Self::MutationObserver(
+                super::dom::mutation_observer::Method::Constructor(prototype),
+            ) => {
+                mark.object(*prototype);
+            }
+            Self::ResizeObserver(super::dom::resize_observer::Method::Constructor(prototype)) => {
+                mark.object(*prototype);
+            }
+            Self::IntersectionObserver(
+                super::dom::intersection_observer::Method::Constructor(prototype),
+            ) => {
+                mark.object(*prototype);
+            }
+            Self::IntlCollator(
+                super::intl::collator::Method::Constructor(id)
+                | super::intl::collator::Method::Compare(id),
+            ) => mark.object(*id),
+            Self::Animation(
+                super::dom::animation::Method::GetKeyframes(id)
+                | super::dom::animation::Method::GetTiming(id)
+                | super::dom::animation::Method::FinishTimer(id),
+            ) => mark.object(*id),
             Self::Promise(method) => method.trace(mark),
             Self::Resumable(super::resumable::Method::Resume(id, _)) => mark.object(*id),
             Self::Resumable(_) => {}

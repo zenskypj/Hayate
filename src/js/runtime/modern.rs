@@ -13,7 +13,7 @@ pub(in crate::js::runtime) enum Method {
     FinalizationRegister,
     FinalizationUnregister,
     GroupBy,
-    MapGroupBy,
+    MapGroupBy(ObjectId),
     WithResolvers,
 }
 
@@ -55,12 +55,21 @@ impl Realm {
         let object = self.read_property(&global, &"Object".into())?;
         if let Value::Object(id) = object {
             let group = self.function_builtin("groupBy", 2, Native::Modern(Method::GroupBy));
-            self.set_property(id, "groupBy".into(), Value::Object(group))?;
+            self.install_builtin_method(id, "groupBy", group);
         }
         let map = self.read_property(&global, &"Map".into())?;
         if let Value::Object(id) = map {
-            let group = self.function_builtin("groupBy", 2, Native::Modern(Method::MapGroupBy));
-            self.set_property(id, "groupBy".into(), Value::Object(group))?;
+            let Value::Object(prototype) = self.read_property(&map, &"prototype".into())? else {
+                unreachable!("the intrinsic Map prototype is installed first")
+            };
+            // Keep the intrinsic prototype: overwriting globalThis.Map or
+            // Map.prototype.set must not affect Map.groupBy's result.
+            let group = self.function_builtin(
+                "groupBy",
+                2,
+                Native::Modern(Method::MapGroupBy(prototype)),
+            );
+            self.install_builtin_method(id, "groupBy", group);
         }
         let promise = self.read_property(&global, &"Promise".into())?;
         if let Value::Object(id) = promise {
@@ -113,57 +122,8 @@ impl Realm {
                     .unwrap_or(Value::Undefined))
             }
             Method::FinalizationRegister | Method::FinalizationUnregister => Ok(Value::Undefined),
-            Method::GroupBy | Method::MapGroupBy => {
-                let callback = argument(1);
-                if !self.callable(&callback) {
-                    return Err(
-                        Error::new(ErrorKind::Type, "groupBy callback is not callable").into(),
-                    );
-                }
-                let values = self.iterable_values(argument(0))?;
-                let grouped = matches!(method, Method::MapGroupBy);
-                let mut keys: Vec<Value> = Vec::new();
-                let mut groups: Vec<ObjectId> = Vec::new();
-                for (index, value) in values.into_iter().enumerate() {
-                    let raw = self.call(
-                        callback.clone(),
-                        Value::Undefined,
-                        vec![value.clone(), Value::Number(index as f64)],
-                    )?;
-                    let slot = match keys.iter().position(|existing| {
-                        if grouped {
-                            super::properties::same_value(existing, &raw)
-                        } else {
-                            self.to_property_key(existing.clone()).ok()
-                                == self.to_property_key(raw.clone()).ok()
-                        }
-                    }) {
-                        Some(slot) => groups[slot],
-                        None => {
-                            let array = self.object(ObjectKind::Array(0))?;
-                            keys.push(raw);
-                            groups.push(array);
-                            array
-                        }
-                    };
-                    let length = self.array_like_length(slot)?;
-                    self.set_property(slot, length.to_string().as_str().into(), value)?;
-                }
-                if grouped {
-                    let map = self.read_property(&Value::Object(ObjectId(0)), &"Map".into())?;
-                    let map = self.construct(map, Vec::new())?;
-                    let set = self.read_property(&map, &"set".into())?;
-                    for (key, group) in keys.into_iter().zip(groups) {
-                        self.call(set.clone(), map.clone(), vec![key, Value::Object(group)])?;
-                    }
-                    return Ok(map);
-                }
-                let result = self.object(ObjectKind::Ordinary)?;
-                for (key, group) in keys.into_iter().zip(groups) {
-                    let key = self.to_property_key(key)?;
-                    self.set_property(result, key, Value::Object(group))?;
-                }
-                Ok(Value::Object(result))
+            Method::GroupBy | Method::MapGroupBy(_) => {
+                self.group_by(argument(0), argument(1), method)
             }
             Method::WithResolvers => {
                 let promise =
@@ -179,19 +139,86 @@ impl Realm {
         }
     }
 
-    fn iterable_values(&mut self, value: Value) -> RuntimeResult<Vec<Value>> {
-        let Value::Object(id) = value else {
-            return Err(Error::new(ErrorKind::Type, "value is not iterable").into());
-        };
-        let length = self.array_like_length(id)?.max(0);
-        let mut values = Vec::new();
-        for index in 0..length {
-            values.push(self.read_property(
-                &Value::Object(id),
-                &index.to_string().as_str().into(),
-            )?);
+    /// ECMA-262 GroupBy: consume the iterator incrementally, coercing each
+    /// Object key exactly once. Insertion-ordered hashing avoids rescanning
+    /// every earlier key when a page produces many distinct groups.
+    fn group_by(
+        &mut self,
+        items: Value,
+        callback: Value,
+        method: Method,
+    ) -> RuntimeResult<Value> {
+        if items.nullish() {
+            return Err(Error::new(ErrorKind::Type, "groupBy items are null or undefined").into());
         }
-        Ok(values)
+        if !self.callable(&callback) {
+            return Err(Error::new(ErrorKind::Type, "groupBy callback is not callable").into());
+        }
+        let property_keys = matches!(method, Method::GroupBy);
+        let mut groups: indexmap::IndexMap<super::collections::Key, (Value, ObjectId)> =
+            indexmap::IndexMap::new();
+        let mut iterator = self.iterate(items)?;
+        let mut index = 0_u64;
+        loop {
+            if index >= 9_007_199_254_740_991 {
+                let error = Error::new(ErrorKind::Type, "groupBy iteration limit exceeded");
+                let _ = iterator.close(self);
+                return Err(error.into());
+            }
+            // An abrupt IteratorStepValue completion does not call return().
+            let Some(value) = iterator.next(self)? else {
+                break;
+            };
+            let inserted = (|| {
+                let raw = self.call(
+                    callback.clone(),
+                    Value::Undefined,
+                    vec![value.clone(), Value::Number(index as f64)],
+                )?;
+                let key = if property_keys {
+                    match self.to_property_key(raw)? {
+                        PropertyKey::String(name) => Value::String(name),
+                        PropertyKey::Symbol(symbol) => Value::Symbol(symbol),
+                    }
+                } else if raw == Value::Number(0.0) {
+                    Value::Number(0.0)
+                } else {
+                    raw
+                };
+                let hashed = super::collections::Key::from(&key);
+                let group = match groups.get(&hashed) {
+                    Some((_, group)) => *group,
+                    None => {
+                        let group = self.object(ObjectKind::Array(0))?;
+                        groups.insert(hashed, (key, group));
+                        group
+                    }
+                };
+                let length = self.array_like_length(group)?;
+                self.set_property(group, length.to_string().as_str().into(), value)
+            })();
+            if let Err(error) = inserted {
+                // IteratorClose preserves an already-thrown completion even
+                // when obtaining or invoking return() throws another value.
+                let _ = iterator.close(self);
+                return Err(error);
+            }
+            index += 1;
+        }
+        if let Method::MapGroupBy(prototype) = method {
+            return self.map_from_groups(prototype, groups.into_values());
+        }
+        let result = self.object(ObjectKind::Ordinary)?;
+        self.objects[result.0].prototype = None;
+        for (key, group) in groups.into_values() {
+            let key = match key {
+                Value::String(name) => PropertyKey::String(name),
+                Value::Symbol(symbol) => PropertyKey::Symbol(symbol),
+                _ => unreachable!("Object.groupBy keys were already coerced"),
+            };
+            self.create_data_property(result, key, Value::Object(group))?;
+        }
+        Ok(Value::Object(result))
     }
 
     fn structured_clone(

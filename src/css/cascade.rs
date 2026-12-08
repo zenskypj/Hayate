@@ -63,6 +63,8 @@ pub struct Cascade {
     pub(super) style_cache: RefCell<HashMap<(usize, u64, u64), Rc<crate::css::ComputedStyle>>>,
     /// Diagnostic switch that disables style sharing for comparisons.
     pub(super) share_styles: bool,
+    /// Read once while building the cascade, never in the selector hot path.
+    trace: bool,
 }
 
 impl Cascade {
@@ -175,17 +177,29 @@ fn map_container_axes(parts: &mut [Component], vertical: bool, needs_block: &mut
     }
 }
 
+/// Index individual selectors, not whole rules: a hit on one selector in a
+/// large comma-separated list must not make us test every other selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SelectorIndex {
+    rule: usize,
+    selector: usize,
+}
+
 #[derive(Default, Debug)]
 struct Subjects {
-    ids: HashMap<String, Vec<usize>>,
-    classes: HashMap<String, Vec<usize>>,
-    tags: HashMap<String, Vec<usize>>,
-    other: Vec<usize>,
+    ids: HashMap<String, Vec<SelectorIndex>>,
+    classes: HashMap<String, Vec<SelectorIndex>>,
+    tags: HashMap<String, Vec<SelectorIndex>>,
+    other: Vec<SelectorIndex>,
 }
 
 impl Subjects {
-    fn add(&mut self, selectors: &[Selector], index: usize) {
-        for selector in selectors {
+    fn add(&mut self, selectors: &[Selector], rule: usize) {
+        for (ordinal, selector) in selectors.iter().enumerate() {
+            let index = SelectorIndex {
+                rule,
+                selector: ordinal,
+            };
             let (keys, key) = match selector.subject() {
                 Some(Subject::Id(key)) => (&mut self.ids, key),
                 Some(Subject::Class(key)) => (&mut self.classes, key),
@@ -202,7 +216,7 @@ impl Subjects {
         }
     }
 
-    fn for_node(&self, node: &crate::html::Node) -> Vec<usize> {
+    fn for_node(&self, node: &crate::html::Node) -> Vec<SelectorIndex> {
         let Some(tag) = node.name() else {
             return Vec::new();
         };
@@ -358,6 +372,7 @@ impl Cascade {
         let mut cascade = Self {
             viewport: Some(viewport),
             share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
+            trace: std::env::var_os("KAZE_TRACE").is_some(),
             ..Self::default()
         };
         for sheet in &resources.extension_styles {
@@ -583,8 +598,10 @@ impl Cascade {
         forms: Option<&FormState>,
         pseudo: Option<super::PseudoElement>,
     ) -> Vec<Entry<'_>> {
-        let started = std::time::Instant::now();
-        ORDERED_CALLS.with(|calls| calls.set(calls.get() + 1));
+        let started = self.trace.then(std::time::Instant::now);
+        if self.trace {
+            ORDERED_CALLS.with(|calls| calls.set(calls.get() + 1));
+        }
         let mut candidates = Vec::new();
         let element = document.node(node);
         let svg_viewport = element.namespace() == Some(Namespace::Svg) && element.name() == Some("svg");
@@ -700,18 +717,31 @@ impl Cascade {
                 }
             }
         }
-        let match_started = std::time::Instant::now();
-        for index in self.subjects.for_node(document.node(node)) {
+        let match_started = self.trace.then(std::time::Instant::now);
+        let matching_subjects = self.subjects.for_node(document.node(node));
+        // Sorted rule indices preserve stylesheet order. Grouping also makes
+        // one rule contribute its declarations only once, with the highest
+        // specificity among its matching selectors (Selectors 4, specificity).
+        for subjects in matching_subjects.chunk_by(|a, b| a.rule == b.rule) {
+            let index = subjects[0].rule;
             let rule = &self.rules[index];
-            CANDIDATES.with(|value| value.set(value.get() + 1));
-            SELECTORS.with(|value| value.set(value.get() + rule.selectors.len() as u64));
+            if self.trace {
+                CANDIDATES.with(|value| value.set(value.get() + 1));
+            }
             if !rule.queries.iter().all(|query| query.matches(document, node, &self.containers)) {
                 continue;
             }
-            if let Some(specificity) = rule
-                .selectors
+            let selectors = subjects
                 .iter()
-                .filter(|selector| selector.matches_target(document, node, forms, pseudo))
+                .map(|subject| &rule.selectors[subject.selector])
+                .filter(|selector| selector.pseudo == pseudo);
+            if let Some(specificity) = selectors
+                .filter(|selector| {
+                    if self.trace {
+                        SELECTORS.with(|value| value.set(value.get() + 1));
+                    }
+                    selector.matches_target(document, node, forms, pseudo)
+                })
                 .map(|selector| selector.specificity)
                 .max()
             {
@@ -737,9 +767,11 @@ impl Cascade {
                 }));
             }
         }
-        MATCH_NANOS.with(|nanos| {
-            nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3)
-        });
+        if let Some(match_started) = match_started {
+            MATCH_NANOS.with(|nanos| {
+                nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3)
+            });
+        }
         if pseudo.is_none()
             && let Some(inline) = document.node(node).attribute("style")
         {
@@ -767,7 +799,9 @@ impl Cascade {
             );
         }
         candidates.sort_by_key(|(priority, _)| *priority);
-        ORDERED_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
+        if let Some(started) = started {
+            ORDERED_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
+        }
         candidates
             .into_iter()
             .map(|(_, declaration)| declaration)
@@ -782,5 +816,67 @@ impl Cascade {
                 (name, entry.declaration.into_owned())
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_selector_work_scales_with_candidates_not_the_entire_list() {
+        let selectors = (0..2048)
+            .map(|index| format!(".item{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let document = crate::html::parse(&format!(
+            "<!doctype html><style>{selectors} {{ color: green }}</style>\
+             <p id=target class='item1000 item1000'></p>"
+        ));
+        let mut cascade = Cascade::from_document(&document);
+        cascade.trace = true;
+        let node = document.element_by_id("target").unwrap();
+        SELECTORS.with(|value| value.set(0));
+        let declarations = cascade.declarations(&document, node);
+        assert_eq!(declarations.len(), 1);
+        assert_eq!(SELECTORS.with(Cell::get), 1);
+    }
+
+    #[test]
+    fn grouped_pseudo_selectors_do_not_leak_between_targets() {
+        let document = crate::html::parse(
+            "<!doctype html><style>\
+             #target::before, p { color: green }\
+             .row { color: red }\
+             #target, p::after { background-color: blue }\
+             </style><p id=target class=row></p>",
+        );
+        let cascade = Cascade::from_document(&document);
+        let node = document.element_by_id("target").unwrap();
+        let before = cascade.ordered_for(
+            &document,
+            node,
+            None,
+            Some(super::super::PseudoElement::Before),
+        );
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].declaration.name, "color");
+        let after = cascade.ordered_for(
+            &document,
+            node,
+            None,
+            Some(super::super::PseudoElement::After),
+        );
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].declaration.name, "background-color");
+        let normal = cascade.declarations(&document, node);
+        assert_eq!(
+            normal["color"].value,
+            vec![Component::Token(Token::Ident("red".into()))]
+        );
+        assert_eq!(
+            normal["background-color"].value,
+            vec![Component::Token(Token::Ident("blue".into()))]
+        );
     }
 }

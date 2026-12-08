@@ -32,6 +32,14 @@ pub(in crate::js::runtime) struct Instance {
     compare: Option<ObjectId>,
 }
 
+impl Instance {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        if let Some(compare) = self.compare {
+            mark.object(compare);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_collator(&mut self, intl: ObjectId) {
         let prototype = self.builtin(ObjectKind::Ordinary);

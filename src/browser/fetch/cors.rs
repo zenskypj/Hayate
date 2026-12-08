@@ -1,4 +1,7 @@
-use std::time::Duration;
+mod cache;
+pub(super) use cache::PreflightCache;
+
+use std::time::{Duration, Instant};
 
 use ureq::http::{HeaderMap, HeaderName, Method, Request};
 use url::Url;
@@ -115,6 +118,7 @@ pub(super) fn preflight(
     include: bool,
     timeout: Duration,
     identity: &crate::browser::settings::DeviceIdentity,
+    cache: &PreflightCache,
 ) -> Result<(), &'static str> {
     const DENIED: &str = "CORS preflight denied";
     let mut unsafe_names = Vec::new();
@@ -138,6 +142,13 @@ pub(super) fn preflight(
         return Ok(());
     }
     unsafe_names.sort_unstable();
+    let cache_key = cache::Key::new(origin, url, include, &request.method, &unsafe_names);
+    if cache_key
+        .as_ref()
+        .is_some_and(|key| cache.contains(key, Instant::now()))
+    {
+        return Ok(());
+    }
     let mut builder = Request::builder()
         .method(Method::OPTIONS)
         .uri(&url[..url::Position::AfterQuery])
@@ -173,6 +184,11 @@ pub(super) fn preflight(
         })
     }) {
         return Err(DENIED);
+    }
+    // Cache only this fully validated permission set. Exact matching is more
+    // conservative than reusing every method/header granted by the response.
+    if let Some(key) = cache_key {
+        cache.insert(key, cache::max_age(headers), Instant::now());
     }
     Ok(())
 }

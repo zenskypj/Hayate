@@ -438,12 +438,10 @@ impl Realm {
                 self.resolve_host(promise, Value::Object(estimate))?;
                 Ok(Value::Object(promise))
             }
-            Method::StoragePersist => {
-                let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::Boolean(true))?;
-                Ok(Value::Object(promise))
-            }
-            Method::StoragePersisted => {
+            Method::StoragePersist | Method::StoragePersisted => {
+                // Saving localStorage is not a persistent-bucket grant. Until
+                // a browser-side permission and eviction policy exists, do
+                // not promise that storage is protected from eviction.
                 let promise = self.host_promise()?;
                 self.resolve_host(promise, Value::Boolean(false))?;
                 Ok(Value::Object(promise))
@@ -461,27 +459,30 @@ impl Realm {
                 Ok(Value::Object(promise))
             }
             Method::SendBeacon => {
-                let url = self.as_string(argument(0))?.to_string_lossy();
-                if url.is_empty() {
-                    return Ok(Value::Boolean(false));
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "sendBeacon requires a URL").into());
                 }
-                self.charge(1 + url.len() / 8)?;
-                Ok(Value::Boolean(true))
+                let input = self.as_string(argument(0))?.to_string_lossy();
+                let parsed = match &self.dom {
+                    Some(dom) => crate::browser::document_base(&dom.document, &dom.location)
+                        .join(&input),
+                    None => url::Url::parse(&input),
+                }
+                .map_err(|_| Error::new(ErrorKind::Type, "invalid beacon URL"))?;
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Err(Error::new(ErrorKind::Type, "beacon URL must use HTTP(S)").into());
+                }
+                // A true result commits to queuing a keepalive request. No
+                // such queue is connected yet; false lets callers fall back.
+                Ok(Value::Boolean(false))
             }
-            Method::ClipboardReadText => {
-                let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::String("".into()))?;
-                Ok(Value::Object(promise))
-            }
+            Method::ClipboardReadText | Method::ClipboardRead => self.clipboard_unavailable(),
             Method::ClipboardWriteText => {
                 let _text = self.as_string(argument(0))?;
-                let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::Undefined)?;
-                Ok(Value::Object(promise))
+                self.clipboard_unavailable()
             }
             Method::ClipboardWrite => {
-                // Validate the ClipboardItem list the way the platform does,
-                // then accept the write.
+                // Retain argument validation even while permission is denied.
                 let items = argument(0);
                 if let Value::Object(list) = &items {
                     let length = self.array_like_length(*list)?;
@@ -507,15 +508,7 @@ impl Realm {
                     )
                     .into());
                 }
-                let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::Undefined)?;
-                Ok(Value::Object(promise))
-            }
-            Method::ClipboardRead => {
-                let promise = self.host_promise()?;
-                let empty = self.array_values(std::iter::empty())?;
-                self.resolve_host(promise, empty)?;
-                Ok(Value::Object(promise))
+                self.clipboard_unavailable()
             }
             Method::ClipboardItemSupports => Ok(Value::Boolean(true)),
             Method::ClipboardItemConstructor => {
@@ -717,6 +710,18 @@ impl Realm {
             }
             Method::PluginRefresh => Ok(Value::Undefined),
         }
+    }
+
+    fn clipboard_unavailable(&mut self) -> RuntimeResult<Value> {
+        // The page process has no clipboard broker or permission grant. A
+        // fulfilled promise would falsely report a system clipboard change.
+        let promise = self.host_promise()?;
+        let error = self.dom_exception(
+            "NotAllowedError".into(),
+            "system clipboard access is not available".into(),
+        )?;
+        self.settle(promise, error, true);
+        Ok(Value::Object(promise))
     }
 
     fn write_identity_hints(&mut self, target: ObjectId, identity: &DeviceIdentity) -> RuntimeResult<()> {

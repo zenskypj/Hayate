@@ -183,6 +183,7 @@ pub(super) fn settings_html(settings: &Settings) -> String {
     let language = escape_markup(settings.language.as_deref().unwrap_or(""));
     let preferred_language = escape_markup(&settings.preferred_language());
     let time_zone = escape_markup(settings.time_zone.as_deref().unwrap_or(""));
+    let custom_search_url = escape_markup(settings.custom_search_url.as_deref().unwrap_or(""));
     let allow = choice("1", "許可する", settings.social_embeds);
     let block = choice("0", "許可しない", !settings.social_embeds);
     format!(
@@ -262,6 +263,8 @@ button:hover {{ color:{accent}; background:{selected} }}
 <div class="field"><label for="settings-zone">タイムゾーン</label><input type="text" id="settings-zone" name="time_zone" value="{time_zone}" maxlength="128" placeholder="Asia/Tokyo"></div>
 <div class="field"><label for="settings-platform">サイトに提示する端末</label><select id="settings-platform" name="platform">{platform_options}</select></div>
 <div class="field"><label for="settings-search">既定の検索エンジン</label><select id="settings-search" name="search_engine">{engine_options}</select></div>
+<div class="field"><label for="settings-custom-search">カスタム検索 URL</label><input type="text" id="settings-custom-search" name="custom_search_url" value="{custom_search_url}" maxlength="4096" placeholder="https://example.com/search?q=%s"></div>
+<p class="note">「カスタム」を選び、HTTP または HTTPS の検索結果 URL を入力します。?q=%s のように検索語句を %s に置き換えてください。%s はクエリーの値に1つだけ指定できます。無効な URL は保存されません。カスタム選択中に空欄で保存すると DuckDuckGo に戻ります。</p>
 <div class="field"><label for="settings-embeds">外部SNSからの埋め込み</label><select id="settings-embeds" name="social_embeds">{block}{allow}</select></div>
 <p class="note">空欄はシステム既定です。保存後、サイトを再読み込みすると反映されます。</p>
 <button type="submit">保存</button>

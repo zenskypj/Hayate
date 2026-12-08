@@ -77,7 +77,10 @@ fn runs_html_and_extension_background_in_the_isolated_worker() {
     let output = command().arg("--run-extension").arg(xpi).output().unwrap();
     assert!(output.status.success(), "{:?}", output);
     let log = String::from_utf8(output.stdout).unwrap();
-    assert!(log.starts_with("test kaze-extension://"));
+    assert!(
+        log.starts_with("test moz-extension://"),
+        "unexpected extension output: {log}"
+    );
     let lines = log.lines().collect::<Vec<_>>();
     assert!(lines[0].ends_with("/icon.png"));
     assert_eq!(lines[1], if cfg!(windows) { "win" } else { "linux" });
