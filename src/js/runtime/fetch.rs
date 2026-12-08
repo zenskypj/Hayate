@@ -8,7 +8,7 @@ use super::{
     properties::Attributes,
 };
 use crate::browser::fetch::{
-    Credentials, FetchContext, FetchRequest, FetchResponse, FetchTask, Redirect,
+    Credentials, FetchBudgetGuard, FetchContext, FetchRequest, FetchResponse, FetchTask, Redirect,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -573,6 +573,42 @@ impl Realm {
             }
             Some(bytes)
         };
+        if let Ok(extension) = url::Url::parse(&address)
+            && matches!(extension.scheme(), "moz-extension" | "kaze-extension")
+        {
+            let resource = self
+                .fetch
+                .as_ref()
+                .unwrap()
+                .transport
+                .extension_resource(&extension);
+            let result = match resource {
+                Some((mime, bytes)) => {
+                    let mut response_headers = HeaderMap::new();
+                    response_headers.insert(
+                        "content-type",
+                        HeaderValue::from_str(&mime)
+                            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+                    );
+                    self.fetch_response(
+                        FetchResponse {
+                            url: address,
+                            status: 200,
+                            status_text: "OK",
+                            redirected: false,
+                            cors: false,
+                            headers: response_headers,
+                            body: Some(bytes),
+                            budget: FetchBudgetGuard::empty(),
+                        },
+                        signal,
+                    )
+                }
+                None => Err(type_error("Extension resource was not found").into()),
+            };
+            self.settle_host_promise(promise, result)?;
+            return Ok(());
+        }
         let document = &self.dom.as_ref().unwrap().document;
         let url = self
             .fetch

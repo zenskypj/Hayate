@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use regex::Regex;
 use serde::Deserialize;
@@ -31,13 +31,24 @@ pub(crate) struct ContentScripts {
     pub id: Arc<str>,
     pub manifest: Arc<str>,
     pub scripts: Vec<(RunAt, Arc<str>)>,
+    pub background: Vec<Arc<str>>,
+    pub modules: Option<Arc<BackgroundModules>>,
     pub storage: Option<super::storage::Local>,
+}
+
+#[derive(Default)]
+pub(crate) struct BackgroundModules {
+    pub files: Arc<HashMap<String, Arc<str>>>,
+    pub entries: Vec<(String, Arc<str>)>,
+    pub page_html: Option<String>,
 }
 
 pub(super) struct ExtensionContent {
     pub id: Arc<str>,
     pub manifest: Arc<str>,
     pub groups: Vec<StyleGroup>,
+    pub background: Vec<Arc<str>>,
+    pub modules: Option<Arc<BackgroundModules>>,
     pub storage: Option<super::storage::Local>,
 }
 
@@ -57,6 +68,141 @@ struct Group {
     js: Vec<String>,
     run_at: Option<RunAt>,
     world: Option<String>,
+}
+
+pub(super) fn background_scripts(
+    package: &mut Package,
+    manifest: &Value,
+    remaining: &mut u64,
+) -> Vec<Arc<str>> {
+    let background = &manifest["background"];
+    if background["type"].as_str() == Some("module") {
+        return Vec::new();
+    }
+    let scripts = if let Some(scripts) = background["scripts"].as_array() {
+        scripts.iter().collect::<Vec<_>>()
+    } else if background["service_worker"].is_string() {
+        vec![&background["service_worker"]]
+    } else if let Some(page) = background["page"].as_str() {
+        let Ok(html) = package.read(page, *remaining) else {
+            return Vec::new();
+        };
+        *remaining = remaining.saturating_sub(html.len() as u64);
+        let document = crate::html::parse(&html);
+        let mut scripts = Vec::new();
+        for (id, node) in document.walk(crate::html::Document::ROOT) {
+            if node.namespace() != Some(crate::html::Namespace::Html)
+                || node.name() != Some("script")
+            {
+                continue;
+            }
+            if node
+                .attribute("type")
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("module"))
+            {
+                continue;
+            }
+            match node.attribute("src") {
+                Some(src) => {
+                    let name = src.trim();
+                    if !name.is_empty() {
+                        let Ok(source) = package.read(name, *remaining) else {
+                            continue;
+                        };
+                        *remaining = remaining.saturating_sub(source.len() as u64);
+                        scripts.push(Arc::from(source));
+                    }
+                }
+                None => {
+                    let source = document.text_content(id);
+                    if !source.trim().is_empty() {
+                        *remaining = remaining.saturating_sub(source.len() as u64);
+                        scripts.push(Arc::from(source));
+                    }
+                }
+            }
+        }
+        return scripts;
+    } else {
+        return Vec::new();
+    };
+    scripts
+        .iter()
+        .take(64)
+        .filter_map(|script| {
+            if *remaining == 0 {
+                return None;
+            }
+            let name = script.as_str()?.trim_start_matches('/');
+            let source = package.read(name, *remaining).ok()?;
+            *remaining -= source.len() as u64;
+            Some(Arc::from(source))
+        })
+        .collect()
+}
+
+pub(super) fn background_modules(
+    package: &mut Package,
+    manifest: &Value,
+    remaining: &mut u64,
+) -> Option<Arc<BackgroundModules>> {
+    let background = &manifest["background"];
+    let mut entries = Vec::new();
+    let mut page_html = None;
+    if let Some(page) = background["page"].as_str() {
+        let html = package.read(page, 1024 * 1024).ok()?;
+        let document = crate::html::parse(&html);
+        page_html = Some(html);
+        let mut inline = 0;
+        for (id, node) in document.walk(crate::html::Document::ROOT) {
+            if node.namespace() != Some(crate::html::Namespace::Html)
+                || node.name() != Some("script")
+                || !node
+                    .attribute("type")
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("module"))
+            {
+                continue;
+            }
+            if let Some(src) = node.attribute("src") {
+                let name = src.trim().trim_start_matches('/').to_owned();
+                let source = package.read(&name, *remaining).ok()?;
+                *remaining = remaining.saturating_sub(source.len() as u64);
+                entries.push((name, Arc::from(source)));
+            } else {
+                let source = document.text_content(id);
+                let name = format!("__inline_{inline}.js");
+                inline += 1;
+                *remaining = remaining.saturating_sub(source.len() as u64);
+                entries.push((name, Arc::from(source)));
+            }
+        }
+    } else if background["type"].as_str() == Some("module")
+        && let Some(worker) = background["service_worker"].as_str()
+    {
+        let name = worker.trim().trim_start_matches('/').to_owned();
+        let source = package.read(&name, *remaining).ok()?;
+        *remaining = remaining.saturating_sub(source.len() as u64);
+        entries.push((name, Arc::from(source)));
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let mut files = HashMap::new();
+    for name in package.js_files() {
+        if *remaining == 0 {
+            break;
+        }
+        let Ok(source) = package.read(&name, *remaining) else {
+            continue;
+        };
+        *remaining = remaining.saturating_sub(source.len() as u64);
+        files.insert(name, Arc::from(source));
+    }
+    Some(Arc::new(BackgroundModules {
+        files: Arc::new(files),
+        entries,
+        page_html,
+    }))
 }
 
 pub(super) fn load(
@@ -168,7 +314,8 @@ impl StyleGroup {
     }
 }
 
-pub(super) struct MatchPattern {
+#[derive(Clone)]
+pub(crate) struct MatchPattern {
     scheme: Option<String>,
     host: Option<String>,
     subdomains: bool,
@@ -176,7 +323,7 @@ pub(super) struct MatchPattern {
 }
 
 impl MatchPattern {
-    pub fn parse(pattern: &str) -> Option<Self> {
+    pub(crate) fn parse(pattern: &str) -> Option<Self> {
         if pattern == "<all_urls>" {
             return Some(Self {
                 scheme: None,
@@ -216,7 +363,7 @@ impl MatchPattern {
         })
     }
 
-    pub fn matches_host(&self, url: &Url) -> bool {
+    pub(crate) fn matches_host(&self, url: &Url) -> bool {
         matches!(url.scheme(), "http" | "https")
             && self
                 .scheme
@@ -233,7 +380,7 @@ impl MatchPattern {
             })
     }
 
-    fn matches(&self, url: &Url) -> bool {
+    pub(crate) fn matches(&self, url: &Url) -> bool {
         self.matches_host(url)
             && self
                 .path

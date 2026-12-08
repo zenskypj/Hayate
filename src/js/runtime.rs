@@ -9,7 +9,7 @@ mod classes;
 mod collections;
 mod crypto;
 mod date;
-mod dom;
+pub(crate) mod dom;
 mod point;
 mod events;
 mod extensions_api;
@@ -246,6 +246,8 @@ enum Native {
     Stream(streams::Method),
     Crypto(crypto::Method),
     ExtensionRuntime(extensions_api::Method),
+    ExtensionEvent(extensions_api::EventKind, extensions_api::EventOperation),
+    ExtensionApi(extensions_api::ApiMethod),
     ExtensionStorage(crate::extensions::storage::Operation),
     WebAssemblyValidate,
     Eval,
@@ -606,6 +608,12 @@ pub struct Realm {
     data_view_prototype: Option<ObjectId>,
     extension: Option<(JsString, JsString)>,
     extension_storage: Option<crate::extensions::storage::Local>,
+    extension_events: std::collections::HashMap<
+        extensions_api::EventKind,
+        Vec<extensions_api::Listener>,
+    >,
+    extension_messages: Option<std::sync::Arc<str>>,
+    extension_action: std::collections::HashMap<String, String>,
 }
 
 impl Default for Realm {
@@ -724,6 +732,9 @@ impl Realm {
             data_view_prototype: None,
             extension: None,
             extension_storage: None,
+            extension_events: Default::default(),
+            extension_messages: None,
+            extension_action: Default::default(),
         };
         let object_prototype = realm.builtin(ObjectKind::Ordinary);
         realm.object_prototype = Some(object_prototype);
@@ -1213,6 +1224,9 @@ impl Realm {
     /// full budget, but a runaway callback must not freeze input for that
     /// long.
     pub(super) fn cap_task_budget(&mut self, budget: std::time::Duration) {
+        if self.extension.is_some() {
+            return;
+        }
         if let Some(deadline) = self.deadline.as_mut() {
             let limit = std::time::Instant::now() + budget;
             if *deadline > limit {
@@ -4277,6 +4291,10 @@ impl Realm {
             Native::Stream(method) => self.stream_native(method, receiver, first()),
             Native::Crypto(method) => self.crypto_native(method, arguments),
             Native::ExtensionRuntime(method) => self.extension_runtime(method, arguments),
+            Native::ExtensionEvent(kind, operation) => {
+                self.extension_event_native(kind, operation, arguments)
+            }
+            Native::ExtensionApi(method) => self.extension_api(method, receiver, arguments),
             Native::ExtensionStorage(operation) => self.extension_storage(operation, arguments),
             Native::WebAssemblyValidate => self.wasm_validate(first()),
             native @ (Native::WasmMemoryBuffer

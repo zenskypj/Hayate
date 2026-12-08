@@ -533,6 +533,7 @@ pub struct Network {
     direct: ureq::Agent,
     cookies: Arc<CookieJar>,
     fetch_workers: Arc<AtomicUsize>,
+    fetch_budget: Arc<fetch::FetchBudget>,
     local_storage: Arc<storage::Store>,
     session_storage: Arc<storage::Store>,
     storage_wake: Option<storage::Wake>,
@@ -558,6 +559,9 @@ impl Default for Network {
             direct: config().proxy(None).build().into(),
             cookies: Arc::default(),
             fetch_workers: Arc::default(),
+            fetch_budget: Arc::new(fetch::FetchBudget::new(
+                fetch::TAB_FETCH_BODY_LIMIT,
+            )),
             local_storage: Arc::default(),
             session_storage: Arc::default(),
             storage_wake: None,
@@ -598,6 +602,15 @@ impl Network {
             Some(profile) => self.with_extension_profile(&profile),
             None => self,
         }
+    }
+
+    pub(crate) fn extension_resource(&self, url: &Url) -> Option<(String, Vec<u8>)> {
+        if !matches!(url.scheme(), "moz-extension" | "kaze-extension") {
+            return None;
+        }
+        self.extension_rules
+            .as_ref()?
+            .read_resource(url.host_str()?, url.path())
     }
 
     fn extension_rules(&self, refresh: bool) -> Arc<Rules> {
@@ -1062,6 +1075,7 @@ impl Network {
         let mut network = self.with_viewport(page.viewport);
         network.preferences = Some(page.preferences.clone());
         let mut loading = Load::new(&network, cancel, Some(page.url.clone()), false);
+        loading.filter = Some(page.document.extension_filter());
         loading.image_referrer = page.image_referrer;
         if !page.inert_frame {
             page.document.run_inserted_scripts(PageResources {
@@ -1164,6 +1178,13 @@ impl ParserResources for PageResources<'_, '_> {
 
     fn content_scripts(&self) -> Vec<crate::extensions::content_scripts::ContentScripts> {
         self.loading.rules.content_scripts(self.url)
+    }
+
+    fn attach_request_filter(
+        &mut self,
+        filter: crate::js::ExtensionRequestFilter,
+    ) {
+        self.loading.filter = Some(filter);
     }
 
     fn can_load_external_scripts(&self) -> bool {
@@ -1280,6 +1301,17 @@ impl Kind {
         }
     }
 
+    fn web_request_type(self) -> &'static str {
+        match self {
+            Self::Document => "main_frame",
+            Self::Frame => "sub_frame",
+            Self::Stylesheet => "stylesheet",
+            Self::Script | Self::Module => "script",
+            Self::Image | Self::Mask => "image",
+            Self::Manifest => "other",
+        }
+    }
+
     /// `Sec-Fetch-Dest` for this resource type.
     fn fetch_dest(self) -> &'static str {
         match self {
@@ -1334,6 +1366,7 @@ struct Response {
 
 struct Load<'a> {
     network: &'a Network,
+    filter: Option<crate::js::ExtensionRequestFilter>,
     deadline: Instant,
     cancel: &'a AtomicBool,
     requests_left: usize,
@@ -1354,6 +1387,7 @@ impl<'a> Load<'a> {
     ) -> Self {
         Self {
             network,
+            filter: None,
             cancel,
             deadline: Instant::now() + Duration::from_secs(20),
             requests_left: 64,
@@ -1364,6 +1398,15 @@ impl<'a> Load<'a> {
             image_referrer: referrer::Policy::None,
             preferences: network.preferences(),
         }
+    }
+
+    fn request_allowed(&self, url: &Url, request_type: &str, method: &str) -> bool {
+        !matches!(
+            self.filter
+                .as_ref()
+                .and_then(|filter| filter.decide(url, request_type, method)),
+            Some(crate::js::RequestDecision::Cancel)
+        )
     }
 
     fn fetch(&mut self, url: Url, kind: Kind, secure: bool) -> Result<Response, LoadError> {
@@ -1406,6 +1449,20 @@ impl<'a> Load<'a> {
                 return Err(LoadError::Cancelled);
             }
             let method = if post.is_some() { "POST" } else { "GET" };
+            if !navigation
+                && let Some(filter) = &self.filter
+            {
+                match filter.decide(&url, kind.web_request_type(), method) {
+                    Some(crate::js::RequestDecision::Cancel) => {
+                        return Err(LoadError::BlockedByExtension);
+                    }
+                    Some(crate::js::RequestDecision::Redirect(target)) => {
+                        url = target;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
             apply_extension_rules(
                 &self.rules,
                 &mut url,
@@ -1709,8 +1766,12 @@ impl<'a> Load<'a> {
                         AssetSource::Stylesheet(url)
                     }
                     Some("img") if load_images && images < 512 => {
-                        let urls = images::sources(document, id, &base, self.network.viewport);
+                        let urls = images::sources(document, id, &base, self.network.viewport)
+                            .into_iter()
+                            .filter(|url| self.request_allowed(url, "image", "GET"))
+                            .collect::<Vec<_>>();
                         if urls.is_empty() {
+                            assets.failed_images.insert(id, std::time::Instant::now());
                             return None;
                         }
                         images += 1;
@@ -1724,7 +1785,12 @@ impl<'a> Load<'a> {
                         if src.is_empty() {
                             return None;
                         }
-                        AssetSource::Background(resource_address(&base, src)?, referrer)
+                        let url = resource_address(&base, src)?;
+                        if !self.request_allowed(&url, "image", "GET") {
+                            assets.failed_images.insert(id, std::time::Instant::now());
+                            return None;
+                        }
+                        AssetSource::Background(url, referrer)
                     }
                     _ => return None,
                 };

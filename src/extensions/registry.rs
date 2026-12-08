@@ -207,7 +207,7 @@ impl Registry {
         Ok(result)
     }
 
-    fn write(
+    pub(super) fn write(
         &mut self,
         mut entry: Entry,
         package: &[u8],

@@ -5,7 +5,7 @@ use std::{
     io::Read,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -22,6 +22,74 @@ use crate::html::Document;
 const NETWORK_ERROR: &str = "Network request failed";
 /// Upper bound for one `fetch()` response body kept in memory.
 const FETCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Upper bound for response bodies held by concurrent fetches in one tab.
+pub(crate) const TAB_FETCH_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
+pub(crate) struct FetchBudget {
+    limit: usize,
+    used: AtomicUsize,
+}
+
+impl FetchBudget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn reserve(self: &Arc<Self>, bytes: usize) -> Option<FetchBudgetGuard> {
+        let mut current = self.used.load(Ordering::Relaxed);
+        loop {
+            let next = current.checked_add(bytes)?;
+            if next > self.limit {
+                return None;
+            }
+            match self.used.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(FetchBudgetGuard {
+                        budget: Arc::clone(self),
+                        reserved: bytes,
+                    });
+                }
+                Err(value) => current = value,
+            }
+        }
+    }
+}
+
+pub(crate) struct FetchBudgetGuard {
+    budget: Arc<FetchBudget>,
+    reserved: usize,
+}
+
+impl FetchBudgetGuard {
+    pub(crate) fn empty() -> Self {
+        Self {
+            budget: Arc::new(FetchBudget::new(0)),
+            reserved: 0,
+        }
+    }
+}
+
+impl std::fmt::Debug for FetchBudgetGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FetchBudgetGuard")
+    }
+}
+
+impl Drop for FetchBudgetGuard {
+    fn drop(&mut self) {
+        if self.reserved != 0 {
+            self.budget.used.fetch_sub(self.reserved, Ordering::AcqRel);
+        }
+    }
+}
 
 fn append_body(
     bytes: &mut Vec<u8>,
@@ -72,6 +140,7 @@ pub(crate) struct FetchResponse {
     pub cors: bool,
     pub headers: HeaderMap,
     pub body: Option<Vec<u8>>,
+    pub budget: FetchBudgetGuard,
 }
 
 pub(crate) type FetchResult = Result<FetchResponse, &'static str>;
@@ -113,6 +182,19 @@ pub(crate) struct FetchContext {
 impl FetchContext {
     pub(crate) fn preferences(&self) -> Arc<super::settings::Settings> {
         self.network.preferences()
+    }
+
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            network: self.network.clone(),
+            source: self.source.clone(),
+            user_agent: self.user_agent,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn extension_resource(&self, url: &Url) -> Option<(String, Vec<u8>)> {
+        self.network.extension_resource(url)
     }
 
     pub(crate) fn document_url(&self) -> &Url {
@@ -420,6 +502,7 @@ fn exchange(
                         cors,
                         headers: HeaderMap::new(),
                         body: None,
+                        budget: FetchBudgetGuard::empty(),
                     });
                 }
                 Redirect::Follow => (),
@@ -484,6 +567,13 @@ fn exchange(
             Some(bytes)
         };
         cancel.check()?;
+        let budget = match &body {
+            Some(bytes) => network
+                .fetch_budget
+                .reserve(bytes.len())
+                .ok_or("Fetch memory limit exceeded")?,
+            None => FetchBudgetGuard::empty(),
+        };
         return Ok(FetchResponse {
             url: url[..url::Position::AfterQuery].to_owned(),
             status: status.as_u16(),
@@ -492,6 +582,7 @@ fn exchange(
             cors,
             headers,
             body,
+            budget,
         });
     }
     Err("Too many fetch redirects")
@@ -529,5 +620,14 @@ mod tests {
             super::append_body(&mut bytes, b"9", 8),
             Err("Network request failed")
         );
+    }
+
+    #[test]
+    fn tab_budget_caps_concurrent_bodies_and_releases_on_drop() {
+        let budget = std::sync::Arc::new(super::FetchBudget::new(8));
+        let first = budget.reserve(5).expect("first reservation");
+        assert!(budget.reserve(4).is_none());
+        drop(first);
+        assert!(budget.reserve(8).is_some());
     }
 }

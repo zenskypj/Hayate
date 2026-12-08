@@ -19,7 +19,19 @@ use zip::ZipArchive;
 
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_BACKGROUND_BYTES: u64 = 512 * 1024;
+const MAX_BACKGROUND_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Stable host used for `kaze-extension://` URLs of an extension id.
+pub(crate) fn extension_host(id: &str) -> String {
+    if id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return id.to_owned();
+    }
+    let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
+    digest[..32].to_owned()
+}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -63,6 +75,60 @@ impl Package {
             ));
         }
         Ok(Self::Archive(archive))
+    }
+
+    fn read_bytes(&mut self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+        if name.is_empty()
+            || name.contains(['\\', ':', '\0'])
+            || !Path::new(name)
+                .components()
+                .all(|item| matches!(item, Component::Normal(_)))
+        {
+            return Err(invalid("invalid extension resource path"));
+        }
+        let read = |reader: &mut dyn Read| {
+            let mut bytes = Vec::new();
+            reader.take(limit + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > limit {
+                return Err(invalid("extension resource exceeds the size limit"));
+            }
+            Ok(bytes)
+        };
+        match self {
+            Self::Directory(root) => {
+                let path = root.join(name).canonicalize()?;
+                if !path.starts_with(root.as_path()) || !path.metadata()?.is_file() {
+                    return Err(invalid(
+                        "extension resource must be a regular file in the package",
+                    ));
+                }
+                read(&mut File::open(path)?)
+            }
+            Self::Archive(archive) => {
+                let mut entry = archive.by_name(name).map_err(io::Error::other)?;
+                if !entry.is_file() || entry.is_symlink() || entry.size() > limit {
+                    return Err(invalid("invalid or oversized extension archive entry"));
+                }
+                read(&mut entry)
+            }
+        }
+    }
+
+    pub(crate) fn resource(&mut self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.read_bytes(name, limit)
+    }
+
+    pub(crate) fn js_files(&self) -> Vec<String> {
+        match self {
+            Self::Archive(archive) => archive
+                .file_names()
+                .filter_map(Result::ok)
+                .filter(|name| name.ends_with(".js"))
+                .take(512)
+                .map(|name| name.into_owned())
+                .collect(),
+            Self::Directory(_) => Vec::new(),
+        }
     }
 
     fn read(&mut self, name: &str, limit: u64) -> io::Result<String> {

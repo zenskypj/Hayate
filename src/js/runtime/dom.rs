@@ -29,10 +29,13 @@ pub(super) mod mutation_observer;
 mod position;
 pub(super) mod resize_observer;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
+pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
 use extension_worlds::Worlds;
 use position::POSITION_FLAGS;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -620,6 +623,7 @@ pub(crate) trait ParserResources {
     fn content_scripts(&self) -> Vec<ContentScripts> {
         Vec::new()
     }
+    fn attach_request_filter(&mut self, _filter: ExtensionRequestFilter) {}
     fn frame_window(&self) -> Option<(super::windows::FrameWindow, &url::Url)> {
         None
     }
@@ -665,7 +669,7 @@ fn apply_meta_script_policies(
 
 pub struct ScriptPage {
     pub(super) realm: Realm,
-    extensions: Worlds,
+    extensions: Rc<RefCell<Worlds>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -691,6 +695,10 @@ impl ScriptPage {
             .dom
             .as_ref()
             .is_some_and(|dom| dom.navigation.is_some())
+    }
+
+    pub(crate) fn extension_filter(&self) -> ExtensionRequestFilter {
+        ExtensionRequestFilter(self.extensions.clone())
     }
 
     pub fn take_navigation(&mut self) -> Option<String> {
@@ -728,6 +736,7 @@ impl ScriptPage {
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.extensions
+            .borrow_mut()
             .resize_viewport(self.realm.dom.as_mut().unwrap(), viewport);
         self.realm.resize_viewport(viewport);
     }
@@ -752,7 +761,7 @@ impl ScriptPage {
         state.ready = ReadyState::Complete;
         Self {
             realm,
-            extensions: Worlds::default(),
+            extensions: Rc::new(RefCell::new(Worlds::default())),
         }
     }
 
@@ -790,6 +799,7 @@ impl ScriptPage {
         }
         realm.dom.as_mut().unwrap().cookies = cookies;
         realm.dom.as_mut().unwrap().viewport = viewport;
+        let extension_web = web.as_ref().map(|(fetch, _)| fetch.fork());
         if let Some((fetch, storage)) = web {
             realm.install_fetch(fetch);
             realm.evaluate(include_str!("xml_http_request.js"))
@@ -799,8 +809,22 @@ impl ScriptPage {
             realm.install_storage(None);
         }
         realm.script_policy = loader.script_policy();
-        let mut extensions = Worlds::new(loader.content_scripts(), limits, user_agent, preferences);
-        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentStart);
+        let page_url = realm.dom.as_ref().unwrap().location.clone();
+        let extensions = Rc::new(RefCell::new(Worlds::new(
+            loader.content_scripts(),
+            limits,
+            user_agent,
+            preferences,
+            &page_url,
+            extension_web,
+        )));
+        loader.attach_request_filter(ExtensionRequestFilter(extensions.clone()));
+        extensions
+            .borrow_mut()
+            .settle(realm.dom.as_mut().unwrap(), std::time::Duration::from_secs(3));
+        extensions
+            .borrow_mut()
+            .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentStart);
         let initial = std::mem::take(&mut realm.dom.as_mut().unwrap().document);
         let mut deferred = Vec::new();
         let mut script_number = 0;
@@ -924,9 +948,11 @@ impl ScriptPage {
             }
         }
         realm.run_inserted_scripts(&mut loader);
-        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentEnd);
+        extensions
+            .borrow_mut()
+            .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentEnd);
         realm.dispatch_listeners(root, "DOMContentLoaded", true);
-        extensions.event(
+        extensions.borrow_mut().event(
             realm.dom.as_mut().unwrap(),
             Document::ROOT,
             "DOMContentLoaded",
@@ -934,7 +960,9 @@ impl ScriptPage {
             &[],
         );
         realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
-        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
+        extensions
+            .borrow_mut()
+            .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
         let body_handler = realm.dom.as_ref().unwrap().document.walk(Document::ROOT)
             .find_map(|(id, node)| forms::is_html(node, "body")
                 .then(|| node.attribute("onload").map(|source| (id, source.to_owned())))
@@ -948,18 +976,28 @@ impl ScriptPage {
         }
         realm.dispatch_listeners(ObjectId(0), "load", false);
         realm.run_inserted_scripts(&mut loader);
-        extensions.load(realm.dom.as_mut().unwrap());
+        extensions.borrow_mut().load(realm.dom.as_mut().unwrap());
         Self { realm, extensions }
     }
 
     pub fn has_pending_fetch(&self) -> bool {
-        self.realm.has_pending_fetch() || self.realm.has_pending_module_imports() || self.needs_script_resources()
+        self.realm.has_pending_fetch()
+            || self.realm.has_pending_module_imports()
+            || self.extensions.borrow().has_pending_fetch()
+            || self.needs_script_resources()
     }
 
     pub fn poll_fetch(&mut self) -> bool {
         let (changed, errors) = self.realm.poll_fetch();
         self.realm.dom.as_mut().unwrap().errors.extend(errors);
-        changed || self.realm.has_pending_module_imports() || self.needs_script_resources()
+        let extension_changed = self
+            .extensions
+            .borrow_mut()
+            .poll_fetch(self.realm.dom.as_mut().unwrap());
+        changed
+            || extension_changed
+            || self.realm.has_pending_module_imports()
+            || self.needs_script_resources()
     }
 
     pub fn needs_script_resources(&self) -> bool {
@@ -980,7 +1018,7 @@ impl ScriptPage {
             .chain(self.realm
             .next_timer_delay()
             )
-            .chain(self.extensions.next_timer_delay())
+            .chain(self.extensions.borrow().next_timer_delay())
             .chain(self.realm.worker_delay())
             .chain(self.realm.audio_delay())
             .min()
@@ -993,7 +1031,10 @@ impl ScriptPage {
         let page_changed = self.realm.poll_timer();
         let worker_changed = self.realm.poll_workers();
         let audio_changed = self.realm.poll_audio();
-        let extension_changed = self.extensions.poll_timer(self.realm.dom.as_mut().unwrap());
+        let extension_changed = self
+            .extensions
+            .borrow_mut()
+            .poll_timer(self.realm.dom.as_mut().unwrap());
         window_changed || image_changed || intersections_changed || page_changed || worker_changed || audio_changed || extension_changed
     }
 
@@ -1206,9 +1247,10 @@ impl ScriptPage {
         let page_allowed = self
             .realm
             .dispatch_event_with(target, name, true, None, &extra);
-        let extension_allowed =
-            self.extensions
-                .event(self.realm.dom.as_mut().unwrap(), id, name, None, &extra);
+        let extension_allowed = self
+            .extensions
+            .borrow_mut()
+            .event(self.realm.dom.as_mut().unwrap(), id, name, None, &extra);
         if !input.middle {
             let forms = &mut self.realm.dom.as_mut().unwrap().forms;
             forms.active = previous_active;
@@ -1314,9 +1356,13 @@ impl ScriptPage {
         let page_allowed = self
             .realm
             .dispatch_event(wrapper, name, true, page_submitter);
-        let extension_allowed =
-            self.extensions
-                .event(self.realm.dom.as_mut().unwrap(), id, name, submitter, &[]);
+        let extension_allowed = self.extensions.borrow_mut().event(
+            self.realm.dom.as_mut().unwrap(),
+            id,
+            name,
+            submitter,
+            &[],
+        );
         Ok(page_allowed && extension_allowed)
     }
 }
@@ -2187,6 +2233,10 @@ impl Realm {
             let (_, constructor) = methods[name];
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
+        }
+        let (_, document_constructor) = methods["Document"];
+        for name in ["HTMLDocument", "XMLDocument"] {
+            self.define_global(name, document_constructor);
         }
         let node_types = [
             ("ELEMENT_NODE", 1),

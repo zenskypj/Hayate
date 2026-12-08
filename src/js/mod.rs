@@ -2,6 +2,7 @@ mod bigint;
 mod lexer;
 mod parser;
 mod runtime;
+pub(crate) use runtime::dom::{ExtensionRequestFilter, RequestDecision};
 mod value;
 
 pub(crate) use runtime::{history, windows};

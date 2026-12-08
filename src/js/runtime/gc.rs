@@ -248,6 +248,7 @@ impl Realm {
             mark.value(value);
         }
 
+        super::extensions_api::trace(&self.extension_events, mark);
         self.promises.trace(mark);
         self.modules.trace(mark);
         self.timers.trace(mark);
