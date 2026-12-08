@@ -40,6 +40,22 @@ impl Document {
         (!matches!(self.node(id).kind, NodeKind::Document)).then_some(self.node(id).owner)
     }
 
+    pub(crate) fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {
+        match &mut self.nodes[id.0].kind {
+            NodeKind::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Gives a subtree a new owner document, as `Document.adoptNode` requires.
+    pub(crate) fn set_owner_document(&mut self, id: NodeId, owner: NodeId) {
+        let mut pending = vec![id];
+        while let Some(node) = pending.pop() {
+            self.nodes[node.0].owner = owner;
+            pending.extend(self.nodes[node.0].children.iter().copied());
+        }
+    }
+
     pub(crate) fn create_dom_node(&mut self, kind: NodeKind, owner: NodeId) -> NodeId {
         let template = matches!(&kind, NodeKind::Element { namespace: super::Namespace::Html, name, .. } if name == "template");
         let node = self.create_node(kind);

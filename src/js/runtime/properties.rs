@@ -194,6 +194,15 @@ impl Realm {
         mut id: ObjectId,
         name: &PropertyKey,
     ) -> RuntimeResult<Option<ObjectId>> {
+        let mut named = false;
+        if id == ObjectId(0)
+            && !self.objects[id.0].properties.contains_key(name)
+            && !self.objects[id.0].descriptors.contains_key(name)
+            && self.global_binding(name).is_none()
+            && let Some(name) = name.as_string()
+        {
+            named = self.window_named_has(&name.to_string_lossy())?;
+        }
         loop {
             if let ObjectKind::DomTokenList(node) = self.objects[id.0].kind
                 && array_index(name.units()).is_some()
@@ -202,6 +211,7 @@ impl Realm {
             }
             if self.own_property(id, name).is_some()
                 || id == ObjectId(0) && self.global_binding(name).is_some()
+                || id == ObjectId(0) && named
                 || match self.objects[id.0].kind {
                     ObjectKind::CssRuleList(node) => self.css_rule_list_has_property(node, name)?,
                     _ => false,
@@ -331,7 +341,19 @@ impl Realm {
         match getter {
             Some(Value::Undefined) => Ok(Value::Undefined),
             Some(getter) => self.call(getter, receiver.clone(), Vec::new()),
-            None => Ok(self.property(receiver, name)),
+            None => {
+                if let Value::Object(id) = receiver
+                    && *id == ObjectId(0)
+                    && !self.objects[id.0].properties.contains_key(name)
+                    && !self.objects[id.0].descriptors.contains_key(name)
+                    && self.global_binding(name).is_none()
+                    && let Some(name) = name.as_string()
+                    && let Some(value) = self.window_named(&name.to_string_lossy())?
+                {
+                    return Ok(value);
+                }
+                Ok(self.property(receiver, name))
+            }
         }
     }
 

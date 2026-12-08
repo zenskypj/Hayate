@@ -4786,3 +4786,112 @@ fn garbage_collection_prevents_allocation_limit_failures_across_tasks() {
     }
     assert!(realm.live_objects() < 5_000);
 }
+
+#[test]
+fn dom_named_access_finds_elements_by_id_and_name() {
+    let mut page = ScriptPage::parse(
+        r#"<div id=host></div><form name=search></form><div id=host></div>"#,
+        Limits::default(),
+    );
+    let result = page
+        .evaluate(
+            r#"
+        if (!(host instanceof HTMLCollection) || host.length !== 2) throw "repeated id";
+        if (window.host.length !== 2 || window.host[0] !== host[0] ||
+            !("host" in window)) throw "window property";
+        if (search.tagName !== "FORM" || window.search !== search) throw "named form";
+        const detached = { host: "shadowed" };
+        if (detached.host !== "shadowed") throw "shadowed named access";
+        typeof missingGlobal === "undefined";
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn dom_node_and_character_data_methods_follow_the_spec() {
+    let mut page = ScriptPage::parse("<p id=p></p>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const p = document.getElementById("p");
+        if (p.hasChildNodes()) throw "empty node reports children";
+        const text = document.createTextNode("abcdef");
+        if (text.substringData(2, 3) !== "cde" || text.substringData(4, 10) !== "ef")
+            throw "substringData";
+        text.insertData(1, "X");
+        text.deleteData(1, 1);
+        text.appendData("Z");
+        text.replaceData(0, 1, "A");
+        if (text.data !== "AbcdefZ") throw "character data mutation";
+        let errors = 0;
+        try { text.substringData(99, 1); } catch (error) { errors += error.name === "IndexSizeError"; }
+        try { text.substringData(); } catch (error) { errors += error.name === "TypeError"; }
+        if (errors !== 2) throw "character data errors";
+        if (!p.isSameNode(p) || p.isSameNode(text)) throw "isSameNode";
+        p.append(document.createTextNode("a"), document.createTextNode("b"), document.createTextNode(""));
+        p.normalize();
+        if (p.childNodes.length !== 1 || p.textContent !== "ab") throw "normalize";
+        true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn dom_document_construction_and_related_apis_are_available() {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const implementation = document.implementation;
+        const doctype = implementation.createDocumentType("html", "-//W3C//DTD", "about:legacy");
+        if (!(doctype instanceof DocumentType) || doctype.name !== "html" ||
+            doctype.publicId !== "-//W3C//DTD" || doctype.systemId !== "about:legacy" ||
+            doctype.nodeType !== 10) throw "createDocumentType";
+        const xml = implementation.createDocument("http://example.com/ns", "root", doctype);
+        if (xml.contentType !== "application/xml" || xml.doctype !== doctype ||
+            xml.documentElement.localName !== "root" ||
+            xml.documentElement.namespaceURI !== "http://example.com/ns") throw "createDocument";
+        if (xml.getElementsByTagNameNS("http://example.com/ns", "root").length !== 1 ||
+            document.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "body").length !== 1 ||
+            document.getElementsByTagNameNS("*", "body").length !== 1) throw "tagNameNS";
+        const instruction = document.createProcessingInstruction("xml-stylesheet", "href='a'");
+        if (instruction.target !== "xml-stylesheet" || instruction.data !== "href='a'") throw "PI";
+        const paragraph = document.createElement("p");
+        document.body.append(paragraph);
+        xml.adoptNode(paragraph);
+        if (paragraph.ownerDocument !== xml || paragraph.parentNode !== null) throw "adoptNode";
+        const form = document.createElement("form");
+        form.name = "query";
+        document.body.append(form);
+        if (document.forms.length !== 1 || document.forms.namedItem("query") !== form ||
+            document.forms[0] !== form) throw "forms collection";
+        true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn form_control_values_normalize_newlines() {
+    let mut page = ScriptPage::parse("<textarea id=t></textarea>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const textarea = document.getElementById("t");
+        textarea.value = "a\r\nb\rc";
+        if (textarea.value !== "a\nb\nc") throw "textarea value";
+        textarea.defaultValue = "x\r\ny";
+        if (textarea.defaultValue !== "x\r\ny") throw "defaultValue";
+        textarea.value = "unset";
+        if (textarea.defaultValue !== "x\r\ny") throw "value does not change defaultValue";
+        true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
