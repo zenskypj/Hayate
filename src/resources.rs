@@ -9,6 +9,8 @@ use crate::{css::Stylesheet, html::NodeId};
 
 const IMAGE_PIXELS: usize = 8_000_000;
 const IMAGE_HEADER: usize = 16;
+/// Upper bound for the encoded bytes handed to the isolated image worker.
+const IMAGE_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 fn valid_dimensions(width: u32, height: u32) -> bool {
     (1..=8192).contains(&width) && (1..=8192).contains(&height)
@@ -24,14 +26,22 @@ fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
 
 /// The worker receives only image bytes and returns native-endian Cairo ARGB pixels.
 pub fn run_image_worker(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
+    let bytes = read_worker_input(&mut input, IMAGE_INPUT_LIMIT)?;
     let image = RasterImage::decode(&bytes).ok_or_else(|| io::Error::other("invalid image"))?;
     output.write_all(&image.width.to_le_bytes())?;
     output.write_all(&image.height.to_le_bytes())?;
     output.write_all(&image.pixel_width.to_le_bytes())?;
     output.write_all(&image.pixel_height.to_le_bytes())?;
     output.write_all(&image.pixels)
+}
+
+fn read_worker_input(input: &mut impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("image input too large"));
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +287,16 @@ mod tests {
         assert_eq!(dimensions, [4096, 2048, 2048, 1024]);
         assert_eq!(packet.len(), IMAGE_HEADER + 2048 * 1024 * 4);
         assert_eq!(&packet[IMAGE_HEADER..IMAGE_HEADER + 4], &0xff5a5a5a_u32.to_ne_bytes());
+    }
+
+    #[test]
+    fn image_worker_rejects_inputs_over_the_limit() {
+        let mut oversized = io::repeat(0).take(9);
+        let error = read_worker_input(&mut oversized, 8).unwrap_err();
+        assert_eq!(error.to_string(), "image input too large");
+
+        let mut exact = io::repeat(0).take(8);
+        assert_eq!(read_worker_input(&mut exact, 8).unwrap().len(), 8);
     }
 }
 
