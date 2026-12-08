@@ -19,6 +19,27 @@ use url::Url;
 use super::{Network, cookies::Site, document_base, resource_address};
 use crate::html::Document;
 
+const NETWORK_ERROR: &str = "Network request failed";
+/// Upper bound for one `fetch()` response body kept in memory.
+const FETCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
+fn append_body(
+    bytes: &mut Vec<u8>,
+    chunk: &[u8],
+    limit: usize,
+) -> Result<(), &'static str> {
+    let length = bytes
+        .len()
+        .checked_add(chunk.len())
+        .ok_or(NETWORK_ERROR)?;
+    if length > limit {
+        return Err(NETWORK_ERROR);
+    }
+    bytes.try_reserve(chunk.len()).map_err(|_| NETWORK_ERROR)?;
+    bytes.extend_from_slice(chunk);
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Redirect {
     Follow,
@@ -264,7 +285,6 @@ fn exchange(
     user_agent: &str,
     cancel: &Cancellation,
 ) -> FetchResult {
-    const NETWORK_ERROR: &str = "Network request failed";
     let deadline = Instant::now() + Duration::from_secs(35);
     let source_origin = source.origin();
     let mut origin = source_origin.ascii_serialization();
@@ -316,10 +336,19 @@ fn exchange(
             headers.insert("accept", "*/*".parse().unwrap());
         }
         if !headers.contains_key("accept-language") {
-            headers.insert("accept-language", language.parse().unwrap());
+            headers.insert(
+                "accept-language",
+                language.parse().map_err(|_| NETWORK_ERROR)?,
+            );
         }
         if !headers.contains_key("user-agent") {
-            headers.insert("user-agent", identity.user_agent.parse().unwrap());
+            headers.insert(
+                "user-agent",
+                identity
+                    .user_agent
+                    .parse()
+                    .map_err(|_| NETWORK_ERROR)?,
+            );
         }
         if !headers.contains_key("sec-fetch-site") {
             headers.insert(
@@ -339,7 +368,7 @@ fn exchange(
         if let Some(hints) = identity.client_hints(&url) {
             for (name, value) in hints {
                 if !headers.contains_key(name) {
-                    headers.insert(name, value.parse().unwrap());
+                    headers.insert(name, value.parse().map_err(|_| NETWORK_ERROR)?);
                 }
             }
         }
@@ -450,8 +479,7 @@ fn exchange(
                 if count == 0 {
                     break;
                 }
-                bytes.try_reserve(count).map_err(|_| NETWORK_ERROR)?;
-                bytes.extend_from_slice(&chunk[..count]);
+                append_body(&mut bytes, &chunk[..count], FETCH_BODY_LIMIT)?;
             }
             Some(bytes)
         };
@@ -487,4 +515,19 @@ fn send(
             .timeout_global(Some(timeout))
             .build(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fetch_body_reading_stops_at_the_limit() {
+        let mut bytes = Vec::new();
+        super::append_body(&mut bytes, b"1234", 8).unwrap();
+        super::append_body(&mut bytes, b"5678", 8).unwrap();
+        assert_eq!(bytes, b"12345678");
+        assert_eq!(
+            super::append_body(&mut bytes, b"9", 8),
+            Err("Network request failed")
+        );
+    }
 }
