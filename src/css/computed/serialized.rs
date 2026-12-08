@@ -1,0 +1,892 @@
+use std::fmt::Write;
+
+use super::{
+    BoxShadow, ClipPath, Color, Component, ComputedStyle, ContainerType, GridAutoFlow, Length,
+    LineHeight, LinearGradient, ObjectFit, PaintImage, PaintSize, Size, Token, TransformOp,
+    animation,
+};
+
+macro_rules! properties {
+    ($($name:literal => $value:expr),+ $(,)?) => {
+        pub(crate) const STYLE_NAMES: &[&str] = &[$($name),+];
+
+        impl ComputedStyle {
+            fn known_value(&self, name: &str) -> Option<String> {
+                let style = self;
+                match name {
+                    $($name => Some(($value)(style)),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+properties! {
+    "align-content" => |s: &ComputedStyle| s.align_content.as_css().into(),
+    "align-items" => |s: &ComputedStyle| s.align_items.as_css().into(),
+    "align-self" => |s: &ComputedStyle| s.align_self.as_css().into(),
+    "background-color" => |s: &ComputedStyle| color(s.background),
+    "background-image" => |s: &ComputedStyle| s
+        .background_image
+        .as_ref()
+        .map_or_else(|| image_source(&s.background_bitmap), gradient),
+    "background-position" => |s: &ComputedStyle| image_position(&s.background_bitmap),
+    "background-repeat" => |s: &ComputedStyle| image_repeat(&s.background_bitmap),
+    "background-size" => |s: &ComputedStyle| image_size(&s.background_bitmap),
+    "content" => |s: &ComputedStyle| s.content.as_ref().map_or_else(|| "none".to_owned(), |text| serialize_components(&[Component::Token(Token::String(text.clone()))])),
+    "mask-image" => |s: &ComputedStyle| image_source(&s.mask_image),
+    "mask-position" => |s: &ComputedStyle| image_position(&s.mask_image),
+    "mask-repeat" => |s: &ComputedStyle| image_repeat(&s.mask_image),
+    "mask-size" => |s: &ComputedStyle| image_size(&s.mask_image),
+    "border-radius" => |s: &ComputedStyle| radius(s.radius),
+    "opacity" => |s: &ComputedStyle| number(s.opacity),
+    "user-select" => |s: &ComputedStyle| s.user_select.as_css().into(),
+    "pointer-events" => |s: &ComputedStyle| if s.pointer_events { "auto".into() } else { "none".into() },
+    "object-fit" => |s: &ComputedStyle| ObjectFit::as_css(s.object_fit).into(),
+    "border-bottom-color" => |s: &ComputedStyle| color(s.border[2].color.unwrap_or(s.color)),
+    "border-bottom-width" => |s: &ComputedStyle| border_width(s, 2),
+    "border-collapse" => |s: &ComputedStyle| (if s.border_collapse { "collapse" } else { "separate" }).into(),
+    "caption-side" => |s: &ComputedStyle| s.caption_side.as_css().into(),
+    "border-left-color" => |s: &ComputedStyle| color(s.border[3].color.unwrap_or(s.color)),
+    "border" => |s: &ComputedStyle| shorthand([0, 1, 2, 3].map(|side| border_side(s, side))),
+    "border-top" => |s: &ComputedStyle| border_side(s, 0),
+    "border-right" => |s: &ComputedStyle| border_side(s, 1),
+    "border-bottom" => |s: &ComputedStyle| border_side(s, 2),
+    "border-left" => |s: &ComputedStyle| border_side(s, 3),
+    "border-left-width" => |s: &ComputedStyle| border_width(s, 3),
+    "border-right-color" => |s: &ComputedStyle| color(s.border[1].color.unwrap_or(s.color)),
+    "border-right-width" => |s: &ComputedStyle| border_width(s, 1),
+    "border-top-color" => |s: &ComputedStyle| color(s.border[0].color.unwrap_or(s.color)),
+    "border-top-width" => |s: &ComputedStyle| border_width(s, 0),
+    "bottom" => |s: &ComputedStyle| size(s.inset[2]),
+    "box-sizing" => |s: &ComputedStyle| s.box_sizing.as_css().into(),
+    "clear" => |s: &ComputedStyle| s.clear.as_css().into(),
+    "color" => |s: &ComputedStyle| color(s.color),
+    "column-gap" => |s: &ComputedStyle| length(s.column_gap),
+    "column-count" => |s: &ComputedStyle| s.column_count.map_or_else(|| "auto".into(), |count| count.to_string()),
+    "column-width" => |s: &ComputedStyle| s.column_width.map_or_else(|| "auto".into(), length),
+    "display" => |s: &ComputedStyle| s.display.as_css().into(),
+    "flex-basis" => |s: &ComputedStyle| size(s.flex_basis),
+    "flex-direction" => |s: &ComputedStyle| s.flex_direction.as_css().into(),
+    "flex-grow" => |s: &ComputedStyle| number(s.flex_grow),
+    "flex-shrink" => |s: &ComputedStyle| number(s.flex_shrink),
+    "flex-wrap" => |s: &ComputedStyle| s.flex_wrap.as_css().into(),
+    "float" => |s: &ComputedStyle| s.float.as_css().into(),
+    "font-family" => |s: &ComputedStyle| s.font.family.clone(),
+    "font-size" => |s: &ComputedStyle| css_px(s.font.size),
+    "font-style" => |s: &ComputedStyle| (if s.font.italic { "italic" } else { "normal" }).into(),
+    "font-weight" => |s: &ComputedStyle| s.font.weight.to_string(),
+    "grid-template-columns" => |_: &ComputedStyle| "none".into(),
+    "grid-template-rows" => |_: &ComputedStyle| "none".into(),
+    "height" => |s: &ComputedStyle| size(s.height),
+    "justify-content" => |s: &ComputedStyle| s.justify_content.as_css().into(),
+    "justify-items" => |s: &ComputedStyle| s.justify_items.as_css().into(),
+    "justify-self" => |s: &ComputedStyle| s.justify_self.as_css().into(),
+    "left" => |s: &ComputedStyle| size(s.inset[3]),
+    "line-height" => |s: &ComputedStyle| match s.line_height {
+        LineHeight::Normal => "normal".into(),
+        LineHeight::Factor(factor) => css_px(factor * s.font.size),
+        LineHeight::Pixels(value) => css_px(value),
+    },
+    "list-style-position" => |s: &ComputedStyle| s.list_style_position.as_css().into(),
+    "list-style-type" => |s: &ComputedStyle| s.list_style_type.as_css().into(),
+    "margin-bottom" => |s: &ComputedStyle| size(s.margin[2]),
+    "margin-left" => |s: &ComputedStyle| size(s.margin[3]),
+    "margin-right" => |s: &ComputedStyle| size(s.margin[1]),
+    "margin-top" => |s: &ComputedStyle| size(s.margin[0]),
+    "max-height" => |s: &ComputedStyle| maximum(s.max_height),
+    "max-width" => |s: &ComputedStyle| maximum(s.max_width),
+    "min-height" => |s: &ComputedStyle| size(s.min_height),
+    "min-width" => |s: &ComputedStyle| size(s.min_width),
+    "order" => |s: &ComputedStyle| s.order.to_string(),
+    "overflow" => |s: &ComputedStyle| if s.overflow_x == s.overflow_y {
+        s.overflow_x.as_css().into()
+    } else {
+        format!("{} {}", s.overflow_x.as_css(), s.overflow_y.as_css())
+    },
+    "overflow-x" => |s: &ComputedStyle| s.overflow_x.as_css().into(),
+    "overflow-y" => |s: &ComputedStyle| s.overflow_y.as_css().into(),
+    "overflow-wrap" => |s: &ComputedStyle| s.overflow_wrap.as_css().into(),
+    "padding-bottom" => |s: &ComputedStyle| length(s.padding[2]),
+    "padding-left" => |s: &ComputedStyle| length(s.padding[3]),
+    "padding-right" => |s: &ComputedStyle| length(s.padding[1]),
+    "padding-top" => |s: &ComputedStyle| length(s.padding[0]),
+    "position" => |s: &ComputedStyle| s.position.as_css().into(),
+    "right" => |s: &ComputedStyle| size(s.inset[1]),
+    "row-gap" => |s: &ComputedStyle| length(s.row_gap),
+    "text-align" => |s: &ComputedStyle| s.text_align.as_css().into(),
+    "text-transform" => |s: &ComputedStyle| s.text_transform.as_css().into(),
+    "transform" => |s: &ComputedStyle| transform(&s.transform),
+    "transform-origin" => |s: &ComputedStyle| {
+        format!(
+            "{} {}",
+            length(s.transform_origin[0]),
+            length(s.transform_origin[1])
+        )
+    },
+    "box-shadow" => |s: &ComputedStyle| {
+        if s.box_shadows.is_empty() {
+            "none".into()
+        } else {
+            s.box_shadows.iter().map(box_shadow).collect::<Vec<_>>().join(", ")
+        }
+    },
+    "aspect-ratio" => |s: &ComputedStyle| s
+        .aspect_ratio
+        .map_or_else(|| "auto".to_owned(), number),
+    "text-decoration-line" => |s: &ComputedStyle| (if s.underline { "underline" } else { "none" }).into(),
+    "top" => |s: &ComputedStyle| size(s.inset[0]),
+    "visibility" => |s: &ComputedStyle| (if s.visible { "visible" } else { "hidden" }).into(),
+    "white-space" => |s: &ComputedStyle| s.white_space.as_css().into(),
+    "word-break" => |s: &ComputedStyle| s.word_break.as_css().into(),
+    "word-wrap" => |s: &ComputedStyle| s.overflow_wrap.as_css().into(),
+    "width" => |s: &ComputedStyle| size(s.width),
+    "writing-mode" => |s: &ComputedStyle| s.writing_mode.as_css().into(),
+    "z-index" => |s: &ComputedStyle| s.z_index.map_or_else(|| "auto".into(), |z| z.to_string()),
+    "margin" => |s: &ComputedStyle| shorthand(s.margin.map(size)),
+    "padding" => |s: &ComputedStyle| shorthand(s.padding.map(length)),
+    "inset" => |s: &ComputedStyle| shorthand(s.inset.map(size)),
+    "border-width" => |s: &ComputedStyle| shorthand([0, 1, 2, 3].map(|side| border_width(s, side))),
+    "border-style" => |s: &ComputedStyle| shorthand([0, 1, 2, 3].map(|side| border_style(s, side))),
+    "border-color" => |s: &ComputedStyle| shorthand([0, 1, 2, 3].map(|side| border_color(s, side))),
+    "border-top-style" => |s: &ComputedStyle| border_style(s, 0),
+    "border-right-style" => |s: &ComputedStyle| border_style(s, 1),
+    "border-bottom-style" => |s: &ComputedStyle| border_style(s, 2),
+    "border-left-style" => |s: &ComputedStyle| border_style(s, 3),
+    "border-top-left-radius" => |s: &ComputedStyle| corner_radius(s.radius[0]),
+    "border-top-right-radius" => |s: &ComputedStyle| corner_radius(s.radius[1]),
+    "border-bottom-right-radius" => |s: &ComputedStyle| corner_radius(s.radius[2]),
+    "border-bottom-left-radius" => |s: &ComputedStyle| corner_radius(s.radius[3]),
+    "border-spacing" => |s: &ComputedStyle| format!(
+        "{} {}",
+        length(s.border_spacing[0]),
+        length(s.border_spacing[1])
+    ),
+    "gap" => |s: &ComputedStyle| {
+        let row = if s.row_gap_normal { "normal".to_owned() } else { length(s.row_gap) };
+        let column = if s.column_gap_normal {
+            "normal".to_owned()
+        } else {
+            length(s.column_gap)
+        };
+        if row == column { row } else { format!("{row} {column}") }
+    },
+    "object-position" => |s: &ComputedStyle| format!(
+        "{} {}",
+        length(s.object_position[0]),
+        length(s.object_position[1])
+    ),
+    "grid-auto-flow" => |s: &ComputedStyle| grid_auto_flow(&s.grid_auto_flow),
+    "grid-auto-columns" => |_s: &ComputedStyle| "auto".into(),
+    "container-name" => |s: &ComputedStyle| {
+        if s.container_names.is_empty() {
+            "none".to_owned()
+        } else {
+            s.container_names.join(" ")
+        }
+    },
+    "container-type" => |s: &ComputedStyle| container_type(s.container_type),
+    "clip-path" => |s: &ComputedStyle| clip_path(s.clip_path.as_ref()),
+    "direction" => |s: &ComputedStyle| if s.right_to_left { "rtl" } else { "ltr" }.into(),
+    "isolation" => |s: &ComputedStyle| if s.isolate { "isolate" } else { "auto" }.into(),
+    "background-clip" => |s: &ComputedStyle| {
+        if s.background_clip_text { "text" } else { "border-box" }.into()
+    },
+    "animation-name" => |s: &ComputedStyle| s
+        .animation
+        .name
+        .clone()
+        .unwrap_or_else(|| "none".to_owned()),
+    "animation-duration" => |s: &ComputedStyle| seconds(s.animation.duration),
+    "animation-delay" => |s: &ComputedStyle| seconds(s.animation.delay),
+    "animation-iteration-count" => |s: &ComputedStyle| {
+        if s.animation.iterations.is_infinite() {
+            "infinite".to_owned()
+        } else {
+            number(s.animation.iterations)
+        }
+    },
+    "animation-fill-mode" => |s: &ComputedStyle| {
+        match s.animation.fill {
+            animation::Fill::None => "none",
+            animation::Fill::Forwards => "forwards",
+            animation::Fill::Backwards => "backwards",
+            animation::Fill::Both => "both",
+        }
+        .into()
+    },
+    "animation-timing-function" => |s: &ComputedStyle| {
+        match s.animation.timing {
+            animation::Timing::Bezier([x1, y1, x2, y2]) => format!(
+                "cubic-bezier({}, {}, {}, {})",
+                number(x1),
+                number(y1),
+                number(x2),
+                number(y2)
+            ),
+            animation::Timing::Steps(count, start) => format!(
+                "steps({}, {})",
+                number(count),
+                if start { "start" } else { "end" }
+            ),
+        }
+        .into()
+    },
+    "animation-direction" => |s: &ComputedStyle| {
+        match s.animation.direction {
+            animation::Direction::Normal => "normal",
+            animation::Direction::Reverse => "reverse",
+            animation::Direction::Alternate => "alternate",
+            animation::Direction::AlternateReverse => "alternate-reverse",
+        }
+        .into()
+    },
+    "animation-play-state" => |s: &ComputedStyle| {
+        if s.animation.paused { "paused" } else { "running" }.into()
+    },
+    "transition-property" => |_s: &ComputedStyle| "all".into(),
+    "transition-duration" => |_s: &ComputedStyle| "0s".into(),
+    "transition-delay" => |_s: &ComputedStyle| "0s".into(),
+    "transition-timing-function" => |_s: &ComputedStyle| "ease".into(),
+    "transition-behavior" => |_s: &ComputedStyle| "normal".into(),
+    "accent-color" => |_s: &ComputedStyle| "auto".into(),
+    "all" => |_s: &ComputedStyle| "".into(),
+    "anchor-name" => |_s: &ComputedStyle| "none".into(),
+    "animation-composition" => |_s: &ComputedStyle| "replace".into(),
+    "animation-range-end" => |_s: &ComputedStyle| "normal".into(),
+    "animation-range-start" => |_s: &ComputedStyle| "normal".into(),
+    "animation-timeline" => |_s: &ComputedStyle| "auto".into(),
+    "backdrop-filter" => |_s: &ComputedStyle| "none".into(),
+    "appearance" => |_s: &ComputedStyle| "none".into(),
+    "backface-visibility" => |_s: &ComputedStyle| "visible".into(),
+    "background-attachment" => |_s: &ComputedStyle| "scroll".into(),
+    "background-blend-mode" => |_s: &ComputedStyle| "normal".into(),
+    "background-origin" => |_s: &ComputedStyle| "padding-box".into(),
+    "block-size" => |s: &ComputedStyle| size(s.height),
+    "border-block-end-color" => |s: &ComputedStyle| border_color(s, logical_side(s, false, true)),
+    "border-block-end-style" => |s: &ComputedStyle| border_style(s, logical_side(s, false, true)),
+    "border-block-end-width" => |s: &ComputedStyle| border_width(s, logical_side(s, false, true)),
+    "border-block-start-color" => |s: &ComputedStyle| border_color(s, logical_side(s, false, false)),
+    "border-block-start-style" => |s: &ComputedStyle| border_style(s, logical_side(s, false, false)),
+    "border-block-start-width" => |s: &ComputedStyle| border_width(s, logical_side(s, false, false)),
+    "border-image-outset" => |_s: &ComputedStyle| "0".into(),
+    "border-image-repeat" => |_s: &ComputedStyle| "stretch".into(),
+    "border-image-slice" => |_s: &ComputedStyle| "100%".into(),
+    "border-image-source" => |_s: &ComputedStyle| "none".into(),
+    "border-image-width" => |_s: &ComputedStyle| "1".into(),
+    "border-inline-end-color" => |s: &ComputedStyle| border_color(s, logical_side(s, true, true)),
+    "border-inline-end-style" => |s: &ComputedStyle| border_style(s, logical_side(s, true, true)),
+    "border-inline-end-width" => |s: &ComputedStyle| border_width(s, logical_side(s, true, true)),
+    "border-inline-start-color" => |s: &ComputedStyle| border_color(s, logical_side(s, true, false)),
+    "border-inline-start-style" => |s: &ComputedStyle| border_style(s, logical_side(s, true, false)),
+    "border-inline-start-width" => |s: &ComputedStyle| border_width(s, logical_side(s, true, false)),
+    "box-decoration-break" => |_s: &ComputedStyle| "slice".into(),
+    "break-after" => |_s: &ComputedStyle| "auto".into(),
+    "break-before" => |_s: &ComputedStyle| "auto".into(),
+    "break-inside" => |_s: &ComputedStyle| "auto".into(),
+    "caret-color" => |_s: &ComputedStyle| "auto".into(),
+    "color-scheme" => |_s: &ComputedStyle| "normal".into(),
+    "column-rule-color" => |s: &ComputedStyle| color(s.color),
+    "column-rule-style" => |_s: &ComputedStyle| "none".into(),
+    "column-rule-width" => |_s: &ComputedStyle| "0px".into(),
+    "column-span" => |_s: &ComputedStyle| "none".into(),
+    "columns" => |s: &ComputedStyle| s
+        .column_width
+        .map_or_else(|| "auto".to_owned(), length),
+    "contain" => |_s: &ComputedStyle| "none".into(),
+    "contain-intrinsic-block-size" => |_s: &ComputedStyle| "none".into(),
+    "contain-intrinsic-height" => |_s: &ComputedStyle| "none".into(),
+    "contain-intrinsic-inline-size" => |_s: &ComputedStyle| "none".into(),
+    "contain-intrinsic-size" => |_s: &ComputedStyle| "none".into(),
+    "contain-intrinsic-width" => |_s: &ComputedStyle| "none".into(),
+    "container" => |_s: &ComputedStyle| "none / normal".into(),
+    "content-visibility" => |_s: &ComputedStyle| "visible".into(),
+    "counter-increment" => |_s: &ComputedStyle| "none".into(),
+    "counter-reset" => |_s: &ComputedStyle| "none".into(),
+    "counter-set" => |_s: &ComputedStyle| "none".into(),
+    "cursor" => |s: &ComputedStyle| s.cursor.as_css().into(),
+    "empty-cells" => |_s: &ComputedStyle| "show".into(),
+    "filter" => |_s: &ComputedStyle| "none".into(),
+    "flex" => |s: &ComputedStyle| format!(
+        "{} {} {}",
+        number(s.flex_grow),
+        number(s.flex_shrink),
+        size(s.flex_basis)
+    ),
+    "flex-flow" => |s: &ComputedStyle| format!(
+        "{} {}",
+        s.flex_direction.as_css(),
+        s.flex_wrap.as_css()
+    ),
+    "font-feature-settings" => |_s: &ComputedStyle| "normal".into(),
+    "font-kerning" => |_s: &ComputedStyle| "auto".into(),
+    "font-language-override" => |_s: &ComputedStyle| "normal".into(),
+    "font-optical-sizing" => |_s: &ComputedStyle| "auto".into(),
+    "font-palette" => |_s: &ComputedStyle| "normal".into(),
+    "font-size-adjust" => |_s: &ComputedStyle| "none".into(),
+    "font-stretch" => |_s: &ComputedStyle| "100%".into(),
+    "font-synthesis" => |_s: &ComputedStyle| "weight style small-caps position".into(),
+    "font-synthesis-position" => |_s: &ComputedStyle| "auto".into(),
+    "font-synthesis-small-caps" => |_s: &ComputedStyle| "auto".into(),
+    "font-synthesis-style" => |_s: &ComputedStyle| "auto".into(),
+    "font-synthesis-weight" => |_s: &ComputedStyle| "auto".into(),
+    "font-variant" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-alternates" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-caps" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-east-asian" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-emoji" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-ligatures" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-numeric" => |_s: &ComputedStyle| "normal".into(),
+    "font-variant-position" => |_s: &ComputedStyle| "normal".into(),
+    "font-variation-settings" => |_s: &ComputedStyle| "normal".into(),
+    "forced-color-adjust" => |_s: &ComputedStyle| "auto".into(),
+    "grid" => |_s: &ComputedStyle| "none".into(),
+    "grid-area" => |_s: &ComputedStyle| "auto / auto / auto / auto".into(),
+    "grid-auto-rows" => |_s: &ComputedStyle| "auto".into(),
+    "grid-column" => |_s: &ComputedStyle| "auto".into(),
+    "grid-column-end" => |_s: &ComputedStyle| "auto".into(),
+    "grid-column-start" => |_s: &ComputedStyle| "auto".into(),
+    "grid-row" => |_s: &ComputedStyle| "auto".into(),
+    "grid-row-end" => |_s: &ComputedStyle| "auto".into(),
+    "grid-row-start" => |_s: &ComputedStyle| "auto".into(),
+    "grid-template" => |_s: &ComputedStyle| "none".into(),
+    "grid-template-areas" => |_s: &ComputedStyle| "none".into(),
+    "hanging-punctuation" => |_s: &ComputedStyle| "none".into(),
+    "hyphenate-character" => |_s: &ComputedStyle| "auto".into(),
+    "hyphenate-limit-chars" => |_s: &ComputedStyle| "auto".into(),
+    "hyphens" => |_s: &ComputedStyle| "manual".into(),
+    "image-orientation" => |_s: &ComputedStyle| "from-image".into(),
+    "image-rendering" => |_s: &ComputedStyle| "auto".into(),
+    "inline-size" => |s: &ComputedStyle| size(s.width),
+    "justify-tracks" => |_s: &ComputedStyle| "normal".into(),
+    "letter-spacing" => |_s: &ComputedStyle| "normal".into(),
+    "line-break" => |_s: &ComputedStyle| "auto".into(),
+    "list-style-image" => |_s: &ComputedStyle| "none".into(),
+    "margin-block-end" => |s: &ComputedStyle| size(s.margin[2]),
+    "margin-block-start" => |s: &ComputedStyle| size(s.margin[0]),
+    "margin-inline-end" => |s: &ComputedStyle| size(s.margin[1]),
+    "margin-inline-start" => |s: &ComputedStyle| size(s.margin[3]),
+    "padding-block-end" => |s: &ComputedStyle| length(s.padding[2]),
+    "padding-block-start" => |s: &ComputedStyle| length(s.padding[0]),
+    "padding-inline-end" => |s: &ComputedStyle| length(s.padding[1]),
+    "padding-inline-start" => |s: &ComputedStyle| length(s.padding[3]),
+    "inset-block-end" => |s: &ComputedStyle| size(s.inset[2]),
+    "inset-block-start" => |s: &ComputedStyle| size(s.inset[0]),
+    "inset-inline-end" => |s: &ComputedStyle| size(s.inset[1]),
+    "inset-inline-start" => |s: &ComputedStyle| size(s.inset[3]),
+    "marker-end" => |_s: &ComputedStyle| "none".into(),
+    "marker-mid" => |_s: &ComputedStyle| "none".into(),
+    "marker-start" => |_s: &ComputedStyle| "none".into(),
+    "mask-border-outset" => |_s: &ComputedStyle| "0".into(),
+    "mask-border-repeat" => |_s: &ComputedStyle| "stretch".into(),
+    "mask-border-slice" => |_s: &ComputedStyle| "0".into(),
+    "mask-border-source" => |_s: &ComputedStyle| "none".into(),
+    "mask-border-width" => |_s: &ComputedStyle| "auto".into(),
+    "mask-clip" => |_s: &ComputedStyle| "border-box".into(),
+    "mask-composite" => |_s: &ComputedStyle| "add".into(),
+    "mask-mode" => |_s: &ComputedStyle| "match-source".into(),
+    "mask-origin" => |_s: &ComputedStyle| "border-box".into(),
+    "mask-type" => |_s: &ComputedStyle| "luminance".into(),
+    "math-depth" => |_s: &ComputedStyle| "0".into(),
+    "math-shift" => |_s: &ComputedStyle| "normal".into(),
+    "math-style" => |_s: &ComputedStyle| "normal".into(),
+    "max-block-size" => |s: &ComputedStyle| size(s.max_height),
+    "max-inline-size" => |s: &ComputedStyle| size(s.max_width),
+    "min-block-size" => |s: &ComputedStyle| size(s.min_height),
+    "min-inline-size" => |s: &ComputedStyle| size(s.min_width),
+    "mix-blend-mode" => |_s: &ComputedStyle| "normal".into(),
+    "object-view-box" => |_s: &ComputedStyle| "none".into(),
+    "offset" => |_s: &ComputedStyle| "none".into(),
+    "offset-anchor" => |_s: &ComputedStyle| "auto".into(),
+    "offset-distance" => |_s: &ComputedStyle| "0px".into(),
+    "offset-path" => |_s: &ComputedStyle| "none".into(),
+    "offset-position" => |_s: &ComputedStyle| "normal".into(),
+    "offset-rotate" => |_s: &ComputedStyle| "auto".into(),
+    "orphans" => |_s: &ComputedStyle| "2".into(),
+    "outline-color" => |s: &ComputedStyle| color(s.color),
+    "outline-offset" => |_s: &ComputedStyle| "0px".into(),
+    "outline-style" => |_s: &ComputedStyle| "none".into(),
+    "outline-width" => |_s: &ComputedStyle| "0px".into(),
+    "overflow-anchor" => |_s: &ComputedStyle| "auto".into(),
+    "overflow-clip-margin" => |_s: &ComputedStyle| "0px".into(),
+    "overscroll-behavior" => |_s: &ComputedStyle| "auto".into(),
+    "overscroll-behavior-x" => |_s: &ComputedStyle| "auto".into(),
+    "overscroll-behavior-y" => |_s: &ComputedStyle| "auto".into(),
+    "page" => |_s: &ComputedStyle| "auto".into(),
+    "page-break-after" => |_s: &ComputedStyle| "auto".into(),
+    "page-break-before" => |_s: &ComputedStyle| "auto".into(),
+    "page-break-inside" => |_s: &ComputedStyle| "auto".into(),
+    "paint-order" => |_s: &ComputedStyle| "normal".into(),
+    "perspective" => |_s: &ComputedStyle| "none".into(),
+    "perspective-origin" => |_s: &ComputedStyle| "50% 50%".into(),
+    "place-content" => |s: &ComputedStyle| format!(
+        "{} {}",
+        s.align_content.as_css(),
+        s.justify_content.as_css()
+    ),
+    "place-items" => |s: &ComputedStyle| format!(
+        "{} {}",
+        s.align_items.as_css(),
+        s.justify_items.as_css()
+    ),
+    "place-self" => |s: &ComputedStyle| format!(
+        "{} {}",
+        s.align_self.as_css(),
+        s.justify_self.as_css()
+    ),
+    "print-color-adjust" => |_s: &ComputedStyle| "economy".into(),
+    "quotes" => |_s: &ComputedStyle| "auto".into(),
+    "resize" => |_s: &ComputedStyle| "none".into(),
+    "rotate" => |_s: &ComputedStyle| "none".into(),
+    "ruby-align" => |_s: &ComputedStyle| "space-around".into(),
+    "ruby-position" => |_s: &ComputedStyle| "alternate".into(),
+    "scale" => |_s: &ComputedStyle| "none".into(),
+    "scroll-behavior" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-margin" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-block-end" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-block-start" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-bottom" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-inline-end" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-inline-start" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-left" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-right" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-margin-top" => |_s: &ComputedStyle| "0px".into(),
+    "scroll-padding" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-block-end" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-block-start" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-bottom" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-inline-end" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-inline-start" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-left" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-right" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-padding-top" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-snap-align" => |_s: &ComputedStyle| "none".into(),
+    "scroll-snap-stop" => |_s: &ComputedStyle| "normal".into(),
+    "scroll-snap-type" => |_s: &ComputedStyle| "none".into(),
+    "scroll-timeline" => |_s: &ComputedStyle| "none".into(),
+    "scrollbar-color" => |_s: &ComputedStyle| "auto".into(),
+    "scrollbar-gutter" => |_s: &ComputedStyle| "auto".into(),
+    "scrollbar-width" => |_s: &ComputedStyle| "auto".into(),
+    "shape-image-threshold" => |_s: &ComputedStyle| "0".into(),
+    "shape-margin" => |_s: &ComputedStyle| "0px".into(),
+    "shape-outside" => |_s: &ComputedStyle| "none".into(),
+    "shape-rendering" => |_s: &ComputedStyle| "auto".into(),
+    "tab-size" => |_s: &ComputedStyle| "8".into(),
+    "table-layout" => |_s: &ComputedStyle| "auto".into(),
+    "text-align-last" => |_s: &ComputedStyle| "auto".into(),
+    "text-anchor" => |_s: &ComputedStyle| "start".into(),
+    "text-combine-upright" => |_s: &ComputedStyle| "none".into(),
+    "text-decoration-color" => |s: &ComputedStyle| color(s.color),
+    "text-decoration-skip-ink" => |_s: &ComputedStyle| "auto".into(),
+    "text-decoration-style" => |_s: &ComputedStyle| "solid".into(),
+    "text-decoration-thickness" => |_s: &ComputedStyle| "auto".into(),
+    "text-emphasis" => |_s: &ComputedStyle| "none".into(),
+    "text-emphasis-color" => |s: &ComputedStyle| color(s.color),
+    "text-emphasis-position" => |_s: &ComputedStyle| "over right".into(),
+    "text-emphasis-style" => |_s: &ComputedStyle| "none".into(),
+    "text-indent" => |_s: &ComputedStyle| "0px".into(),
+    "text-justify" => |_s: &ComputedStyle| "auto".into(),
+    "text-orientation" => |_s: &ComputedStyle| "mixed".into(),
+    "text-overflow" => |_s: &ComputedStyle| "clip".into(),
+    "text-rendering" => |_s: &ComputedStyle| "auto".into(),
+    "text-shadow" => |_s: &ComputedStyle| "none".into(),
+    "text-size-adjust" => |_s: &ComputedStyle| "auto".into(),
+    "text-spacing-trim" => |_s: &ComputedStyle| "normal".into(),
+    "text-underline-offset" => |_s: &ComputedStyle| "auto".into(),
+    "text-underline-position" => |_s: &ComputedStyle| "auto".into(),
+    "text-wrap" => |_s: &ComputedStyle| "wrap".into(),
+    "text-wrap-mode" => |_s: &ComputedStyle| "wrap".into(),
+    "text-wrap-style" => |_s: &ComputedStyle| "auto".into(),
+    "touch-action" => |_s: &ComputedStyle| "auto".into(),
+    "transform-box" => |_s: &ComputedStyle| "view-box".into(),
+    "transform-style" => |_s: &ComputedStyle| "flat".into(),
+    "transition" => |_s: &ComputedStyle| "all 0s ease 0s".into(),
+    "translate" => |_s: &ComputedStyle| "none".into(),
+    "unicode-bidi" => |_s: &ComputedStyle| "normal".into(),
+    "vertical-align" => |_s: &ComputedStyle| "baseline".into(),
+    "view-timeline" => |_s: &ComputedStyle| "none".into(),
+    "view-transition-name" => |_s: &ComputedStyle| "none".into(),
+    "white-space-collapse" => |_s: &ComputedStyle| "collapse".into(),
+    "widows" => |_s: &ComputedStyle| "2".into(),
+    "will-change" => |_s: &ComputedStyle| "auto".into(),
+    "word-spacing" => |_s: &ComputedStyle| "0px".into(),
+    "zoom" => |_s: &ComputedStyle| "1".into(),
+    "-webkit-appearance" => |_s: &ComputedStyle| "none".into(),
+    "-webkit-background-clip" => |_s: &ComputedStyle| "border-box".into(),
+    "-webkit-border-horizontal-spacing" => |_s: &ComputedStyle| "0px".into(),
+    "-webkit-border-vertical-spacing" => |_s: &ComputedStyle| "0px".into(),
+    "-webkit-box-align" => |_s: &ComputedStyle| "stretch".into(),
+    "-webkit-box-direction" => |_s: &ComputedStyle| "normal".into(),
+    "-webkit-box-flex" => |_s: &ComputedStyle| "0".into(),
+    "-webkit-box-orient" => |_s: &ComputedStyle| "horizontal".into(),
+    "-webkit-box-pack" => |_s: &ComputedStyle| "start".into(),
+    "-webkit-font-smoothing" => |_s: &ComputedStyle| "auto".into(),
+    "-webkit-line-clamp" => |_s: &ComputedStyle| "none".into(),
+    "-webkit-locale" => |_s: &ComputedStyle| "auto".into(),
+    "-webkit-mask-box-image" => |_s: &ComputedStyle| "none".into(),
+    "-webkit-print-color-adjust" => |_s: &ComputedStyle| "economy".into(),
+    "-webkit-rtl-ordering" => |_s: &ComputedStyle| "logical".into(),
+    "-webkit-tap-highlight-color" => |_s: &ComputedStyle| "rgba(0, 0, 0, 0.18)".into(),
+    "-webkit-text-fill-color" => |s: &ComputedStyle| color(s.color),
+    "-webkit-text-stroke-color" => |s: &ComputedStyle| color(s.color),
+    "-webkit-text-stroke-width" => |_s: &ComputedStyle| "0px".into(),
+    "-webkit-user-modify" => |_s: &ComputedStyle| "read-only".into(),
+    "-webkit-writing-mode" => |s: &ComputedStyle| s.writing_mode.as_css().into(),
+}
+
+fn image_source(image: &PaintImage) -> String {
+    image.source.as_ref().map_or_else(
+        || "none".to_owned(),
+        |url| serialize_components(&[Component::Token(Token::Url(url.to_string()))]),
+    )
+}
+
+fn image_position(image: &PaintImage) -> String {
+    let [x, y] = image.position;
+    format!("{} {}", length(x), length(y))
+}
+
+fn image_repeat(image: &PaintImage) -> String {
+    if image.repeat {
+        "repeat".into()
+    } else {
+        "no-repeat".into()
+    }
+}
+
+fn image_size(image: &PaintImage) -> String {
+    match image.size {
+        PaintSize::Contain => "contain".into(),
+        PaintSize::Cover => "cover".into(),
+        PaintSize::Dimensions([x, Size::Auto]) => size(x),
+        PaintSize::Dimensions([x, y]) => format!("{} {}", size(x), size(y)),
+    }
+}
+
+impl ComputedStyle {
+    pub(crate) fn serialized(&self, name: &str) -> Option<String> {
+        if name.starts_with("--") {
+            let mut output = String::new();
+            components(self.custom.get(name)?, &mut output);
+            return Some(output);
+        }
+        self.known_value(name)
+    }
+
+    pub(crate) fn custom_names(&self) -> Vec<&str> {
+        let mut names = self.custom.keys().map(String::as_str).collect::<Vec<_>>();
+        names.sort_unstable();
+        names
+    }
+}
+
+fn number(value: f64) -> String {
+    if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
+    }
+}
+
+pub(crate) fn css_px(value: f64) -> String {
+    format!("{}px", number(value))
+}
+
+fn color(Color(red, green, blue, alpha): Color) -> String {
+    if alpha == 255 {
+        return format!("rgb({red}, {green}, {blue})");
+    }
+    let fraction = f64::from(alpha) / 255.0;
+    let alpha = (0..=3)
+        .find_map(|places| {
+            let scale = 10_f64.powi(places);
+            let rounded = (fraction * scale).round() / scale;
+            ((rounded * 255.0).round() as u8 == alpha).then_some(rounded)
+        })
+        .unwrap_or(fraction);
+    format!("rgba({red}, {green}, {blue}, {alpha})")
+}
+
+/// Physical side for a logical start/end edge under the element's writing mode.
+fn logical_side(style: &ComputedStyle, inline: bool, end: bool) -> usize {
+    use crate::css::computed::WritingMode;
+    let indices = match (style.writing_mode, inline, style.right_to_left) {
+        (WritingMode::HorizontalTb, true, false) => [3, 1],
+        (WritingMode::HorizontalTb, true, true) => [1, 3],
+        (WritingMode::HorizontalTb, false, _) => [0, 2],
+        (_, true, false) => [0, 2],
+        (_, true, true) => [2, 0],
+        (WritingMode::VerticalRl, false, _) => [1, 3],
+        (WritingMode::VerticalLr, false, _) => [3, 1],
+    };
+    indices[usize::from(end)]
+}
+
+fn border_side(style: &ComputedStyle, side: usize) -> String {
+    format!(
+        "{} {} {}",
+        border_width(style, side),
+        border_style(style, side),
+        border_color(style, side)
+    )
+}
+
+fn border_width(style: &ComputedStyle, side: usize) -> String {
+    let border = style.border[side];
+    if border.visible {
+        length(border.width)
+    } else {
+        "0px".into()
+    }
+}
+
+fn border_style(style: &ComputedStyle, side: usize) -> String {
+    if style.border[side].visible {
+        "solid".into()
+    } else {
+        "none".into()
+    }
+}
+
+fn border_color(style: &ComputedStyle, side: usize) -> String {
+    color(style.border[side].color.unwrap_or(style.color))
+}
+
+fn shorthand(values: [String; 4]) -> String {
+    if values.iter().all(|value| *value == values[0]) {
+        return values[0].clone();
+    }
+    if values[0] == values[2] && values[1] == values[3] {
+        if values[0] == values[1] {
+            return values[0].clone();
+        }
+        return format!("{} {}", values[0], values[1]);
+    }
+    values.join(" ")
+}
+
+fn grid_auto_flow(flow: &GridAutoFlow) -> String {
+    let axis = if flow.column { "column" } else { "row" };
+    if flow.dense {
+        format!("{axis} dense")
+    } else {
+        axis.into()
+    }
+}
+
+fn container_type(value: ContainerType) -> String {
+    match value {
+        ContainerType::Normal => "normal",
+        ContainerType::InlineSize => "inline-size",
+        ContainerType::Size => "size",
+    }
+    .into()
+}
+
+fn clip_path(value: Option<&ClipPath>) -> String {
+    match value {
+        None => "none".into(),
+        Some(ClipPath::Inset(values)) => {
+            format!("inset({})", shorthand(values.map(length)))
+        }
+        Some(ClipPath::Rect(values)) => {
+            let side = |value: Option<Length>| value.map_or_else(|| "auto".into(), length);
+            format!(
+                "rect({}, {}, {}, {})",
+                side(values[0]),
+                side(values[1]),
+                side(values[2]),
+                side(values[3])
+            )
+        }
+    }
+}
+
+fn seconds(value: f64) -> String {
+    format!("{}s", number(value))
+}
+
+fn length(value: Length) -> String {
+    match (value.pixels, value.percent) {
+        (pixels, 0.0) => css_px(pixels),
+        (0.0, percent) => format!("{}%", number(percent * 100.0)),
+        (pixels, percent) => format!(
+            "calc({}% {} {}px)",
+            number(percent * 100.0),
+            if pixels < 0.0 { "-" } else { "+" },
+            number(pixels.abs())
+        ),
+    }
+}
+
+fn size(value: Size) -> String {
+    match value {
+        Size::Auto => "auto".into(),
+        Size::Length(value) => length(value),
+        Size::ZeroPercent => "0%".into(),
+        Size::MinContent => "min-content".into(),
+        Size::MaxContent => "max-content".into(),
+        Size::FitContent => "fit-content".into(),
+        Size::Min(a, b) => format!("min({}, {})", length(a), length(b)),
+        Size::Max(a, b) => format!("max({}, {})", length(a), length(b)),
+        Size::Clamp(a, b, c) => format!("clamp({}, {}, {})", length(a), length(b), length(c)),
+    }
+}
+
+fn corner_radius([horizontal, vertical]: [Length; 2]) -> String {
+    if horizontal == vertical {
+        length(horizontal)
+    } else {
+        format!("{} {}", length(horizontal), length(vertical))
+    }
+}
+
+fn radius(values: [[Length; 2]; 4]) -> String {
+    let horizontal = values.map(|corner| corner[0]);
+    let vertical = values.map(|corner| corner[1]);
+    let serialize = |axis: [Length; 4]| {
+        let [tl, tr, br, bl] = axis;
+        let count = if tr != bl { 4 } else if tl != br { 3 } else if tl != tr { 2 } else { 1 };
+        axis[..count].iter().copied().map(length).collect::<Vec<_>>().join(" ")
+    };
+    if horizontal == vertical {
+        serialize(horizontal)
+    } else {
+        format!("{} / {}", serialize(horizontal), serialize(vertical))
+    }
+}
+
+fn gradient(value: &LinearGradient) -> String {
+    let mut parts = vec![format!("{}deg", number(value.angle))];
+    for (position, stop) in &value.stops {
+        parts.push(format!("{} {}%", color(*stop), number(position * 100.0)));
+    }
+    format!("linear-gradient({})", parts.join(", "))
+}
+
+fn maximum(value: Size) -> String {
+    if matches!(value, Size::Auto) {
+        "none".into()
+    } else {
+        size(value)
+    }
+}
+
+fn identifier(text: &str, output: &mut String) {
+    for (index, ch) in text.chars().enumerate() {
+        if ch.is_alphabetic()
+            || !ch.is_ascii()
+            || matches!(ch, '-' | '_')
+            || (index > 0 && ch.is_ascii_digit() && !(index == 1 && text.starts_with('-')))
+        {
+            output.push(ch);
+        } else {
+            let _ = write!(output, "\\{:x} ", ch as u32);
+        }
+    }
+}
+
+fn quoted(text: &str, output: &mut String) {
+    output.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' | '\\' => {
+                output.push('\\');
+                output.push(ch);
+            }
+            ch if ch.is_control() => {
+                let _ = write!(output, "\\{:x} ", ch as u32);
+            }
+            ch => output.push(ch),
+        }
+    }
+    output.push('"');
+}
+
+pub(in crate::css) fn serialize_components(values: &[Component]) -> String {
+    let mut output = String::new();
+    components(values, &mut output);
+    output
+}
+
+fn components(values: &[Component], output: &mut String) {
+    for value in values {
+        match value {
+            Component::Block { open, values } => {
+                output.push(*open);
+                components(values, output);
+                output.push(match open {
+                    '(' => ')',
+                    '[' => ']',
+                    _ => '}',
+                });
+            }
+            Component::Function { name, arguments } => {
+                identifier(name, output);
+                output.push('(');
+                components(arguments, output);
+                output.push(')');
+            }
+            Component::Token(token) => match token {
+                Token::Whitespace => output.push(' '),
+                Token::Ident(value) => identifier(value, output),
+                Token::AtKeyword(value) => {
+                    output.push('@');
+                    identifier(value, output);
+                }
+                Token::Hash { value, .. } => {
+                    output.push('#');
+                    identifier(value, output);
+                }
+                Token::String(value) => quoted(value, output),
+                Token::Url(value) => {
+                    output.push_str("url(");
+                    quoted(value, output);
+                    output.push(')');
+                }
+                Token::Number(value) => output.push_str(&value.spelling),
+                Token::Percentage(value) => {
+                    output.push_str(&value.spelling);
+                    output.push('%');
+                }
+                Token::Dimension(value, unit) => {
+                    output.push_str(&value.spelling);
+                    identifier(unit, output);
+                }
+                Token::Colon => output.push(':'),
+                Token::Semicolon => output.push(';'),
+                Token::Comma => output.push(','),
+                Token::Delim(ch) | Token::Open(ch) | Token::Close(ch) => output.push(*ch),
+                Token::Cdo => output.push_str("<!--"),
+                Token::Cdc => output.push_str("-->"),
+                Token::Function(_) | Token::BadString | Token::BadUrl => {}
+            },
+        }
+    }
+}
+
+fn transform(ops: &[TransformOp]) -> String {
+    if ops.is_empty() {
+        return "none".into();
+    }
+    ops.iter()
+        .map(|op| match op {
+            TransformOp::Translate(x, y) => format!("translate({}, {})", length(*x), length(*y)),
+            TransformOp::Scale(x, y) => format!("scale({}, {})", number(*x), number(*y)),
+            TransformOp::Rotate(degrees) => format!("rotate({}deg)", number(*degrees)),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn box_shadow(shadow: &BoxShadow) -> String {
+    format!(
+        "{} {} {} {} {}",
+        color(shadow.color),
+        length(shadow.offset[0]),
+        length(shadow.offset[1]),
+        css_px(shadow.blur),
+        css_px(shadow.spread)
+    )
+}

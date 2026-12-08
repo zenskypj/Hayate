@@ -1,0 +1,205 @@
+#kaze-tabs {
+  background-color: #dee1e6;
+  padding: 6px 8px 0;
+}
+#kaze-tab-strip, #kaze-tab-strip viewport { background-color: transparent; border: 0; }
+#kaze-tabs, #kaze-toolbar, #kaze-status, #kaze-library, #kaze-downloads, #kaze-find, #kaze-menu {
+  font-family: "Noto Sans JP", "Yu Gothic UI", sans-serif;
+}
+.kaze-tab {
+  background-color: transparent;
+  border: 0;
+  border-radius: 8px 8px 0 0;
+  margin-right: 2px;
+  padding: 2px 3px 2px 6px;
+}
+.kaze-tab:hover { background-color: #d0d4d9; }
+.kaze-tab.active {
+  background-color: #ffffff;
+  border-color: transparent;
+}
+.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab {
+  background: transparent;
+  color: #5f6368;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: none;
+  text-shadow: none;
+  min-height: 24px;
+  min-width: 24px;
+  padding: 3px 7px;
+}
+.kaze-tab-button { font-weight: 500; font-size: 12px; }
+.active .kaze-tab-button { color: #202124; font-weight: 600; }
+.kaze-tab-close { color: #5f6368; padding: 2px 5px; }
+.kaze-tab-button:hover, .kaze-tab-close:hover, .kaze-tool-button:hover, #kaze-new-tab:hover {
+  background-color: #f1f3f4;
+}
+.kaze-tab:hover .kaze-tab-button:hover, .kaze-tab:hover .kaze-tab-close:hover {
+  background-color: #e8eaed;
+}
+.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus {
+  border-color: #1a73e8;
+}
+.kaze-tool-button:disabled { color: #bdc1c6; }
+.kaze-tool-button { font-size: 15px; }
+#kaze-new-tab { font-size: 19px; font-weight: 500; margin-left: 4px; }
+#kaze-toolbar {
+  background-color: #ffffff;
+  border-bottom: 1px solid #e8eaed;
+  padding: 5px 8px;
+  min-height: 40px;
+}
+#kaze-address {
+  background: #f1f3f4;
+  color: #202124;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 1px 48px 1px 14px;
+  box-shadow: none;
+  font-size: 13px;
+}
+#kaze-address:focus { background: #ffffff; border-color: #1a73e8; }
+#kaze-address progress { background-color: #1a73e8; border-color: #1a73e8; }
+#kaze-address-bookmark { min-width: 24px; min-height: 24px; padding: 1px 4px; }
+#kaze-address-bookmark.saved { color: #1a73e8; }
+#kaze-bookmarks-bar { background: #ffffff; border-bottom: 1px solid #e8eaed; padding: 2px 8px; }
+.kaze-bookmark-item {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #5f6368;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.kaze-bookmark-item:hover { background: #f1f3f4; }
+.kaze-bookmark-item:focus { border-color: #1a73e8; }
+#kaze-bookmarks-bar.compact { padding: 0 6px; }
+#kaze-bookmarks-bar.compact .kaze-bookmark-item { padding: 1px 6px; }
+#kaze-bookmarks-bar.compact .kaze-tool-button { min-height: 20px; padding: 0 4px; }
+#kaze-status {
+  background-color: #202124;
+  color: #e8eaed;
+  border: 1px solid #202124;
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin: 8px;
+  font-size: 12px;
+}
+
+#kaze-library {
+  background: #ffffff;
+  color: #202124;
+  padding: 10px;
+}
+#kaze-library .kaze-library-row {
+  background: transparent;
+  color: #202124;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 6px 8px;
+}
+#kaze-library .kaze-library-row:hover { background: #f1f3f4; }
+#kaze-library .kaze-library-row:focus { border-color: #1a73e8; }
+#kaze-library .kaze-library-empty { color: #5f6368; padding: 18px; }
+
+#kaze-find {
+  background-color: #f1f3f4;
+  color: #202124;
+  border-bottom: 1px solid #e8eaed;
+  padding: 4px 10px;
+}
+#kaze-find entry {
+  min-height: 26px;
+  border-radius: 999px;
+}
+
+#kaze-downloads {
+  background-color: #ffffff;
+  color: #202124;
+  padding: 12px;
+}
+
+#kaze-menu {
+  background: #ffffff;
+  color: #202124;
+  padding: 6px;
+}
+#kaze-menu .kaze-menu-item {
+  background: transparent;
+  color: #202124;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+#kaze-menu .kaze-menu-item:hover { background: #f1f3f4; }
+#kaze-menu .kaze-menu-action { min-height: 23px; padding: 4px 9px; }
+#kaze-menu .kaze-menu-zoom { padding: 1px 7px 1px 9px; }
+#kaze-menu .kaze-menu-zoom button { min-height: 22px; min-width: 22px; padding: 2px 4px; }
+#kaze-menu .kaze-menu-shortcut { color: #5f6368; font-size: 11px; }
+#kaze-menu .kaze-menu-divider { min-height: 1px; background: #e8eaed; margin: 3px 8px; }
+#kaze-menu .kaze-menu-back { font-weight: 600; }
+#kaze-menu .kaze-menu-item:focus { border-color: #1a73e8; }
+#kaze-menu list { background: transparent; }
+#kaze-menu list row {
+  border-radius: 6px;
+  padding: 0 8px;
+  color: #202124;
+}
+#kaze-menu list row:hover { background: #f1f3f4; }
+#kaze-menu list row:selected { background: #d2e3fc; color: #174ea6; }
+#kaze-menu list row:selected label { color: #174ea6; }
+
+#kaze-window-titlebar {
+  background: #dee1e6;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 0;
+  padding: 0 5px 0 0;
+}
+
+#kaze-window-titlebar #kaze-tabs {
+  padding-left: 8px;
+  padding-right: 0;
+}
+/* HTML and CSS paint the field; GTK handles editing, IME and the select menu. */
+entry.kaze-page-control,
+textview.kaze-page-control,
+textview.kaze-page-control text {
+    color: transparent;
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    border-width: 0;
+    padding: 0;
+    outline-style: none;
+    box-shadow: none;
+    caret-color: #777;
+    min-width: 0;
+    min-height: 0;
+}
+
+entry.kaze-page-control selection,
+textview.kaze-page-control text selection {
+    color: transparent;
+    background-color: rgba(51, 112, 206, 0.28);
+}
+
+.kaze-choice-popover { padding: 6px; border-radius: 14px; background: #fff; color: #202124; }
+.kaze-choice-popover list { background: transparent; color: inherit; }
+.kaze-choice-popover row { min-height: 34px; padding: 2px 12px; border-radius: 8px; }
+.kaze-choice-popover row:hover { background: #f1f3f4; }
+.kaze-choice-popover row:selected { background: #d2e3fc; color: #174ea6; }
+.kaze-choice-popover row:selected label { color: #174ea6; }
+
+#kaze-agent-sidebar {
+  padding: 10px;
+  border-left: 1px solid alpha(currentColor, 0.18);
+}

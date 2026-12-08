@@ -1,0 +1,884 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::{
+    env,
+    ffi::OsStr,
+    fs,
+    io::{self, Read},
+    process::ExitCode,
+};
+
+use kaze::{
+    css::Viewport,
+    html::{Document, FragmentContext, Namespace, NodeKind},
+    js::{Limits, Realm, ScriptPage},
+    raster::{RasterMeasurer, write_png},
+    sandbox,
+};
+
+fn dump(document: &Document) {
+    let mut pending = Vec::new();
+    pending.extend(
+        document
+            .node(Document::ROOT)
+            .children
+            .iter()
+            .rev()
+            .map(|&id| (0, id)),
+    );
+    while let Some((depth, id)) = pending.pop() {
+        let node = document.node(id);
+        let padding = "  ".repeat(depth);
+        match &node.kind {
+            NodeKind::Document => {}
+            NodeKind::Fragment => println!("| {padding}content"),
+            NodeKind::ProcessingInstruction { target, data } => {
+                println!("| {padding}<?{target} {data}?>")
+            }
+            NodeKind::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => {
+                if public_id.is_some() || system_id.is_some() {
+                    println!(
+                        "| {padding}<!DOCTYPE {name} \"{}\" \"{}\">",
+                        public_id.as_deref().unwrap_or(""),
+                        system_id.as_deref().unwrap_or("")
+                    );
+                } else {
+                    println!("| {padding}<!DOCTYPE {name}>");
+                }
+            }
+            NodeKind::Element {
+                namespace,
+                name,
+                attributes,
+            } => {
+                let prefix = match namespace {
+                    Namespace::Html => "",
+                    Namespace::Svg => "svg ",
+                    Namespace::MathMl => "math ",
+                    Namespace::Other => "xml ",
+                };
+                println!("| {padding}<{prefix}{name}>");
+                let mut attributes = attributes
+                    .iter()
+                    .map(|attr| {
+                        let name = match attr.namespace.as_ref() {
+                            Some(kaze::html::AttributeNamespace::Xmlns) if attr.name == "xmlns" => {
+                                "xmlns xmlns".into()
+                            }
+                            Some(_) => attr.name.replacen(':', " ", 1),
+                            None => attr.name.clone(),
+                        };
+                        (name, &attr.value)
+                    })
+                    .collect::<Vec<_>>();
+                attributes.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, value) in attributes {
+                    println!("| {padding}  {name}=\"{value}\"");
+                }
+            }
+            NodeKind::Text(text) => println!("| {padding}\"{text}\""),
+            NodeKind::Comment(text) => println!("| {padding}<!-- {text} -->"),
+        }
+        pending.extend(node.children.iter().rev().map(|&id| (depth + 1, id)));
+    }
+}
+
+fn context(raw: &str) -> FragmentContext<'_> {
+    let (namespace, name) = if let Some(name) = raw.strip_prefix("svg ") {
+        (Namespace::Svg, name)
+    } else if let Some(name) = raw.strip_prefix("math ") {
+        (Namespace::MathMl, name)
+    } else {
+        (Namespace::Html, raw)
+    };
+    FragmentContext { namespace, name }
+}
+
+fn read_input(path: &OsStr) -> io::Result<String> {
+    if path == "-" {
+        let mut input = String::new();
+        io::stdin().read_to_string(&mut input)?;
+        Ok(input)
+    } else {
+        fs::read_to_string(path)
+    }
+}
+
+fn viewport(dimensions: &[std::ffi::OsString]) -> Result<Viewport, Box<dyn std::error::Error>> {
+    let mut pixels = [1000.0, 720.0];
+    for (axis, value) in pixels.iter_mut().zip(dimensions) {
+        *axis = value
+            .to_str()
+            .ok_or("invalid viewport dimension")?
+            .parse::<u32>()?
+            .into();
+        if !(1.0..=16384.0).contains(axis) {
+            return Err("viewport dimensions must be from 1 through 16384 pixels".into());
+        }
+    }
+    Ok(Viewport {
+        width: pixels[0],
+        height: pixels[1],
+    })
+}
+
+fn probe_url(
+    url: &str,
+    seconds: u64,
+    script: Option<&OsStr>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    kaze::fonts::initialize();
+    let viewport = Viewport {
+        width: 1000.0,
+        height: 800.0,
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let network = kaze::browser::Network::default()
+        .with_default_extension_profile()
+        .with_viewport(viewport)
+        .with_isolated_processing();
+    let mut page = network.load(kaze::browser::address(url)?, &cancel)?;
+    println!("Probed {}", page.url());
+    pump_page(
+        &network,
+        &mut page,
+        viewport,
+        std::time::Duration::from_secs(seconds),
+    );
+    report_page(page.scripts());
+    if let Some(path) = script {
+        let source = read_input(path)?;
+        match page.scripts().evaluate(&source) {
+            Ok(value) => println!("Evaluated to {value:?}"),
+            Err(error) => println!("Evaluation failed: {error}"),
+        }
+        pump_page(
+            &network,
+            &mut page,
+            viewport,
+            std::time::Duration::from_secs(seconds),
+        );
+        report_page(page.scripts());
+    }
+    Ok(())
+}
+
+fn report_page(scripts: &mut ScriptPage) {
+    for line in scripts.take_output() {
+        println!("console: {line}");
+    }
+    for error in scripts.errors() {
+        println!("script error: {error}");
+    }
+}
+
+fn pump_page(
+    network: &kaze::browser::Network,
+    page: &mut kaze::browser::Page,
+    viewport: Viewport,
+    budget: std::time::Duration,
+) {
+    use std::time::{Duration, Instant};
+
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut measure = match RasterMeasurer::new() {
+        Ok(measure) => measure,
+        Err(error) => {
+            eprintln!("Kaze: {error}");
+            return;
+        }
+    };
+    let deadline = Instant::now() + budget;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        report_page(page.scripts());
+        let delay = [
+            page.has_pending_fetch().then_some(Duration::from_millis(5)),
+            page.next_timer_delay(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        match delay {
+            Some(delay) if delay <= remaining => {
+                std::thread::sleep(delay);
+                let mut changed = page.scripts().poll_fetch();
+                changed |= page.scripts().poll_timer();
+                if changed {
+                    page.sync_script_url();
+                    network.refresh_assets(page, &cancel);
+                }
+            }
+            Some(_) => std::thread::sleep(Duration::from_millis(10)),
+            None => std::thread::sleep(remaining.min(Duration::from_millis(20))),
+        }
+        if page.has_pending_embedded_loads() {
+            page.poll_embedded_tasks(&cancel);
+        }
+        let _ = page.render_layout(viewport, &mut measure, 1.0);
+    }
+}
+
+fn render_url(
+    url: &str,
+    output: &OsStr,
+    dimensions: &[std::ffi::OsString],
+    script: Option<&OsStr>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let viewport = viewport(dimensions)?;
+    kaze::fonts::initialize();
+    let url = kaze::browser::address(url)?;
+    let network = kaze::browser::Network::default()
+        .with_default_extension_profile()
+        .with_viewport(viewport)
+        .with_isolated_processing();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut page = network.load(url, &cancel)?;
+    let mut measure = RasterMeasurer::new()?;
+    let mut settled = None;
+    for _ in 0..5 {
+        if run_page_tasks(page.scripts(), std::time::Duration::from_secs(5)) {
+            page.sync_script_url();
+            network.refresh_assets(&mut page, &cancel);
+        }
+        let stop = std::time::Instant::now() + std::time::Duration::from_millis(350);
+        while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
+            let Some(delay) = page.next_embedded_task_delay().filter(|delay| *delay <= remaining) else {
+                break;
+            };
+            std::thread::sleep(delay);
+            page.poll_embedded_tasks(&cancel);
+        }
+        page.sync_script_url();
+        let pending_before = page.has_pending_fetch() || page.next_timer_delay().is_some();
+        let (layout, retry) = page.render_layout(viewport, &mut measure, 1.0);
+        let work_started =
+            !pending_before && (page.has_pending_fetch() || page.next_timer_delay().is_some());
+        if let Some(target) = page.scripts().take_navigation()
+            && let Ok(next) = page.url().join(&target)
+            && next != *page.url()
+        {
+            page = network.load(next, &cancel)?;
+            continue;
+        }
+        if retry {
+            network.refresh_assets(&mut page, &cancel);
+        }
+        if !retry && !work_started && !page.has_pending_fetch()
+            && page.next_timer_delay() != Some(std::time::Duration::ZERO)
+        {
+            settled = Some(layout);
+            break;
+        }
+    }
+    // A stable parent layout does not imply that its embedded documents have loaded.
+    if let Some(path) = script {
+        let source = read_input(path)?;
+        match page.scripts().evaluate(&source) {
+            Ok(value) => println!("Evaluated to {value:?}"),
+            Err(error) => eprintln!("Evaluation failed: {error}"),
+        }
+        // The script usually starts asynchronous work (open a menu, load a
+        // frame), so pump the page for a few seconds before capturing.
+        settled = None;
+        let stop = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
+            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_millis(300)))
+            {
+                page.sync_script_url();
+                network.refresh_assets(&mut page, &cancel);
+            }
+            match page
+                .next_embedded_task_delay()
+                .filter(|delay| *delay <= remaining)
+            {
+                Some(delay) => {
+                    std::thread::sleep(delay);
+                    page.poll_embedded_tasks(&cancel);
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        let _ = page.render_layout(viewport, &mut measure, 1.0);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while page.has_pending_embedded_loads() || page.has_pending_embedded_work() {
+        if page.scripts().has_pending_window_tasks()
+            && let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+        {
+            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_secs(5))) {
+                page.sync_script_url();
+                network.refresh_assets(&mut page, &cancel);
+                settled = None;
+            }
+            continue;
+        }
+        let Some(delay) = page.next_embedded_task_delay()
+            .filter(|delay| std::time::Instant::now() + *delay < deadline)
+        else {
+            eprintln!("Capture reached the time limit while loading embedded documents.");
+            break;
+        };
+        std::thread::sleep(delay);
+        if page.poll_embedded_tasks(&cancel) {
+            settled = Some(page.render_layout(viewport, &mut measure, 1.0).0);
+        }
+    }
+    let layout = settled.unwrap_or_else(|| page.render_layout(viewport, &mut measure, 1.0).0);
+    for line in page.scripts().take_output() {
+        println!("console: {line}");
+    }
+    for message in page.scripts().errors() {
+        eprintln!("{message}");
+    }
+    let (width, height) = write_png(&layout, std::path::Path::new(output))?;
+    println!("Wrote {width} × {height} PNG from {}", page.url());
+    Ok(())
+}
+
+fn run_page_tasks(page: &mut ScriptPage, limit: std::time::Duration) -> bool {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + limit;
+    let mut changed = false;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let delay = [
+            page.has_pending_fetch()
+                .then_some(Duration::from_millis(10)),
+            page.next_timer_delay(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let Some(delay) = delay.filter(|delay| *delay <= remaining) else {
+            break;
+        };
+        std::thread::sleep(delay);
+        changed |= page.poll_fetch();
+        changed |= page.poll_timer();
+        if page.needs_script_resources() {
+            break;
+        }
+    }
+    changed
+}
+
+fn render_html(
+    path: &OsStr,
+    output: &OsStr,
+    dimensions: &[std::ffi::OsString],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let viewport = viewport(dimensions)?;
+    kaze::fonts::initialize();
+    let source = read_input(path)?;
+    let mut page = ScriptPage::parse_at_viewport(&source, Limits::default(), viewport);
+    run_page_tasks(&mut page, std::time::Duration::from_secs(1));
+    let mut measure = RasterMeasurer::new()?;
+    let mut layout = page.render_layout(viewport, &mut measure);
+    for _ in 0..4 {
+        if !page.poll_timer() {
+            break;
+        }
+        layout = page.render_layout(viewport, &mut measure);
+    }
+    for error in page.errors() {
+        eprintln!("{error}");
+    }
+    let (width, height) = write_png(&layout, std::path::Path::new(output))?;
+    println!("Wrote {width} × {height} PNG");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if arguments == ["--prepare-installed-worker"] {
+        let result = sandbox::prepare_installed_worker();
+        let report = match &result {
+            Ok(()) => String::from("CSS and page AppContainer workers passed isolation checks."),
+            Err(error) => format!("Kaze Windows sandbox: {error}"),
+        };
+        if let Ok(executable) = env::current_exe()
+            && let Some(directory) = executable.parent().and_then(std::path::Path::parent)
+        {
+            let encoded: Vec<u8> = std::iter::once(0xfeffu16)
+                .chain(report.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let _ = fs::write(directory.join("css-sandbox-install.log"), encoded);
+        }
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!("{report}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
+    if let Some((flag, args)) = arguments.split_first() {
+        let result = match flag.to_str() {
+            Some("--page-sandbox-probe") => Some(sandbox::run_page_probe(args)),
+            Some("--check-page-sandbox") if args.is_empty() => Some(sandbox::check_installed_page_worker()),
+            _ => None,
+        };
+        if let Some(result) = result {
+            return match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Kaze page sandbox: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+    }
+    match arguments.split_first() {
+        Some((flag, args)) if flag == "--engine-worker" => {
+            return match kaze::desktop::run_engine_worker(args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Kaze page engine: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some((flag, args)) if flag == "--sandbox" => return sandboxed(args, false),
+        Some((flag, args)) if flag == "--sandbox-worker" => return sandboxed(args, true),
+        _ => {}
+    }
+    run(&arguments)
+}
+
+fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
+    let report = |error| {
+        eprintln!("Kaze sandbox: {error}");
+        ExitCode::FAILURE
+    };
+    let flags = match arguments {
+        [switch, remaining @ ..] if switch == "--script-off" => remaining,
+        _ => arguments,
+    };
+    if worker && arguments == ["--decode-image", "-"] {
+        if let Err(error) = sandbox::restrict() {
+            return report(error.to_string());
+        }
+        return match kaze::resources::run_image_worker(io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if worker && arguments == ["--tokenize-css", "-"] {
+        if let Err(error) = sandbox::restrict() {
+            return report(error.to_string());
+        }
+        return match kaze::css::run_stylesheet_worker(io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => report(error.to_string()),
+        };
+    }
+    if worker && arguments == ["--extension-packet", "-"] {
+        if let Err(error) = sandbox::restrict() {
+            return report(error.to_string());
+        }
+        return match run_extension_worker() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => report(error.to_string()),
+        };
+    }
+    let path = match flags {
+        [mode, path]
+            if ["--run-js", "--check-js", "--run-html", "--parse-html"]
+                .iter()
+                .any(|item| mode == *item) =>
+        {
+            path
+        }
+        [mode, _, path] if mode == "--parse-fragment" => path,
+        _ => return report("expected an HTML or JavaScript parser or runner".to_owned()),
+    };
+    if worker {
+        if path != "-" {
+            return report("the worker accepts input on stdin".to_owned());
+        }
+        if let Err(error) = sandbox::restrict() {
+            return report(error.to_string());
+        }
+        return run(arguments);
+    }
+    const MAX_INPUT: u64 = 2 * 1024 * 1024;
+    let read = |reader: &mut dyn Read| -> io::Result<String> {
+        let mut source = String::new();
+        reader.take(MAX_INPUT + 1).read_to_string(&mut source)?;
+        if source.len() as u64 > MAX_INPUT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "input exceeds 2 MiB",
+            ));
+        }
+        Ok(source)
+    };
+    let result = if path == "-" {
+        read(&mut io::stdin().lock())
+    } else {
+        fs::File::open(path).and_then(|mut input| read(&mut input))
+    };
+    let source = match result {
+        Ok(source) => source,
+        Err(error) => return report(error.to_string()),
+    };
+    let mut args = arguments.to_vec();
+    *args.last_mut().unwrap() = "-".into();
+    match sandbox::run(&args, &source) {
+        Ok(status) => match status.code().and_then(|code| u8::try_from(code).ok()) {
+            Some(code) => ExitCode::from(code),
+            None => report(format!("worker terminated with {status}")),
+        },
+        Err(error) => report(error.to_string()),
+    }
+}
+
+fn run_extension_worker() -> Result<(), Box<dyn std::error::Error>> {
+    let limit = Limits::default().source_bytes as u64;
+    let mut input = String::new();
+    io::stdin().take(limit + 1).read_to_string(&mut input)?;
+    if input.len() as u64 > limit {
+        return Err("extension packet exceeds the input limit".into());
+    }
+    let packet: serde_json::Value = serde_json::from_str(&input)?;
+    let id = packet["id"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("invalid extension ID")?;
+    let mut realm = Realm::default();
+    realm.extension_context(id, &packet["manifest"].to_string());
+    for script in packet["scripts"]
+        .as_array()
+        .ok_or("missing background scripts")?
+    {
+        let result = realm.evaluate(script.as_str().ok_or("invalid background script")?);
+        for line in realm.take_output() {
+            println!("{line}");
+        }
+        result?;
+    }
+    Ok(())
+}
+
+fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    use kaze::extensions::registry::{InstallOutcome, Registry};
+    use serde_json::json;
+
+    match arguments {
+        [flag, listing] if flag == "--install-extension" => {
+            let listing = url::Url::parse(&listing.to_string_lossy())?;
+            let mut registry = Registry::open_default()?;
+            let outcome = kaze::browser::Network::default().install_extension(
+                &listing,
+                &mut registry,
+                &std::sync::atomic::AtomicBool::new(false),
+            )?;
+            let (status, entry) = match outcome {
+                InstallOutcome::Installed(entry) => ("installed", entry),
+                InstallOutcome::Updated(entry) => ("updated", entry),
+                InstallOutcome::Unchanged(entry) => ("unchanged", entry),
+            };
+            println!(
+                "{}",
+                json!({"status": status, "store": entry.store, "id": entry.id, "name": entry.name, "version": entry.version, "enabled": entry.enabled})
+            );
+        }
+        [flag] if flag == "--list-extensions" => {
+            let entries = Registry::open_default()?.entries()?.into_iter()
+                .map(|entry| json!({"store": entry.store, "id": entry.id, "name": entry.name, "version": entry.version, "source": entry.source, "enabled": entry.enabled}))
+                .collect::<Vec<_>>();
+            println!("{}", json!(entries));
+        }
+        [flag, store, id]
+            if (flag == "--enable-extension" || flag == "--disable-extension")
+                && (store == "chrome" || store == "firefox") =>
+        {
+            let mut registry = Registry::open_default()?;
+            if !registry.set_enabled(
+                &store.to_string_lossy(),
+                &id.to_string_lossy(),
+                flag == "--enable-extension",
+            )? {
+                return Err("拡張機能が登録されていません。".into());
+            }
+        }
+        [flag, store, id]
+            if flag == "--remove-extension" && (store == "chrome" || store == "firefox") =>
+        {
+            let mut registry = Registry::open_default()?;
+            if !registry.remove(&store.to_string_lossy(), &id.to_string_lossy())? {
+                return Err("拡張機能が登録されていません。".into());
+            }
+        }
+        _ => return Err("拡張機能の操作に必要な引数を指定してください。".into()),
+    }
+    Ok(())
+}
+
+fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
+    if arguments.first().is_some_and(|flag| {
+        flag == "--install-extension"
+            || flag == "--list-extensions"
+            || flag == "--enable-extension"
+            || flag == "--disable-extension"
+            || flag == "--remove-extension"
+    }) {
+        return match manage_extensions(arguments) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, listing, path] = arguments
+        && flag == "--download-extension"
+    {
+        let result = (|| {
+            let url = url::Url::parse(&listing.to_string_lossy())?;
+            let output = std::path::absolute(path)?;
+            kaze::browser::Network::default().download_extension(
+                &url,
+                &output,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+        })();
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, path] = arguments
+        && flag == "--run-extension"
+    {
+        return match kaze::extensions::background_packet(std::path::Path::new(path))
+            .and_then(|packet| sandbox::run(&["--extension-packet".into(), "-".into()], &packet))
+        {
+            Ok(status) if status.success() => ExitCode::SUCCESS,
+            Ok(status) => {
+                eprintln!("Kaze: extension worker returned {status}");
+                ExitCode::FAILURE
+            }
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, path] = arguments
+        && flag == "--inspect-extension"
+    {
+        return match kaze::extensions::manifest(std::path::Path::new(path)) {
+            Ok(manifest) => {
+                println!("{manifest:#}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if arguments.is_empty()
+        || arguments.first().is_some_and(|flag| flag == "--browse")
+        || arguments
+            .first()
+            .is_some_and(|value| !value.to_string_lossy().starts_with('-'))
+    {
+        let skip = usize::from(arguments.first().is_some_and(|flag| flag == "--browse"));
+        let addresses = arguments
+            .iter()
+            .skip(skip)
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        return match kaze::desktop::run(addresses) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if arguments
+        .first()
+        .is_some_and(|flag| flag == "--probe-url")
+    {
+        let mut url = None;
+        let mut seconds = 5;
+        let mut script = None;
+        let mut rest = arguments[1..].iter();
+        while let Some(argument) = rest.next() {
+            match argument.to_str() {
+                Some("--seconds") => {
+                    seconds = rest
+                        .next()
+                        .and_then(|value| value.to_str())
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(seconds);
+                }
+                Some("--eval") => script = rest.next(),
+                _ => url = argument.to_str(),
+            }
+        }
+        let Some(url) = url else {
+            eprintln!("Kaze: expected an address for --probe-url");
+            return ExitCode::FAILURE;
+        };
+        return match probe_url(url, seconds, script.map(|path| path.as_os_str())) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, url, output, dimensions @ ..] = arguments
+        && flag == "--render-url"
+        && dimensions.len() <= 2
+    {
+        return match render_url(&url.to_string_lossy(), output, dimensions, None) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    // `--render-eval` keeps the probe's script hook for interactive states
+    // (open a menu, submit a form) and then captures the settled layout.
+    if let [flag, url, script, output, dimensions @ ..] = arguments
+        && flag == "--render-eval"
+        && dimensions.len() <= 2
+    {
+        return match render_url(
+            &url.to_string_lossy(),
+            output,
+            dimensions,
+            Some(script.as_os_str()),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let [flag, path, output, dimensions @ ..] = arguments
+        && flag == "--render-html"
+        && dimensions.len() <= 2
+    {
+        return match render_html(path, output, dimensions) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, path] = arguments {
+        if flag == "--run-js" || flag == "--run-html" || flag == "--check-js" {
+            let input = match read_input(path) {
+                Ok(input) => input,
+                Err(error) => {
+                    eprintln!("Kaze: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if flag == "--check-js" {
+                return match kaze::js::check_script(&input) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            if flag == "--run-js" {
+                let mut realm = Realm::default();
+                let result = realm.evaluate(&input);
+                for line in realm.take_output() {
+                    println!("{line}");
+                }
+                return match result {
+                    Ok(value) => {
+                        if value != kaze::js::Value::Undefined {
+                            println!("{}", realm.describe(&value));
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let mut page = ScriptPage::parse(&input, Limits::default());
+            run_page_tasks(&mut page, std::time::Duration::from_secs(1));
+            for line in page.take_output() {
+                eprintln!("console.log: {line}");
+            }
+            dump(page.document());
+            for error in page.errors() {
+                eprintln!("{error}");
+            }
+            return if page.errors().is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+    }
+    let (scripting, flags) = match arguments.split_first() {
+        Some((flag, flags)) if flag == "--script-off" => (false, flags),
+        _ => (true, arguments),
+    };
+    let input = match flags {
+        [flag, path] if flag == "--parse-html" => Some((None, path)),
+        [flag, raw_context, path] if flag == "--parse-fragment" => raw_context
+            .to_str()
+            .map(|value| (Some(context(value)), path)),
+        _ => None,
+    };
+    if let Some((fragment, path)) = input {
+        let source = read_input(path);
+        match source {
+            Ok(source) => {
+                dump(&kaze::html::parse_input(&source, fragment, scripting));
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Kaze: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        println!(
+            "Kaze engine {}\nUsage: kaze [--browse] [address ...]\n       kaze [--script-off] (--parse-html <path|-> | --parse-fragment <context> <path|->)\n       kaze [--sandbox] (--run-js | --check-js | --run-html) <path|->\n       kaze --render-html <path|-> <output.png> [width [height]]\n       kaze --render-url <url> <output.png> [width [height]]\n       kaze (--inspect-extension | --run-extension) <directory|xpi|crx>\n       kaze --download-extension <store-listing-url> <output-file>\n       kaze --install-extension <store-listing-url>\n       kaze --list-extensions\n       kaze (--enable-extension | --disable-extension | --remove-extension) <chrome|firefox> <id>",
+            env!("CARGO_PKG_VERSION")
+        );
+        if arguments.is_empty() || arguments == ["--help"] {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}

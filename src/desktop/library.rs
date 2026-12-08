@@ -1,0 +1,390 @@
+use std::{path::Path, time::Duration};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use url::Url;
+
+use super::{MAX_TABS, ZOOM_LEVELS, restore::SavedTab};
+use crate::browser::storage::open_profile;
+
+const HISTORY_LIMIT: i64 = 500;
+
+pub(super) fn site_origin(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Page {
+    pub url: String,
+    pub title: String,
+}
+
+impl Page {
+    pub(super) fn new(address: &str, title: &str) -> Option<Self> {
+        let mut url = Url::parse(address).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || address.len() > 8192 {
+            return None;
+        }
+        url.set_password(None).ok()?;
+        url.set_username("").ok()?;
+        let url = url.to_string();
+        let title = title.trim();
+        let title = if title.is_empty() { &url } else { title };
+        Some(Self {
+            title: title.chars().take(256).collect(),
+            url,
+        })
+    }
+}
+
+pub(super) struct Library(Connection);
+
+impl Library {
+    pub(super) fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
+        let mut connection = if let Some(path) = path {
+            open_profile(path)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            Connection::open(path)?
+        } else {
+            Connection::open_in_memory()?
+        };
+        connection.busy_timeout(Duration::from_millis(40))?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS history (
+                url TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                position INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS history_recency ON history (position DESC);
+             CREATE TABLE IF NOT EXISTS bookmarks (
+                id INTEGER PRIMARY KEY,
+                url TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                position INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS closed_tabs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                address TEXT NOT NULL,
+                zoom INTEGER NOT NULL,
+                scroll REAL NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS site_zoom (
+                origin TEXT PRIMARY KEY NOT NULL,
+                zoom INTEGER NOT NULL
+             );",
+        )?;
+        let schema = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_position: bool = schema.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('bookmarks') WHERE name = 'position')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_position {
+            schema.execute("ALTER TABLE bookmarks ADD COLUMN position INTEGER", [])?;
+        }
+        schema.commit()?;
+        Ok(Self(connection))
+    }
+
+    pub(super) fn visit(&mut self, page: &Page) -> rusqlite::Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO history(url, title, position)
+             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history))
+             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position",
+            params![page.url, page.title],
+        )?;
+        tx.execute(
+            "DELETE FROM history WHERE url IN (
+                 SELECT url FROM history ORDER BY position DESC LIMIT -1 OFFSET ?1
+             )",
+            [HISTORY_LIMIT],
+        )?;
+        tx.commit()
+    }
+
+    pub(super) fn toggle_bookmark(&mut self, page: &Page) -> rusqlite::Result<bool> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let added = tx.execute("DELETE FROM bookmarks WHERE url=?1", [&page.url])? == 0;
+        if added {
+            tx.execute(
+                "INSERT INTO bookmarks(url, title, position)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(COALESCE(position, id)), 0) + 1 FROM bookmarks))",
+                params![page.url, page.title],
+            )?;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub(super) fn bookmark_pages(&mut self, pages: &[Page]) -> rusqlite::Result<()> {
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO bookmarks(url, title, position)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(COALESCE(position, id)), 0) + 1 FROM bookmarks))
+                 ON CONFLICT(url) DO NOTHING",
+            )?;
+            for page in pages {
+                insert.execute(params![page.url, page.title])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub(super) fn remove_bookmark(&self, url: &str) -> rusqlite::Result<()> {
+        self.0
+            .execute("DELETE FROM bookmarks WHERE url=?1", [url])?;
+        Ok(())
+    }
+
+    pub(super) fn rename_bookmark(&self, page: &Page) -> rusqlite::Result<()> {
+        self.0.execute(
+            "UPDATE bookmarks SET title=?2 WHERE url=?1",
+            params![page.url, page.title],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn remove_history(&self, url: &str) -> rusqlite::Result<()> {
+        self.0.execute("DELETE FROM history WHERE url=?1", [url])?;
+        Ok(())
+    }
+
+    pub(super) fn clear_history(&mut self) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute_batch("DELETE FROM history; DELETE FROM closed_tabs;")?;
+        tx.commit()
+    }
+
+    pub(super) fn remember_closed(&mut self, tab: &SavedTab) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO closed_tabs(address, zoom, scroll) VALUES (?1, ?2, ?3)",
+            params![tab.address, tab.zoom, tab.scroll],
+        )?;
+        tx.execute(
+            "DELETE FROM closed_tabs WHERE id <=
+             (SELECT id FROM closed_tabs ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+            [MAX_TABS as u32],
+        )?;
+        tx.commit()
+    }
+
+    pub(super) fn take_closed(&self) -> rusqlite::Result<Option<(i64, SavedTab)>> {
+        self.0
+            .query_row(
+                "DELETE FROM closed_tabs WHERE id = (SELECT max(id) FROM closed_tabs)
+             RETURNING id, address, zoom, scroll",
+                [],
+                |row| {
+                    let address: String = row.get(1)?;
+                    Ok((
+                        row.get(0)?,
+                        SavedTab::closed(&address, row.get(2)?, row.get(3)?),
+                    ))
+                },
+            )
+            .optional()
+    }
+
+    pub(super) fn return_closed(&self, id: i64, tab: &SavedTab) -> rusqlite::Result<()> {
+        self.0.execute(
+            "INSERT INTO closed_tabs VALUES (?1, ?2, ?3, ?4)",
+            params![id, tab.address, tab.zoom, tab.scroll],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn site_zoom(&self, origin: &str) -> rusqlite::Result<Option<u16>> {
+        let zoom = self
+            .0
+            .query_row(
+                "SELECT zoom FROM site_zoom WHERE origin = ?1",
+                [origin],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(zoom
+            .and_then(|zoom| u16::try_from(zoom).ok())
+            .filter(|zoom| ZOOM_LEVELS.contains(zoom)))
+    }
+
+    pub(super) fn set_site_zoom(&self, origin: &str, zoom: Option<u16>) -> rusqlite::Result<()> {
+        if let Some(zoom) = zoom {
+            self.0.execute(
+                "INSERT INTO site_zoom VALUES (?1, ?2)
+                 ON CONFLICT(origin) DO UPDATE SET zoom = excluded.zoom",
+                params![origin, zoom],
+            )?;
+        } else {
+            self.0
+                .execute("DELETE FROM site_zoom WHERE origin = ?1", [origin])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_bookmark(&mut self, source: &str, target: &str, after: bool) -> rusqlite::Result<()> {
+        if source == target {
+            return Ok(());
+        }
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut order = {
+            let mut query = tx.prepare("SELECT url FROM bookmarks ORDER BY COALESCE(position, id), id")?;
+            query.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if let Some(source) = order.iter().position(|url| url == source) {
+            let source = order.remove(source);
+            if let Some(target) = order.iter().position(|url| url == target) {
+                order.insert(target + usize::from(after), source);
+                let mut update = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE url = ?2")?;
+                for (index, url) in order.iter().enumerate() {
+                    update.execute(params![i64::try_from(index + 1).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?, url])?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
+    pub(super) fn entries(&self, bookmarks: bool) -> rusqlite::Result<Vec<Page>> {
+        let sql = if bookmarks {
+            "SELECT url, title FROM bookmarks ORDER BY COALESCE(position, id) DESC, id DESC"
+        } else {
+            "SELECT url, title FROM history ORDER BY position DESC"
+        };
+        let mut statement = self.0.prepare_cached(sql)?;
+        let rows = statement.query_map([], |row| {
+            Ok(Page {
+                url: row.get(0)?,
+                title: row.get(1)?,
+            })
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|page| Page::new(&page.url, &page.title))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_bookmarks_are_migrated_and_keep_drag_order_after_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL);
+            INSERT INTO bookmarks VALUES (1, 'https://example.test/a', 'A'), (2, 'https://example.test/b', 'B');").unwrap();
+        drop(old);
+        let mut library = Library::open(Some(&path)).unwrap();
+        let old_order = library.entries(true).unwrap();
+        assert_eq!(old_order.iter().map(|page| page.title.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+        library.move_bookmark("https://example.test/a", "https://example.test/b", true).unwrap();
+        library.bookmark_pages(&[Page::new("https://example.test/c", "C").unwrap()]).unwrap();
+        drop(library);
+        let restored = Library::open(Some(&path)).unwrap().entries(true).unwrap();
+        assert_eq!(restored.iter().map(|page| page.title.as_str()).collect::<Vec<_>>(), ["C", "A", "B"]);
+    }
+
+    #[test]
+    fn history_and_bookmarks_have_separate_lifetimes() {
+        let mut library = Library::open(None).unwrap();
+        let first = Page::new("https://user:secret@example.test/first", "First").unwrap();
+        let last = Page::new("https://example.test/last", "Last").unwrap();
+        assert_eq!(first.url, "https://example.test/first");
+        assert!(Page::new("kaze:home", "Private").is_none());
+        library.visit(&first).unwrap();
+        library.visit(&last).unwrap();
+        library.visit(&first).unwrap();
+        let entries = library.entries(false).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].url, first.url);
+        assert!(library.toggle_bookmark(&last).unwrap());
+        let renamed = Page::new(&last.url, "Saved title").unwrap();
+        library.rename_bookmark(&renamed).unwrap();
+        library.remove_history(&last.url).unwrap();
+        assert_eq!(library.entries(false).unwrap().len(), 1);
+        assert_eq!(library.entries(true).unwrap()[0].title, "Saved title");
+        library.clear_history().unwrap();
+        assert!(library.entries(false).unwrap().is_empty());
+        assert_eq!(library.entries(true).unwrap()[0].url, last.url);
+        assert!(!library.toggle_bookmark(&last).unwrap());
+        assert!(library.entries(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bookmarking_all_tabs_keeps_existing_custom_titles() {
+        let mut library = Library::open(None).unwrap();
+        let saved = Page::new("https://example.test/", "Saved title").unwrap();
+        let duplicate = Page::new(&saved.url, "Current tab title").unwrap();
+        let new = Page::new("https://example.test/other", "Other").unwrap();
+        assert!(library.toggle_bookmark(&saved).unwrap());
+        library.bookmark_pages(&[duplicate, new.clone()]).unwrap();
+        assert_eq!(library.entries(true).unwrap(), [new, saved]);
+    }
+
+    #[test]
+    fn profile_restores_recent_tabs_and_site_zoom() {
+        let mut random = [0; 8];
+        getrandom::getrandom(&mut random).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "kaze-library-{:x}.sqlite3",
+            u64::from_ne_bytes(random)
+        ));
+        let site = site_origin("https://user:pass@example.test:443/one?q=two").unwrap();
+        assert_eq!(site, "https://example.test");
+        assert_ne!(
+            site_origin("http://example.test").as_deref(),
+            Some(site.as_str())
+        );
+        assert_ne!(
+            site_origin("https://example.test:8443").as_deref(),
+            Some(site.as_str())
+        );
+        assert_eq!(site_origin("kaze:settings"), None);
+        let tab = SavedTab::closed("kaze:settings?theme=dark", 125, 25.5);
+        assert_eq!(tab.address, "kaze:settings");
+        {
+            let mut library = Library::open(Some(&path)).unwrap();
+            for index in 0..MAX_TABS {
+                let address = format!("{site}/{index}");
+                library
+                    .remember_closed(&SavedTab::closed(&address, 100, 0.0))
+                    .unwrap();
+            }
+            library.remember_closed(&tab).unwrap();
+            library.set_site_zoom(&site, Some(125)).unwrap();
+        }
+        {
+            let mut library = Library::open(Some(&path)).unwrap();
+            assert_eq!(library.site_zoom(&site).unwrap(), Some(125));
+            let (id, restored) = library.take_closed().unwrap().unwrap();
+            assert_eq!(restored, tab);
+            library.return_closed(id, &restored).unwrap();
+            assert_eq!(library.take_closed().unwrap(), Some((id, tab)));
+            for index in (1..MAX_TABS).rev() {
+                assert_eq!(
+                    library.take_closed().unwrap().unwrap().1.address,
+                    format!("{site}/{index}")
+                );
+            }
+            assert!(library.take_closed().unwrap().is_none());
+            library
+                .remember_closed(&SavedTab::closed(&site, 100, 0.0))
+                .unwrap();
+            library.clear_history().unwrap();
+            assert!(library.take_closed().unwrap().is_none());
+            library.set_site_zoom(&site, None).unwrap();
+            assert_eq!(library.site_zoom(&site).unwrap(), None);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}

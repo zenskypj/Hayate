@@ -1,0 +1,499 @@
+use std::rc::Rc;
+
+use crate::{
+    css::{Border, Color, ComputedStyle, OverflowWrap, TextAlign, WhiteSpace, WordBreak},
+    html::NodeId,
+};
+
+use super::{
+    BoxPaint, Content, ElementBox, Fragment, FragmentKind, Rect, TextMeasurer, TextMetrics,
+    TextPaint,
+};
+
+pub(super) fn css_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+pub(super) fn line_metrics(style: &ComputedStyle, measured: TextMetrics) -> (f64, f64) {
+    let natural = (measured.ascent + measured.descent).max(0.0);
+    let height = style
+        .line_height
+        .resolve(style.font.size, natural)
+        .clamp(0.0, 4096.0);
+    (measured.ascent + (height - natural) / 2.0, height)
+}
+
+pub(super) fn overflow_wrap(style: &ComputedStyle) -> OverflowWrap {
+    if matches!(style.word_break, WordBreak::BreakWord | WordBreak::BreakAll) {
+        OverflowWrap::Anywhere
+    } else {
+        style.overflow_wrap
+    }
+}
+
+struct Piece {
+    fragment: Fragment,
+    baseline: f64,
+    outer_height: f64,
+}
+
+pub(super) struct Inline {
+    width: f64,
+    origin: f64,
+    pub exclusions: super::floats::Exclusions,
+    parent: Rc<ComputedStyle>,
+    line: Vec<Piece>,
+    fragments: Vec<Fragment>,
+    collapsed: Option<(NodeId, Rc<ComputedStyle>)>,
+    trailing: Option<char>,
+    can_break: bool,
+    search_space: bool,
+    used: f64,
+    y: f64,
+}
+
+impl Inline {
+    pub fn new(width: f64, parent: Rc<ComputedStyle>) -> Self {
+        Self {
+            width,
+            origin: 0.0,
+            exclusions: super::floats::Exclusions::default(),
+            parent,
+            line: Vec::new(),
+            fragments: Vec::new(),
+            collapsed: None,
+            trailing: None,
+            can_break: false,
+            search_space: false,
+            used: 0.0,
+            y: 0.0,
+        }
+    }
+
+    pub fn set_origin(&mut self, top: f64) {
+        self.origin = top;
+    }
+
+    pub(super) fn position_y(&self) -> f64 {
+        self.origin + self.y
+    }
+
+    pub(super) fn allows_wrapping(&self) -> bool {
+        !matches!(
+            self.parent.white_space,
+            WhiteSpace::NoWrap | WhiteSpace::Pre
+        )
+    }
+
+    pub(super) fn marker(&mut self, owner: NodeId, text: &str, measure: &mut impl TextMeasurer) {
+        let text = format!("{text} ");
+        let style = Rc::clone(&self.parent);
+        let metrics = measure.measure(&style.font, &text);
+        self.clear_for(metrics.advance);
+        self.glyph(owner, &text, &style, metrics, false);
+    }
+
+    fn bounds(&self) -> (f64, f64) {
+        self.exclusions
+            .bounds(self.origin + self.y, 1.0, self.width)
+    }
+
+    fn current_width(&self) -> f64 {
+        let (left, right) = self.bounds();
+        (right - left).max(0.0)
+    }
+
+    fn clear_for(&mut self, width: f64) {
+        if !self.line.is_empty() || width > self.width + super::LAYOUT_EPSILON {
+            return;
+        }
+        while width > self.current_width() + super::LAYOUT_EPSILON {
+            if let Some(bottom) = self.exclusions.next_bottom(self.origin + self.y) {
+                if bottom - self.origin <= self.y {
+                    break;
+                }
+                self.y = bottom - self.origin;
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn text(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: Rc<ComputedStyle>,
+        measure: &mut impl TextMeasurer,
+    ) {
+        match style.white_space {
+            WhiteSpace::Pre | WhiteSpace::PreWrap => {
+                let text = text.replace('\t', "        ");
+                let mut lines = text.split('\n').peekable();
+                while let Some(line) = lines.next() {
+                    if style.white_space == WhiteSpace::PreWrap {
+                        self.breakable_text(owner, line, &style, measure, true);
+                    } else if !line.is_empty() {
+                        self.push_text(owner, line, &style, measure, false, false);
+                    }
+                    if lines.peek().is_some() {
+                        self.line_break(measure);
+                    }
+                }
+            }
+            WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine => {
+                let mut rest = text;
+                while !rest.is_empty() {
+                    let first = rest.chars().next().unwrap();
+                    if css_space(first) {
+                        if style.white_space == WhiteSpace::PreLine && first == '\n' {
+                            self.line_break(measure);
+                        } else if !self.line.is_empty() && self.collapsed.is_none() {
+                            self.collapsed = Some((owner, Rc::clone(&style)));
+                        }
+                        rest = &rest[first.len_utf8()..];
+                        continue;
+                    }
+                    let end = rest.find(css_space).unwrap_or(rest.len());
+                    if style.white_space == WhiteSpace::NoWrap {
+                        self.push_text(owner, &rest[..end], &style, measure, false, false);
+                    } else {
+                        self.breakable_text(owner, &rest[..end], &style, measure, true);
+                    }
+                    rest = &rest[end..];
+                }
+            }
+        }
+    }
+
+    fn breakable_text(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: &ComputedStyle,
+        measure: &mut impl TextMeasurer,
+        wrap: bool,
+    ) {
+        let mut breaks = unicode_linebreak::linebreaks(text).peekable();
+        if breaks.peek().is_some_and(|&(end, _)| end < text.len()) {
+            let transformed = style.text_transform.transform(text);
+            let advance = measure.measure(&style.font, &transformed).advance;
+            let space = self
+                .collapsed
+                .as_ref()
+                .map_or(0.0, |(_, style)| measure.measure(&style.font, " ").advance);
+            // Keep the same shaping as intrinsic width measurement when
+            // the text fits without taking any of its soft wrap opportunities.
+            if self.used + space + advance <= self.current_width() + super::LAYOUT_EPSILON {
+                self.push_text(owner, text, style, measure, wrap, false);
+                return;
+            }
+        }
+        let mut start = 0;
+        for (end, _) in breaks {
+            if end > start {
+                self.push_text(owner, &text[start..end], style, measure, wrap, start != 0);
+            }
+            start = end;
+        }
+    }
+
+    fn break_between(&self, text: &str) -> bool {
+        if let (Some(previous), Some(next)) = (self.trailing, text.chars().next()) {
+            let mut pair = String::with_capacity(8);
+            pair.push(previous);
+            pair.push(next);
+            unicode_linebreak::linebreaks(&pair).any(|(index, _)| index == previous.len_utf8())
+        } else {
+            false
+        }
+    }
+
+    fn push_text(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: &ComputedStyle,
+        measure: &mut impl TextMeasurer,
+        wrap: bool,
+        break_before: bool,
+    ) {
+        let text = style.text_transform.transform(text);
+        let text = text.as_str();
+        let metrics = measure.measure(&style.font, text);
+        self.clear_for(metrics.advance);
+        let pending = self.collapsed.take();
+        let spacing = pending
+            .as_ref()
+            .map(|(_, style)| measure.measure(&style.font, " "));
+        if wrap
+            && style.word_break != WordBreak::BreakAll
+            && !self.line.is_empty()
+            && (break_before || self.can_break || pending.is_some() || self.break_between(text))
+            && self.used + spacing.map_or(0.0, |metrics| metrics.advance) + metrics.advance
+                > self.current_width() + super::LAYOUT_EPSILON
+        {
+            self.flush(false, measure);
+            self.search_space = pending.is_some();
+            self.clear_for(metrics.advance);
+        } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
+            self.glyph(owner, " ", &style, metrics, true);
+        }
+        if wrap
+            && overflow_wrap(style) != OverflowWrap::Normal
+            && self.used + metrics.advance > self.current_width() + super::LAYOUT_EPSILON
+        {
+            self.wrap_graphemes(owner, text, style, measure);
+        } else {
+            self.glyph(owner, text, style, metrics, true);
+        }
+        self.trailing = text.chars().last();
+        self.can_break = false;
+    }
+
+    fn wrap_graphemes(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: &ComputedStyle,
+        measure: &mut impl TextMeasurer,
+    ) {
+        let ends = crate::raster::grapheme_ends(text);
+        let mut first = 0;
+        let mut start = 0;
+        while first < ends.len() {
+            let head = measure.measure(&style.font, &text[start..ends[first]]);
+            if !self.line.is_empty()
+                && self.used + head.advance > self.current_width() + super::LAYOUT_EPSILON
+            {
+                self.flush(false, measure);
+            }
+            self.clear_for(head.advance);
+            let available = (self.current_width() - self.used).max(0.0);
+            let mut last = first;
+            let mut metrics = head;
+            // Probe short prefixes first to avoid shaping the entire suffix for every line.
+            let mut next = first + 1;
+            while next < ends.len() {
+                let candidate = measure.measure(&style.font, &text[start..ends[next]]);
+                if candidate.advance <= available + super::LAYOUT_EPSILON {
+                    last = next;
+                    metrics = candidate;
+                    next = first + 2 * (next - first);
+                } else {
+                    break;
+                }
+            }
+            let mut upper = next.min(ends.len());
+            while last + 1 < upper {
+                let mid = last + (upper - last) / 2;
+                let candidate = measure.measure(&style.font, &text[start..ends[mid]]);
+                if candidate.advance <= available + super::LAYOUT_EPSILON {
+                    last = mid;
+                    metrics = candidate;
+                } else {
+                    upper = mid;
+                }
+            }
+            self.glyph(owner, &text[start..ends[last]], style, metrics, true);
+            start = ends[last];
+            first = last + 1;
+            if first < ends.len() {
+                self.flush(false, measure);
+            }
+        }
+    }
+
+    fn glyph(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: &ComputedStyle,
+        metrics: TextMetrics,
+        searchable: bool,
+    ) {
+        let (baseline, height) = line_metrics(style, metrics);
+        self.line.push(Piece {
+            fragment: Fragment {
+                node: Some(owner),
+                pointer_events: style.pointer_events && style.visible,
+                cursor: style.cursor,
+                rect: Rect {
+                    x: self.used,
+                    y: 0.0,
+                    width: metrics.advance,
+                    height,
+                },
+                kind: FragmentKind::Text(TextPaint {
+                    text: text.to_owned(),
+                    font: style.font.clone(),
+                    color: if style.visible {
+                        style.color
+                    } else {
+                        crate::css::Color::TRANSPARENT
+                    },
+                    gradient: if style.visible && style.color.3 == 0 {
+                        style.text_gradient.clone()
+                    } else {
+                        None
+                    },
+                    baseline,
+                    underline: style.underline,
+                    searchable: searchable && style.visible,
+                    selectable: style.user_select != crate::css::UserSelect::None,
+                    search_space_before: std::mem::take(&mut self.search_space),
+                }),
+                children: Vec::new(),
+            },
+            baseline,
+            outer_height: height,
+        });
+        self.used += metrics.advance;
+    }
+
+    pub fn atomic(&mut self, item: ElementBox, measure: &mut impl TextMeasurer) {
+        let baseline = last_baseline(&item.fragment)
+            .unwrap_or(item.fragment.rect.height + item.edges.margin(2));
+        self.atomic_piece(
+            item.fragment,
+            item.edges.margin.map(|margin| margin.unwrap_or(0.0)),
+            baseline,
+            measure,
+        );
+    }
+
+    pub(super) fn atomic_piece(
+        &mut self,
+        mut fragment: Fragment,
+        [top, right, bottom, left]: [f64; 4],
+        baseline: f64,
+        measure: &mut impl TextMeasurer,
+    ) {
+        let width = fragment.rect.width + left + right;
+        self.clear_for(width);
+        let pending = self.collapsed.take();
+        let spacing = pending
+            .as_ref()
+            .map(|(_, style)| measure.measure(&style.font, " "));
+        if self.allows_wrapping()
+            && !self.line.is_empty()
+            && self.used + width + spacing.map_or(0.0, |metrics| metrics.advance)
+                > self.current_width() + super::LAYOUT_EPSILON
+        {
+            self.flush(false, measure);
+            self.clear_for(width);
+        } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
+            self.glyph(owner, " ", &style, metrics, true);
+        }
+        let outer_height = fragment.rect.height + top + bottom;
+        fragment.rect = fragment.rect.offset(self.used + left, top);
+        self.line.push(Piece {
+            fragment,
+            baseline: baseline + top,
+            outer_height,
+        });
+        self.used += width;
+        self.trailing = None;
+        self.can_break = true;
+    }
+
+    pub fn soft_break(&mut self) {
+        self.can_break = true;
+    }
+
+    pub fn anchor(&mut self, node: NodeId) {
+        let (left, _) = self.bounds();
+        self.fragments.push(Fragment {
+            node: Some(node),
+            pointer_events: false,
+            cursor: crate::css::Cursor::Auto,
+            rect: Rect {
+                x: left + self.used,
+                y: self.y,
+                ..Rect::default()
+            },
+            kind: FragmentKind::Box(BoxPaint::new(
+                Color::TRANSPARENT,
+                [Border::default(); 4],
+                [0.0; 4],
+                Color::TRANSPARENT,
+                false,
+            )),
+            children: Vec::new(),
+        });
+    }
+
+    pub fn line_break(&mut self, measure: &mut impl TextMeasurer) {
+        self.flush(true, measure);
+        self.search_space = true;
+    }
+
+    fn flush(&mut self, force: bool, measure: &mut impl TextMeasurer) {
+        self.collapsed = None;
+        self.can_break = false;
+        self.trailing = None;
+        if self.line.is_empty() && !force {
+            return;
+        }
+        let (strut, natural) = line_metrics(&self.parent, measure.measure(&self.parent.font, ""));
+        let ascent = self
+            .line
+            .iter()
+            .map(|piece| piece.baseline)
+            .fold(strut, f64::max);
+        let descent = self
+            .line
+            .iter()
+            .map(|piece| piece.outer_height - piece.baseline)
+            .fold(natural - strut, f64::max);
+        let (left, right) = self.bounds();
+        let available = if right.is_finite() {
+            (right - left).max(0.0) - self.used
+        } else {
+            0.0
+        };
+        let offset = left
+            + match self.parent.physical_text_alignment() {
+                TextAlign::Center => available / 2.0,
+                TextAlign::End | TextAlign::Right => available,
+                _ => 0.0,
+            };
+        // In an RTL line the first inline box sits at the right edge, so the
+        // left-to-right placement is mirrored inside the line box.
+        let content = self.used;
+        let right_to_left = self.parent.right_to_left;
+        for mut piece in self.line.drain(..) {
+            let mut dx = offset;
+            if right_to_left {
+                let within = piece.fragment.rect.x - left;
+                dx += content - within - piece.fragment.rect.width - within;
+            }
+            piece.fragment.rect = piece
+                .fragment
+                .rect
+                .offset(dx, self.y + ascent - piece.baseline);
+            self.fragments.push(piece.fragment);
+        }
+        self.y += ascent + descent;
+        self.used = 0.0;
+    }
+
+    pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {
+        self.flush(false, measure);
+        self.search_space = false;
+        Content {
+            fragments: std::mem::take(&mut self.fragments),
+            height: std::mem::take(&mut self.y),
+        }
+    }
+}
+
+pub(super) fn last_baseline(fragment: &Fragment) -> Option<f64> {
+    match &fragment.kind {
+        FragmentKind::Text(paint) => Some(paint.baseline),
+        FragmentKind::Box(paint) if !paint.clip => fragment.children.iter().rev().find_map(|child| {
+            last_baseline(child).map(|baseline| child.rect.y + baseline)
+        }),
+        _ => None,
+    }
+}

@@ -1,0 +1,16 @@
+pub(crate) mod canvas;
+pub(crate) mod forms;
+mod tokenizer;
+mod tree;
+mod xhtml;
+
+pub use tokenizer::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer};
+pub use tree::{
+    Document, FragmentContext, Namespace, Node, NodeId, NodeKind, parse, parse_fragment,
+    parse_input,
+};
+pub(crate) use tree::{
+    CssomRule, CssomSheet, CustomElementMutation, InsertPosition, Mutation, MutationRecord, ObserverKey, ObserverOptions, TreeError,
+    parse_with_initial_document,
+};
+pub(crate) use xhtml::{XhtmlError, parse_xhtml};

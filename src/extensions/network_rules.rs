@@ -1,0 +1,701 @@
+//! Static declarativeNetRequest rules for enabled, verified store extensions.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use aho_corasick::AhoCorasick;
+use regex::bytes::{Regex, RegexBuilder};
+use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
+use serde_json::Value;
+use url::Url;
+
+use super::{
+    Package,
+    content_scripts::{self, ContentScripts, ExtensionContent, MatchPattern},
+    registry,
+};
+
+const MAX_STATIC_RULES: usize = 30_000;
+const MAX_PROFILE_RULES: usize = 120_000;
+const MAX_RULESET_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct ProfileRules {
+    path: PathBuf,
+    cache: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    packages: Vec<registry::EnabledPackage>,
+    rules: Arc<Rules>,
+    checked: Option<Instant>,
+}
+
+impl ProfileRules {
+    pub fn new(profile: &Path) -> Self {
+        Self {
+            path: profile.join("extensions/registry.sqlite3"),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn profile_directory(&self) -> Option<&Path> {
+        self.path.parent()?.parent()
+    }
+
+    pub fn snapshot(&self, refresh: bool) -> Arc<Rules> {
+        let Ok(mut cache) = self.cache.lock() else {
+            return Arc::default();
+        };
+        if !refresh
+            && cache
+                .checked
+                .is_some_and(|checked| checked.elapsed() < Duration::from_millis(250))
+        {
+            return cache.rules.clone();
+        }
+        if !self.path.is_file() {
+            *cache = Cache::default();
+        } else if let Err(error) = self.reload(&mut cache) {
+            eprintln!("Kaze extension rules: {error}");
+            *cache = Cache::default();
+        }
+        cache.checked = Some(Instant::now());
+        cache.rules.clone()
+    }
+
+    fn reload(&self, cache: &mut Cache) -> rusqlite::Result<()> {
+        let mut db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        let tx = db.transaction()?;
+        let packages = registry::read_enabled(&tx)?;
+        if packages == cache.packages {
+            return Ok(());
+        }
+        let mut network = Vec::new();
+        let mut content = Vec::new();
+        let mut remaining = MAX_PROFILE_RULES;
+        let mut content_bytes = 8 * 1024 * 1024;
+        for package in &packages {
+            let mut archive = match package.open(&tx) {
+                Ok(archive) => archive,
+                Err(error) => {
+                    eprintln!("Kaze extension package: {error}");
+                    continue;
+                }
+            };
+            let Ok(manifest) = archive.manifest() else {
+                continue;
+            };
+            if remaining != 0 {
+                let compiled =
+                    Ruleset::from_package(&mut archive, &manifest, remaining.min(MAX_STATIC_RULES));
+                remaining -= compiled.rules.len();
+                if !compiled.rules.is_empty() {
+                    network.push(compiled);
+                }
+            }
+            if content_bytes != 0 {
+                let groups = content_scripts::load(&mut archive, &manifest, &mut content_bytes);
+                if !groups.is_empty() {
+                    content.push(ExtensionContent {
+                        id: Arc::from(package.id.as_str()),
+                        manifest: Arc::from(manifest.to_string()),
+                        groups,
+                        storage: manifest["permissions"]
+                            .as_array()
+                            .is_some_and(|permissions| {
+                                permissions
+                                    .iter()
+                                    .any(|permission| permission.as_str() == Some("storage"))
+                            })
+                            .then(|| {
+                                super::storage::Local::new(
+                                    self.path.clone(),
+                                    package.store.clone(),
+                                    package.id.clone(),
+                                )
+                            }),
+                    });
+                }
+            }
+        }
+        *cache = Cache {
+            packages,
+            rules: Arc::new(Rules { network, content }),
+            checked: None,
+        };
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Rules {
+    network: Vec<Ruleset>,
+    content: Vec<ExtensionContent>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub(crate) enum Kind {
+    #[serde(rename = "main_frame")]
+    MainFrame,
+    #[serde(rename = "sub_frame")]
+    SubFrame,
+    #[serde(rename = "stylesheet")]
+    Stylesheet,
+    #[serde(rename = "script")]
+    Script,
+    #[serde(rename = "image")]
+    Image,
+    #[serde(rename = "xmlhttprequest")]
+    Fetch,
+    #[serde(other)]
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Decision {
+    Pass,
+    Block,
+    Upgrade,
+}
+
+impl Rules {
+    pub fn content_styles(&self, url: &Url) -> Vec<Arc<crate::css::Stylesheet>> {
+        if restricted_extension_page(url) {
+            return Vec::new();
+        }
+        self.content
+            .iter()
+            .flat_map(|extension| &extension.groups)
+            .filter(|group| group.matches(url))
+            .flat_map(|group| group.sheets())
+            .collect()
+    }
+
+    pub fn content_scripts(&self, url: &Url) -> Vec<ContentScripts> {
+        if restricted_extension_page(url) {
+            return Vec::new();
+        }
+        self.content
+            .iter()
+            .filter_map(|extension| {
+                let scripts = extension
+                    .groups
+                    .iter()
+                    .filter(|group| group.matches(url))
+                    .flat_map(|group| group.scripts())
+                    .collect::<Vec<_>>();
+                (!scripts.is_empty()).then(|| ContentScripts {
+                    id: extension.id.clone(),
+                    manifest: extension.manifest.clone(),
+                    scripts,
+                    storage: extension.storage.clone(),
+                })
+            })
+            .take(16)
+            .collect()
+    }
+
+    pub fn decide(&self, url: &Url, source: Option<&Url>, kind: Kind, method: &str) -> Decision {
+        if self.network.is_empty()
+            || restricted_extension_page(url)
+            || source.is_some_and(restricted_extension_page)
+        {
+            return Decision::Pass;
+        }
+        let Some(host) = url.host_str() else {
+            return Decision::Pass;
+        };
+        let source_host = source.and_then(Url::host_str);
+        let request = Request {
+            url: &url[..url::Position::AfterQuery],
+            target: url,
+            source,
+            host,
+            source_host,
+            first_party: source_host.is_some_and(|source| site(source) == site(host)),
+            http: url.scheme() == "http",
+            kind,
+            method,
+        };
+        let mut result = Decision::Pass;
+        for rules in &self.network {
+            match rules.decide(&request) {
+                Decision::Block => return Decision::Block,
+                Decision::Upgrade => result = Decision::Upgrade,
+                Decision::Pass => {}
+            }
+        }
+        result
+    }
+}
+
+fn site(host: &str) -> &str {
+    psl::domain_str(host).unwrap_or(host)
+}
+
+fn restricted_extension_page(url: &Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some(
+            "addons.mozilla.org"
+                | "chromewebstore.google.com"
+                | "accounts.firefox.com"
+                | "api.accounts.firefox.com"
+                | "oauth.accounts.firefox.com"
+                | "profile.accounts.firefox.com"
+                | "accounts-static.cdn.mozilla.net"
+                | "content.cdn.mozilla.net"
+                | "discovery.addons.mozilla.org"
+                | "input.mozilla.org"
+                | "install.mozilla.org"
+                | "support.mozilla.org"
+                | "sync.services.mozilla.com"
+        )
+    ) || (url.host_str() == Some("chrome.google.com") && url.path().starts_with("/webstore"))
+}
+
+struct Request<'a> {
+    url: &'a str,
+    target: &'a Url,
+    source: Option<&'a Url>,
+    host: &'a str,
+    source_host: Option<&'a str>,
+    first_party: bool,
+    http: bool,
+    kind: Kind,
+    method: &'a str,
+}
+
+#[derive(Default)]
+struct Ruleset {
+    rules: Vec<Rule>,
+    literals: Option<AhoCorasick>,
+    by_literal: Vec<Vec<usize>>,
+    by_domain: HashMap<String, Vec<usize>>,
+    unindexed: Vec<usize>,
+    host_permissions: Option<Vec<MatchPattern>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleResource {
+    enabled: bool,
+    path: String,
+}
+
+impl Ruleset {
+    fn from_package(package: &mut Package, manifest: &Value, limit: usize) -> Self {
+        let Some(permissions) = manifest["permissions"].as_array() else {
+            return Self::default();
+        };
+        let implicit = permissions
+            .iter()
+            .any(|permission| permission == "declarativeNetRequest");
+        let access = permissions
+            .iter()
+            .any(|permission| permission == "declarativeNetRequestWithHostAccess");
+        if !implicit && !access {
+            return Self::default();
+        }
+        let host_permissions = (!implicit).then(|| {
+            manifest["host_permissions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(permissions)
+                .filter_map(Value::as_str)
+                .filter_map(MatchPattern::parse)
+                .collect()
+        });
+        if host_permissions.as_ref().is_some_and(Vec::is_empty) {
+            return Self::default();
+        }
+        let Ok(resources) = serde_json::from_value::<Vec<RuleResource>>(
+            manifest["declarative_net_request"]["rule_resources"].clone(),
+        ) else {
+            return Self::default();
+        };
+        let mut rules = Vec::new();
+        let mut remaining_bytes = MAX_RULESET_BYTES;
+        for resource in resources
+            .into_iter()
+            .filter(|resource| resource.enabled)
+            .take(50)
+        {
+            if rules.len() >= limit || remaining_bytes == 0 {
+                break;
+            }
+            let path = resource.path.trim_start_matches('/');
+            let Ok(json) = package.read(path, remaining_bytes) else {
+                continue;
+            };
+            remaining_bytes -= json.len() as u64;
+            let Ok(items) = serde_json::from_str::<Vec<Value>>(&json) else {
+                continue;
+            };
+            rules.extend(
+                items
+                    .into_iter()
+                    .filter_map(Rule::parse)
+                    .take(limit - rules.len()),
+            );
+        }
+        let mut result = Self::index(rules);
+        result.host_permissions = host_permissions;
+        result
+    }
+
+    fn index(rules: Vec<Rule>) -> Self {
+        let mut result = Self {
+            rules,
+            ..Self::default()
+        };
+        let mut literals = HashMap::<String, usize>::new();
+        for (id, rule) in result.rules.iter().enumerate() {
+            if let Some(literal) = &rule.literal {
+                let index = *literals
+                    .entry(literal.to_ascii_lowercase())
+                    .or_insert_with(|| {
+                        result.by_literal.push(Vec::new());
+                        result.by_literal.len() - 1
+                    });
+                result.by_literal[index].push(id);
+            } else if let Some(domains) = &rule.condition.request_domains {
+                for domain in domains {
+                    result.by_domain.entry(domain.clone()).or_default().push(id);
+                }
+            } else {
+                result.unindexed.push(id);
+            }
+        }
+        let mut patterns = vec![String::new(); literals.len()];
+        for (pattern, index) in literals {
+            patterns[index] = pattern;
+        }
+        if !patterns.is_empty() {
+            match AhoCorasick::builder()
+                .ascii_case_insensitive(true)
+                .build(patterns)
+            {
+                Ok(index) => result.literals = Some(index),
+                Err(_) => result
+                    .unindexed
+                    .extend(result.by_literal.iter().flatten().copied()),
+            }
+        }
+        result
+    }
+
+    fn decide(&self, request: &Request<'_>) -> Decision {
+        if let Some(hosts) = &self.host_permissions {
+            let allowed = |url: &Url| hosts.iter().any(|pattern| pattern.matches_host(url));
+            if !allowed(request.target)
+                || (request.kind != Kind::MainFrame && !request.source.is_some_and(allowed))
+            {
+                return Decision::Pass;
+            }
+        }
+        let mut best = (0, Action::Allow);
+        let mut consider = |id: usize| {
+            let rule = &self.rules[id];
+            let priority = (rule.priority, rule.action);
+            if priority > best && rule.matches(request) {
+                best = priority;
+            }
+        };
+        self.unindexed.iter().copied().for_each(&mut consider);
+        for domain in domains(request.host) {
+            if let Some(ids) = self.by_domain.get(domain) {
+                ids.iter().copied().for_each(&mut consider);
+            }
+        }
+        if let Some(index) = &self.literals {
+            for matched in index.find_overlapping_iter(request.url.as_bytes()) {
+                self.by_literal[matched.pattern().as_usize()]
+                    .iter()
+                    .copied()
+                    .for_each(&mut consider);
+            }
+        }
+        match best.1 {
+            Action::Block => Decision::Block,
+            Action::Upgrade => Decision::Upgrade,
+            Action::Allow => Decision::Pass,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+enum Action {
+    #[serde(rename = "upgradeScheme")]
+    Upgrade,
+    #[serde(rename = "block")]
+    Block,
+    #[serde(rename = "allow")]
+    Allow,
+}
+
+#[derive(Deserialize)]
+struct RuleAction {
+    #[serde(rename = "type")]
+    kind: Action,
+}
+
+#[derive(Deserialize)]
+struct StaticRule {
+    priority: Option<u32>,
+    action: RuleAction,
+    condition: Condition,
+}
+
+struct Rule {
+    priority: u32,
+    action: Action,
+    condition: Condition,
+    filter: Option<Regex>,
+    literal: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Condition {
+    url_filter: Option<String>,
+    regex_filter: Option<String>,
+    is_url_filter_case_sensitive: Option<bool>,
+    request_domains: Option<HashSet<String>>,
+    excluded_request_domains: Option<HashSet<String>>,
+    #[serde(alias = "domains")]
+    initiator_domains: Option<HashSet<String>>,
+    #[serde(alias = "excludedDomains")]
+    excluded_initiator_domains: Option<HashSet<String>>,
+    domain_type: Option<Party>,
+    resource_types: Option<Vec<Kind>>,
+    excluded_resource_types: Option<Vec<Kind>>,
+    request_methods: Option<Vec<String>>,
+    excluded_request_methods: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Party {
+    FirstParty,
+    ThirdParty,
+}
+
+impl Rule {
+    fn parse(input: Value) -> Option<Self> {
+        let StaticRule {
+            priority,
+            action,
+            condition,
+        } = serde_json::from_value(input).ok()?;
+        let sensitive = condition.is_url_filter_case_sensitive.unwrap_or(false);
+        let (filter, literal) = match (&condition.url_filter, &condition.regex_filter) {
+            (Some(pattern), None) => {
+                let (expression, literal) = url_filter(pattern)?;
+                (Some(regex(&expression, sensitive)?), literal)
+            }
+            (None, Some(expression)) => (Some(regex(expression, sensitive)?), None),
+            (None, None) => (None, None),
+            _ => return None,
+        };
+        let priority = priority.unwrap_or(1);
+        (priority > 0).then_some(Self {
+            priority,
+            action: action.kind,
+            condition,
+            filter,
+            literal,
+        })
+    }
+
+    fn matches(&self, request: &Request<'_>) -> bool {
+        let condition = &self.condition;
+        let kind = request.kind;
+        (self.action != Action::Upgrade || request.http)
+            && condition.resource_types.as_ref().map_or(
+                kind != Kind::MainFrame || condition.excluded_resource_types.is_some(),
+                |types| types.contains(&kind),
+            )
+            && condition
+                .excluded_resource_types
+                .as_ref()
+                .is_none_or(|types| !types.contains(&kind))
+            && domain_filter(
+                Some(request.host),
+                &condition.request_domains,
+                &condition.excluded_request_domains,
+            )
+            && domain_filter(
+                request.source_host,
+                &condition.initiator_domains,
+                &condition.excluded_initiator_domains,
+            )
+            && condition
+                .domain_type
+                .as_ref()
+                .is_none_or(|party| matches!(party, Party::FirstParty) == request.first_party)
+            && condition.request_methods.as_ref().is_none_or(|methods| {
+                methods
+                    .iter()
+                    .any(|method| method.eq_ignore_ascii_case(request.method))
+            })
+            && condition
+                .excluded_request_methods
+                .as_ref()
+                .is_none_or(|methods| {
+                    methods
+                        .iter()
+                        .all(|method| !method.eq_ignore_ascii_case(request.method))
+                })
+            && self
+                .filter
+                .as_ref()
+                .is_none_or(|filter| filter.is_match(request.url.as_bytes()))
+    }
+}
+
+fn domains(host: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(host).chain(host.match_indices('.').map(|(index, _)| &host[index + 1..]))
+}
+
+fn domain_filter(
+    host: Option<&str>,
+    include: &Option<HashSet<String>>,
+    exclude: &Option<HashSet<String>>,
+) -> bool {
+    let matches = |list: &HashSet<String>| {
+        host.is_some_and(|host| domains(host).any(|candidate| list.contains(candidate)))
+    };
+    include.as_ref().is_none_or(matches) && !exclude.as_ref().is_some_and(matches)
+}
+
+fn regex(expression: &str, sensitive: bool) -> Option<Regex> {
+    if expression.len() > 8192 || !expression.is_ascii() {
+        return None;
+    }
+    RegexBuilder::new(expression)
+        .case_insensitive(!sensitive)
+        .unicode(false)
+        .size_limit(128 * 1024)
+        .dfa_size_limit(32 * 1024)
+        .build()
+        .ok()
+}
+
+fn url_filter(pattern: &str) -> Option<(String, Option<String>)> {
+    if pattern.is_empty() || pattern.len() > 2048 || !pattern.is_ascii() {
+        return None;
+    }
+    let (start, pattern) = if let Some(pattern) = pattern.strip_prefix("||") {
+        if pattern.starts_with('*') {
+            return None;
+        }
+        (r"\Ahttps?://(?:[^/?#:@]+\.)?", pattern)
+    } else if let Some(pattern) = pattern.strip_prefix('|') {
+        (r"\A", pattern)
+    } else {
+        ("", pattern)
+    };
+    let (pattern, end) = pattern
+        .strip_suffix('|')
+        .map_or((pattern, ""), |pattern| (pattern, r"\z"));
+    if pattern.contains('|') {
+        return None;
+    }
+    let mut expression = String::from(start);
+    for ch in pattern.chars() {
+        match ch {
+            '*' => expression.push_str(".*"),
+            '^' => expression.push_str(r"(?:[^a-zA-Z0-9_.%\-]|\z)"),
+            '.' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | '\\' => {
+                expression.push('\\');
+                expression.push(ch);
+            }
+            _ => expression.push(ch),
+        }
+    }
+    expression.push_str(end);
+    let literal = pattern
+        .split(['*', '^'])
+        .max_by_key(|part| part.len())
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned);
+    Some((expression, literal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn matching_respects_extension_priority_domain_and_resource_type() {
+        let parse = |rules: Vec<Value>| {
+            Ruleset::index(
+                rules
+                    .into_iter()
+                    .map(|value| Rule::parse(value).unwrap())
+                    .collect(),
+            )
+        };
+        let mut rules = Rules {
+            network: vec![parse(vec![
+                json!({"action":{"type":"block"},"condition":{"urlFilter":"||example.test^","resourceTypes":["script"]}}),
+                json!({"action":{"type":"allow"},"condition":{"urlFilter":"|https://cdn.example.test/important.js|"}}),
+                json!({"action":{"type":"upgradeScheme"},"condition":{"requestDomains":["example.test"],"resourceTypes":["image"]}}),
+            ])],
+            content: Vec::new(),
+        };
+        let decision = |rules: &Rules, text: &str, kind| {
+            rules.decide(&Url::parse(text).unwrap(), None, kind, "GET")
+        };
+        assert_eq!(
+            decision(&rules, "https://cdn.example.test/ad.js", Kind::Script),
+            Decision::Block
+        );
+        assert_eq!(
+            decision(
+                &rules,
+                "https://cdn.example.test/important.js",
+                Kind::Script
+            ),
+            Decision::Pass
+        );
+        assert_eq!(
+            decision(
+                &rules,
+                "https://cdn.example.test.fake.test/ad.js",
+                Kind::Script
+            ),
+            Decision::Pass
+        );
+        assert_eq!(
+            decision(&rules, "https://cdn.example.test/ad.js", Kind::MainFrame),
+            Decision::Pass
+        );
+        assert_eq!(
+            decision(&rules, "http://cdn.example.test/pixel", Kind::Image),
+            Decision::Upgrade
+        );
+        rules.network.push(parse(vec![
+            json!({"action":{"type":"block"},"condition":{"regexFilter":"important[.]js$"}}),
+        ]));
+        assert_eq!(
+            decision(
+                &rules,
+                "https://cdn.example.test/important.js",
+                Kind::Script
+            ),
+            Decision::Block
+        );
+    }
+}

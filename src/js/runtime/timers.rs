@@ -1,0 +1,736 @@
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use super::{
+    Error, ErrorKind, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    properties::Attributes, to_u32,
+};
+
+const MAX_TIMERS: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Method {
+    Timeout,
+    Interval,
+    ClearTimeout,
+    ClearInterval,
+    AnimationFrame,
+    CancelAnimationFrame,
+    IdleCallback,
+    CancelIdleCallback,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PerformanceMethod {
+    Mark,
+    Measure,
+    Entries,
+    EntriesByName,
+    EntriesByType,
+    ClearMarks,
+    ClearMeasures,
+    ToJson,
+}
+
+struct PerformanceEntry {
+    name: super::JsString,
+    entry_type: &'static str,
+    start: f64,
+    object: ObjectId,
+}
+
+#[derive(Clone)]
+enum Handler {
+    Function(Value, Vec<Value>),
+    Source(super::JsString),
+    Frame(Value),
+}
+
+struct Timer {
+    due: Instant,
+    order: u64,
+    nesting: u32,
+    delay: i32,
+    repeat: bool,
+    handler: Handler,
+    /// Script that scheduled the callback, for `KAZE_TRACE` diagnostics.
+    script: Option<NodeId>,
+}
+
+#[derive(Default)]
+pub(super) struct Timers {
+    active: BTreeMap<i32, Timer>,
+    abort: BTreeMap<(Instant, u64), ObjectId>,
+    next_id: i32,
+    order: u64,
+    nesting: u32,
+    origin: Option<Instant>,
+    marks: Vec<PerformanceEntry>,
+}
+
+impl Timers {
+    fn next(&self) -> Option<(i32, &Timer)> {
+        self.active
+            .iter()
+            .min_by_key(|(_, timer)| (timer.due, timer.order))
+            .map(|(&id, timer)| (id, timer))
+    }
+
+    fn schedule(
+        &mut self,
+        id: i32,
+        handler: Handler,
+        delay: i32,
+        repeat: bool,
+        script: Option<NodeId>,
+    ) {
+        let minimum = if self.nesting > 5 { 4 } else { 0 };
+        let now = Instant::now();
+        let due = if matches!(handler, Handler::Frame(_)) {
+            let start = self.origin.unwrap_or(now);
+            let elapsed = start.elapsed().as_millis() as u64;
+            start + Duration::from_millis((elapsed / 16 + 1) * 16)
+        } else {
+            now + Duration::from_millis(delay.max(minimum) as u64)
+        };
+        self.order = self.order.wrapping_add(1);
+        self.active.insert(
+            id,
+            Timer {
+                due,
+                order: self.order,
+                nesting: self.nesting.saturating_add(1),
+                delay,
+                repeat,
+                handler,
+                script,
+            },
+        );
+    }
+}
+
+impl Realm {
+    pub(super) fn install_timers(&mut self) {
+        self.install_performance();
+        for (name, method, arity) in [
+            ("setTimeout", Method::Timeout, 1),
+            ("setInterval", Method::Interval, 1),
+            ("clearTimeout", Method::ClearTimeout, 0),
+            ("clearInterval", Method::ClearInterval, 0),
+            ("requestAnimationFrame", Method::AnimationFrame, 1),
+            ("cancelAnimationFrame", Method::CancelAnimationFrame, 1),
+            ("requestIdleCallback", Method::IdleCallback, 1),
+            ("cancelIdleCallback", Method::CancelIdleCallback, 1),
+        ] {
+            let id = self.builtin(ObjectKind::Native(Native::Timer(method)));
+            let function = &mut self.objects[id.0];
+            function
+                .properties
+                .insert("name".into(), Value::String(name.into()));
+            function
+                .properties
+                .insert("length".into(), Value::Number(f64::from(arity)));
+            for property in ["name", "length"] {
+                function
+                    .descriptors
+                    .insert(property.into(), Attributes::data(false, false, true));
+            }
+            self.define_global(name, id);
+        }
+    }
+
+    fn install_performance(&mut self) {
+        let start = Instant::now();
+        self.timers.origin = Some(start);
+        let since_epoch = super::date::epoch_millis();
+        let performance = self.builtin(ObjectKind::Performance(start));
+        // Navigation timing is always resolvable by name; pages measure against
+        // `navigationStart` before creating any marks of their own.
+        if let Ok(object) = self.object(ObjectKind::Ordinary) {
+            for (key, value) in [
+                ("name", Value::String("navigationStart".into())),
+                ("entryType", Value::String("navigation".into())),
+                ("startTime", Value::Number(0.0)),
+                ("duration", Value::Number(0.0)),
+            ] {
+                self.objects[object.0].properties.insert(key.into(), value);
+            }
+            self.timers.marks.push(PerformanceEntry {
+                name: "navigationStart".into(),
+                entry_type: "navigation",
+                start: 0.0,
+                object,
+            });
+        }
+        let now = self.builtin(ObjectKind::Native(Native::PerformanceNow));
+        self.objects[now.0]
+            .properties
+            .insert("name".into(), Value::String("now".into()));
+        self.objects[now.0]
+            .properties
+            .insert("length".into(), Value::Number(0.0));
+        self.install_builtin_method(performance, "now", now);
+        for (name, method, arity) in [
+            ("mark", PerformanceMethod::Mark, 1),
+            ("measure", PerformanceMethod::Measure, 1),
+            ("getEntries", PerformanceMethod::Entries, 0),
+            ("getEntriesByName", PerformanceMethod::EntriesByName, 1),
+            ("getEntriesByType", PerformanceMethod::EntriesByType, 1),
+            ("clearMarks", PerformanceMethod::ClearMarks, 0),
+            ("clearMeasures", PerformanceMethod::ClearMeasures, 0),
+        ] {
+            let function = self.function_builtin(name, arity, Native::Performance(method));
+            self.install_builtin_method(performance, name, function);
+        }
+        self.objects[performance.0]
+            .properties
+            .insert("timeOrigin".into(), Value::Number(since_epoch.floor()));
+        self.objects[performance.0]
+            .descriptors
+            .insert("timeOrigin".into(), Attributes::data(false, true, true));
+        let timing = self.builtin(ObjectKind::Ordinary);
+        self.objects[timing.0]
+            .properties
+            .insert("navigationStart".into(), Value::Number(since_epoch.floor()));
+        self.objects[timing.0].descriptors.insert(
+            "navigationStart".into(),
+            Attributes::data(false, true, true),
+        );
+        self.objects[performance.0]
+            .properties
+            .insert("timing".into(), Value::Object(timing));
+        // Navigation Timing Level 1: still read by analytics and telemetry
+        // that predates the Level 2 entry types.
+        let navigation = self.builtin(ObjectKind::Ordinary);
+        for (name, value) in [
+            ("type", Value::Number(0.0)),
+            ("redirectCount", Value::Number(0.0)),
+            ("TYPE_NAVIGATE", Value::Number(0.0)),
+            ("TYPE_RELOAD", Value::Number(1.0)),
+            ("TYPE_BACK_FORWARD", Value::Number(2.0)),
+            ("TYPE_RESERVED", Value::Number(255.0)),
+        ] {
+            self.objects[navigation.0]
+                .properties
+                .insert(name.into(), value);
+            self.objects[navigation.0]
+                .descriptors
+                .insert(name.into(), Attributes::data(false, true, true));
+        }
+        self.objects[performance.0]
+            .properties
+            .insert("navigation".into(), Value::Object(navigation));
+        self.objects[performance.0].descriptors.insert(
+            "navigation".into(),
+            Attributes::data(false, true, true),
+        );
+        let memory = self.builtin(ObjectKind::Ordinary);
+        for (name, value) in [
+            ("jsHeapSizeLimit", Value::Number(2_174_000_000.0)),
+            ("totalJSHeapSize", Value::Number(24_000_000.0)),
+            ("usedJSHeapSize", Value::Number(12_000_000.0)),
+        ] {
+            self.objects[memory.0].properties.insert(name.into(), value);
+        }
+        self.objects[performance.0]
+            .properties
+            .insert("memory".into(), Value::Object(memory));
+        let to_json = self.function_builtin("toJSON", 0, Native::Performance(PerformanceMethod::ToJson));
+        self.install_builtin_method(performance, "toJSON", to_json);
+        self.define_global("performance", performance);
+    }
+
+    pub(super) fn performance_now(&self, receiver: Value) -> RuntimeResult<Value> {
+        if let Value::Object(id) = receiver
+            && let ObjectKind::Performance(start) = self.objects[id.0].kind
+        {
+            return Ok(Value::Number(start.elapsed().as_secs_f64() * 1000.0));
+        }
+        Err(Error::new(ErrorKind::Type, "Invalid Performance receiver").into())
+    }
+
+    fn last_mark_time(&self, name: &super::JsString) -> Option<f64> {
+        self.timers
+            .marks
+            .iter()
+            .rev()
+            .find(|entry| {
+                matches!(entry.entry_type, "mark" | "navigation") && &entry.name == name
+            })
+            .map(|entry| entry.start)
+    }
+
+    pub(super) fn performance_native(
+        &mut self,
+        method: PerformanceMethod,
+        receiver: Value,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let now = self.performance_now(receiver)?;
+        let argument = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        match method {
+            PerformanceMethod::Mark => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "mark requires a name").into());
+                }
+                let name = self.as_string(argument(0))?;
+                let options = argument(1);
+                let (start, detail) = if options.nullish() {
+                    (now, Value::Null)
+                } else {
+                    if !matches!(options, Value::Object(_)) {
+                        return Err(
+                            Error::new(ErrorKind::Type, "mark options must be an object").into(),
+                        );
+                    }
+                    let detail = self.read_property(&options, &"detail".into())?;
+                    let detail = if detail == Value::Undefined {
+                        Value::Null
+                    } else {
+                        detail
+                    };
+                    let start = self.read_property(&options, &"startTime".into())?;
+                    let start = if start == Value::Undefined {
+                        now
+                    } else {
+                        Value::Number(self.as_number(start)?)
+                    };
+                    if !matches!(start, Value::Number(number) if number.is_finite() && number >= 0.0)
+                    {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "mark start time must be non-negative and finite",
+                        )
+                        .into());
+                    }
+                    (start, detail)
+                };
+                let Value::Number(time) = start else {
+                    unreachable!()
+                };
+                let object = self.object(ObjectKind::Ordinary)?;
+                for (key, value) in [
+                    ("name", Value::String(name.clone())),
+                    ("entryType", Value::String("mark".into())),
+                    ("startTime", start),
+                    ("duration", Value::Number(0.0)),
+                    ("detail", detail),
+                ] {
+                    self.objects[object.0].properties.insert(key.into(), value);
+                    self.objects[object.0]
+                        .descriptors
+                        .insert(key.into(), Attributes::data(false, true, true));
+                }
+                self.timers.marks.push(PerformanceEntry {
+                    name,
+                    entry_type: "mark",
+                    start: time,
+                    object,
+                });
+                Ok(Value::Object(object))
+            }
+            PerformanceMethod::Measure => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "measure requires a name").into());
+                }
+                let name = self.as_string(argument(0))?;
+                let Value::Number(now) = now else {
+                    unreachable!()
+                };
+                let options = argument(1);
+                let undefined = |value: &Value| matches!(value, Value::Undefined);
+                let mut detail = Value::Null;
+                let mut start = None;
+                let mut end = None;
+                let mut duration = None;
+                let legacy_start = argument(1);
+                let legacy_end = argument(2);
+                if matches!(legacy_start, Value::String(_)) && matches!(legacy_end, Value::String(_))
+                {
+                    for (value, slot) in [
+                        (legacy_start, &mut start),
+                        (legacy_end, &mut end),
+                    ] {
+                        let Value::String(mark) = value else {
+                            unreachable!()
+                        };
+                        *slot = Some(self.last_mark_time(&mark).ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::Syntax,
+                                "measure refers to a mark that does not exist",
+                            )
+                        })?);
+                    }
+                } else if let Value::String(mark) = &legacy_start {
+                    start = Some(self.last_mark_time(mark).ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::Syntax,
+                            "measure refers to a mark that does not exist",
+                        )
+                    })?);
+                } else if !options.nullish() {
+                    if !matches!(options, Value::Object(_)) {
+                        return Err(
+                            Error::new(ErrorKind::Type, "measure options must be an object").into(),
+                        );
+                    }
+                    let read = self.read_property(&options, &"detail".into())?;
+                    if !undefined(&read) {
+                        detail = read;
+                    }
+                    for (key, slot) in [("start", &mut start), ("end", &mut end)] {
+                        let value = self.read_property(&options, &key.into())?;
+                        if undefined(&value) {
+                            continue;
+                        }
+                        let time = match value {
+                            Value::String(mark) => self.last_mark_time(&mark).ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::Syntax,
+                                    "measure refers to a mark that does not exist",
+                                )
+                            })?,
+                            value => self.as_number(value)?,
+                        };
+                        if !time.is_finite() || time < 0.0 {
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "measure times must be non-negative and finite",
+                            )
+                            .into());
+                        }
+                        *slot = Some(time);
+                    }
+                    let value = self.read_property(&options, &"duration".into())?;
+                    if !undefined(&value) {
+                        let time = self.as_number(value)?;
+                        if !time.is_finite() || time < 0.0 {
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "measure duration must be non-negative and finite",
+                            )
+                            .into());
+                        }
+                        duration = Some(time);
+                    }
+                }
+                if duration.is_some() && end.is_some() {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "measure accepts either an end time or a duration",
+                    )
+                    .into());
+                }
+                let start = start
+                    .or_else(|| self.last_mark_time(&name))
+                    .unwrap_or(0.0);
+                let end = end.unwrap_or(now);
+                let duration = duration.unwrap_or_else(|| (end - start).max(0.0));
+                let object = self.object(ObjectKind::Ordinary)?;
+                for (key, value) in [
+                    ("name", Value::String(name.clone())),
+                    ("entryType", Value::String("measure".into())),
+                    ("startTime", Value::Number(start)),
+                    ("duration", Value::Number(duration)),
+                    ("detail", detail),
+                ] {
+                    self.objects[object.0].properties.insert(key.into(), value);
+                    self.objects[object.0]
+                        .descriptors
+                        .insert(key.into(), Attributes::data(false, true, true));
+                }
+                self.timers.marks.push(PerformanceEntry {
+                    name,
+                    entry_type: "measure",
+                    start,
+                    object,
+                });
+                Ok(Value::Object(object))
+            }
+            PerformanceMethod::ToJson => {
+                let object = self.object(ObjectKind::Ordinary)?;
+                self.objects[object.0].properties.insert(
+                    "timeOrigin".into(),
+                    Value::Number(super::date::epoch_millis().floor()),
+                );
+                Ok(Value::Object(object))
+            }
+            PerformanceMethod::ClearMarks | PerformanceMethod::ClearMeasures => {
+                let kind = if matches!(method, PerformanceMethod::ClearMarks) {
+                    "mark"
+                } else {
+                    "measure"
+                };
+                let name = (argument(0) != Value::Undefined)
+                    .then(|| self.as_string(argument(0)))
+                    .transpose()?;
+                self.timers.marks.retain(|entry| {
+                    entry.entry_type != kind
+                        || name.as_ref().is_some_and(|name| name != &entry.name)
+                });
+                Ok(Value::Undefined)
+            }
+            method => {
+                let name = matches!(method, PerformanceMethod::EntriesByName)
+                    .then(|| self.as_string(argument(0)))
+                    .transpose()?;
+                let entry_type = if matches!(method, PerformanceMethod::EntriesByType) {
+                    Some(self.as_string(argument(0))?)
+                } else {
+                    (argument(1) != Value::Undefined
+                        && matches!(method, PerformanceMethod::EntriesByName))
+                    .then(|| self.as_string(argument(1)))
+                    .transpose()?
+                };
+                let mut entries = self
+                    .timers
+                    .marks
+                    .iter()
+                    .filter(|entry| name.as_ref().is_none_or(|name| name == &entry.name))
+                    .filter(|entry| {
+                        entry_type
+                            .as_ref()
+                            .is_none_or(|tag| tag.to_string_lossy() == entry.entry_type)
+                    })
+                    .map(|entry| (entry.start, entry.object))
+                    .collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.0.total_cmp(&right.0));
+                self.array_values(entries.into_iter().map(|(_, object)| Value::Object(object)))
+            }
+        }
+    }
+
+    pub(super) fn timer_native(
+        &mut self,
+        method: Method,
+        receiver: Value,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if !receiver.nullish() && receiver != Value::Object(ObjectId(0)) {
+            return Err(Error::new(ErrorKind::Type, "Invalid timer receiver").into());
+        }
+        let mut arguments = arguments.into_iter();
+        if matches!(
+            method,
+            Method::ClearTimeout
+                | Method::ClearInterval
+                | Method::CancelAnimationFrame
+                | Method::CancelIdleCallback
+        ) {
+            let id = to_u32(self.as_number(arguments.next().unwrap_or(Value::Undefined))?) as i32;
+            if self.timers.active.get(&id).is_some_and(|timer| {
+                matches!(timer.handler, Handler::Frame(_))
+                    == matches!(method, Method::CancelAnimationFrame)
+            }) {
+                self.timers.active.remove(&id);
+            }
+            return Ok(Value::Undefined);
+        }
+        let callback = arguments
+            .next()
+            .ok_or_else(|| Error::new(ErrorKind::Type, "Timer requires a handler"))?;
+        let frame = matches!(method, Method::AnimationFrame);
+        let idle = matches!(method, Method::IdleCallback);
+        let source = if self.callable(&callback) {
+            None
+        } else if frame {
+            return Err(
+                Error::new(ErrorKind::Type, "animation frame callback must be callable").into(),
+            );
+        } else {
+            self.check_string_compilation()?;
+            let source = self.as_string(callback.clone())?;
+            self.charge(1 + source.units().len() / 16)?;
+            Some(source)
+        };
+        let delay = if frame {
+            0
+        } else if idle {
+            1
+        } else {
+            to_u32(self.as_number(arguments.next().unwrap_or(Value::Undefined))?) as i32
+        };
+        if self.timers.active.len() + self.timers.abort.len() >= MAX_TIMERS {
+            return Err(Error::new(ErrorKind::Range, "Too many pending timers").into());
+        }
+        let handler = match source {
+            Some(source) => Handler::Source(source),
+            None if frame => Handler::Frame(callback),
+            None if idle => {
+                let deadline = self.object(ObjectKind::Ordinary)?;
+                self.set_property(deadline, "didTimeout".into(), Value::Boolean(false))?;
+                let remaining =
+                    self.function_builtin("timeRemaining", 0, Native::IdleTimeRemaining);
+                self.set_property(deadline, "timeRemaining".into(), Value::Object(remaining))?;
+                Handler::Function(callback, vec![Value::Object(deadline)])
+            }
+            None => {
+                self.charge(1 + arguments.len())?;
+                Handler::Function(callback, arguments.collect())
+            }
+        };
+        let id = loop {
+            self.timers.next_id = self.timers.next_id.checked_add(1).unwrap_or(1);
+            if !self.timers.active.contains_key(&self.timers.next_id) {
+                break self.timers.next_id;
+            }
+        };
+        let script = self.dom.as_ref().and_then(|dom| dom.current_script);
+        self.timers
+            .schedule(id, handler, delay, matches!(method, Method::Interval), script);
+        Ok(Value::Number(f64::from(id)))
+    }
+
+    pub(super) fn schedule_abort_timeout(
+        &mut self,
+        signal: ObjectId,
+        duration: Duration,
+    ) -> RuntimeResult<()> {
+        if self.timers.active.len() + self.timers.abort.len() >= MAX_TIMERS {
+            return Err(Error::new(ErrorKind::Range, "Too many pending timers").into());
+        }
+        let due = Instant::now()
+            .checked_add(duration)
+            .ok_or_else(|| Error::new(ErrorKind::Range, "Timeout cannot be represented"))?;
+        self.timers.order = self.timers.order.wrapping_add(1);
+        self.timers.abort.insert((due, self.timers.order), signal);
+        Ok(())
+    }
+
+    pub(super) fn next_timer_delay(&self) -> Option<Duration> {
+        let js = self.timers.next().map(|(_, timer)| timer.due);
+        let abort = self
+            .timers
+            .abort
+            .first_key_value()
+            .map(|((due, _), _)| *due);
+        js.into_iter()
+            .chain(abort)
+            .min()
+            .map(|due| due.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn poll_timer(&mut self) -> bool {
+        if let Some((&key, _)) = self.timers.abort.first_key_value()
+            && key.0 <= Instant::now()
+            && self
+                .timers
+                .next()
+                .is_none_or(|(_, timer)| key < (timer.due, timer.order))
+        {
+            let signal = self.timers.abort.remove(&key).unwrap();
+            self.reset_budget();
+            if let Err(fault) = self.abort_timeout(signal) {
+                let error = self.public_error(fault);
+                self.dom.as_mut().unwrap().errors.push(error);
+            }
+            let errors = self.microtask_checkpoint();
+            self.dom.as_mut().unwrap().errors.extend(errors);
+            return true;
+        }
+        let Some((id, timer)) = self.timers.next() else {
+            return false;
+        };
+        if timer.due > Instant::now() {
+            return false;
+        }
+        let (handler, nesting, interval) = (timer.handler.clone(), timer.nesting, timer.repeat);
+        let timer_script = timer.script;
+        let delay = timer.delay;
+        let handler = match handler {
+            Handler::Frame(callback) => {
+                let time = timer
+                    .due
+                    .saturating_duration_since(self.timers.origin.unwrap_or(timer.due));
+                Handler::Function(callback, vec![Value::Number(time.as_secs_f64() * 1000.0)])
+            }
+            handler => handler,
+        };
+        if !interval {
+            self.timers.active.remove(&id);
+        }
+        self.timers.nesting = nesting;
+        self.reset_budget();
+        self.cap_task_budget(std::time::Duration::from_secs(2));
+        let mut errors = Vec::new();
+        match &handler {
+            Handler::Frame(_) => unreachable!(),
+            Handler::Function(callback, arguments) => {
+                if let Err(fault) = self.call(
+                    callback.clone(),
+                    Value::Object(ObjectId(0)),
+                    arguments.clone(),
+                ) {
+                    let error = self.public_error(fault);
+                    if error.kind == ErrorKind::Limit {
+                        self.discard_microtasks();
+                    }
+                    errors.push(error);
+                }
+                errors.extend(self.microtask_checkpoint());
+            }
+            Handler::Source(source) => {
+                if let Err(error) = self.check_string_compilation()
+                    .map_err(|fault| self.public_error(fault))
+                    .and_then(|()| self.evaluate_with_budget(&source.to_string_lossy()))
+                {
+                    errors.push(error);
+                }
+            }
+        }
+        if errors.iter().any(|error| error.kind == ErrorKind::Limit) {
+            if self.trace_enabled {
+                let handler = match &handler {
+                    Handler::Function(Value::Object(id), _) => {
+                        let name = self
+                            .read_property(&Value::Object(*id), &"name".into())
+                            .ok()
+                            .and_then(|value| match value {
+                                Value::String(name) => Some(name.to_string_lossy()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        match self.objects[id.0].kind {
+                            ObjectKind::Function(ref closure) => format!(
+                                "function name={name:?} offset={}",
+                                closure.function.offset
+                            ),
+                            _ => format!("function name={name:?}"),
+                        }
+                    }
+                    Handler::Function(_, _) => "function".into(),
+                    Handler::Frame(_) => "frame".into(),
+                    Handler::Source(_) => "source".into(),
+                };
+                let script = timer_script
+                    .and_then(|node| self.dom.as_ref().map(|dom| (node, &dom.document)))
+                    .map(|(node, document)| {
+                        let element = document.node(node);
+                        element
+                            .attribute("src")
+                            .map(|src| src.to_owned())
+                            .unwrap_or_else(|| "inline script".into())
+                    })
+                    .unwrap_or_default();
+                eprintln!(
+                    "KAZE_LIMIT timer delay={:?} interval={interval} nesting={nesting} script={script} {handler}",
+                    delay
+                );
+            }
+            self.timers.active.remove(&id);
+        }
+        if let Some(dom) = &mut self.dom {
+            dom.errors.extend(errors);
+        } else {
+            self.workers.report_errors(errors);
+        }
+        if interval && self.timers.active.contains_key(&id) {
+            let script = self.dom.as_ref().and_then(|dom| dom.current_script);
+            self.timers.schedule(id, handler, delay, true, script);
+        }
+        self.timers.nesting = 0;
+        true
+    }
+}

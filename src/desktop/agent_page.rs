@@ -1,0 +1,410 @@
+//! Browser-side observations and validation for agent actions.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{
+    browser::Page,
+    css::Viewport,
+    html::{
+        Document, Node, NodeId,
+        forms::{self, Input},
+    },
+    layout::{FragmentKind, LayoutPage, Rect},
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Operation {
+    Read,
+    Click { element: u32, approved: bool },
+    Fill { element: u32, value: String },
+    Capture,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Request {
+    pub id: u64,
+    pub observation: Option<u64>,
+    pub version: u64,
+    pub origin: String,
+    pub top: f64,
+    pub operation: Operation,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Signal {
+    pub request: u64,
+    pub outcome: Outcome,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Outcome {
+    Page(Observation),
+    Image(String),
+    Done,
+    Busy,
+    Review(String),
+    Handoff(String),
+    Error(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Observation {
+    pub site: String,
+    pub title: String,
+    pub text: String,
+    pub elements: Vec<Element>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Element {
+    id: u32,
+    role: String,
+    label: String,
+}
+
+struct Target {
+    node: NodeId,
+    label: String,
+    point: (f64, f64),
+}
+
+pub(super) struct Snapshot {
+    url: Url,
+    document: u64,
+    revision: u64,
+    forms: u64,
+    targets: Vec<Target>,
+}
+
+pub(super) enum Click {
+    Navigate(Url),
+    Activate(NodeId),
+    Review(String),
+    Handoff(String),
+}
+
+pub(super) fn public_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn bounded(text: &str, limit: usize) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_control() || *ch == '\n')
+        .take(limit)
+        .collect()
+}
+
+fn words_match(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    [
+        "checkout",
+        "check_out",
+        "order-confirm",
+        "confirm-order",
+        "submit-order",
+        "confirm order",
+        "check-out",
+        "place order",
+        "place-order",
+        "payment",
+        "pay now",
+        "purchase",
+        "buy now",
+        "complete order",
+        "注文確定",
+        "購入",
+        "支払い",
+        "お支払い",
+        "決済",
+    ]
+    .iter()
+    .any(|word| value.contains(word))
+}
+
+fn sensitive(node: &Node) -> bool {
+    if forms::input(node) == Some(Input::Password) {
+        return true;
+    }
+    let autocomplete = node.attribute("autocomplete").unwrap_or("").to_ascii_lowercase();
+    autocomplete.split_ascii_whitespace().any(|part| {
+        part.starts_with("cc-") || matches!(part, "current-password" | "new-password" | "one-time-code")
+    }) || (forms::input(node).is_some()
+        && ["name", "id", "aria-label"].iter().any(|key| {
+            let value = node.attribute(key).unwrap_or("").to_ascii_lowercase();
+            [
+                "password",
+                "passwd",
+                "passcode",
+                "one-time",
+                "otp",
+                "cvv",
+                "cvc",
+                "card-number",
+                "cardnumber",
+                "card_number",
+                "security code",
+                "verification code",
+                "verification_code",
+                "security_code",
+                "認証コード",
+                "暗証番号",
+            ]
+            .iter()
+            .any(|needle| value.contains(needle))
+        }))
+}
+
+pub(super) fn handoff(page: &Page) -> Option<String> {
+    let doc = page.document();
+    if words_match(page.script_url().path()) || words_match(&page.title()) {
+        return Some(
+            "決済の可能性があるページです。注文内容を確認し、購入する場合はページ上で確定してください。"
+                .into(),
+        );
+    }
+    if doc.walk(Document::ROOT).any(|(id, node)| {
+        sensitive(node)
+            || (node.attribute("src").is_some_and(words_match) && forms::is_html(node, "iframe"))
+            || (forms::is_submitter(doc, id)
+                && (words_match(node.attribute("value").unwrap_or(""))
+                    || words_match(&doc.text_content(id)))
+                || (forms::is_html(node, "form") && node.attribute("action").is_some_and(words_match)))
+    }) {
+        return Some(
+            "認証または決済の入力欄があります。必要な操作をページで行い、完了後に再開してください。"
+                .into(),
+        );
+    }
+    None
+}
+
+fn role(doc: &Document, id: NodeId) -> Option<&'static str> {
+    let node = doc.node(id);
+    if forms::disabled(doc, id) || sensitive(node) {
+        return None;
+    }
+    if forms::is_html(node, "a") && node.attribute("href").is_some() {
+        Some("link")
+    } else if forms::is_submitter(doc, id) {
+        Some("submit")
+    } else if matches!(forms::input(node), Some(Input::Text | Input::Textarea))
+        && node.attribute("readonly").is_none()
+        && matches!(
+            forms::input_type(node.attribute("type")),
+            "text" | "search" | "email" | "url" | "tel" | "number"
+        )
+    {
+        Some("textbox")
+    } else if forms::is_html(node, "button")
+        || forms::is_html(node, "summary")
+        || node.attribute("role") == Some("button")
+        || matches!(forms::input(node), Some(Input::Checkbox | Input::Radio))
+        || node.attribute("onclick").is_some()
+    {
+        Some("button")
+    } else {
+        None
+    }
+}
+
+fn viewport(size: Viewport, top: f64) -> Rect {
+    Rect {
+        x: 0.0,
+        y: top,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+pub(super) fn observe(
+    page: &Page,
+    layout: &LayoutPage,
+    size: Viewport,
+    top: f64,
+    document: u64,
+) -> (Observation, Snapshot) {
+    let doc = page.document();
+    let area = viewport(size, top);
+    let mut text = String::new();
+    let mut targets = Vec::new();
+    let mut elements = Vec::new();
+    let mut seen = HashSet::new();
+    for (rect, fragment) in layout.fragments() {
+        let Some(overlap) = rect.intersection(area) else {
+            continue;
+        };
+        let point = (overlap.x + overlap.width / 2.0, overlap.y + overlap.height / 2.0);
+        let Some((hit, hit_fragment)) = layout.content_at(point.0, point.1) else {
+            continue;
+        };
+        if let FragmentKind::Text(paint) = &fragment.kind
+            && paint.searchable
+            && paint.color.3 > 0
+            && std::ptr::eq(fragment, hit_fragment)
+            && text.len() < 7000
+        {
+            let part = paint.text.trim();
+            if !part.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&bounded(part, 360));
+            }
+        }
+        for id in std::iter::once(hit).chain(forms::ancestors(doc, hit)) {
+            if elements.len() >= 60 {
+                break;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(kind) = role(doc, id) else { continue };
+            let node = doc.node(id);
+            let label = node
+                .attribute("aria-label")
+                .or_else(|| node.attribute("placeholder"))
+                .or_else(|| node.attribute("title"))
+                .or_else(|| (kind == "submit").then(|| node.attribute("value")).flatten())
+                .map_or_else(|| doc.text_content(id), str::to_owned);
+            let label = bounded(label.trim(), 130);
+            let label = if label.is_empty() {
+                bounded(node.attribute("name").unwrap_or(kind), 130)
+            } else {
+                label
+            };
+            targets.push(Target {
+                node: id,
+                label: label.clone(),
+                point,
+            });
+            elements.push(Element {
+                id: elements.len() as u32 + 1,
+                role: kind.into(),
+                label,
+            });
+        }
+    }
+    let url = page.script_url().clone();
+    (
+        Observation {
+            site: url.origin().ascii_serialization(),
+            title: bounded(&page.title(), 160),
+            text,
+            elements,
+        },
+        Snapshot {
+            url,
+            document,
+            revision: doc.revision,
+            forms: page.forms().revision,
+            targets,
+        },
+    )
+}
+
+impl Snapshot {
+    pub fn target(
+        &self,
+        page: &Page,
+        layout: &LayoutPage,
+        size: Viewport,
+        top: f64,
+        document: u64,
+        element: u32,
+    ) -> Option<(NodeId, &str)> {
+        let doc = page.document();
+        if self.url != *page.script_url()
+            || self.document != document
+            || self.revision != doc.revision
+            || self.forms != page.forms().revision
+        {
+            return None;
+        }
+        let target = self.targets.get(element.checked_sub(1)? as usize)?;
+        let area = viewport(size, top);
+        let (x, y) = target.point;
+        if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+            return None;
+        }
+        let hit = layout.node_at(x, y)?;
+        (hit == target.node || forms::ancestors(doc, hit).any(|parent| parent == target.node))
+            .then_some((target.node, target.label.as_str()))
+    }
+}
+
+pub(super) fn click(page: &Page, id: NodeId, label: &str, approved: bool) -> Click {
+    let doc = page.document();
+    if words_match(label) || forms::is_submitter(doc, id) {
+        return Click::Handoff("フォーム送信または購入の可能性があります。ページ上で内容を確認し、必要ならご自身で確定してください。".into());
+    }
+    if let Some(link) = page.link_target(id) {
+        if !public_url(&link.url) || link.download.is_some() || words_match(link.url.path()) {
+            return Click::Handoff("このリンクの内容をページ上で確認して操作してください。".into());
+        }
+        if link.url.origin() == page.script_url().origin()
+            && !link.new_context
+            && link
+                .target
+                .is_none_or(|target| target.is_empty() || target.eq_ignore_ascii_case("_self"))
+        {
+            return Click::Navigate(link.url);
+        }
+        return Click::Handoff(format!(
+            "別サイトまたは別タブへのリンクです。ページで確認して開いてください。\n{label}\n{}",
+            link.url.origin().ascii_serialization()
+        ));
+    }
+    let node = doc.node(id);
+    if forms::is_html(node, "summary")
+        || matches!(forms::input(node), Some(Input::Checkbox | Input::Radio))
+    {
+        return if approved {
+            Click::Activate(id)
+        } else {
+            Click::Review(format!("ページの項目を操作\n{label}"))
+        };
+    }
+    if role(doc, id) == Some("button") {
+        return Click::Handoff(format!(
+            "このボタンの作用を確認できません。内容を確認し、必要ならページで操作してください。\n{label}"
+        ));
+    }
+    Click::Handoff("対象をページ上で確認して操作してください。".into())
+}
+
+pub(super) fn fillable(doc: &Document, id: NodeId) -> bool {
+    role(doc, id) == Some("textbox")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_one_time_codes_and_payment_fields_are_never_editable_targets() {
+        let doc = crate::html::parse(
+            r#"
+            <input id="search" type="search">
+            <input id="password" type="password">
+            <input id="auth" autocomplete="one-time-code">
+            <input id="card" autocomplete="cc-number">
+            <input id="readonly" readonly>
+            <input id="confirm" name="verification_code">
+        "#,
+        );
+        let get = |name| doc.element_by_id(name).unwrap();
+        assert!(fillable(&doc, get("search")));
+        for name in ["password", "auth", "card", "readonly", "confirm"] {
+            assert!(!fillable(&doc, get(name)), "{name}");
+        }
+        assert!(words_match("今すぐ購入"));
+        assert!(words_match("/checkout/confirm-order"));
+        assert!(!words_match("More results"));
+    }
+}

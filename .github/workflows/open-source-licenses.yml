@@ -1,0 +1,49 @@
+name: Open source licenses
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install cargo-about 0.9.3
+        run: |
+          asset=cargo-about-0.9.3-x86_64-unknown-linux-musl
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$asset.tar.gz" \
+            --output "$asset.tar.gz"
+          echo "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  $asset.tar.gz" | sha256sum --check
+          tar -xzf "$asset.tar.gz"
+          echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
+      - name: Verify the license document
+        run: |
+          cargo fetch --locked
+          python3 tools/generate_licenses.py --offline --check
+
+  attach:
+    if: github.event_name == 'release' && !contains(github.event.release.assets.*.name, 'OPEN_SOURCE_LICENSES.html')
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Attach the license document to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" OPEN_SOURCE_LICENSES.html

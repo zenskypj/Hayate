@@ -1,0 +1,362 @@
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use url::Url;
+
+use crate::{
+    css::{MediaQueries, Viewport, image_source_size},
+    html::{Document, Node, NodeId},
+    resources::{RasterImage, Resources},
+};
+
+use super::{Kind, Load, Media, referrer::Policy, resource_address};
+
+const MAX_FALLBACKS: usize = 5;
+const WORKERS: usize = 4;
+const PAGE_PIXELS: u64 = 96_000_000;
+
+type ImageJob = ((Vec<Url>, Policy), Vec<(NodeId, bool)>);
+type ImageResult = (usize, Option<RasterImage>);
+
+pub(super) struct PendingImages {
+    jobs: Arc<Vec<ImageJob>>,
+    results: mpsc::Receiver<ImageResult>,
+    cancel: Arc<AtomicBool>,
+    pixels: u64,
+}
+
+impl PendingImages {
+    pub(super) fn start(
+        load: &Load<'_>,
+        jobs: Vec<ImageJob>,
+        assets: &Resources,
+        secure: bool,
+    ) -> Option<Self> {
+        if jobs.is_empty() || load.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let pixels = assets
+            .images
+            .values()
+            .chain(assets.backgrounds.values())
+            .filter(|image| seen.insert(Arc::as_ptr(image)))
+            .map(|image| image.pixel_count())
+            .sum();
+        let jobs = Arc::new(jobs);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let next = Arc::new(AtomicUsize::new(0));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let (sender, results) = mpsc::sync_channel(WORKERS);
+        for _ in 0..WORKERS.min(jobs.len()) {
+            let sender = sender.clone();
+            let (jobs, cancel, next) = (Arc::clone(&jobs), Arc::clone(&cancel), Arc::clone(&next));
+            let (network, initiator, rules) = (
+                load.network.clone(),
+                load.initiator.clone(),
+                Arc::clone(&load.rules),
+            );
+            let _ = std::thread::Builder::new()
+                .name("kaze-image".into())
+                .spawn(move || {
+                    while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(((urls, referrer), _)) = jobs.get(index) else {
+                            break;
+                        };
+                        let mut loading = Load::new(&network, &cancel, initiator.clone(), false);
+                        loading.image_referrer = *referrer;
+                        loading.rules = Arc::clone(&rules);
+                        loading.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
+                        loading.requests_left = 12;
+                        let image = urls.iter().find_map(|url| {
+                            if cancel.load(Ordering::Relaxed) || Instant::now() >= loading.deadline
+                            {
+                                return None;
+                            }
+                            if url.scheme() == "data" {
+                                return network.decode_image(&data_image(url.as_str())?);
+                            }
+                            let response = loading.fetch(url.clone(), Kind::Image, secure).ok()?;
+                            network.decode_image(&response.data)
+                        });
+                        if sender.send((index, image)).is_err() {
+                            break;
+                        }
+                    }
+                });
+        }
+        Some(Self {
+            jobs,
+            results,
+            cancel,
+            pixels,
+        })
+    }
+
+    fn apply(&mut self, assets: &mut Resources, (index, image): ImageResult) -> bool {
+        let Some(image) = image else {
+            for &(id, _) in &self.jobs[index].1 {
+                assets.failed_images.insert(id, Instant::now());
+            }
+            return false;
+        };
+        let count = image.pixel_count();
+        if self.pixels + count > PAGE_PIXELS {
+            return false;
+        }
+        self.pixels += count;
+        let image = Arc::new(image);
+        for &(id, background) in &self.jobs[index].1 {
+            let destination = if background {
+                &mut assets.backgrounds
+            } else {
+                &mut assets.images
+            };
+            destination.insert(id, Arc::clone(&image));
+        }
+        true
+    }
+
+    pub(super) fn wait(mut self, assets: &mut Resources, cancel: &AtomicBool) {
+        while !cancel.load(Ordering::Relaxed) {
+            match self.results.recv_timeout(Duration::from_millis(25)) {
+                Ok(result) => {
+                    self.apply(assets, result);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    pub(super) fn poll(&mut self, assets: &mut Resources) -> (bool, bool) {
+        let mut changed = false;
+        loop {
+            match self.results.try_recv() {
+                Ok(result) => changed |= self.apply(assets, result),
+                Err(mpsc::TryRecvError::Empty) => return (changed, false),
+                Err(mpsc::TryRecvError::Disconnected) => return (changed, true),
+            }
+        }
+    }
+}
+
+impl Drop for PendingImages {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Descriptor {
+    Density(f64),
+    Width(f64),
+}
+
+pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
+    let source = source.trim();
+    if source.is_empty() {
+        return None;
+    }
+    let url = base.join(source).ok()?;
+    if url.scheme() == "data" {
+        return (url.as_str().len() <= 8 * 1024 * 1024).then_some(url);
+    }
+    resource_address(base, source)
+}
+
+pub(super) fn sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
+    let image = document.node(id);
+    let mut result = Vec::new();
+    if let Some(picture) = image
+        .parent
+        .map(|id| document.node(id))
+        .filter(|node| node.name() == Some("picture"))
+    {
+        for child in picture
+            .children
+            .iter()
+            .copied()
+            .take_while(|&child| child != id)
+        {
+            let source = document.node(child);
+            if source.name() == Some("source")
+                && source
+                    .attribute("media")
+                    .is_none_or(|value| MediaQueries::parse(value).matches(viewport))
+                && source.attribute("type").is_none_or(|value| {
+                    let media = Media::parse(value);
+                    media.mime.starts_with("image/") && media.is_displayable()
+                })
+            {
+                let candidates = candidates(source, base, viewport);
+                if !candidates.is_empty() {
+                    result.extend(candidates.into_iter().take(2));
+                    break;
+                }
+            }
+        }
+    }
+    result.extend(
+        candidates(image, base, viewport)
+            .into_iter()
+            .take(MAX_FALLBACKS - result.len()),
+    );
+    let mut seen = HashSet::new();
+    result.retain(|url| seen.insert(url.clone()));
+    result
+}
+
+fn candidates(node: &Node, base: &Url, viewport: Viewport) -> Vec<Url> {
+    let mut candidates = node
+        .attribute("srcset")
+        .into_iter()
+        .flat_map(parse_srcset)
+        .filter_map(|(url, descriptor)| Some((image_address(base, url)?, descriptor)))
+        .collect::<Vec<_>>();
+    let width_descriptors = candidates
+        .iter()
+        .any(|(_, descriptor)| matches!(descriptor, Descriptor::Width(_)));
+    let fallback = node
+        .attribute("src")
+        .and_then(|value| image_address(base, value));
+    if !width_descriptors
+        && !candidates
+            .iter()
+            .any(|(_, value)| *value == Descriptor::Density(1.0))
+        && let Some(url) = &fallback
+    {
+        candidates.push((url.clone(), Descriptor::Density(1.0)));
+    }
+    let source_size = image_source_size(node.attribute("sizes").unwrap_or(""), viewport);
+    candidates
+        .retain(|(_, descriptor)| matches!(descriptor, Descriptor::Width(_)) == width_descriptors);
+    let score = |descriptor: Descriptor| {
+        let density = match descriptor {
+            Descriptor::Density(density) => density,
+            Descriptor::Width(width) => width / source_size,
+        };
+        // Prefer the smallest candidate that fills the target CSS pixel size.
+        (
+            density < 1.0,
+            if density < 1.0 { -density } else { density },
+        )
+    };
+    candidates.sort_by(|(_, a), (_, b)| {
+        let a = score(*a);
+        let b = score(*b);
+        a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+    });
+    let mut result = candidates
+        .into_iter()
+        .map(|(url, _)| url)
+        .take(MAX_FALLBACKS - 1)
+        .collect::<Vec<_>>();
+    result.extend(fallback);
+    result
+}
+
+fn html_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+fn parse_srcset(mut input: &str) -> impl Iterator<Item = (&str, Descriptor)> {
+    std::iter::from_fn(move || {
+        loop {
+            input = input.trim_start_matches(|ch| html_space(ch) || ch == ',');
+            if input.is_empty() {
+                return None;
+            }
+            let end = input.find(html_space).unwrap_or(input.len());
+            let (url, rest) = input.split_at(end);
+            input = rest;
+            let trimmed = url.trim_end_matches(',');
+            if trimmed != url {
+                return Some((trimmed, Descriptor::Density(1.0)));
+            }
+            let end = input.find(',').unwrap_or(input.len());
+            let (descriptor, rest) = input.split_at(end);
+            input = rest;
+            let descriptor = descriptor.trim_matches(html_space);
+            if descriptor.is_empty() {
+                return Some((url, Descriptor::Density(1.0)));
+            }
+            if let Some(width) = descriptor
+                .strip_suffix('w')
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|width| *width > 0)
+            {
+                return Some((url, Descriptor::Width(f64::from(width))));
+            }
+            if let Some(density) = descriptor
+                .strip_suffix('x')
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|density| density.is_finite() && *density > 0.0)
+            {
+                return Some((url, Descriptor::Density(density)));
+            }
+        }
+    })
+    .take(128)
+}
+
+pub(super) fn data_image(source: &str) -> Option<Vec<u8>> {
+    let url = data_url::DataUrl::process(source).ok()?;
+    if !url.mime_type().type_.eq_ignore_ascii_case("image") {
+        return None;
+    }
+    Some(url.decode_to_vec().ok()?.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_and_sizes_select_a_picture_source_with_fallbacks() {
+        let doc = crate::html::parse(
+            r#"<picture>
+                <source type="image/unsupported" srcset="missing.avif">
+                <source media="(max-width: 500px)" sizes="50vw" srcset="small.png 200w, large.png 400w">
+                <img id="photo" src="backup.png" srcset="retina.png 2x">
+            </picture>"#,
+        );
+        let image = doc.element_by_id("photo").unwrap();
+        let base = Url::parse("https://example.test/").unwrap();
+        let selected = |width| {
+            sources(
+                &doc,
+                image,
+                &base,
+                Viewport {
+                    width,
+                    height: 600.0,
+                },
+            )
+            .iter()
+            .map(|url| url.path().to_owned())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            selected(390.0),
+            ["/small.png", "/large.png", "/backup.png", "/retina.png"]
+        );
+        assert_eq!(selected(800.0), ["/backup.png", "/retina.png"]);
+    }
+
+    #[test]
+    fn data_url_comma_does_not_split_a_candidate() {
+        let mut urls = parse_srcset("data:image/png;base64,abcd 1x, photo.png 2x");
+        assert_eq!(urls.next().unwrap().0, "data:image/png;base64,abcd");
+        assert_eq!(urls.next().unwrap().0, "photo.png");
+        assert!(urls.next().is_none());
+    }
+}

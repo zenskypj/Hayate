@@ -1,0 +1,2090 @@
+//! Page loading and the document owned by a browsing context.
+
+mod apps;
+pub(crate) mod cookies;
+pub(crate) mod download;
+mod encoding;
+pub(crate) mod fetch;
+mod frames;
+mod embed_policy;
+mod inline_frames;
+mod images;
+mod internal;
+mod paint_resources;
+mod referrer;
+pub mod settings;
+mod social_embeds;
+pub(crate) mod storage;
+pub(crate) mod store;
+mod stylesheets;
+pub(crate) mod script_policy;
+mod submission;
+
+pub(crate) use frames::FrameNavigation;
+pub use submission::Submission;
+
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    io::Read,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use cookies::{CookieJar, DocumentCookies, Site};
+use encoding::Media;
+use encoding_rs::{Encoding, UTF_8};
+use settings::{Settings, Theme};
+use script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
+use url::{Host, Url};
+
+use crate::{
+    extensions::network_rules::{Decision, Kind as RuleKind, ProfileRules, Rules},
+    html::{Document, Namespace, NodeId},
+    js::{Limits, ParserResources, ScriptPage},
+    resources::{RasterImage, Resources, StylesheetResource},
+};
+
+pub(crate) const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Kaze/",
+    env!("CARGO_PKG_VERSION")
+);
+
+const HOME: &str = "kaze:home";
+const SETTINGS_PAGE: &str = "settings";
+const LICENSES_PAGE: &str = "licenses";
+const EXTENSIONS_PAGE: &str = "extensions";
+
+#[derive(Debug)]
+pub enum LoadError {
+    InvalidAddress,
+    UnsupportedScheme,
+    UnsupportedMedia(String),
+    InvalidXhtml(String),
+    Network(ureq::Error),
+    Redirect,
+    UnsupportedForm,
+    Extension(String),
+    MixedContent,
+    BlockedFrame,
+    BlockedByExtension,
+    BlockedScript,
+    Budget,
+    Cancelled,
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAddress => f.write_str("URL が無効です。"),
+            Self::UnsupportedScheme => f.write_str("HTTP と HTTPS の URL を入力してください。"),
+            Self::UnsupportedMedia(media) => write!(f, "この形式は表示できません。{media}"),
+            Self::InvalidXhtml(message) | Self::Extension(message) => f.write_str(message),
+            Self::Network(error) => write!(f, "接続に失敗しました。{error}"),
+            Self::Redirect => f.write_str("リダイレクトに失敗しました。"),
+            Self::UnsupportedForm => {
+                f.write_str("このフォームの形式または送信先には対応していません。")
+            }
+            Self::MixedContent => {
+                f.write_str("HTTPS ページから安全でないリソースへの接続が要求されました。")
+            }
+            Self::BlockedFrame => f.write_str("このページはフレーム内に表示できません。"),
+            Self::BlockedByExtension => f.write_str("拡張機能がこの接続をブロックしました。"),
+            Self::BlockedScript => f.write_str("スクリプトの読み込みがセキュリティポリシーで拒否されました。"),
+            Self::Budget => f.write_str("読み込みの時間またはサイズが上限に達しました。"),
+            Self::Cancelled => f.write_str("読み込みを停止しました。"),
+        }
+    }
+}
+
+impl Error for LoadError {}
+
+impl From<ureq::Error> for LoadError {
+    fn from(error: ureq::Error) -> Self {
+        Self::Network(error)
+    }
+}
+
+pub fn address(input: &str) -> Result<Url, LoadError> {
+    address_with_search(input, settings::SearchEngine::default())
+}
+
+pub(crate) fn address_with_search(
+    input: &str,
+    engine: settings::SearchEngine,
+) -> Result<Url, LoadError> {
+    let input = input.trim();
+    if input.is_empty() || input == HOME {
+        return Ok(home_url());
+    }
+    let lower = input.to_ascii_lowercase();
+    if lower.starts_with("kaze:") {
+        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
+    }
+    if lower.starts_with("http:") || lower.starts_with("https:") {
+        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
+    }
+    let candidate = input.split(['/', '?', '#']).next().unwrap_or("");
+    let host_label = candidate
+        .strip_prefix('[')
+        .map(|candidate| candidate.split(']').next().unwrap_or(""))
+        .unwrap_or_else(|| candidate.split(':').next().unwrap_or(""));
+    let looks_local = host_label.eq_ignore_ascii_case("localhost")
+        || host_label.parse::<std::net::IpAddr>().is_ok();
+    if !input.chars().any(char::is_whitespace)
+        && (looks_local || host_label.contains('.'))
+        && !candidate.contains('@')
+    {
+        let scheme = if looks_local { "http" } else { "https" };
+        if let Ok(url) = Url::parse(&format!("{scheme}://{input}")) {
+            return validate(url);
+        }
+    }
+    if let Ok(url) = Url::parse(input) {
+        return validate(url);
+    }
+    Ok(engine.search(input))
+}
+
+fn home_url() -> Url {
+    Url::parse(HOME).unwrap()
+}
+
+fn is_settings(url: &Url) -> bool {
+    url.scheme() == "kaze" && url.path() == SETTINGS_PAGE
+}
+
+fn is_licenses(url: &Url) -> bool {
+    url.scheme() == "kaze" && url.path() == LICENSES_PAGE
+}
+
+fn is_extensions(url: &Url) -> bool {
+    url.scheme() == "kaze" && url.path() == EXTENSIONS_PAGE
+}
+
+fn validate(url: Url) -> Result<Url, LoadError> {
+    if url.as_str() == HOME || is_settings(&url) || is_licenses(&url) || is_extensions(&url) || apps::is_manager(&url) {
+        return Ok(url);
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(LoadError::UnsupportedScheme);
+    }
+    if url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return Err(LoadError::InvalidAddress);
+    }
+    Ok(url)
+}
+
+pub(crate) fn resource_address(base: &Url, reference: &str) -> Option<Url> {
+    let url = validate(base.join(reference).ok()?).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+fn navigation_address(base: &Url, reference: &str) -> Option<Url> {
+    validate(base.join(reference).ok()?).ok()
+}
+
+fn apply_extension_rules(
+    rules: &Rules,
+    url: &mut Url,
+    source: Option<&Url>,
+    kind: RuleKind,
+    method: &str,
+) -> Result<(), LoadError> {
+    match rules.decide(url, source, kind, method) {
+        Decision::Block => Err(LoadError::BlockedByExtension),
+        Decision::Upgrade => {
+            url.set_scheme("https")
+                .map_err(|_| LoadError::InvalidAddress)?;
+            if rules.decide(url, source, kind, method) == Decision::Block {
+                return Err(LoadError::BlockedByExtension);
+            }
+            Ok(())
+        }
+        Decision::Pass => Ok(()),
+    }
+}
+
+pub(crate) fn document_base(document: &Document, url: &Url) -> Url {
+    document
+        .walk(Document::ROOT)
+        .find_map(|(_, node)| {
+            (node.namespace() == Some(Namespace::Html) && node.name() == Some("base"))
+                .then(|| node.attribute("href"))
+                .flatten()
+        })
+        .and_then(|href| resource_address(url, href))
+        .unwrap_or_else(|| url.clone())
+}
+
+pub struct Page {
+    url: Url,
+    document: ScriptPage,
+    resources: Resources,
+    status: Option<u16>,
+    posted: bool,
+    encoding: &'static Encoding,
+    viewport: crate::css::Viewport,
+    asset_sources: HashMap<NodeId, AssetSource>,
+    pending_images: Option<images::PendingImages>,
+    paint_resources: Option<paint_resources::PaintResources>,
+    frames: Option<frames::Frames>,
+    inline_frames: inline_frames::InlineFrames,
+    frame_ancestors: Vec<Url>,
+    frame_sources: embed_policy::FrameSources,
+    inert_frame: bool,
+    image_referrer: referrer::Policy,
+    preferences: Arc<Settings>,
+    social_posts: HashSet<(NodeId, Url)>,
+}
+
+impl Page {
+    fn home(preferences: Arc<Settings>) -> Self {
+        let mut page = Self::internal(home_url(), internal::home_html(preferences.theme));
+        page.preferences = preferences;
+        page
+    }
+
+    fn settings(mut url: Url, trusted: bool) -> Self {
+        let mut settings = Settings::load();
+        if trusted && url.query().is_some_and(|query| settings.apply_query(query)) {
+            settings.save();
+        }
+        url.set_query(None);
+        Self::internal(url, internal::settings_html(&settings))
+    }
+
+    fn internal(url: Url, source: String) -> Self {
+        let mut document = ScriptPage::parse(&source, Limits::default());
+        document.set_location(&url);
+        Self {
+            url,
+            document,
+            resources: Resources::default(),
+            status: None,
+            posted: false,
+            encoding: UTF_8,
+            viewport: crate::css::Viewport::default(),
+            asset_sources: HashMap::new(),
+            pending_images: None,
+            paint_resources: None,
+            frames: None,
+            inline_frames: Default::default(),
+            frame_ancestors: Vec::new(),
+            frame_sources: Default::default(),
+            inert_frame: false,
+            image_referrer: Default::default(),
+            preferences: Arc::default(),
+            social_posts: HashSet::new(),
+        }
+    }
+
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    pub(crate) fn script_url(&self) -> &Url {
+        self.document.location()
+    }
+
+    pub(crate) fn set_history_url(&mut self, url: Url) {
+        self.url = url;
+    }
+
+    pub(crate) fn restore_history(
+        &mut self,
+        seed: &crate::js::history::Seed,
+        popstate: bool,
+        hashchange: bool,
+    ) {
+        self.set_history_url(seed.url.clone());
+        self.document.restore_history(seed, popstate, hashchange);
+    }
+
+    /// Apply page-script URL changes when hosted without a tab's session history.
+    pub fn sync_script_url(&mut self) {
+        for change in self.document.take_history_changes() {
+            use crate::js::history::Change;
+            match change {
+                Change::Push { url, .. } | Change::Replace { url, .. } => self.set_history_url(url),
+                Change::Traverse(_) => {}
+            }
+        }
+    }
+    pub fn document(&self) -> &Document {
+        self.document.document()
+    }
+    pub fn next_timer_delay(&self) -> Option<Duration> {
+        self.document.next_timer_delay()
+    }
+
+    pub(crate) fn observes_intersections(&self) -> bool {
+        self.document.observes_intersections()
+    }
+
+    pub(crate) fn intersection_sample_delay(&self) -> Option<Duration> {
+        self.document.intersection_sample_delay()
+    }
+
+    pub fn has_pending_fetch(&self) -> bool {
+        self.document.has_pending_fetch()
+    }
+
+    pub(crate) fn has_pending_images(&self) -> bool {
+        self.pending_images.is_some()
+    }
+
+    pub(crate) fn cancel_images(&mut self) {
+        self.pending_images = None;
+    }
+
+    pub(crate) fn poll_images(&mut self) -> (bool, bool) {
+        let Some(batch) = &mut self.pending_images else {
+            return (false, false);
+        };
+        let (changed, finished) = batch.poll(&mut self.resources);
+        if finished {
+            self.pending_images = None;
+        }
+        if changed || finished {
+            self.document.set_resources(&self.resources);
+        }
+        (changed, finished)
+    }
+
+    pub(crate) fn has_history_changes(&self) -> bool {
+        self.document.has_history_changes()
+    }
+
+    pub fn scripts(&mut self) -> &mut ScriptPage {
+        &mut self.document
+    }
+    fn scripts_have_navigation(&self) -> bool {
+        self.document.has_navigation()
+    }
+    pub(crate) fn forms(&self) -> &crate::html::forms::FormState {
+        self.document.forms()
+    }
+    pub(crate) fn set_viewport(&mut self, viewport: crate::css::Viewport) {
+        self.viewport = viewport;
+        self.document.set_viewport(viewport);
+        if let Some(frames) = &mut self.frames {
+            frames.set_viewport(viewport);
+        }
+    }
+
+    pub fn layout(
+        &self,
+        viewport: crate::css::Viewport,
+        measure: &mut impl crate::layout::TextMeasurer,
+    ) -> crate::layout::LayoutPage {
+        if let Some(frames) = &self.frames {
+            return frames.layout(viewport, measure);
+        }
+        let mut layout = self.document.layout_for_paint(
+            viewport, &self.resources, measure, !self.frame_ancestors.is_empty(),
+        );
+        if let Some(resources) = &self.paint_resources {
+            resources.resolve(self.document(), &self.url, &mut layout);
+        }
+        self.inline_frames.paint(&mut layout, measure);
+        layout
+    }
+    pub(crate) fn enable_css_animations(&mut self) {
+        self.document.enable_css_animations();
+    }
+
+    pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
+        self.document.animation_frame_delay().into_iter()
+            .chain(self.inline_frames.animation_frame_delay())
+            .min()
+    }
+
+    pub fn render_layout(
+        &mut self,
+        viewport: crate::css::Viewport,
+        measure: &mut impl crate::layout::TextMeasurer,
+        scale: f64,
+    ) -> (crate::layout::LayoutPage, bool) {
+        let (layout, retry) = self.layout_for_render(viewport, measure, scale);
+        self.document.sample_intersections(&layout, viewport, 0.0);
+        (layout, retry)
+    }
+
+    pub(crate) fn layout_for_render(
+        &mut self,
+        viewport: crate::css::Viewport,
+        measure: &mut impl crate::layout::TextMeasurer,
+        scale: f64,
+    ) -> (crate::layout::LayoutPage, bool) {
+        if let Some(frames) = &self.frames {
+            return (frames.layout(viewport, measure), false);
+        }
+        let revision = self.document.document().revision;
+        let (mut layout, retry) =
+            self.document
+                .layout_with_resize_observers(
+                    viewport, &self.resources, measure, scale, !self.frame_ancestors.is_empty(),
+                );
+        if let Some(resources) = &self.paint_resources {
+            resources.resolve(self.document(), &self.url, &mut layout);
+        }
+        let frame_retry = self.inline_frames.paint_for_render(&mut layout, measure, self.document.css_animations_enabled());
+        (
+            layout,
+            retry || frame_retry || self.document.document().revision != revision,
+        )
+    }
+
+    pub fn resources(&self) -> &Resources {
+        &self.resources
+    }
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+    pub(crate) fn was_posted(&self) -> bool {
+        self.posted
+    }
+
+    pub(crate) fn editable_value(&self, id: NodeId) -> Option<(String, crate::html::forms::Input)> {
+        use crate::html::forms::{self, Input};
+        let doc = self.document();
+        let kind = forms::input(doc.node(id))?;
+        (matches!(kind, Input::Text | Input::Password | Input::Textarea)
+            && doc.node(id).attribute("readonly").is_none()
+            && !forms::disabled(doc, id))
+        .then(|| (self.document.forms().value(doc, id).into_owned(), kind))
+    }
+
+    pub fn title(&self) -> String {
+        let title = self.document().title(Document::ROOT);
+        if title.is_empty() {
+            self.url.host_str().unwrap_or("Kaze Browser").to_owned()
+        } else {
+            title.chars().take(256).collect()
+        }
+    }
+
+    pub fn link(&self, id: NodeId) -> Option<Url> {
+        self.link_target(id).map(|link| link.url)
+    }
+
+    pub(crate) fn has_click_handler(&self, id: NodeId) -> bool {
+        self.document.has_click_handler(id)
+    }
+
+    pub(crate) fn image_url(&self, id: NodeId) -> Option<Url> {
+        if let Some(AssetSource::Image(urls, _)) = self.asset_sources.get(&id) {
+            return urls.first().cloned();
+        }
+        let document = self.document();
+        let node = document.node(id);
+        if crate::html::forms::is_html(node, "img") {
+            return images::image_address(&document_base(document, self.script_url()), node.attribute("src")?);
+        }
+        None
+    }
+
+    pub(crate) fn link_target(&self, id: NodeId) -> Option<Link<'_>> {
+        let document = self.document();
+        std::iter::successors(Some(id), |&node| document.node(node).parent).find_map(|id| {
+            let node = document.node(id);
+            if node.namespace() != Some(Namespace::Html) || node.name() != Some("a") {
+                return None;
+            }
+            let url = navigation_address(
+                &document_base(document, self.script_url()),
+                node.attribute("href")?,
+            )?;
+            let target = node.attribute("target").or_else(|| {
+                document.walk(Document::ROOT).find_map(|(_, candidate)| {
+                    (candidate.namespace() == Some(Namespace::Html)
+                        && candidate.name() == Some("base"))
+                    .then(|| candidate.attribute("target"))
+                    .flatten()
+                })
+            });
+            Some(Link {
+                url,
+                download: node.attribute("download"),
+                target,
+                new_context: target.is_some_and(|name| {
+                    name.eq_ignore_ascii_case("_blank") || name.contains(['\r', '\n', '\t', '<'])
+                }),
+            })
+        })
+    }
+}
+
+pub(crate) struct Link<'a> {
+    pub url: Url,
+    pub download: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub new_context: bool,
+}
+
+#[derive(Clone)]
+pub struct Network {
+    agent: ureq::Agent,
+    direct: ureq::Agent,
+    cookies: Arc<CookieJar>,
+    fetch_workers: Arc<AtomicUsize>,
+    local_storage: Arc<storage::Store>,
+    session_storage: Arc<storage::Store>,
+    storage_wake: Option<storage::Wake>,
+    viewport: crate::css::Viewport,
+    isolate_images: bool,
+    isolate_stylesheets: bool,
+    progressive_images: bool,
+    extension_rules: Option<Arc<ProfileRules>>,
+    preferences: Option<Arc<Settings>>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        let config = || {
+            ureq::Agent::config_builder()
+                .user_agent(USER_AGENT)
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_connect(Some(Duration::from_secs(4)))
+        };
+        Self {
+            agent: config().build().into(),
+            direct: config().proxy(None).build().into(),
+            cookies: Arc::default(),
+            fetch_workers: Arc::default(),
+            local_storage: Arc::default(),
+            session_storage: Arc::default(),
+            storage_wake: None,
+            viewport: crate::css::Viewport::default(),
+            isolate_images: false,
+            isolate_stylesheets: false,
+            progressive_images: false,
+            extension_rules: None,
+            preferences: None,
+        }
+    }
+}
+
+impl Network {
+    pub(crate) fn preferences(&self) -> Arc<Settings> {
+        self.preferences.clone().unwrap_or_else(|| Arc::new(Settings::load()))
+    }
+
+    pub fn with_storage_profile(path: std::path::PathBuf) -> Self {
+        Self {
+            local_storage: Arc::new(storage::Store::persistent(path)),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_extension_profile(mut self, profile: &std::path::Path) -> Self {
+        if profile.join("extensions/registry.sqlite3").is_file()
+            && let Err(error) = crate::extensions::registry::Registry::open(profile)
+        {
+            eprintln!("Kaze extension profile: {error}");
+        }
+        self.extension_rules = Some(Arc::new(ProfileRules::new(profile)));
+        self
+    }
+
+    pub fn with_default_extension_profile(self) -> Self {
+        match crate::desktop::page_profile_directory() {
+            Some(profile) => self.with_extension_profile(&profile),
+            None => self,
+        }
+    }
+
+    fn extension_rules(&self, refresh: bool) -> Arc<Rules> {
+        self.extension_rules
+            .as_ref()
+            .map_or_else(Arc::default, |profile| profile.snapshot(refresh))
+    }
+
+    pub fn with_isolated_images(mut self) -> Self {
+        self.isolate_images = true;
+        self
+    }
+
+    pub fn with_isolated_processing(mut self) -> Self {
+        self.isolate_stylesheets = true;
+        self.with_isolated_images()
+    }
+
+    pub(crate) fn with_progressive_images(mut self) -> Self {
+        self.progressive_images = true;
+        self
+    }
+
+    fn decode_image(&self, bytes: &[u8]) -> Option<RasterImage> {
+        if self.isolate_images {
+            RasterImage::decode_isolated(bytes)
+        } else {
+            RasterImage::decode(bytes)
+        }
+    }
+
+    pub fn with_viewport(&self, viewport: crate::css::Viewport) -> Self {
+        Self {
+            viewport,
+            ..self.clone()
+        }
+    }
+
+    pub fn new_tab(&self) -> Self {
+        Self {
+            session_storage: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn set_storage_wake(&mut self, wake: storage::Wake) {
+        self.storage_wake = Some(wake);
+    }
+
+    fn storage_areas(&self, url: &Url) -> (storage::Area, storage::Area) {
+        let origin: Arc<str> = Arc::from(url.origin().ascii_serialization());
+        let source: Arc<str> = Arc::from(url.as_str());
+        let area = |store: &Arc<storage::Store>| {
+            storage::Area::new(
+                Arc::clone(store),
+                Arc::clone(&origin),
+                Arc::clone(&source),
+                self.storage_wake.clone(),
+            )
+        };
+        (area(&self.local_storage), area(&self.session_storage))
+    }
+
+    pub fn load(&self, url: Url, cancel: &AtomicBool) -> Result<Page, LoadError> {
+        self.load_document(Browse::Address(url), false, None, cancel)
+            .map(BrowseResult::page)
+    }
+
+    pub fn navigate_from(
+        &self,
+        url: Url,
+        source: &Url,
+        cancel: &AtomicBool,
+    ) -> Result<Page, LoadError> {
+        self.load_document(Browse::Link(url, source, None), false, None, cancel)
+            .map(BrowseResult::page)
+    }
+
+    pub fn submit(&self, submission: Submission, cancel: &AtomicBool) -> Result<Page, LoadError> {
+        self.load_document(Browse::Form(submission), false, None, cancel)
+            .map(BrowseResult::page)
+    }
+
+    pub(crate) fn browse(
+        &self,
+        navigation: Browse<'_>,
+        seed: Option<crate::js::history::Seed>,
+        cancel: &AtomicBool,
+    ) -> Result<BrowseResult, LoadError> {
+        self.load_document(navigation, true, seed, cancel)
+    }
+
+    fn load_frame(
+        &self,
+        url: Url,
+        source: &Url,
+        secure: bool,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<Page, LoadError> {
+        if url.origin() != source.origin() {
+            return Err(LoadError::BlockedFrame);
+        }
+        Self {
+            progressive_images: false,
+            ..self.clone()
+        }
+        .load_document(
+            Browse::Frame(url, FrameLoad {
+                source,
+                ancestors: vec![source.clone()],
+                policy: None,
+                secure,
+                deadline,
+                budget: None,
+                inert: false,
+                window: None,
+            }),
+            false,
+            None,
+            cancel,
+        )
+        .map(BrowseResult::page)
+    }
+
+    fn inline_frame_network(&self, target: &Url, parent: &Url, viewport: crate::css::Viewport, inert: bool) -> Self {
+        let mut network = self.with_viewport(viewport);
+        network.progressive_images = false;
+        if inert || target.origin() != parent.origin() {
+            network.cookies = Arc::default();
+            network.local_storage = Arc::default();
+            network.session_storage = Arc::default();
+            network.storage_wake = None;
+        }
+        network
+    }
+
+    fn inline_markup(&self, parent: &Page, markup: &str, cancel: &AtomicBool) -> Page {
+        let url = document_base(parent.document(), &parent.url);
+        let mut document = ScriptPage::from_document(
+            crate::html::parse(markup),
+            Limits::for_browsing(),
+            None,
+            self.storage_areas(&url),
+        );
+        document.set_location(&url);
+        document.set_viewport(self.viewport);
+        let mut ancestors = parent.frame_ancestors.clone();
+        ancestors.push(parent.url.clone());
+        let mut page = Page {
+            url,
+            document,
+            resources: Resources::default(),
+            status: None,
+            posted: false,
+            encoding: UTF_8,
+            viewport: self.viewport,
+            asset_sources: HashMap::new(),
+            pending_images: None,
+            paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
+            frames: None,
+            inline_frames: Default::default(),
+            frame_ancestors: ancestors,
+            frame_sources: parent.frame_sources.clone(),
+            inert_frame: true,
+            image_referrer: referrer::Policy::None,
+            preferences: self.preferences(),
+            social_posts: HashSet::new(),
+        };
+        self.refresh_assets(&mut page, cancel);
+        page
+    }
+
+    fn load_document(
+        &self,
+        navigation: Browse<'_>,
+        allow_downloads: bool,
+        history: Option<crate::js::history::Seed>,
+        cancel: &AtomicBool,
+    ) -> Result<BrowseResult, LoadError> {
+        if self.preferences.is_none() {
+            let network = Self { preferences: Some(self.preferences()), ..self.clone() };
+            return network.load_document(navigation, allow_downloads, history, cancel);
+        }
+        crate::css::set_prefers_dark(matches!(self.preferences().theme, Theme::Dark));
+        let (url, post, secure, initiator, hint, frame) = match navigation {
+            Browse::Address(url) => (url, None, false, None, None, None),
+            Browse::Link(url, source, hint) => (
+                url,
+                None,
+                false,
+                Some(source.clone()),
+                hint.map(|name| (source.origin(), name)),
+                None,
+            ),
+            Browse::Form(form) => (form.url, form.post, form.secure, Some(form.source), None, None),
+            Browse::Frame(url, frame) => {
+                (url, None, frame.secure, Some(frame.source.clone()), None, Some(frame))
+            }
+        };
+        if url.as_str() == HOME {
+            return Ok(BrowseResult::Page(Page::home(self.preferences())));
+        }
+        if is_settings(&url) {
+            return Ok(BrowseResult::Page(Page::settings(url, initiator.as_ref().is_some_and(is_settings))));
+        }
+        if is_licenses(&url) {
+            return Ok(BrowseResult::Page(Page::internal(
+                url,
+                internal::licenses_html(self.preferences().theme),
+            )));
+        }
+        if is_extensions(&url) {
+            let profile = self
+                .extension_rules
+                .as_ref()
+                .and_then(|rules| rules.profile_directory());
+            let trusted_source = initiator.as_ref().is_some_and(is_extensions);
+            return Ok(BrowseResult::Page(internal::extensions_page(
+                url,
+                profile,
+                trusted_source,
+            )));
+        }
+        if apps::is_manager(&url) {
+            return Ok(BrowseResult::Page(self.apps_page(
+                url,
+                initiator.as_ref(),
+                cancel,
+            )));
+        }
+        validate(url.clone())?;
+        let mut loading = Load::new(self, cancel, initiator, true);
+        if let Some(frame) = &frame {
+            loading.deadline = loading.deadline.min(frame.deadline);
+            loading.frame = Some(frame);
+        }
+        let kind = if frame.is_some() {
+            Kind::Frame
+        } else {
+            Kind::Document
+        };
+        let opened = loading.open(url, kind, secure, post, allow_downloads, None)?;
+        if frame.as_ref().is_some_and(|frame| {
+            !embed_policy::allows_embedding(opened.body.headers(), &opened.url, &frame.ancestors)
+                || opened.body.headers().get("Content-Disposition")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| download::disposition(value).0)
+        }) {
+            return Err(LoadError::BlockedFrame);
+        }
+        let frame_sources = embed_policy::FrameSources::from_headers(opened.body.headers());
+        let script_policy = ScriptPolicy::from_headers(opened.body.headers());
+        loading.image_referrer = referrer::Policy::from_headers(opened.body.headers()).unwrap_or_default();
+        // The policy applies to the frame navigation, not to its own resources.
+        loading.frame = None;
+        if allow_downloads
+            && (200..300).contains(&opened.status)
+            && !matches!(opened.status, 204..=206)
+        {
+            let (attachment, filename) = opened
+                .body
+                .headers()
+                .get("Content-Disposition")
+                .and_then(|value| value.to_str().ok())
+                .map_or((false, None), download::disposition);
+            let hint = hint
+                .as_ref()
+                .filter(|(origin, _)| *origin == opened.url.origin())
+                .map(|(_, name)| name.as_str());
+            if attachment || hint.is_some() || !opened.media.is_displayable() {
+                let name = download::filename(&opened.url, filename, hint);
+                return Ok(BrowseResult::Download(download::Download::new(
+                    name,
+                    opened.body.into_body(),
+                )));
+            }
+        }
+        let response = loading.read(opened)?;
+        let url = response.url;
+        loading.site = Some(Site::of(&url));
+        loading.initiator = Some(url.clone());
+        let document_cookies = DocumentCookies {
+            jar: Arc::clone(&self.cookies),
+            url: url.clone(),
+        };
+        let status = Some(response.status);
+        let mut resources = Resources::default();
+        resources.extension_styles = loading.rules.content_styles(&url);
+        let mut asset_sources = HashMap::new();
+        let mut pending_images = None;
+        let mut social_posts = HashSet::new();
+        let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
+        let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
+        let frame_preview = (inert_frame && response.status == 200)
+            .then(|| social_embeds::frame_preview(&mut loading, &url)).flatten();
+        let history = history.map(|mut seed| {
+            if seed.url != url {
+                seed.state = Default::default();
+                seed.url.clone_from(&url);
+            }
+            seed
+        });
+        let (mut document, encoding) = if response.media.mime.starts_with("image/") {
+            let image = self
+                .decode_image(&response.data)
+                .ok_or_else(|| LoadError::UnsupportedMedia(response.media.mime.clone()))?;
+            let document = ScriptPage::parse("<!doctype html><img id=resource>", Limits::default());
+            let id = document.document().element_by_id("resource").unwrap();
+            resources.images.insert(id, Arc::new(image));
+            (document, UTF_8)
+        } else if response.media.mime == "text/plain" {
+            let value = response.media.text(&response.data, UTF_8);
+            let mut html = String::from("<!doctype html><pre>\n");
+            for ch in value.chars() {
+                match ch {
+                    '&' => html.push_str("&amp;"),
+                    '<' => html.push_str("&lt;"),
+                    '>' => html.push_str("&gt;"),
+                    _ => html.push(ch),
+                }
+            }
+            (ScriptPage::parse(&html, Limits::default()), UTF_8)
+        } else if response.media.mime == "application/xhtml+xml" {
+            let (source, encoding) = response
+                .media
+                .xhtml(&response.data)
+                .map_err(|error| LoadError::InvalidXhtml(error.to_string()))?;
+            let document = crate::html::parse_xhtml(&source)
+                .map_err(|error| LoadError::InvalidXhtml(error.to_string()))?;
+            loading.assets(
+                &document,
+                &url,
+                encoding,
+                &mut resources,
+                &mut asset_sources,
+                true,
+                &mut pending_images,
+            );
+            (
+                ScriptPage::from_document(
+                    document,
+                    Limits::for_browsing(),
+                    Some(document_cookies),
+                    self.storage_areas(&url),
+                ),
+                encoding,
+            )
+        } else if scripted_html && inert_frame {
+            let (source, encoding) = frame_preview.map_or_else(
+                || response.media.html(&response.data), |source| (source, UTF_8),
+            );
+            let document = crate::html::parse(&source);
+            loading.assets(&document, &url, encoding, &mut resources, &mut asset_sources, true, &mut pending_images);
+            (
+                ScriptPage::from_document(document, Limits::for_browsing(), None, self.storage_areas(&url)),
+                encoding,
+            )
+        } else if scripted_html {
+            let (source, encoding) = response.media.html(&response.data);
+            let mut document = ScriptPage::parse_with_loader(
+                &source,
+                Limits::for_browsing(),
+                Some(document_cookies),
+                Some((
+                    fetch::FetchContext::new(
+                        self.clone(),
+                        url.clone(),
+                        if response.posted {
+                            USER_AGENT
+                        } else {
+                            store::user_agent(&url).unwrap_or(USER_AGENT)
+                        },
+                    ),
+                    self.storage_areas(&url),
+                )),
+                self.viewport,
+                PageResources {
+                    policy: script_policy,
+                    loading: &mut loading,
+                    url: &url,
+                    encoding,
+                    assets: &mut resources,
+                    sources: &mut asset_sources,
+                    history: history.as_ref(),
+                    frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
+                },
+            );
+            social_embeds::refresh(&mut document, &url, &mut loading, &mut social_posts);
+            loading.assets(
+                document.document(),
+                &url,
+                encoding,
+                &mut resources,
+                &mut asset_sources,
+                true,
+                &mut pending_images,
+            );
+            (document, encoding)
+        } else {
+            return Err(LoadError::UnsupportedMedia(response.media.mime));
+        };
+        document.set_character_set(encoding.name());
+        document.set_resources(&resources);
+        document.set_viewport(self.viewport);
+        if !scripted_html || inert_frame {
+            document.set_location(&url);
+            if let Some(seed) = &history {
+                document.restore_history(seed, false, false);
+            }
+        }
+        if let Some(window) = frame.as_ref().and_then(|frame| frame.window.clone())
+            && (!scripted_html || inert_frame)
+        {
+            document.attach_frame_window(window, &url, inert_frame);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LoadError::Cancelled);
+        }
+        let frames = if frame.is_none() {
+            frames::Frames::load(self, document.document(), &url, loading.deadline, cancel)
+        } else {
+            None
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LoadError::Cancelled);
+        }
+        let mut page = Page {
+            url,
+            document,
+            resources,
+            status,
+            posted: response.posted,
+            encoding,
+            viewport: self.viewport,
+            asset_sources,
+            pending_images,
+            paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
+            frames,
+            inline_frames: Default::default(),
+            frame_ancestors: frame.as_ref().map_or_else(Vec::new, |frame| frame.ancestors.clone()),
+            frame_sources,
+            inert_frame,
+            image_referrer: loading.image_referrer,
+            preferences: self.preferences(),
+            social_posts,
+        };
+        if page.frames.is_none() {
+            inline_frames::refresh(&mut page, self);
+            let budget = std::cell::Cell::new(inline_frames::MAX_INLINE_FRAMES);
+            let budget = frame.as_ref().map_or(Some(&budget), |frame| frame.budget);
+            if let Some(budget) = budget && !self.progressive_images {
+                let limit = if frame.is_some() { 2 } else { 6 };
+                let deadline = loading.deadline.min(Instant::now() + Duration::from_secs(4));
+                page.load_pending_frames(limit, deadline, budget, cancel);
+            }
+        }
+        Ok(BrowseResult::Page(page))
+    }
+
+    pub fn refresh_assets(&self, page: &mut Page, cancel: &AtomicBool) {
+        let mut network = self.with_viewport(page.viewport);
+        network.preferences = Some(page.preferences.clone());
+        let mut loading = Load::new(&network, cancel, Some(page.url.clone()), false);
+        loading.image_referrer = page.image_referrer;
+        if !page.inert_frame {
+            page.document.run_inserted_scripts(PageResources {
+                policy: ScriptPolicy::default(),
+                loading: &mut loading,
+                url: &page.url,
+                encoding: page.encoding,
+                assets: &mut page.resources,
+                sources: &mut page.asset_sources,
+                history: None,
+                frame: None,
+            });
+            social_embeds::refresh(&mut page.document, &page.url, &mut loading, &mut page.social_posts);
+        }
+        loading.assets(
+            page.document.document(),
+            &page.url,
+            page.encoding,
+            &mut page.resources,
+            &mut page.asset_sources,
+            true,
+            &mut page.pending_images,
+        );
+        page.document.set_resources(&page.resources);
+        if page.frames.is_none() {
+            inline_frames::refresh(page, &network);
+        }
+    }
+
+    fn agent(&self, url: &Url) -> &ureq::Agent {
+        let loopback = match url.host() {
+            Some(Host::Ipv4(host)) => host.is_loopback(),
+            Some(Host::Ipv6(host)) => host.is_loopback(),
+            Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+            None => false,
+        };
+        if loopback { &self.direct } else { &self.agent }
+    }
+}
+
+pub(crate) enum Browse<'a> {
+    Address(Url),
+    Link(Url, &'a Url, Option<String>),
+    Form(Submission),
+    Frame(Url, FrameLoad<'a>),
+}
+
+pub(crate) struct FrameLoad<'a> {
+    source: &'a Url,
+    ancestors: Vec<Url>,
+    policy: Option<&'a embed_policy::FrameSources>,
+    secure: bool,
+    deadline: Instant,
+    budget: Option<&'a std::cell::Cell<usize>>,
+    inert: bool,
+    window: Option<crate::js::windows::FrameWindow>,
+}
+
+pub(crate) enum BrowseResult {
+    Page(Page),
+    Download(download::Download),
+}
+
+impl BrowseResult {
+    fn page(self) -> Page {
+        match self {
+            Self::Page(page) => page,
+            Self::Download(_) => unreachable!("downloads are disabled for document-only requests"),
+        }
+    }
+}
+
+struct PageResources<'a, 'b> {
+    policy: ScriptPolicy,
+    history: Option<&'a crate::js::history::Seed>,
+    frame: Option<&'a crate::js::windows::FrameWindow>,
+    loading: &'a mut Load<'b>,
+    url: &'a Url,
+    encoding: &'static Encoding,
+    assets: &'a mut Resources,
+    sources: &'a mut HashMap<NodeId, AssetSource>,
+}
+
+impl ParserResources for PageResources<'_, '_> {
+    fn script_policy(&self) -> ScriptPolicy {
+        self.policy.clone()
+    }
+
+    fn character_set(&self) -> &'static str {
+        self.encoding.name()
+    }
+
+    fn frame_window(&self) -> Option<(crate::js::windows::FrameWindow, &Url)> {
+        Some((self.frame?.clone(), self.url))
+    }
+
+    fn history_seed(&self) -> Option<&crate::js::history::Seed> {
+        self.history
+    }
+
+    fn content_scripts(&self) -> Vec<crate::extensions::content_scripts::ContentScripts> {
+        self.loading.rules.content_scripts(self.url)
+    }
+
+    fn can_load_external_scripts(&self) -> bool {
+        self.loading.requests_left != 0
+            && self.loading.deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(100)
+    }
+
+    fn script(&mut self, document: &Document, src: &str, policy: &ScriptPolicy,
+        attributes: &ScriptAttributes) -> Option<String> {
+        let base = document_base(document, self.url);
+        let address = resource_address(&base, src)?;
+        let response = self
+            .loading
+            .fetch_script(address, Kind::Script, self.url, policy, attributes)
+            .ok()?;
+        if !(200..300).contains(&response.status) || !javascript_mime(&response.media.mime)
+            || !script_policy::integrity_matches(attributes.integrity.as_deref(), &response.data)
+        {
+            return None;
+        }
+        Some(
+            response
+                .media
+                .text(&response.data, self.encoding)
+                .into_owned(),
+        )
+    }
+
+    fn module_base(&self, document: &Document) -> Url {
+        document_base(document, self.url)
+    }
+
+    fn module_allowed(&self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes) -> bool {
+        policy.allows_external(self.url, url, attributes)
+    }
+
+    fn module(&mut self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes)
+        -> Result<(Url, String, ScriptDigests), String> {
+        let response = self
+            .loading
+            .fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
+            .map_err(|error| error.to_string())?;
+        if !(200..300).contains(&response.status) || !javascript_mime(&response.media.mime) {
+            return Err(format!(
+                "expected a JavaScript module, received HTTP {} ({})",
+                response.status, response.media.mime
+            ));
+        }
+        let source = String::from_utf8_lossy(&response.data);
+        Ok((
+            response.url,
+            source.trim_start_matches('\u{feff}').to_owned(),
+            ScriptDigests::new(&response.data),
+        ))
+    }
+
+    fn styles(&mut self, document: &Document) -> Resources {
+        self.loading.assets(
+            document,
+            self.url,
+            self.encoding,
+            self.assets,
+            self.sources,
+            false,
+            &mut None,
+        );
+        self.assets.clone()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum AssetSource {
+    Stylesheet(Url),
+    InlineStyle { base: Url, text: Arc<str> },
+    Image(Vec<Url>, referrer::Policy),
+    Background(Url, referrer::Policy),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Document,
+    Frame,
+    Stylesheet,
+    Script,
+    Module,
+    Image,
+    Mask,
+    Manifest,
+}
+
+/// `Sec-Fetch-Site`: how the initiator relates to the target origin.
+pub(crate) fn fetch_site(initiator: Option<&Url>, target: &Url) -> &'static str {
+    let Some(initiator) = initiator else {
+        return "none";
+    };
+    if initiator.origin() == target.origin() {
+        "same-origin"
+    } else if Site::of(initiator).matches(target) {
+        "same-site"
+    } else {
+        "cross-site"
+    }
+}
+
+impl Kind {
+    fn rule_kind(self) -> RuleKind {
+        match self {
+            Self::Document => RuleKind::MainFrame,
+            Self::Frame => RuleKind::SubFrame,
+            Self::Stylesheet => RuleKind::Stylesheet,
+            Self::Script | Self::Module => RuleKind::Script,
+            Self::Image | Self::Mask => RuleKind::Image,
+            Self::Manifest => RuleKind::Unsupported,
+        }
+    }
+
+    /// `Sec-Fetch-Dest` for this resource type.
+    fn fetch_dest(self) -> &'static str {
+        match self {
+            Self::Document => "document",
+            Self::Frame => "iframe",
+            Self::Stylesheet => "style",
+            Self::Script | Self::Module => "script",
+            Self::Image | Self::Mask => "image",
+            Self::Manifest => "manifest",
+        }
+    }
+
+    /// `Sec-Fetch-Mode`; module scripts and CORS requests use `cors`.
+    fn fetch_mode(self) -> &'static str {
+        match self {
+            Self::Document | Self::Frame => "navigate",
+            Self::Module | Self::Mask => "cors",
+            _ => "no-cors",
+        }
+    }
+
+    fn accept(self) -> &'static str {
+        match self {
+            Self::Document | Self::Frame => {
+                "text/html, application/xhtml+xml, text/plain;q=0.9, image/*;q=0.8, */*;q=0.5"
+            }
+            Self::Stylesheet => "text/css,*/*;q=0.1",
+            Self::Script | Self::Module => "*/*",
+            Self::Manifest => "application/manifest+json,application/json;q=0.9",
+            Self::Image | Self::Mask => {
+                "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
+            }
+        }
+    }
+}
+
+struct Opened {
+    url: Url,
+    status: u16,
+    media: Media,
+    body: ureq::http::Response<ureq::Body>,
+    posted: bool,
+}
+
+struct Response {
+    url: Url,
+    status: u16,
+    media: Media,
+    data: Vec<u8>,
+    posted: bool,
+}
+
+struct Load<'a> {
+    network: &'a Network,
+    deadline: Instant,
+    cancel: &'a AtomicBool,
+    requests_left: usize,
+    site: Option<Site>,
+    initiator: Option<Url>,
+    rules: Arc<Rules>,
+    frame: Option<&'a FrameLoad<'a>>,
+    image_referrer: referrer::Policy,
+    preferences: Arc<Settings>,
+}
+
+impl<'a> Load<'a> {
+    fn new(
+        network: &'a Network,
+        cancel: &'a AtomicBool,
+        initiator: Option<Url>,
+        refresh_rules: bool,
+    ) -> Self {
+        Self {
+            network,
+            cancel,
+            deadline: Instant::now() + Duration::from_secs(20),
+            requests_left: 64,
+            site: initiator.as_ref().map(Site::of),
+            initiator,
+            rules: network.extension_rules(refresh_rules),
+            frame: None,
+            image_referrer: referrer::Policy::None,
+            preferences: network.preferences(),
+        }
+    }
+
+    fn fetch(&mut self, url: Url, kind: Kind, secure: bool) -> Result<Response, LoadError> {
+        self.request(url, kind, secure, None)
+    }
+
+    fn request(
+        &mut self,
+        url: Url,
+        kind: Kind,
+        secure: bool,
+        post: Option<submission::Post>,
+    ) -> Result<Response, LoadError> {
+        let opened = self.open(url, kind, secure, post, false, None)?;
+        self.read(opened)
+    }
+
+    fn fetch_script(&mut self, url: Url, kind: Kind, document: &Url,
+        policy: &ScriptPolicy, attributes: &ScriptAttributes) -> Result<Response, LoadError> {
+        let opened = self.open(url, kind, document.scheme() == "https", None, false,
+            Some((document, policy, attributes)))?;
+        self.read(opened)
+    }
+
+    fn open(
+        &mut self,
+        mut url: Url,
+        kind: Kind,
+        secure: bool,
+        mut post: Option<submission::Post>,
+        allow_downloads: bool,
+        script: Option<(&Url, &ScriptPolicy, &ScriptAttributes)>,
+    ) -> Result<Opened, LoadError> {
+        let navigation = kind == Kind::Document;
+        let mut same_site = true;
+        let mut mask_origin = None;
+        let mut image_referrer = self.image_referrer;
+        for redirects in 0..=8 {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(LoadError::Cancelled);
+            }
+            let method = if post.is_some() { "POST" } else { "GET" };
+            apply_extension_rules(
+                &self.rules,
+                &mut url,
+                self.initiator.as_ref(),
+                kind.rule_kind(),
+                method,
+            )?;
+            if let Some((document, policy, attributes)) = script
+                && !policy.allows_external(document, &url, attributes)
+            {
+                return Err(LoadError::BlockedScript);
+            }
+            if !navigation
+                && let Some(source) = self.frame.and_then(|frame| frame.ancestors.first()).or(self.initiator.as_ref())
+                && !social_embeds::permitted(self.preferences.social_embeds, source, &url)
+            {
+                return Err(LoadError::BlockedFrame);
+            }
+            if let Some(frame) = self.frame {
+                if frame.policy.map_or(url.origin() != frame.source.origin(), |policy| {
+                    !policy.allows(frame.ancestors.last().unwrap_or(frame.source), &url)
+                }) || frame.budget.is_some() && frame.ancestors.iter().any(|ancestor| {
+                    ancestor[..url::Position::AfterQuery] == url[..url::Position::AfterQuery]
+                }) {
+                    return Err(LoadError::BlockedFrame);
+                }
+            }
+            same_site &= self.site.as_ref().is_none_or(|site| site.matches(&url));
+            if (matches!(kind, Kind::Mask | Kind::Module)
+                || script.is_some_and(|(_, _, attrs)| attrs.integrity.as_deref()
+                    .is_some_and(|metadata| !metadata.trim().is_empty())))
+                && mask_origin.is_none()
+                && let Some(source) = &self.initiator
+                && source.origin() != url.origin()
+            {
+                mask_origin = Some(source.origin().ascii_serialization());
+            }
+            if secure && url.scheme() != "https" {
+                return Err(LoadError::MixedContent);
+            }
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(LoadError::UnsupportedScheme);
+            }
+            self.requests_left = self.requests_left.checked_sub(1).ok_or(LoadError::Budget)?;
+            let duration = self
+                .deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(LoadError::Budget)?;
+            let fetch_url = &url[..url::Position::AfterQuery];
+            let agent = self.network.agent(&url);
+            let agent_base = if navigation || kind == Kind::Frame {
+                if post.is_none() { store::user_agent(&url) } else { None }
+            } else {
+                self.initiator.as_ref().and_then(store::user_agent)
+            };
+            let identity = self.preferences.platform.identity(agent_base.unwrap_or(USER_AGENT));
+            let hints = identity.client_hints(&url);
+            let language = self.preferences.accept_language();
+            let timeout = Some(duration.min(Duration::from_secs(6)));
+            let document_timeout = if allow_downloads {
+                Some(Duration::from_secs(15 * 60))
+            } else {
+                timeout
+            };
+            let io_timeout = allow_downloads.then_some(Duration::from_secs(6));
+            let cookies = if mask_origin.is_some() {
+                String::new()
+            } else {
+                self.network
+                    .cookies
+                    .request_header(&url, same_site, navigation && post.is_none())
+            };
+            let response = if let Some(post) = &post {
+                let mut request = agent
+                    .post(fetch_url)
+                    .config()
+                    .timeout_global(document_timeout)
+                    .timeout_recv_response(timeout)
+                    .timeout_send_request(timeout)
+                    .timeout_send_body(timeout)
+                    .timeout_per_read(io_timeout)
+                    .timeout_per_write(io_timeout)
+                    .build()
+                    .header("Accept", kind.accept())
+                    .header("Accept-Language", &language)
+                    .header("User-Agent", identity.user_agent.as_str())
+                    .header("Sec-Fetch-Site", fetch_site(self.initiator.as_ref(), &url))
+                    .header("Sec-Fetch-Mode", kind.fetch_mode())
+                    .header("Sec-Fetch-Dest", kind.fetch_dest())
+                    .header("Content-Type", post.content_type);
+                if let Some(hints) = &hints {
+                    for (name, value) in hints {
+                        request = request.header(*name, value.as_str());
+                    }
+                }
+                if navigation && self.initiator.is_none() {
+                    request = request
+                        .header("Sec-Fetch-User", "?1")
+                        .header("Upgrade-Insecure-Requests", "1");
+                }
+                if !cookies.is_empty() {
+                    request = request.header("Cookie", cookies.as_str());
+                }
+                request.send(post.body.as_slice())?
+            } else {
+                let mut request = agent
+                    .get(fetch_url)
+                    .config()
+                    .timeout_global(document_timeout)
+                    .timeout_recv_response(timeout)
+                    .timeout_send_request(timeout)
+                    .timeout_send_body(timeout)
+                    .timeout_per_read(io_timeout)
+                    .timeout_per_write(io_timeout)
+                    .build()
+                    .header("Accept", kind.accept())
+                    .header("Accept-Language", &language)
+                    .header("User-Agent", identity.user_agent.as_str())
+                    .header("Sec-Fetch-Site", fetch_site(self.initiator.as_ref(), &url))
+                    .header("Sec-Fetch-Mode", kind.fetch_mode())
+                    .header("Sec-Fetch-Dest", kind.fetch_dest());
+                if let Some(hints) = &hints {
+                    for (name, value) in hints {
+                        request = request.header(*name, value.as_str());
+                    }
+                }
+                if navigation && self.initiator.is_none() {
+                    request = request
+                        .header("Sec-Fetch-User", "?1")
+                        .header("Upgrade-Insecure-Requests", "1");
+                }
+                if !cookies.is_empty() {
+                    request = request.header("Cookie", cookies.as_str());
+                }
+                if let Some(origin) = &mask_origin {
+                    request = request.header("Origin", origin.as_str());
+                }
+                if kind == Kind::Image
+                    && let Some(value) = self.initiator.as_ref().and_then(|from| image_referrer.header(from, &url))
+                {
+                    request = request.header("Referer", value.as_str());
+                }
+                request.call()?
+            };
+            if let Some(origin) = &mask_origin {
+                if !fetch::cors_allows(response.headers(), origin, false) {
+                    return Err(LoadError::InvalidAddress);
+                }
+            } else {
+                self.network.cookies.receive(
+                    &url,
+                    response
+                        .headers()
+                        .get_all("Set-Cookie")
+                        .iter()
+                        .filter_map(|value| value.to_str().ok()),
+                    same_site,
+                    navigation,
+                );
+            }
+            let status = response.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = response.headers().get("Location")
+            {
+                if redirects == 8 {
+                    return Err(LoadError::Redirect);
+                }
+                let location = location.to_str().map_err(|_| LoadError::Redirect)?;
+                if let Some(policy) = referrer::Policy::from_headers(response.headers()) {
+                    image_referrer = policy;
+                }
+                let mut next = resource_address(&url, location).ok_or(LoadError::Redirect)?;
+                if mask_origin.is_some() && url.origin() != next.origin() {
+                    mask_origin = Some("null".to_owned());
+                }
+                if next.fragment().is_none() {
+                    next.set_fragment(url.fragment());
+                }
+                if matches!(status, 301 | 302 | 303) {
+                    post = None;
+                }
+                same_site = same_site && Site::of(&url).matches(&next);
+                url = next;
+                continue;
+            }
+            if kind != Kind::Document && !(200..300).contains(&status) {
+                return Err(LoadError::InvalidAddress);
+            }
+            let media = Media::parse(
+                response
+                    .headers()
+                    .get("Content-Type")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or(""),
+            );
+            return Ok(Opened {
+                url,
+                status,
+                media,
+                body: response,
+                posted: post.is_some(),
+            });
+        }
+        Err(LoadError::Redirect)
+    }
+
+    fn read(&self, mut opened: Opened) -> Result<Response, LoadError> {
+        const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+        let mut reader = opened.body.body_mut().as_reader();
+        let mut data = Vec::new();
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(LoadError::Cancelled);
+            }
+            if Instant::now() > self.deadline {
+                return Err(LoadError::Budget);
+            }
+            let read = reader.read(&mut buffer).map_err(ureq::Error::Io)?;
+            if read == 0 {
+                break;
+            }
+            if read > MAX_RESPONSE_BYTES - data.len() {
+                return Err(LoadError::Budget);
+            }
+            data.try_reserve(read)
+                .map_err(|error| ureq::Error::Io(std::io::Error::other(error)))?;
+            data.extend_from_slice(&buffer[..read]);
+        }
+        Ok(Response {
+            url: opened.url,
+            status: opened.status,
+            media: opened.media,
+            data,
+            posted: opened.posted,
+        })
+    }
+
+    fn assets(
+        &mut self,
+        document: &Document,
+        url: &Url,
+        encoding: &'static Encoding,
+        assets: &mut Resources,
+        previous: &mut HashMap<NodeId, AssetSource>,
+        load_images: bool,
+        pending_images: &mut Option<images::PendingImages>,
+    ) {
+        assets.isolate_stylesheets = self.network.isolate_stylesheets;
+        assets.isolate_images = self.network.isolate_images;
+        let base = document_base(document, url);
+        let secure = url.scheme() == "https";
+        let referrer = document.walk(Document::ROOT).filter_map(|(_, node)| {
+            (node.name() == Some("meta") && node.attribute("name")?.eq_ignore_ascii_case("referrer"))
+                .then(|| node.attribute("content").and_then(referrer::Policy::parse))
+                .flatten()
+        }).last().unwrap_or(self.image_referrer);
+        let mut stylesheets = 0;
+        let mut images = 0;
+        let mut pending = document
+            .walk(Document::ROOT)
+            .chain(document.script_images.iter().filter_map(|&id| {
+                (!crate::html::forms::ancestors(document, id).any(|ancestor| ancestor == Document::ROOT))
+                    .then(|| (id, document.node(id)))
+            }))
+            .filter_map(|(id, node)| {
+                if node.namespace() != Some(Namespace::Html) {
+                    return None;
+                }
+                let css_type = || {
+                    node.attribute("type").is_none_or(|value| {
+                        value.is_empty() || value.eq_ignore_ascii_case("text/css")
+                    })
+                };
+                if node.name() == Some("style") && css_type() {
+                    return Some((
+                        id,
+                        AssetSource::InlineStyle {
+                            base: base.clone(),
+                            text: Arc::from(document.stylesheet_text(id)),
+                        },
+                    ));
+                }
+                let source = match node.name() {
+                    Some("link")
+                        if stylesheets < 128
+                            && css_type()
+                            && node.attribute("rel").is_some_and(|value| {
+                                value
+                                    .split_ascii_whitespace()
+                                    .any(|word| word.eq_ignore_ascii_case("stylesheet"))
+                            })
+                            && node.attribute("disabled").is_none() =>
+                    {
+                        let href = node.attribute("href")?.trim();
+                        if href.is_empty() {
+                            return None;
+                        }
+                        let url = resource_address(&base, href)?;
+                        stylesheets += 1;
+                        AssetSource::Stylesheet(url)
+                    }
+                    Some("img") if load_images && images < 512 => {
+                        let urls = images::sources(document, id, &base, self.network.viewport);
+                        if urls.is_empty() {
+                            return None;
+                        }
+                        images += 1;
+                        let policy = node.attribute("referrerpolicy")
+                            .and_then(referrer::Policy::parse)
+                            .unwrap_or(referrer);
+                        AssetSource::Image(urls, policy)
+                    }
+                    Some("body") if load_images => {
+                        let src = node.attribute("background")?.trim();
+                        if src.is_empty() {
+                            return None;
+                        }
+                        AssetSource::Background(resource_address(&base, src)?, referrer)
+                    }
+                    _ => return None,
+                };
+                Some((id, source))
+            })
+            .collect::<Vec<_>>();
+        // The cascade still follows document order. Reserve the request budget
+        // for stylesheets before fetching images that precede them in the DOM.
+        pending.sort_by_key(|(_, source)| {
+            matches!(source, AssetSource::Image(..) | AssetSource::Background(..))
+        });
+        let mut current = pending.iter().cloned().collect::<HashMap<_, _>>();
+        if !load_images {
+            // Script-driven stylesheet refreshes must preserve the current image batch.
+            // The next full asset pass will reconcile removed or changed image URLs.
+            for (&id, source) in previous.iter() {
+                if matches!(source, AssetSource::Image(..) | AssetSource::Background(..)) {
+                    current.entry(id).or_insert_with(|| source.clone());
+                }
+            }
+        }
+        assets
+            .styles
+            .retain(|id, _| previous.get(id) == current.get(id) && current.contains_key(id));
+        // A top-level image is represented by an img without a src attribute.
+        assets
+            .images
+            .retain(|id, _| previous.get(id) == current.get(id));
+        assets
+            .backgrounds
+            .retain(|id, _| previous.get(id) == current.get(id) && current.contains_key(id));
+        assets.failed_images.retain(|id, when| {
+            previous.get(id) == current.get(id)
+                && current.contains_key(id)
+                && when.elapsed() < Duration::from_secs(10)
+        });
+        let mut sheets = HashMap::<Url, Option<StylesheetResource>>::new();
+        for (&id, source) in &current {
+            if let AssetSource::Stylesheet(url) = source
+                && let Some(sheet) = assets.styles.get(&id)
+            {
+                sheets.insert(url.clone(), Some(sheet.clone()));
+            }
+        }
+        for (id, source) in &pending {
+            if self.cancel.load(Ordering::Relaxed) || self.deadline <= Instant::now() {
+                break;
+            }
+            match source.clone() {
+                AssetSource::Stylesheet(address) if !assets.styles.contains_key(id) => {
+                    let sheet = sheets
+                        .entry(address.clone())
+                        .or_insert_with(|| self.load_stylesheet(address, encoding, secure));
+                    if let Some(sheet) = sheet {
+                        assets.styles.insert(*id, sheet.clone());
+                    }
+                }
+                AssetSource::InlineStyle { base, text } if !assets.styles.contains_key(id) => {
+                    if let Some(sheet) = self.inline_stylesheet(&text, &base, encoding, secure) {
+                        assets.styles.insert(*id, sheet);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
+            *pending_images = None;
+            if let Some(batch) = self.image_assets(pending, assets, secure) {
+                if self.network.progressive_images {
+                    *pending_images = Some(batch);
+                } else {
+                    batch.wait(assets, self.cancel);
+                }
+            }
+        }
+        *previous = current;
+    }
+
+    fn image_assets(
+        &self,
+        pending: Vec<(NodeId, AssetSource)>,
+        assets: &mut Resources,
+        secure: bool,
+    ) -> Option<images::PendingImages> {
+        let mut known = HashMap::new();
+        let destinations = pending
+            .into_iter()
+            .filter_map(|(id, source)| {
+                if assets.failed_images.contains_key(&id) {
+                    return None;
+                }
+                let (source, background) = match source {
+                    AssetSource::Image(urls, policy) => ((urls, policy), false),
+                    AssetSource::Background(url, policy) => ((vec![url], policy), true),
+                    _ => return None,
+                };
+                let existing = if background {
+                    assets.backgrounds.get(&id)
+                } else {
+                    assets.images.get(&id)
+                };
+                if let Some(image) = existing {
+                    known.insert(source, Arc::clone(image));
+                    None
+                } else {
+                    Some((source, id, background))
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut jobs = Vec::new();
+        let mut by_urls = HashMap::new();
+        for (source, id, background) in destinations {
+            if let Some(image) = known.get(&source) {
+                let assets = if background {
+                    &mut assets.backgrounds
+                } else {
+                    &mut assets.images
+                };
+                assets.insert(id, Arc::clone(image));
+                continue;
+            }
+            let index = *by_urls.entry(source.clone()).or_insert_with(|| {
+                let index = jobs.len();
+                jobs.push((source, Vec::new()));
+                index
+            });
+            jobs[index].1.push((id, background));
+        }
+        images::PendingImages::start(self, jobs, assets, secure)
+    }
+}
+
+fn image_sources_changed(
+    previous: &HashMap<NodeId, AssetSource>,
+    current: &HashMap<NodeId, AssetSource>,
+) -> bool {
+    let changed = |a: &HashMap<_, _>, b: &HashMap<_, _>| {
+        a.iter().any(|(id, source)| {
+            matches!(source, AssetSource::Image(..) | AssetSource::Background(..))
+                && b.get(id) != Some(source)
+        })
+    };
+    changed(previous, current) || changed(current, previous)
+}
+
+fn javascript_mime(media: &str) -> bool {
+    matches!(
+        media,
+        "text/javascript"
+            | "application/javascript"
+            | "application/ecmascript"
+            | "text/ecmascript"
+            | "application/x-javascript"
+            | "application/x-ecmascript"
+            | "text/x-javascript"
+            | "text/x-ecmascript"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+    )
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::*;
+
+    #[test]
+    fn configured_search_provider_handles_queries_and_home_submissions() {
+        use settings::SearchEngine::*;
+
+        for (engine, host, key) in [
+            (DuckDuckGo, "duckduckgo.com", "q"),
+            (Google, "www.google.com", "q"),
+            (Bing, "www.bing.com", "q"),
+            (YahooJapan, "search.yahoo.co.jp", "p"),
+        ] {
+            let address = address_with_search("猫 & 鳥", engine).unwrap();
+            assert_eq!(address.host_str(), Some(host));
+            assert_eq!(address.query_pairs().next().unwrap(), (key.into(), "猫 & 鳥".into()));
+
+            let mut home = Page::home(Arc::new(Settings { search_engine: engine, ..Settings::default() }));
+            let form = home.document().walk(Document::ROOT)
+                .find(|(_, node)| crate::html::forms::is_html(node, "form"))
+                .unwrap().0;
+            home.scripts().evaluate("document.querySelector('input').value = '猫 & 鳥'").unwrap();
+            assert_eq!(home.form_submission(form, None).unwrap().unwrap().url(), &address);
+            home.scripts().evaluate("document.querySelector('input').value = 'http://localhost:8765/'").unwrap();
+            assert_eq!(home.form_submission(form, None).unwrap().unwrap().url().as_str(), "http://localhost:8765/");
+        }
+    }
+
+    #[test]
+    fn profile_identity_reaches_http_dom_and_workers_with_dst() {
+        use std::{io::Write, net::TcpListener};
+        use crate::js::Value;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let user_agent = settings::Platform::Windows.identity(USER_AGENT).user_agent;
+        let expected_header = format!("\r\nuser-agent: {}\r\n", user_agent.to_ascii_lowercase());
+        let server = std::thread::spawn(move || {
+            for body in [
+                "<!doctype html><script>fetch('/echo').then(r=>r.text()).then(r=>window.echo=r)</script>",
+                "echo",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains("\r\naccept-language: ja-jp,ja;q=0.9\r\n"), "{request}");
+                assert!(request.contains(&expected_header), "{request}");
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let settings = Settings {
+            language: Some("ja-JP".into()),
+            time_zone: Some("America/New_York".into()),
+            platform: settings::Platform::Windows,
+            ..Default::default()
+        };
+        let network = Network { preferences: Some(Arc::new(settings)), ..Default::default() };
+        let mut page = network.load(address, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            page.scripts().evaluate("navigator.userAgent").unwrap(),
+            Value::String(user_agent.as_str().into()),
+        );
+        assert_eq!(page.scripts().evaluate(r#"
+            const jan = new Date('2024-01-01T00:00:00Z');
+            const jul = new Date('2024-07-01T00:00:00Z');
+            const options = Intl.DateTimeFormat().resolvedOptions();
+            navigator.language === 'ja-JP' && navigator.languages[0] === 'ja-JP' &&
+            navigator.platform === 'Win32' && navigator.userAgent.includes('Windows NT') &&
+            navigator.userAgentData.platform === 'Windows' && !navigator.userAgentData.mobile &&
+            navigator.userAgentData.toJSON().platform === 'Windows' &&
+            jan.getTimezoneOffset() === 300 && jul.getTimezoneOffset() === 240 &&
+            new Date('2024-03-10T02:30:00').toISOString() === '2024-03-10T07:30:00.000Z' &&
+            new Date(2024, 10, 3, 1, 30).toISOString() === '2024-11-03T05:30:00.000Z' &&
+            options.locale === 'ja-JP' && options.timeZone === 'America/New_York' &&
+            Intl.DateTimeFormat().format(jul) === '2024/6/30' &&
+            Intl.DateTimeFormat(undefined, {timeZone:'UTC'}).format(jul) === '2024/7/1'
+        "#).unwrap(), Value::Boolean(true));
+        page.scripts().evaluate(r#"
+            var workerIdentity;
+            const worker = new Worker(URL.createObjectURL(new Blob([
+              "postMessage([navigator.language,navigator.platform,navigator.userAgentData.platform,new Date('2024-01-01T00:00:00Z').getTimezoneOffset()]); close();"
+            ])));
+            worker.onmessage = event => workerIdentity = event.data.join('/');
+        "#).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            page.scripts().poll_timer();
+            page.scripts().poll_fetch();
+            if page.scripts().evaluate("typeof echo !== 'undefined' && workerIdentity === 'ja-JP/Win32/Windows/300'").unwrap() == Value::Boolean(true) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{:?}", page.scripts().errors());
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn progressive_pages_apply_images_after_the_document_is_available() {
+        use std::{io::Write, net::TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            let body = concat!(
+                r#"<!doctype html><img id="photo" src="data:image/svg+xml,"#,
+                "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/%3E",
+                r#"">"#,
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let cancel = AtomicBool::new(false);
+        let mut page = Network::default()
+            .with_progressive_images()
+            .load(address, &cancel)
+            .unwrap();
+        server.join().unwrap();
+        let photo = page.document().element_by_id("photo").unwrap();
+        assert!(page.has_pending_images());
+        assert!(!page.resources.images.contains_key(&photo));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while page.has_pending_images() && Instant::now() < deadline {
+            page.poll_images();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!page.has_pending_images());
+        let image = &page.resources.images[&photo];
+        assert_eq!((image.width, image.height), (20, 10));
+    }
+
+    #[test]
+    fn reads_a_document_past_the_previous_resource_budget() {
+        let size = 21 * 1024 * 1024;
+        let mut data = vec![b'a'; size];
+        data[size - 1] = b'z';
+        let network = Network::default();
+        let cancel = AtomicBool::new(false);
+        let load = Load::new(&network, &cancel, None, false);
+        let opened = Opened {
+            url: Url::parse("https://example.org/large").unwrap(),
+            status: 200,
+            media: Media::parse("text/html"),
+            body: ureq::http::Response::new(ureq::Body::builder().data(data)),
+            posted: false,
+        };
+        let response = load.read(opened).unwrap();
+        assert_eq!(response.data.len(), size);
+        assert_eq!(response.data.last(), Some(&b'z'));
+    }
+
+    #[test]
+    fn caps_streamed_response_size_without_a_content_length() {
+        let network = Network::default();
+        let cancel = AtomicBool::new(false);
+        let load = Load::new(&network, &cancel, None, false);
+        let stream = std::io::repeat(b'x').take(65 * 1024 * 1024);
+        let body = ureq::Body::builder().reader(stream);
+        let response = load.read(Opened {
+            url: Url::parse("https://example.org/large").unwrap(),
+            status: 200,
+            media: Media::parse("text/html"),
+            body: ureq::http::Response::new(body),
+            posted: false,
+        });
+        assert!(matches!(response, Err(LoadError::Budget)));
+    }
+
+    #[test]
+    fn parses_large_browser_scripts_with_execution_limits() {
+        let mut source = String::from("<!doctype html><p id=result></p><script>/*");
+        source.push_str(&" ".repeat(3 * 1024 * 1024));
+        source.push_str("*/ document.querySelector('#result').textContent = 'loaded';</script>");
+        let page = ScriptPage::parse(&source, Limits::for_browsing());
+        assert!(page.errors().is_empty(), "{:?}", page.errors());
+        let node = page.document().element_by_id("result").unwrap();
+        assert_eq!(page.document().text_content(node), "loaded");
+    }
+}

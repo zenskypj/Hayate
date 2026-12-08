@@ -1,0 +1,165 @@
+use kaze::js::{Limits, ScriptPage, Value};
+
+fn check(source: &str) -> Value {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    page.evaluate(source).unwrap()
+}
+
+#[test]
+fn document_title_tracks_its_html_title_element() {
+    assert_eq!(
+        check(r#"
+            const initial = document.title === '' && 'title' in document;
+            document.title = '  Search\t results\n ';
+            const element = document.head.querySelector('title');
+            const created = element.textContent === '  Search\t results\n ' &&
+                document.title === 'Search results';
+            element.textContent = 'changed';
+            const secondary = document.implementation.createHTMLDocument('Separate document');
+            secondary.title = '  Secondary\t title ';
+            const read = Object.getOwnPropertyDescriptor(Document.prototype, 'title').get;
+            initial && created && read.call(document) === 'changed' &&
+                secondary.title === 'Secondary title' &&
+                document.title === 'changed'
+        "#),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
+fn node_equality_compares_attributes_unordered_and_children_in_order() {
+    assert_eq!(
+        check(r#"
+            const first = document.createElement('div');
+            const second = document.createElement('div');
+            first.innerHTML = '<i id="a" class="b">one</i><!--two-->';
+            second.innerHTML = '<i class="b" id="a">one</i><!--two-->';
+            const equal = first.isEqualNode(second) &&
+                first.firstChild.attributes.id.isEqualNode(second.firstChild.attributes.id);
+            second.prepend(second.lastChild);
+            let invalid = false;
+            try { first.isEqualNode({}); } catch (error) { invalid = error.name === 'TypeError'; }
+            equal && invalid && !first.isEqualNode(second) &&
+                !first.isEqualNode(null) && first.isEqualNode(first.cloneNode(true))
+        "#),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
+fn document_and_window_expose_input_event_handlers() {
+    assert_eq!(
+        check(r#"
+            const names = ['onbeforeinput', 'oninput', 'onchange'];
+            const supported = names.every(name =>
+                name in document && name in window &&
+                document[name] === null && window[name] === null);
+            const input = document.body.appendChild(document.createElement('input'));
+            const calls = [];
+            document.oninput = event => calls.push(event.currentTarget === document);
+            window.oninput = event => calls.push(event.currentTarget === window);
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            supported && calls.join() === 'true,true'
+        "#),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
+fn input_type_and_name_reflect_attributes_and_hidden_inputs_leave_layout() {
+    assert_eq!(
+        check(r#"
+            const input = document.body.appendChild(document.createElement('input'));
+            const initial = input.type === 'text' && input.name === '' &&
+                input.getBoundingClientRect().width > 0;
+            input.value = 'payload';
+            input.name = 'q';
+            input.type = 'HIDDEN';
+            const hidden = input.getAttribute('type') === 'HIDDEN' && input.type === 'hidden' &&
+                input.getAttribute('name') === 'q' && input.name === 'q' &&
+                input.getAttribute('value') === 'payload' &&
+                input.getBoundingClientRect().width === 0;
+            input.value = 'updated';
+            input.type = 'unrecognized-type';
+            initial && hidden && input.type === 'text' && input.value === 'updated' &&
+                input.getBoundingClientRect().width > 0
+        "#),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
+fn text_and_comment_are_constructible_character_data() {
+    assert_eq!(
+        check(
+            r#"
+        const text = new Text('hello');
+        const comment = new Comment('note');
+        text instanceof Text && text instanceof CharacterData && text instanceof Node &&
+            text.nodeType === 3 && text.data === 'hello' && text.length === 5 &&
+            comment instanceof Comment && comment instanceof CharacterData &&
+            !(comment instanceof Text) && comment.nodeType === 8 && comment.data === 'note' &&
+            new Text().data === '' && new Text(12).data === '12' &&
+            document.createTextNode('x') instanceof Text &&
+            document.createComment('x') instanceof Comment
+        "#,
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn character_data_methods_mutate_and_split_text_nodes() {
+    assert_eq!(
+        check(
+            r#"
+        const container = document.createElement('p');
+        const text = container.appendChild(document.createTextNode('hello world'));
+        const tail = text.splitText(5);
+        const split = container.textContent === 'hello world' && container.childNodes.length === 2 &&
+            text.data === 'hello' && tail.data === ' world' && tail instanceof Text;
+        text.appendData('!');
+        text.insertData(5, ',');
+        const edited = text.data === 'hello,!' && text.length === 7 && text.substringData(0, 5) === 'hello';
+        text.replaceData(6, 1, '?');
+        const replaced = text.data === 'hello,?';
+        text.deleteData(0, 6);
+        const deleted = text.data === '?' && tail.wholeText === '? world';
+        let range = false;
+        try { text.substringData(9, 1); } catch (error) { range = error.name === 'RangeError'; }
+        split && edited && replaced && deleted && range
+        "#,
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn element_interfaces_identify_their_tags() {
+    assert_eq!(
+        check(
+            r#"
+        document.createElement('div') instanceof HTMLDivElement &&
+            document.createElement('a') instanceof HTMLAnchorElement &&
+            document.createElement('template') instanceof HTMLTemplateElement &&
+            document.createElement('td') instanceof HTMLTableCellElement &&
+            document.createElement('h4') instanceof HTMLHeadingElement &&
+            document.createElement('li') instanceof HTMLLIElement &&
+            document.createElement('form') instanceof HTMLFormElement &&
+            document.createElement('form') instanceof HTMLElement &&
+            document.createElement('input') instanceof HTMLInputElement &&
+            document.createElement('canvas') instanceof HTMLCanvasElement &&
+            document.createElement('img') instanceof HTMLImageElement &&
+            !(document.createElement('div') instanceof HTMLSpanElement) &&
+            !(document.createElement('form') instanceof HTMLDivElement) &&
+            document.createElement('template').content.nodeType === 11 &&
+            'HTMLTemplateElement' in window && 'HTMLAnchorElement' in window &&
+            document.createElement('div').constructor === HTMLDivElement &&
+            document.createElement('textarea').constructor === HTMLTextAreaElement &&
+            document.createElement('div').constructor.name === 'HTMLDivElement' &&
+            HTMLElement.name === 'HTMLElement'
+        "#,
+        ),
+        Value::Boolean(true)
+    );
+}

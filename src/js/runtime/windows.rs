@@ -1,0 +1,691 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, Weak},
+};
+
+use url::{Origin, Url};
+
+use crate::html::{Document, NodeId, forms};
+
+use super::{
+    Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, ScriptPage, Value,
+    properties::Attributes,
+    worker::{MAX_BYTES, Packet},
+};
+
+pub(super) const MAX_QUEUED_MESSAGES: usize = 32;
+
+type Endpoint = Arc<Mutex<Mailbox>>;
+type WindowRef = Weak<Mutex<Mailbox>>;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TransferredPort {
+    pub endpoint: u64,
+    pub peer: u64,
+}
+
+struct Message {
+    sequence: u64,
+    target_origin: Option<Origin>,
+    origin: Origin,
+    source: WindowRef,
+    data: Packet,
+    ports: Vec<TransferredPort>,
+}
+
+pub(super) struct PortMessage {
+    pub sequence: u64,
+    pub endpoint: u64,
+    pub data: Packet,
+    pub ports: Vec<TransferredPort>,
+    pub source: WindowRef,
+}
+
+pub(super) struct Mailbox {
+    origin: Origin,
+    pub(super) active: bool,
+    sequence: u64,
+    queue: VecDeque<Message>,
+    pub(super) port_queue: VecDeque<PortMessage>,
+}
+
+impl Mailbox {
+    /// Stamps a message so that window messages and port messages share one
+    /// arrival order: a port transferred by `postMessage` must be delivered
+    /// before anything posted on it afterwards.
+    pub(super) fn stamp(&mut self) -> u64 {
+        self.sequence += 1;
+        self.sequence
+    }
+}
+
+impl Default for Mailbox {
+    fn default() -> Self {
+        Self {
+            origin: Url::parse("about:blank").unwrap().origin(),
+            active: false,
+            sequence: 0,
+            queue: VecDeque::new(),
+            port_queue: VecDeque::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FrameWindow {
+    endpoint: Endpoint,
+    parent: WindowRef,
+    top: WindowRef,
+}
+
+struct Child {
+    endpoint: Endpoint,
+    blank_document: Option<ObjectId>,
+}
+
+#[derive(Default)]
+pub(super) struct Windows {
+    pub(super) own: Endpoint,
+    top: Option<WindowRef>,
+    children: HashMap<NodeId, Child>,
+    proxies: HashMap<usize, ObjectId>,
+    references: HashMap<ObjectId, WindowRef>,
+    blank_documents: HashMap<ObjectId, ObjectId>,
+    loads: VecDeque<NodeId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Method {
+    PostMessage,
+    Document,
+    Closed,
+    ContentWindow,
+    ContentDocument,
+    FrameBorder(bool),
+    Scroll(bool),
+}
+
+impl ScriptPage {
+    pub(crate) fn frame_window(&mut self, node: NodeId) -> FrameWindow {
+        let parent = Arc::downgrade(&self.realm.windows.own);
+        let top = self
+            .realm
+            .windows
+            .top
+            .clone()
+            .unwrap_or_else(|| parent.clone());
+        FrameWindow {
+            endpoint: Arc::clone(
+                &self
+                    .realm
+                    .windows
+                    .children
+                    .entry(node)
+                    .or_insert_with(|| Child {
+                        endpoint: Endpoint::default(),
+                        blank_document: None,
+                    })
+                    .endpoint,
+            ),
+            parent,
+            top,
+        }
+    }
+
+    pub(crate) fn attach_frame_window(&mut self, frame: FrameWindow, url: &Url, opaque: bool) {
+        self.realm.attach_frame_window(frame, url, opaque);
+    }
+
+    pub(crate) fn prune_frame_windows(&mut self) {
+        let dom = self.realm.dom.as_ref().unwrap();
+        self.realm
+            .windows
+            .children
+            .retain(|&node, _| dom.tree_root(node, true) == Document::ROOT);
+    }
+
+    pub(crate) fn reset_blank_frame(&mut self, node: NodeId) {
+        if let Some(child) = self.realm.windows.children.get_mut(&node) {
+            let mut mailbox = child.endpoint.lock().unwrap();
+            if mailbox.active {
+                *mailbox = Mailbox::default();
+                child.blank_document = None;
+            }
+        }
+    }
+
+    pub(crate) fn queue_frame_load(&mut self, node: NodeId) {
+        self.realm.windows.loads.push_back(node);
+    }
+}
+
+impl Realm {
+    pub(super) fn install_window_api(&mut self) {
+        let post = self.function_builtin("postMessage", 1, Native::Window(Method::PostMessage));
+        self.define_global("postMessage", post);
+        for (name, absolute) in [("scrollTo", true), ("scrollBy", false), ("scroll", false)] {
+            let function = self.function_builtin(name, 2, Native::Window(Method::Scroll(absolute)));
+            self.define_global(name, function);
+        }
+        self.define_global("frames", ObjectId(0));
+        self.windows.own.lock().unwrap().active = true;
+    }
+
+    pub(super) fn install_iframe_accessors(&mut self, prototype: ObjectId) {
+        for (name, method) in [
+            ("contentWindow", Method::ContentWindow),
+            ("contentDocument", Method::ContentDocument),
+        ] {
+            let getter = self.function_builtin(&format!("get {name}"), 0, Native::Window(method));
+            self.objects[prototype.0].descriptors.insert(
+                name.into(),
+                Attributes::accessor(Value::Object(getter), Value::Undefined),
+            );
+        }
+        let get = self.function_builtin("get frameBorder", 0, Native::Window(Method::FrameBorder(false)));
+        let set = self.function_builtin("set frameBorder", 1, Native::Window(Method::FrameBorder(true)));
+        self.define_accessor(
+            prototype, "frameBorder", Value::Object(get), Some(Value::Object(set)), true,
+        );
+    }
+
+    pub(super) fn set_window_origin(&mut self, url: &Url) {
+        self.windows.own.lock().unwrap().origin = url.origin();
+    }
+
+    pub(super) fn attach_frame_window(&mut self, frame: FrameWindow, url: &Url, opaque: bool) {
+        {
+            let mut mailbox = frame.endpoint.lock().unwrap();
+            mailbox.origin = if opaque {
+                Mailbox::default().origin
+            } else {
+                url.origin()
+            };
+            mailbox.queue.clear();
+            mailbox.active = true;
+        }
+        self.windows.own = frame.endpoint;
+        self.windows.top = Some(frame.top.clone());
+        for (name, reference) in [("parent", frame.parent), ("top", frame.top)] {
+            // These proxies are part of the global environment, like the global itself.
+            let proxy = self.make_window_proxy(reference);
+            self.define_global(name, proxy);
+        }
+    }
+
+    fn make_window_proxy(&mut self, reference: WindowRef) -> ObjectId {
+        let key = reference.as_ptr() as usize;
+        if let Some(&id) = self.windows.proxies.get(&key) {
+            return id;
+        }
+        let id = self.builtin(ObjectKind::WindowProxy);
+        self.windows.proxies.insert(key, id);
+        self.windows.references.insert(id, reference);
+        let post = self.function_builtin("postMessage", 1, Native::Window(Method::PostMessage));
+        self.install_builtin_method(id, "postMessage", post);
+        for name in ["window", "self", "frames"] {
+            self.objects[id.0]
+                .properties
+                .insert(name.into(), Value::Object(id));
+            self.objects[id.0]
+                .descriptors
+                .insert(name.into(), Attributes::data(false, false, false));
+        }
+        for (name, method) in [("document", Method::Document), ("closed", Method::Closed)] {
+            let get = self.function_builtin(name, 0, Native::Window(method));
+            self.objects[id.0].descriptors.insert(
+                name.into(),
+                Attributes::accessor(Value::Object(get), Value::Undefined),
+            );
+        }
+        id
+    }
+
+    fn window_proxy(&mut self, reference: WindowRef) -> RuntimeResult<ObjectId> {
+        if Weak::ptr_eq(&reference, &Arc::downgrade(&self.windows.own)) {
+            return Ok(ObjectId(0));
+        }
+        if let Some(&id) = self.windows.proxies.get(&(reference.as_ptr() as usize)) {
+            return Ok(id);
+        }
+        self.allocate()?;
+        Ok(self.make_window_proxy(reference))
+    }
+
+    pub(super) fn iframe_window(&mut self, node: NodeId, document: bool) -> RuntimeResult<Value> {
+        let dom = self.dom.as_ref().unwrap();
+        if dom.tree_root(node, true) != Document::ROOT {
+            return Ok(Value::Null);
+        }
+        let endpoint = self
+            .windows
+            .children
+            .entry(node)
+            .or_insert_with(|| Child {
+                endpoint: Endpoint::default(),
+                blank_document: None,
+            })
+            .endpoint
+            .clone();
+        let proxy = self.window_proxy(Arc::downgrade(&endpoint))?;
+        if document {
+            self.blank_frame_document(node, proxy)
+        } else {
+            Ok(Value::Object(proxy))
+        }
+    }
+
+    fn blank_frame_document(&mut self, node: NodeId, proxy: ObjectId) -> RuntimeResult<Value> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        let element = doc.node(node);
+        let child = &self.windows.children[&node];
+        if self.dom.as_ref().unwrap().tree_root(node, true) != Document::ROOT
+            || element.attribute("sandbox").is_some()
+            || element.attribute("srcdoc").is_some()
+            || child.endpoint.lock().unwrap().active
+        {
+            return Ok(Value::Null);
+        }
+        if let Some(document) = child.blank_document {
+            return Ok(Value::Object(document));
+        }
+        let document = self.create_empty_frame_document()?;
+        self.windows.children.get_mut(&node).unwrap().blank_document = Some(document);
+        self.windows.blank_documents.insert(document, proxy);
+        Ok(Value::Object(document))
+    }
+
+    pub(super) fn blank_frame_view(&self, document: ObjectId) -> Value {
+        self.windows
+            .blank_documents
+            .get(&document)
+            .copied()
+            .map_or(Value::Null, Value::Object)
+    }
+
+    pub(super) fn window_native(
+        &mut self,
+        method: Method,
+        receiver: Value,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if let Method::Scroll(absolute) = method {
+            let mut position = [0.0; 2];
+            if let Some(Value::Object(_)) = arguments.first() {
+                for (index, name) in ["left", "top"].into_iter().enumerate() {
+                    let value =
+                        self.read_property(&arguments[0], &name.into())?;
+                    let number = if value.nullish() {
+                        0.0
+                    } else {
+                        self.as_number(value)?
+                    };
+                    position[index] = if number.is_finite() { number } else { 0.0 };
+                }
+            } else {
+                for (index, slot) in position.iter_mut().enumerate() {
+                    let argument = arguments.get(index).cloned().unwrap_or(Value::Undefined);
+                    let number = if argument.nullish() {
+                        0.0
+                    } else {
+                        self.as_number(argument)?
+                    };
+                    *slot = if number.is_finite() { number } else { 0.0 };
+                }
+            }
+            let base = if absolute { [0.0, 0.0] } else { self.window_scroll };
+            self.window_scroll = [
+                (base[0] + position[0]).max(0.0),
+                (base[1] + position[1]).max(0.0),
+            ];
+            return Ok(Value::Undefined);
+        }
+        if matches!(method, Method::ContentWindow | Method::ContentDocument | Method::FrameBorder(_)) {
+            if let Value::Object(id) = receiver
+                && let ObjectKind::DomNode(node) = self.objects[id.0].kind
+                && forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe")
+            {
+                if let Method::FrameBorder(write) = method {
+                    if write {
+                        let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
+                        let value = self.as_string(value)?.to_string_lossy();
+                        self.allocate()?;
+                        self.dom.as_mut().unwrap().document.set_attribute(
+                            node, "frameborder".into(), Some(value),
+                        );
+                        return Ok(Value::Undefined);
+                    }
+                    let entry = self.dom.as_ref().unwrap().document.node(node);
+                    return Ok(Value::String(entry.attribute("frameborder").unwrap_or("").into()));
+                }
+                return self.iframe_window(node, matches!(method, Method::ContentDocument));
+            }
+            return Err(Error::new(ErrorKind::Type, "HTMLIFrameElement receiver required").into());
+        }
+        let receiver = match receiver {
+            Value::Undefined | Value::Null => ObjectId(0),
+            Value::Object(id) if id == ObjectId(0) || self.windows.references.contains_key(&id) => {
+                id
+            }
+            _ => return Err(Error::new(ErrorKind::Type, "Window receiver required").into()),
+        };
+        let target = if receiver == ObjectId(0) {
+            Some(Arc::clone(&self.windows.own))
+        } else {
+            self.windows.references[&receiver].upgrade()
+        };
+        match method {
+            Method::Closed => return Ok(Value::Boolean(target.is_none())),
+            Method::Document => {
+                if let Some(target) = target
+                    && let Some((&node, _)) = self
+                        .windows
+                        .children
+                        .iter()
+                        .find(|(_, child)| Arc::ptr_eq(&target, &child.endpoint))
+                {
+                    let result = self.blank_frame_document(node, receiver)?;
+                    if result != Value::Null {
+                        return Ok(result);
+                    }
+                }
+                return Err(Fault::Throw(self.dom_exception(
+                    "SecurityError".into(),
+                    "The frame document is inaccessible".into(),
+                )?));
+            }
+            Method::PostMessage => {}
+            Method::ContentWindow
+            | Method::ContentDocument
+            | Method::FrameBorder(_)
+            | Method::Scroll(_) => unreachable!(),
+        }
+        let mut arguments = arguments.into_iter();
+        let data = arguments
+            .next()
+            .ok_or_else(|| Error::new(ErrorKind::Type, "postMessage requires a message"))?;
+        let option = arguments.next().unwrap_or(Value::Undefined);
+        let (target_origin, transfer) = if matches!(option, Value::Object(_)) {
+            (
+                self.read_property(&option, &"targetOrigin".into())?,
+                self.read_property(&option, &"transfer".into())?,
+            )
+        } else {
+            (option, arguments.next().unwrap_or(Value::Undefined))
+        };
+        let origin = self.windows.own.lock().unwrap().origin.clone();
+        let target_origin = if target_origin == Value::Undefined {
+            "/".to_owned()
+        } else {
+            self.as_string(target_origin)?.to_string_lossy()
+        };
+        let target_origin = match target_origin.as_str() {
+            "*" => None,
+            "/" => Some(origin.clone()),
+            address => {
+                let Ok(url) = Url::parse(address) else {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "SyntaxError".into(),
+                        "Invalid target origin".into(),
+                    )?));
+                };
+                Some(url.origin())
+            }
+        };
+        if !transfer.nullish()
+            && self.read_property(&transfer, &"length".into())? != Value::Number(0.0)
+            && target.is_none()
+        {
+            return Err(Fault::Throw(self.dom_exception(
+                "DataCloneError".into(),
+                "The target frame cannot receive transferred ports".into(),
+            )?));
+        }
+        let ports = self.detach_transferred_ports(&transfer, target.as_ref())?;
+        if self.trace_enabled {
+            eprintln!(
+                "KAZE_WINDOW post ports={} target={}",
+                ports.len(),
+                target.is_some()
+            );
+        }
+        let data = self.packet(
+            data,
+            &mut HashSet::new(),
+            &mut (MAX_BYTES / MAX_QUEUED_MESSAGES),
+            0,
+        )?;
+        if let Some(target) = target {
+            let mut mailbox = target.lock().unwrap();
+            if mailbox.active && mailbox.queue.len() < MAX_QUEUED_MESSAGES {
+                let sequence = mailbox.stamp();
+                mailbox.queue.push_back(Message {
+                    sequence,
+                    target_origin,
+                    origin,
+                    source: Arc::downgrade(&self.windows.own),
+                    data,
+                    ports,
+                });
+            }
+        }
+        Ok(Value::Undefined)
+    }
+
+    /// Whether the next queued task is a port message. Window messages and
+    /// port messages share one arrival order, so a port transferred by
+    /// `postMessage` is attached before anything posted on it afterwards.
+    fn port_message_first(&self) -> bool {
+        let mailbox = self.windows.own.lock().unwrap();
+        match (mailbox.queue.front(), mailbox.port_queue.front()) {
+            (Some(window), Some(port)) => port.sequence < window.sequence,
+            (None, Some(_)) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn window_task_pending(&self) -> bool {
+        let mailbox = self.windows.own.lock().unwrap();
+        !self.windows.loads.is_empty()
+            || !mailbox.queue.is_empty()
+            || !mailbox.port_queue.is_empty()
+    }
+
+    pub(super) fn poll_window_task(&mut self) -> bool {
+        if self.port_message_first() {
+            return self.poll_port_messages();
+        }
+        if let Some(node) = self.windows.loads.pop_front() {
+            let dom = self.dom.as_ref().unwrap();
+            if dom.tree_root(node, true) == Document::ROOT
+                && forms::is_html(dom.document.node(node), "iframe")
+            {
+                self.reset_budget();
+                if let Ok(target) = self.dom_wrapper(node) {
+                    self.dispatch_event_with(target, "load", false, None, &[]);
+                }
+            }
+            return true;
+        }
+        let message = loop {
+            let next = {
+                let mut mailbox = self.windows.own.lock().unwrap();
+                mailbox.queue.pop_front()
+            };
+            let Some(message) = next else {
+                return self.poll_port_messages();
+            };
+            let accepted = {
+                let mailbox = self.windows.own.lock().unwrap();
+                !message
+                    .target_origin
+                    .as_ref()
+                    .is_some_and(|target| *target != mailbox.origin)
+            };
+            if accepted {
+                break message;
+            }
+        };
+        self.reset_budget();
+        let result = (|| {
+            let sender = message.source.clone();
+            let source = Value::Object(self.window_proxy(sender.clone())?);
+            let data = self.unpack(message.data)?;
+            let ports = self.attach_transferred_ports(&message.ports, &sender)?;
+            self.dispatch_event_with(
+                ObjectId(0),
+                "message",
+                false,
+                None,
+                &[
+                    ("data", data),
+                    ("source", source),
+                    (
+                        "origin",
+                        Value::String(message.origin.ascii_serialization().as_str().into()),
+                    ),
+                    ("lastEventId", Value::String("".into())),
+                    ("ports", ports),
+                ],
+            );
+            Ok(())
+        })();
+        if let Err(fault) = result {
+            let error = self.public_error(fault);
+            self.dom.as_mut().unwrap().errors.push(error);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        css::Viewport,
+        js::{Limits, ParserResources},
+        resources::Resources,
+    };
+
+    struct EmbeddedPage(FrameWindow, Url);
+
+    impl ParserResources for EmbeddedPage {
+        fn script(
+            &mut self,
+            _: &Document,
+            _: &str,
+            _: &crate::browser::script_policy::ScriptPolicy,
+            _: &crate::browser::script_policy::ScriptAttributes,
+        ) -> Option<String> {
+            None
+        }
+
+        fn styles(&mut self, _: &Document) -> Resources {
+            Resources::default()
+        }
+
+        fn frame_window(&self) -> Option<(FrameWindow, &Url)> {
+            Some((self.0.clone(), &self.1))
+        }
+    }
+
+    #[test]
+    fn messages_across_frame_origins_keep_the_sender_and_queue_order() {
+        let parent_url = Url::parse("http://127.0.0.1:3000/").unwrap();
+        let child_url = Url::parse("http://127.0.0.1:3001/").unwrap();
+        let mut parent = ScriptPage::parse("<iframe id=frame></iframe>", Limits::default());
+        parent.set_location(&parent_url);
+        let iframe = parent.document().element_by_id("frame").unwrap();
+        parent
+            .evaluate(
+                r#"
+            const frame = document.getElementById("frame");
+            const childWindow = frame.contentWindow;
+            const records = [];
+            frame.onload = () => records.push("load");
+            window.onmessage = event => {
+                if (!(event instanceof MessageEvent) || event.source !== childWindow ||
+                    event.origin !== "http://127.0.0.1:3001") throw new Error("invalid sender");
+                records.push(event.data);
+            };
+        "#,
+            )
+            .unwrap();
+        let frame = parent.frame_window(iframe);
+        let mut child = ScriptPage::parse_with_loader(
+            r#"
+            <script>
+            if (parent === window || top !== parent) throw new Error("incorrect window references");
+            parent.postMessage("ready", "http://127.0.0.1:3000");
+            addEventListener("message", event => {
+                if (event.source !== parent || event.origin !== "http://127.0.0.1:3000")
+                    throw new Error("invalid parent");
+                event.source.postMessage(event.data.value, event.origin);
+            });
+            </script>
+        "#,
+            Limits::default(),
+            None,
+            None,
+            Viewport::default(),
+            EmbeddedPage(frame, child_url),
+        );
+        parent.queue_frame_load(iframe);
+        assert_eq!(parent.evaluate(r#"
+            let blocked = false;
+            try { childWindow.document; } catch (error) { blocked = error.name === "SecurityError"; }
+            let badOrigin = false;
+            try { childWindow.postMessage({}, "invalid"); } catch (error) {
+                badOrigin = error.name === "SyntaxError";
+            }
+            const message = {value: "first"};
+            childWindow.postMessage(message, "http://127.0.0.1:3001/path");
+            message.value = "second";
+            childWindow.postMessage({value: "wrong origin"}, "http://127.0.0.1:3000");
+            childWindow.postMessage({value: "default origin"});
+            childWindow.postMessage(message, {targetOrigin: "*"});
+            blocked && badOrigin && frame.contentDocument === null &&
+                frame.contentWindow === childWindow && records.length === 0;
+        "#).unwrap(), Value::Boolean(true));
+
+        while child.poll_timer() {}
+        while parent.poll_timer() {}
+        assert!(child.errors().is_empty(), "{:?}", child.errors());
+        assert!(parent.errors().is_empty(), "{:?}", parent.errors());
+        assert_eq!(
+            parent.evaluate("records.join(',')").unwrap(),
+            Value::String("load,ready,first,second".into())
+        );
+    }
+
+    #[test]
+    fn blank_frame_document_inherits_access_and_remains_distinct() {
+        let mut page = ScriptPage::parse("", Limits::default());
+        assert_eq!(
+            page.evaluate(
+                r#"
+            const iframe = document.createElement("iframe");
+            const detached = iframe.contentWindow === null;
+            iframe.src = "about:blank";
+            document.body.appendChild(iframe);
+            const view = iframe.contentWindow;
+            const child = iframe.contentDocument;
+            child.body.appendChild(child.createElement("p")).textContent = "child";
+            const restricted = document.createElement("iframe");
+            restricted.setAttribute("sandbox", "");
+            document.body.appendChild(restricted);
+            let blocked = false;
+            try { restricted.contentWindow.document; } catch (error) {
+                blocked = error.name === "SecurityError";
+            }
+            iframe instanceof HTMLIFrameElement && "contentWindow" in iframe &&
+                detached && view.document === child && child.defaultView === view &&
+                child.body.textContent === "child" && document.querySelector("p") === null &&
+                blocked && restricted.contentDocument === null;
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+    }
+}

@@ -1,0 +1,63 @@
+[package]
+name = "kaze"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MPL-2.0"
+repository = "https://github.com/zenskypj/Kaze"
+default-run = "kaze"
+
+[profile.release]
+lto = "thin"
+
+[dependencies]
+aho-corasick = "=1.1.5"
+base64 = "=0.22.1"
+cms = "=0.2.3"
+cookie = { version = "=0.18.3", default-features = false }
+cookie_store = { version = "=0.22.1", default-features = false }
+data-url = "=0.3.2"
+encoding_rs = "=0.8.44"
+getrandom = "=0.2.17"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_locale = "=2.4.0"
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+indexmap = "=2.14.2"
+jiff = { version = "=0.2.29", features = ["tzdb-bundle-always"] }
+png = "=0.18.1"
+prost = "=0.14.6"
+psl = "=2.1.270"
+regex = "=1.13.1"
+fancy-regex = { version = "=0.21.0", default-features = false, features = ["std", "unicode", "perf"] }
+ring = "=0.17.14"
+roxmltree = "=0.21.2"
+rusqlite = { version = "=0.41.0", features = ["bundled", "fallible_uint"] }
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "=1.16.0"
+rustls-webpki = "=0.103.17"
+webpki-roots = "=1.0.12"
+serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"
+spki = "=0.7.3"
+tempfile = "=3.27.0"
+time = { version = "=0.3.55", features = ["large-dates", "parsing", "local-offset"] }
+unicode-linebreak = "=0.1.5"
+ureq = { version = "=3.5.2", features = ["brotli"] }
+url = { version = "=2.5.9", features = ["serde"] }
+wasmi = { version = "=2.0.5", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zeroize = "=1.9.2"
+resvg = { version = "=0.50.0", default-features = false }
+stacker = "=0.1.25"
+icu_collator = "=2.4.0"
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libc = "=0.2.191"
+landlock = "=0.4.8"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
+
+[build-dependencies]
+embed-resource = "=3.0.6"

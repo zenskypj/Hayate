@@ -1,0 +1,5301 @@
+use crate::browser::script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
+
+use super::{
+    Error, ErrorKind, Fault, JsString, Limits, Native, ObjectId, ObjectKind, Realm, RuntimeResult,
+    Value,
+};
+use crate::resources::Resources;
+use crate::{
+    browser::{cookies::DocumentCookies, fetch::FetchContext, storage::Area},
+    css::{Viewport, compile_selectors, supports_property, supports_text},
+    html::{
+        Attribute, AttributeNamespace, Document, FragmentContext, InsertPosition, Namespace,
+        NodeId, NodeKind, TreeError,
+        forms::{self, FormState, Input},
+        parse_fragment, parse_with_initial_document,
+    },
+};
+
+pub(super) mod canvas;
+pub(super) mod parser;
+pub(super) mod animation;
+pub(super) mod path2d;
+pub(super) mod custom_elements;
+mod extension_worlds;
+mod geometry;
+pub(super) mod image;
+pub(super) mod intersection_observer;
+pub(super) mod mutation_observer;
+mod position;
+pub(super) mod resize_observer;
+use crate::extensions::content_scripts::{ContentScripts, RunAt};
+use extension_worlds::Worlds;
+use position::POSITION_FLAGS;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DomMethod {
+    Element,
+    HtmlElement,
+    Text,
+    Comment,
+    Node,
+    Document,
+    DocumentFragment,
+    CreateDocumentFragment,
+    CreateHtmlDocument,
+    GetTitle,
+    SetTitle,
+    CreateComment,
+    CloneNode,
+    InsertBefore,
+    ReplaceChild,
+    Append,
+    Prepend,
+    ReplaceChildren,
+    Before,
+    After,
+    ReplaceWith,
+    QuerySelectorAll,
+    Matches,
+    Closest,
+    CollectionItem,
+    Contains,
+    IsEqualNode,
+    CompareDocumentPosition,
+    AttachShadow,
+    GetRootNode,
+    ShowDialog,
+    ShowDialogModal,
+    CloseDialog,
+
+    GetElementById,
+    GetElementsByName,
+    GetElementsByTagName,
+    GetElementsByClassName,
+    QuerySelector,
+    Write,
+    Writeln,
+    CreateElement,
+    CreateElementNs,
+    CreateEvent,
+    CreateTextNode,
+    GetAttribute,
+    HasAttribute,
+    SetAttribute,
+    RemoveAttribute,
+    GetAttributeNs,
+    HasAttributeNs,
+    SetAttributeNs,
+    RemoveAttributeNs,
+    RemoveAttributeNode,
+    GetAttributeNames,
+    HasAttributes,
+    GetClientRects,
+    ScrollIntoViewIfNeeded,
+    CheckVisibility,
+    ToggleAttribute,
+    InsertAdjacentHtml,
+    InsertAdjacentText,
+    InsertAdjacentElement,
+    AppendChild,
+    RemoveChild,
+    Remove,
+    Click,
+    Focus,
+    Blur,
+    GetBoundingClientRect,
+    ScrollIntoView,
+    ElementFromPoint,
+    Animate,
+    GetAnimations,
+    XmlSerializer,
+    SerializeHtml,
+}
+
+impl DomMethod {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Node => "Node",
+            Self::Document => "Document",
+            Self::Element => "Element",
+            Self::HtmlElement => "HTMLElement",
+            Self::Text => "Text",
+            Self::Comment => "Comment",
+            Self::DocumentFragment => "DocumentFragment",
+            Self::CreateDocumentFragment => "createDocumentFragment",
+            Self::CreateHtmlDocument => "createHTMLDocument",
+            Self::GetTitle => "get title",
+            Self::SetTitle => "set title",
+            Self::CreateComment => "createComment",
+            Self::CloneNode => "cloneNode",
+            Self::InsertBefore => "insertBefore",
+            Self::ReplaceChild => "replaceChild",
+            Self::Append => "append",
+            Self::Prepend => "prepend",
+            Self::ReplaceChildren => "replaceChildren",
+            Self::Before => "before",
+            Self::After => "after",
+            Self::ReplaceWith => "replaceWith",
+            Self::QuerySelectorAll => "querySelectorAll",
+            Self::Matches => "matches",
+            Self::Closest => "closest",
+            Self::CollectionItem => "item",
+            Self::Contains => "contains",
+            Self::CompareDocumentPosition => "compareDocumentPosition",
+            Self::IsEqualNode => "isEqualNode",
+            Self::AttachShadow => "attachShadow",
+            Self::GetRootNode => "getRootNode",
+            Self::ShowDialog => "show",
+            Self::ShowDialogModal => "showModal",
+            Self::CloseDialog => "close",
+            Self::GetElementById => "getElementById",
+            Self::GetElementsByName => "getElementsByName",
+            Self::GetElementsByTagName => "getElementsByTagName",
+            Self::GetElementsByClassName => "getElementsByClassName",
+            Self::Write => "write",
+            Self::Writeln => "writeln",
+            Self::QuerySelector => "querySelector",
+            Self::CreateElement => "createElement",
+            Self::CreateElementNs => "createElementNS",
+            Self::CreateEvent => "createEvent",
+            Self::CreateTextNode => "createTextNode",
+            Self::GetAttribute => "getAttribute",
+            Self::HasAttribute => "hasAttribute",
+            Self::SetAttribute => "setAttribute",
+            Self::RemoveAttribute => "removeAttribute",
+            Self::GetAttributeNs => "getAttributeNS",
+            Self::HasAttributeNs => "hasAttributeNS",
+            Self::SetAttributeNs => "setAttributeNS",
+            Self::RemoveAttributeNs => "removeAttributeNS",
+            Self::RemoveAttributeNode => "removeAttributeNode",
+            Self::GetAttributeNames => "getAttributeNames",
+            Self::HasAttributes => "hasAttributes",
+            Self::GetClientRects => "getClientRects",
+            Self::ScrollIntoViewIfNeeded => "scrollIntoViewIfNeeded",
+            Self::CheckVisibility => "checkVisibility",
+            Self::ToggleAttribute => "toggleAttribute",
+            Self::InsertAdjacentHtml => "insertAdjacentHTML",
+            Self::InsertAdjacentText => "insertAdjacentText",
+            Self::InsertAdjacentElement => "insertAdjacentElement",
+            Self::AppendChild => "appendChild",
+            Self::RemoveChild => "removeChild",
+            Self::Remove => "remove",
+            Self::Click => "click",
+            Self::Focus => "focus",
+            Self::Blur => "blur",
+            Self::GetBoundingClientRect => "getBoundingClientRect",
+            Self::ScrollIntoView => "scrollIntoView",
+            Self::ElementFromPoint => "elementFromPoint",
+            Self::XmlSerializer => "XMLSerializer",
+            Self::SerializeHtml => "serializeToString",
+            Self::Animate => "animate",
+            Self::GetAnimations => "getAnimations",
+        }
+    }
+    fn on_prototype(self, kind: &NodeKind, active: bool) -> bool {
+        let common = matches!(
+            self,
+            Self::InsertBefore
+                | Self::AppendChild
+                | Self::ReplaceChild
+                | Self::RemoveChild
+                | Self::CloneNode
+                | Self::Contains
+                | Self::IsEqualNode
+                | Self::CompareDocumentPosition
+                | Self::GetRootNode
+                | Self::GetBoundingClientRect
+                | Self::ScrollIntoView
+        );
+        match kind {
+            NodeKind::Document => {
+                !common
+                    && (matches!(
+                        self,
+                        Self::CreateElement
+                            | Self::CreateElementNs
+                            | Self::CreateTextNode
+                            | Self::CreateComment
+                            | Self::CreateDocumentFragment
+                            | Self::CreateEvent
+                            | Self::GetElementById
+                            | Self::GetElementsByName
+                            | Self::GetElementsByTagName
+                            | Self::GetElementsByClassName
+                            | Self::Append
+                            | Self::Prepend
+                            | Self::ReplaceChildren
+                            | Self::QuerySelector
+                            | Self::QuerySelectorAll
+                            | Self::ElementFromPoint
+                            | Self::GetAnimations
+                    ) || (active && matches!(self, Self::Write | Self::Writeln)))
+            }
+            NodeKind::Fragment => matches!(
+                self,
+                Self::GetElementById
+                    | Self::Append
+                    | Self::Prepend
+                    | Self::ReplaceChildren
+                    | Self::QuerySelector
+                    | Self::QuerySelectorAll
+            ),
+            _ => common
+                || matches!(self, Self::Animate)
+                || matches!(self, Self::GetAnimations),
+        }
+    }
+
+    fn applies_to(self, node: &crate::html::Node, active_document: bool) -> bool {
+        match self {
+            Self::Node
+            | Self::Document
+            | Self::DocumentFragment
+            | Self::CreateHtmlDocument
+            | Self::GetTitle
+            | Self::SetTitle
+            | Self::Element
+            | Self::HtmlElement
+            | Self::Text
+            | Self::Comment
+            | Self::CollectionItem => false,
+            Self::Write | Self::Writeln => active_document,
+            Self::CreateElement
+            | Self::CreateElementNs
+            | Self::CreateTextNode
+            | Self::CreateComment
+            | Self::CreateDocumentFragment
+            | Self::GetElementsByName
+            | Self::CreateEvent
+            | Self::ElementFromPoint => matches!(node.kind, NodeKind::Document),
+            Self::GetElementById => matches!(node.kind, NodeKind::Document | NodeKind::Fragment),
+            Self::ShowDialog | Self::ShowDialogModal | Self::CloseDialog => {
+                forms::is_html(node, "dialog")
+            }
+            Self::GetElementsByTagName | Self::GetElementsByClassName => {
+                matches!(node.kind, NodeKind::Document | NodeKind::Element { .. })
+            }
+            Self::Append
+            | Self::Prepend
+            | Self::ReplaceChildren
+            | Self::QuerySelector
+            | Self::QuerySelectorAll => matches!(
+                node.kind,
+                NodeKind::Document | NodeKind::Element { .. } | NodeKind::Fragment
+            ),
+            Self::GetAttribute
+            | Self::HasAttribute
+            | Self::SetAttribute
+            | Self::RemoveAttribute
+            | Self::GetAttributeNs
+            | Self::HasAttributeNs
+            | Self::SetAttributeNs
+            | Self::RemoveAttributeNs
+            | Self::RemoveAttributeNode
+            | Self::GetAttributeNames
+            | Self::HasAttributes
+            | Self::GetClientRects
+            | Self::ScrollIntoViewIfNeeded
+            | Self::CheckVisibility
+            | Self::ToggleAttribute
+            | Self::InsertAdjacentHtml
+            | Self::InsertAdjacentText
+            | Self::InsertAdjacentElement
+            | Self::Matches
+            | Self::Closest
+            | Self::AttachShadow
+            | Self::Click
+            | Self::Focus
+            | Self::Blur
+            | Self::GetBoundingClientRect
+            | Self::ScrollIntoView
+            | Self::Animate => matches!(node.kind, NodeKind::Element { .. }),
+            Self::GetAnimations => matches!(
+                node.kind,
+                NodeKind::Element { .. } | NodeKind::Document
+            ),
+            Self::Before | Self::After | Self::ReplaceWith | Self::Remove => {
+                !matches!(node.kind, NodeKind::Document | NodeKind::Fragment)
+            }
+            Self::InsertBefore
+            | Self::AppendChild
+            | Self::ReplaceChild
+            | Self::RemoveChild
+            | Self::CloneNode
+            | Self::Contains
+            | Self::IsEqualNode
+            | Self::CompareDocumentPosition
+            | Self::GetRootNode => true,
+            Self::XmlSerializer | Self::SerializeHtml => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadyState {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+#[derive(Debug)]
+pub(super) enum Collection {
+    Tag(NodeId, String),
+    Images(NodeId),
+    Class {
+        root: NodeId,
+        names: Vec<String>,
+        cache: Option<(u64, Vec<NodeId>)>,
+    },
+    Name(NodeId, String),
+    Children(NodeId, bool),
+    Static(Vec<NodeId>),
+}
+
+pub(super) type ContainerGeometry = (
+    (u64, u64, Viewport),
+    HashMap<NodeId, crate::css::QueryContainer>,
+);
+
+pub(super) struct DomState {
+    pub(super) document: Document,
+    custom_elements: custom_elements::Registry,
+    mutation_observers: mutation_observer::Interfaces,
+    canvas: canvas::Interfaces,
+    canvas_contexts: HashMap<NodeId, ObjectId>,
+    webgl_contexts: HashMap<NodeId, ObjectId>,
+    geometry: Option<geometry::Geometry>,
+    pub(super) style_snapshot: std::cell::RefCell<Option<super::styles::Snapshot>>,
+    resize_interfaces: resize_observer::Interfaces,
+    resize_observers: indexmap::IndexSet<ObjectId>,
+    intersection_observers: intersection_observer::Interfaces,
+    pub(super) forms: FormState,
+    pub(super) css_resources: Resources,
+    pub(super) query_containers: std::cell::RefCell<Option<ContainerGeometry>>,
+    pub(super) viewport: Viewport,
+    pub(super) computed_style_prototype: ObjectId,
+    pub(super) media_prototype: ObjectId,
+    pub(super) media_lists: Vec<ObjectId>,
+    cookies: Option<DocumentCookies>,
+    wrappers: HashMap<NodeId, ObjectId>,
+    methods: HashMap<&'static str, (DomMethod, ObjectId)>,
+    node_prototype: ObjectId,
+    document_prototype: ObjectId,
+    implementation: ObjectId,
+    fragment_prototype: ObjectId,
+    shadow_prototype: ObjectId,
+    shadows: HashMap<NodeId, ShadowRoot>,
+    shadow_hosts: HashMap<NodeId, NodeId>,
+    element_prototype: ObjectId,
+    html_element_prototype: ObjectId,
+    text_prototype: ObjectId,
+    comment_prototype: ObjectId,
+    element_prototypes: HashMap<&'static str, ObjectId>,
+    svg_element_prototype: ObjectId,
+    node_list_prototype: ObjectId,
+    html_collection_prototype: ObjectId,
+    input_prototype: ObjectId,
+    iframe_prototype: ObjectId,
+    script_prototype: ObjectId,
+    dialog_prototype: ObjectId,
+    image_prototype: ObjectId,
+    pub(super) token_prototypes: [ObjectId; 2],
+    pub(super) class_lists: HashMap<NodeId, ObjectId>,
+    pub(super) stylesheet_prototype: ObjectId,
+    pub(super) style_rule_prototype: ObjectId,
+    pub(super) style_sheets: HashMap<NodeId, ObjectId>,
+    pub(super) adopted_styles_array: Option<ObjectId>,
+    font_set: Option<ObjectId>,
+    pub(super) animation_start: Option<std::time::Instant>,
+    animation_frame: std::cell::Cell<Option<std::time::Instant>>,
+    pub(super) style_declarations: HashMap<NodeId, ObjectId>,
+    pub(super) datasets: HashMap<NodeId, ObjectId>,
+    pub(super) location: url::Url,
+    character_set: &'static str,
+    document_domain: Option<String>,
+    pub(super) history: super::history::History,
+    location_object: ObjectId,
+    pub(super) navigation: Option<String>,
+    collections: HashMap<(NodeId, bool), ObjectId>,
+    image_collections: HashMap<NodeId, ObjectId>,
+    attribute_maps: HashMap<NodeId, ObjectId>,
+    pub(super) events: super::events::Events,
+    activating: HashSet<NodeId>,
+    pub(super) abort: super::abort::Interfaces,
+    ready: ReadyState,
+    pub(super) errors: Vec<Error>,
+    script_steps: usize,
+    write_buffer: Option<String>,
+    written_bytes: usize,
+    inserted_scripts: HashSet<NodeId>,
+    deferred_external_scripts: bool,
+    image_sources_changed: bool,
+    pending_image_events: HashSet<NodeId>,
+    image_events: std::collections::VecDeque<(NodeId, bool)>,
+    inserted_stylesheets: HashMap<NodeId, Option<String>>,
+    pub(super) current_script: Option<NodeId>,
+    pub(super) animations: Vec<ObjectId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ScriptField {
+    Source,
+    Type,
+    Text,
+    Defer,
+    NoModule,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InputField {
+    Type,
+    Name,
+}
+
+impl ScriptField {
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Source => "src",
+            Self::Type => "type",
+            Self::Text => "text",
+            Self::Defer => "defer",
+            Self::NoModule => "nomodule",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShadowRoot {
+    root: NodeId,
+    open: bool,
+}
+
+impl DomState {
+    fn tree_parent(&self, node: NodeId, composed: bool) -> Option<NodeId> {
+        self.document.dom_parent(node).or_else(|| {
+            composed
+                .then(|| self.shadow_hosts.get(&node).copied())
+                .flatten()
+        })
+    }
+
+    pub(super) fn tree_root(&self, node: NodeId, composed: bool) -> NodeId {
+        let mut root = node;
+        while let Some(parent) = self.tree_parent(root, composed) {
+            root = parent;
+        }
+        root
+    }
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PointerClick {
+    pub middle: bool,
+    pub control: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+pub(crate) trait ParserResources {
+    fn script(&mut self, _: &Document, _: &str, _: &ScriptPolicy, _: &ScriptAttributes)
+        -> Option<String> {
+        None
+    }
+    fn script_policy(&self) -> ScriptPolicy {
+        ScriptPolicy::default()
+    }
+    fn character_set(&self) -> &'static str {
+        "UTF-8"
+    }
+    fn can_load_external_scripts(&self) -> bool {
+        true
+    }
+    fn styles(&mut self, document: &Document) -> Resources;
+    fn module_base(&self, _: &Document) -> url::Url {
+        url::Url::parse("about:blank").unwrap()
+    }
+    fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
+        true
+    }
+    fn module(&mut self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes)
+        -> Result<(url::Url, String, ScriptDigests), String> {
+        Err("external modules require a document loader".into())
+    }
+    fn content_scripts(&self) -> Vec<ContentScripts> {
+        Vec::new()
+    }
+    fn frame_window(&self) -> Option<(super::windows::FrameWindow, &url::Url)> {
+        None
+    }
+    fn history_seed(&self) -> Option<&super::history::Seed> {
+        None
+    }
+}
+
+impl ParserResources for () {
+    fn styles(&mut self, _: &Document) -> Resources {
+        Resources::default()
+    }
+}
+
+enum DeferredPageScript {
+    Classic { source: String, label: String },
+    Module { base: url::Url, input: ModuleInput },
+}
+
+enum ModuleInput {
+    External(String, ScriptAttributes),
+    Inline(String),
+}
+
+fn apply_meta_script_policies(
+    document: &Document,
+    applied: &mut std::collections::HashSet<NodeId>,
+    policy: &mut ScriptPolicy,
+) {
+    let Some((head, _)) = document.walk(Document::ROOT).find(|(_, node)| forms::is_html(node, "head")) else {
+        return;
+    };
+    for (id, node) in document.walk(head) {
+        if forms::is_html(node, "meta") && node.attribute("http-equiv")
+            .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+            && let Some(content) = node.attribute("content")
+            && applied.insert(id)
+        {
+            policy.add(content, false);
+        }
+    }
+}
+
+pub struct ScriptPage {
+    pub(super) realm: Realm,
+    extensions: Worlds,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LocationMethod {
+    Assign,
+    Replace,
+    Reload,
+    ToString,
+}
+
+impl ScriptPage {
+    pub(crate) fn set_location(&mut self, url: &url::Url) {
+        self.realm.set_document_location(url);
+        self.realm.set_window_origin(url);
+    }
+
+    pub(crate) fn location(&self) -> &url::Url {
+        &self.realm.dom.as_ref().unwrap().location
+    }
+
+    pub(crate) fn has_navigation(&self) -> bool {
+        self.realm
+            .dom
+            .as_ref()
+            .is_some_and(|dom| dom.navigation.is_some())
+    }
+
+    pub fn take_navigation(&mut self) -> Option<String> {
+        self.realm
+            .dom
+            .as_mut()
+            .and_then(|dom| dom.navigation.take())
+    }
+
+    pub fn parse(source: &str, limits: Limits) -> Self {
+        Self::parse_at_viewport(source, limits, Viewport::default())
+    }
+
+    pub fn parse_at_viewport(source: &str, limits: Limits, viewport: Viewport) -> Self {
+        Self::parse_with_loader(source, limits, None, None, viewport, ())
+    }
+
+    pub(crate) fn set_resources(&mut self, resources: &Resources) {
+        let dom = self.realm.dom.as_mut().unwrap();
+        dom.css_resources = resources.clone();
+        dom.query_containers.get_mut().take();
+        dom.image_sources_changed = false;
+        for &node in &dom.document.script_images {
+            if !dom.pending_image_events.contains(&node) {
+                continue;
+            }
+            let loaded = resources.images.contains_key(&node);
+            if loaded || resources.failed_images.contains_key(&node) {
+                dom.pending_image_events.remove(&node);
+                dom.image_events.push_back((node, loaded));
+            }
+        }
+        dom.geometry = None;
+    }
+
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.extensions
+            .resize_viewport(self.realm.dom.as_mut().unwrap(), viewport);
+        self.realm.resize_viewport(viewport);
+    }
+
+    pub(crate) fn set_character_set(&mut self, name: &'static str) {
+        self.realm.dom.as_mut().unwrap().character_set = name;
+    }
+
+    pub(crate) fn from_document(
+        document: Document,
+        limits: Limits,
+        cookies: Option<DocumentCookies>,
+        storage: (Area, Area),
+    ) -> Self {
+        let mut realm = Realm::new(limits);
+        realm.install_dom(crate::browser::USER_AGENT, Default::default());
+        realm.install_timers();
+        realm.install_storage(Some(storage));
+        let state = realm.dom.as_mut().unwrap();
+        state.document = document;
+        state.cookies = cookies;
+        state.ready = ReadyState::Complete;
+        Self {
+            realm,
+            extensions: Worlds::default(),
+        }
+    }
+
+    pub(crate) fn parse_with_loader(
+        source: &str,
+        limits: Limits,
+        cookies: Option<DocumentCookies>,
+        web: Option<(FetchContext, (Area, Area))>,
+        viewport: Viewport,
+        mut loader: impl ParserResources,
+    ) -> Self {
+        let mut realm = Realm::new(limits);
+        let user_agent = web
+            .as_ref()
+            .map_or(crate::browser::USER_AGENT, |(fetch, _)| fetch.user_agent);
+        let preferences = web.as_ref().map_or_else(Default::default, |(fetch, _)| fetch.preferences());
+        realm.install_dom(user_agent, preferences.clone());
+        realm.dom.as_mut().unwrap().character_set = loader.character_set();
+        realm.install_timers();
+        if let Some((fetch, _)) = &web {
+            realm
+                .dom
+                .as_mut()
+                .unwrap()
+                .location
+                .clone_from(fetch.document_url());
+        }
+        if let Some((frame, url)) = loader.frame_window() {
+            realm.attach_frame_window(frame, url, false);
+        } else if let Some((fetch, _)) = &web {
+            realm.set_window_origin(fetch.document_url());
+        }
+        if let Some(seed) = loader.history_seed() {
+            realm.seed_history(seed);
+        }
+        realm.dom.as_mut().unwrap().cookies = cookies;
+        realm.dom.as_mut().unwrap().viewport = viewport;
+        if let Some((fetch, storage)) = web {
+            realm.install_fetch(fetch);
+            realm.evaluate(include_str!("xml_http_request.js"))
+                .expect("built-in XMLHttpRequest definition");
+            realm.install_storage(Some(storage));
+        } else {
+            realm.install_storage(None);
+        }
+        realm.script_policy = loader.script_policy();
+        let mut extensions = Worlds::new(loader.content_scripts(), limits, user_agent, preferences);
+        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentStart);
+        let initial = std::mem::take(&mut realm.dom.as_mut().unwrap().document);
+        let mut deferred = Vec::new();
+        let mut script_number = 0;
+        let mut applied_meta = std::collections::HashSet::new();
+        let document =
+            parse_with_initial_document(source, None, true, initial, |document, script| {
+                apply_meta_script_policies(document, &mut applied_meta, &mut realm.script_policy);
+                let node = document.node(script);
+                let script_type = node.attribute("type").unwrap_or_default().trim();
+                if node.attribute("src").is_none() && !realm.script_policy.allows_inline(
+                    &document.text_content(script), node.attribute("nonce"), false,
+                ) {
+                    return None;
+                }
+                let attributes = ScriptAttributes::from_node(node, false);
+                if script_type.eq_ignore_ascii_case("importmap") && node.attribute("src").is_none()
+                {
+                    let source = document.text_content(script);
+                    let base = loader.module_base(document);
+                    if let Err(fault) = realm.register_import_map(&base, &source) {
+                        let error = realm.public_error(fault);
+                        realm.dom.as_mut().unwrap().errors.push(error);
+                    }
+                    return None;
+                }
+                // `nomodule` marks the legacy fallback bundle; it must not run
+                // in a browser that supports module scripts.
+                if node.attribute("nomodule").is_some() {
+                    return None;
+                }
+                if script_type.eq_ignore_ascii_case("module") {
+                    let base = loader.module_base(document);
+                    let input = node.attribute("src").map_or_else(
+                        || ModuleInput::Inline(document.text_content(script)),
+                        |src| ModuleInput::External(src.to_owned(), attributes),
+                    );
+                    deferred.push((script, DeferredPageScript::Module { base, input }));
+                    return None;
+                }
+                if !classic_javascript(node.attribute("type")) {
+                    return None;
+                }
+                script_number += 1;
+                let (source, label) = if let Some(url) = node.attribute("src") {
+                    let source = loader.script(document, url, &realm.script_policy, &attributes)?;
+                    let basename = url
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or_default()
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(120)
+                        .collect::<String>();
+                    let label = format!("script #{script_number}, {basename:?}");
+                    if node.attribute("defer").is_some() && node.attribute("async").is_none() {
+                        deferred.push((script, DeferredPageScript::Classic { source, label }));
+                        return None;
+                    }
+                    (source, label)
+                } else {
+                    (
+                        document.text_content(script),
+                        format!("inline script #{script_number}"),
+                    )
+                };
+                std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
+                let remaining = realm.dom.as_ref().unwrap().script_steps;
+                if remaining > 0 {
+                    let styles = loader.styles(&realm.dom.as_ref().unwrap().document);
+                    let state = realm.dom.as_mut().unwrap();
+                    state.css_resources = styles;
+                    state.query_containers.get_mut().take();
+                    state.geometry = None;
+                    state.write_buffer = Some(String::new());
+                    realm.steps = remaining;
+                    let errors = realm.microtask_checkpoint();
+                    realm.dom.as_mut().unwrap().errors.extend(errors);
+                    realm.evaluate_page_script(script, &source, &label);
+                    realm.dom.as_mut().unwrap().script_steps = realm.steps;
+                }
+                std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
+                realm
+                    .dom
+                    .as_mut()
+                    .unwrap()
+                    .write_buffer
+                    .take()
+                    .filter(|source| !source.is_empty())
+            });
+        let state = realm.dom.as_mut().unwrap();
+        state.document = document;
+        state.css_resources = loader.styles(&state.document);
+        state.query_containers.get_mut().take();
+        state.geometry = None;
+        state.ready = ReadyState::Interactive;
+        let root = state.wrappers[&Document::ROOT];
+        realm.steps = state.script_steps;
+        if let Err(fault) = realm.run_custom_element_reactions() {
+            let error = realm.public_error(fault);
+            realm.dom.as_mut().unwrap().errors.push(error);
+        }
+        let state = realm.dom.as_mut().unwrap();
+        let changed = state.forms.changed_selections().collect::<Vec<_>>();
+        for (select, option) in changed {
+            realm.reflect_single_selection(select, option);
+        }
+        apply_meta_script_policies(&realm.dom.as_ref().unwrap().document, &mut applied_meta, &mut realm.script_policy);
+        for (script, pending) in deferred {
+            if realm.steps == 0 {
+                break;
+            }
+            match pending {
+                DeferredPageScript::Classic { source, label } => {
+                    realm.evaluate_page_script(script, &source, &label);
+                }
+                DeferredPageScript::Module { base, input } => {
+                    realm.evaluate_module_element(script, base, input, &mut loader);
+                }
+            }
+        }
+        realm.run_inserted_scripts(&mut loader);
+        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentEnd);
+        realm.dispatch_listeners(root, "DOMContentLoaded", true);
+        extensions.event(
+            realm.dom.as_mut().unwrap(),
+            Document::ROOT,
+            "DOMContentLoaded",
+            None,
+            &[],
+        );
+        realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
+        extensions.run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
+        let body_handler = realm.dom.as_ref().unwrap().document.walk(Document::ROOT)
+            .find_map(|(id, node)| forms::is_html(node, "body")
+                .then(|| node.attribute("onload").map(|source| (id, source.to_owned())))
+                .flatten());
+        if let Some((body, source)) = body_handler
+            && realm.global_binding(&"onload".into()).is_none()
+            && realm.script_policy.allows_inline(&source, None, true)
+        {
+            let handler = format!("window.onload = function(event) {{\n{source}\n}};");
+            realm.evaluate_page_script(body, &handler, "body onload");
+        }
+        realm.dispatch_listeners(ObjectId(0), "load", false);
+        realm.run_inserted_scripts(&mut loader);
+        extensions.load(realm.dom.as_mut().unwrap());
+        Self { realm, extensions }
+    }
+
+    pub fn has_pending_fetch(&self) -> bool {
+        self.realm.has_pending_fetch() || self.realm.has_pending_module_imports() || self.needs_script_resources()
+    }
+
+    pub fn poll_fetch(&mut self) -> bool {
+        let (changed, errors) = self.realm.poll_fetch();
+        self.realm.dom.as_mut().unwrap().errors.extend(errors);
+        changed || self.realm.has_pending_module_imports() || self.needs_script_resources()
+    }
+
+    pub fn needs_script_resources(&self) -> bool {
+        let dom = self.realm.dom.as_ref().unwrap();
+        dom.deferred_external_scripts || dom.image_sources_changed
+    }
+
+    pub fn has_pending_window_tasks(&self) -> bool {
+        self.realm.window_task_pending()
+    }
+
+    pub fn next_timer_delay(&self) -> Option<std::time::Duration> {
+        (self.realm.pending_intersection_notifications()
+            || self.realm.window_task_pending()
+            || !self.realm.dom.as_ref().unwrap().image_events.is_empty())
+            .then_some(std::time::Duration::ZERO)
+            .into_iter()
+            .chain(self.realm
+            .next_timer_delay()
+            )
+            .chain(self.extensions.next_timer_delay())
+            .chain(self.realm.worker_delay())
+            .chain(self.realm.audio_delay())
+            .min()
+    }
+
+    pub fn poll_timer(&mut self) -> bool {
+        let window_changed = self.realm.poll_window_task();
+        let image_changed = self.realm.poll_image_event();
+        let intersections_changed = self.realm.notify_intersection_observers();
+        let page_changed = self.realm.poll_timer();
+        let worker_changed = self.realm.poll_workers();
+        let audio_changed = self.realm.poll_audio();
+        let extension_changed = self.extensions.poll_timer(self.realm.dom.as_mut().unwrap());
+        window_changed || image_changed || intersections_changed || page_changed || worker_changed || audio_changed || extension_changed
+    }
+
+    pub fn poll_storage(&mut self) -> bool {
+        self.realm.poll_storage()
+    }
+
+    pub(crate) fn run_inserted_scripts(&mut self, mut loader: impl ParserResources) {
+        self.realm.reset_budget();
+        self.realm.run_inserted_scripts(&mut loader);
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.realm.dom.as_ref().unwrap().document
+    }
+
+    pub fn layout(
+        &self,
+        viewport: crate::css::Viewport,
+        measure: &mut impl crate::layout::TextMeasurer,
+    ) -> crate::layout::LayoutPage {
+        crate::layout::layout_with_forms(
+            self.document(),
+            &crate::resources::Resources::default(),
+            self.forms(),
+            viewport,
+            measure,
+        )
+    }
+
+    pub fn render_layout(
+        &mut self,
+        viewport: Viewport,
+        measure: &mut impl crate::layout::TextMeasurer,
+    ) -> crate::layout::LayoutPage {
+        let resources = self.realm.dom.as_ref().unwrap().css_resources.clone();
+        let (layout, _) = self.layout_with_resize_observers(viewport, &resources, measure, 1.0, false);
+        self.sample_intersections(&layout, viewport, 0.0);
+        layout
+    }
+
+    pub(crate) fn sample_intersections(&mut self, layout: &crate::layout::LayoutPage, viewport: Viewport, scroll: f64) {
+        self.realm.sample_intersections(layout, crate::layout::Rect {
+            x: 0.0, y: scroll, width: viewport.width, height: viewport.height,
+        });
+    }
+
+    pub(crate) fn observes_intersections(&self) -> bool {
+        !self.realm.dom.as_ref().unwrap().intersection_observers.active.is_empty()
+    }
+
+    pub(crate) fn intersection_sample_delay(&self) -> Option<std::time::Duration> {
+        self.realm.dom.as_ref().unwrap().intersection_observers.next_sample
+            .map(|due| due.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    pub(crate) fn enable_css_animations(&mut self) {
+        self.realm.dom.as_mut().unwrap().animation_start.get_or_insert_with(std::time::Instant::now);
+    }
+
+    pub(crate) fn css_animations_enabled(&self) -> bool {
+        self.realm.dom.as_ref().unwrap().animation_start.is_some()
+    }
+
+    pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
+        self.realm.dom.as_ref().unwrap().animation_frame.get()
+            .map(|due| due.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    pub(crate) fn layout_with_resize_observers(
+        &mut self,
+        viewport: Viewport,
+        resources: &Resources,
+        measure: &mut impl crate::layout::TextMeasurer,
+        scale: f64,
+        transparent_canvas: bool,
+    ) -> (crate::layout::LayoutPage, bool) {
+        use resize_observer::Broadcast;
+        let layout = |page: &Self, measure: &mut _| {
+            page.layout_for_paint(viewport, resources, measure, transparent_canvas)
+        };
+        let mut current = layout(self, measure);
+        if self.realm.dom.as_ref().unwrap().resize_observers.is_empty() {
+            return (current, false);
+        }
+        let revision = |realm: &Realm| {
+            let dom = realm.dom.as_ref().unwrap();
+            (dom.document.revision, dom.forms.revision)
+        };
+        let mut depth = 0;
+        self.realm.reset_budget();
+        self.realm.remember_layout_geometry(&current, viewport);
+        loop {
+            let before = revision(&self.realm);
+            let next = self.realm.broadcast_resizes(depth, scale);
+            if before != revision(&self.realm) || !self.realm.layout_geometry_current(viewport) {
+                current = layout(self, measure);
+                self.realm.remember_layout_geometry(&current, viewport);
+            }
+            match next {
+                Ok(Broadcast::Stable) => return (current, false),
+                Ok(Broadcast::Delivered(next)) => depth = next,
+                Ok(Broadcast::Skipped) => {
+                    self.realm.report_resize_loop();
+                    return (current, true);
+                }
+                Err(fault) => {
+                    let error = self.realm.public_error(fault);
+                    self.realm.dom.as_mut().unwrap().errors.push(error);
+                    return (current, false);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn layout_for_paint(
+        &self,
+        viewport: Viewport,
+        resources: &Resources,
+        measure: &mut impl crate::layout::TextMeasurer,
+        transparent_canvas: bool,
+    ) -> crate::layout::LayoutPage {
+        let dom = self.realm.dom.as_ref().unwrap();
+        let script_failed = !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
+        let (layout, animate) = crate::layout::layout_document_at(
+            &dom.document, resources, &dom.forms, viewport, measure, script_failed, transparent_canvas,
+            dom.animation_start.map(|start| start.elapsed().as_secs_f64()),
+        );
+        dom.animation_frame.set(animate.then(|| std::time::Instant::now() + std::time::Duration::from_millis(17)));
+        layout
+    }
+
+    pub fn errors(&self) -> &[Error] {
+        if std::env::var_os("KAZE_PROFILE_ALLOCATIONS").is_some() {
+            eprintln!(
+                "retained allocations: {}; scopes: {} ({} free); objects: {}",
+                self.realm.allocations,
+                self.realm.scopes.len(),
+                self.realm.free_scopes.len(),
+                self.realm.objects.len(),
+            );
+        }
+        &self.realm.dom.as_ref().unwrap().errors
+    }
+
+    pub fn take_output(&mut self) -> Vec<String> {
+        self.realm.take_output()
+    }
+
+    pub fn evaluate(&mut self, source: &str) -> Result<Value, Error> {
+        self.realm.evaluate(source)
+    }
+
+    pub fn click(&mut self, id: NodeId) -> Result<bool, Error> {
+        self.pointer_click(id, PointerClick::default())
+    }
+
+    pub(crate) fn has_click_handler(&self, id: NodeId) -> bool {
+        let dom = self.realm.dom.as_ref().unwrap();
+        let Some(&target) = dom.wrappers.get(&id) else {
+            return false;
+        };
+        dom.events.has_listener(&"click".into(), target)
+            || self.realm.callable(&self.realm.property(&Value::Object(target), &"onclick".into()))
+    }
+
+    pub(crate) fn pointer_click(&mut self, id: NodeId, input: PointerClick) -> Result<bool, Error> {
+        self.realm.reset_budget();
+        let target = self
+            .realm
+            .dom_wrapper(id)
+            .map_err(|fault| self.realm.public_error(fault))?;
+        let name = if input.middle { "auxclick" } else { "click" };
+        let extra = [
+            (
+                "button",
+                Value::Number(if input.middle { 1.0 } else { 0.0 }),
+            ),
+            ("ctrlKey", Value::Boolean(input.control)),
+            ("shiftKey", Value::Boolean(input.shift)),
+            ("altKey", Value::Boolean(input.alt)),
+            ("metaKey", Value::Boolean(input.meta)),
+        ];
+        let previous_active = if !input.middle {
+            let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+            forms.revision += 1;
+            forms.active.replace(id)
+        } else {
+            None
+        };
+        if !input.middle {
+            self.realm.activate_audio();
+            self.realm.dispatch_event_with(target, "pointerdown", true, None, &extra);
+            self.realm.dispatch_event_with(target, "pointerup", true, None, &extra);
+        }
+        let page_allowed = self
+            .realm
+            .dispatch_event_with(target, name, true, None, &extra);
+        let extension_allowed =
+            self.extensions
+                .event(self.realm.dom.as_mut().unwrap(), id, name, None, &extra);
+        if !input.middle {
+            let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+            forms.active = previous_active;
+            forms.revision += 1;
+        }
+        let errors = self.realm.microtask_checkpoint();
+        self.realm.dom.as_mut().unwrap().errors.extend(errors);
+        Ok(page_allowed && extension_allowed)
+    }
+
+    pub(crate) fn forms(&self) -> &FormState {
+        &self.realm.dom.as_ref().unwrap().forms
+    }
+
+    pub(crate) fn focus_element(&mut self, focused: Option<NodeId>) -> Result<(), Error> {
+        self.realm.reset_budget();
+        self.realm
+            .update_focus(focused)
+            .map_err(|fault| self.realm.public_error(fault))
+    }
+
+    pub(crate) fn align_control(&mut self, id: NodeId, alignment: crate::layout::TextAlignment) {
+        let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+        forms.text_alignments.insert(id, alignment);
+        forms.revision = forms.revision.wrapping_add(1);
+    }
+
+    pub fn edit_control(&mut self, id: NodeId, value: String) -> Result<(), Error> {
+        let dom = self.realm.dom.as_mut().unwrap();
+        dom.forms.set_value(&dom.document, id, value);
+        self.event(id, "input", None)?;
+        Ok(())
+    }
+
+    pub(crate) fn change_control(&mut self, id: NodeId) -> Result<(), Error> {
+        self.event(id, "change", None)?;
+        Ok(())
+    }
+
+    pub(crate) fn toggle_details(&mut self, details: NodeId) {
+        let dom = self.realm.dom.as_mut().unwrap();
+        let open = dom.document.node(details).attribute("open").is_some();
+        dom.document
+            .set_attribute(details, "open".into(), (!open).then(String::new));
+    }
+
+    pub(crate) fn choose_option(&mut self, select: NodeId, option: NodeId) -> Result<(), Error> {
+        let dom = self.realm.dom.as_ref().unwrap();
+        let doc = &dom.document;
+        let options = forms::select_options(doc, select);
+        if !forms::is_dropdown(doc.node(select))
+            || forms::disabled(doc, select)
+            || !options.contains(&option)
+            || forms::option_disabled(doc, option, select)
+            || dom.forms.selection(doc, select, &options).first() == Some(&option)
+        {
+            return Ok(());
+        }
+        self.realm.update_selection(select, Some(option));
+        self.event(select, "input", None)?;
+        self.change_control(select)
+    }
+
+    pub(crate) fn toggle_control(&mut self, id: NodeId) -> Result<(), Error> {
+        let dom = self.realm.dom.as_mut().unwrap();
+        let checked = dom.forms.checked(&dom.document, id);
+        if forms::input(dom.document.node(id)) == Some(Input::Radio) && checked {
+            return Ok(());
+        }
+        dom.forms.set_checked(&dom.document, id, !checked);
+        self.event(id, "input", None)?;
+        self.change_control(id)
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<bool, Error> {
+        self.event(form, "submit", submitter)
+    }
+
+    pub(crate) fn submit_dialog(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<(), Error> {
+        self.realm
+            .finish_dialog_submission(form, submitter)
+            .map_err(|fault| self.realm.public_error(fault))
+    }
+
+    fn event(&mut self, id: NodeId, name: &str, submitter: Option<NodeId>) -> Result<bool, Error> {
+        self.realm.reset_budget();
+        let wrapper = self
+            .realm
+            .dom_wrapper(id)
+            .map_err(|fault| self.realm.public_error(fault))?;
+        let page_submitter = submitter
+            .map(|id| self.realm.dom_wrapper(id))
+            .transpose()
+            .map_err(|fault| self.realm.public_error(fault))?;
+        let page_allowed = self
+            .realm
+            .dispatch_event(wrapper, name, true, page_submitter);
+        let extension_allowed =
+            self.extensions
+                .event(self.realm.dom.as_mut().unwrap(), id, name, submitter, &[]);
+        Ok(page_allowed && extension_allowed)
+    }
+}
+
+fn is_module_script(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("module"))
+}
+
+fn classic_javascript(media: Option<&str>) -> bool {
+    let Some(media) = media else { return true };
+    let media = media.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | '\x0c'));
+    matches!(
+        media.to_ascii_lowercase().as_str(),
+        "" | "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
+impl Realm {
+    pub(super) fn set_document_location(&mut self, url: &url::Url) {
+        if let Some(dom) = &mut self.dom {
+            dom.location.clone_from(url);
+            if let Some(cookies) = &mut dom.cookies {
+                cookies.url.clone_from(url);
+            }
+        }
+        self.update_fetch_source(url);
+        self.update_storage_source(Arc::from(url.as_str()));
+    }
+
+    fn evaluate_page_script(&mut self, script: NodeId, source: &str, label: &str) {
+        if self.allocation_profile.is_some() {
+            eprintln!("{label}, allocated {}", self.allocations);
+        }
+        if self.trace_enabled {
+            let path = format!("/tmp/kaze-script-{}.js", source.len());
+            let _ = std::fs::write(&path, source);
+            eprintln!("KAZE_SCRIPT {} {} {}", source.len(), path, label);
+        }
+        let previous = self.dom.as_mut().unwrap().current_script.replace(script);
+        self.reset_budget();
+        let started = std::time::Instant::now();
+        let result = self.evaluate_script_body(source);
+        if self.trace_enabled {
+            eprintln!(
+                "KAZE_SCRIPT_TIME {:.1}ms {}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                label
+            );
+        }
+        if let Some(profile) = self.profile.as_mut() {
+            let total: u32 = profile.values().sum();
+            let mut rows: Vec<_> = profile.drain().collect();
+            rows.sort_by(|left, right| right.1.cmp(&left.1));
+            eprintln!("KAZE_PROFILE {} samples for {}", total, label);
+            for ((name, offset), count) in rows.into_iter().take(12) {
+                eprintln!("KAZE_PROFILE   {count:5} {:>5.1}% {name}@{offset}", count as f64 * 100.0 / total.max(1) as f64);
+            }
+        }
+        self.dom.as_mut().unwrap().current_script = previous;
+        if let Err(mut error) = self.complete_evaluation(result) {
+            if std::env::var_os("KAZE_TRACE").is_some() {
+                if let Some(offset) = error.offset {
+                    let start = offset.saturating_sub(60);
+                    let end = (offset + 90).min(source.len());
+                    if let Some(excerpt) = source.get(start..end) {
+                        error.message.push_str(&format!("\n  near {:?}", excerpt));
+                    }
+                }
+            }
+            error.message.push_str(" (");
+            error.message.push_str(label);
+            error.message.push(')');
+            self.dom.as_mut().unwrap().errors.push(error);
+        }
+    }
+
+    fn evaluate_module_element(
+        &mut self,
+        script: NodeId,
+        base: url::Url,
+        input: ModuleInput,
+        loader: &mut impl ParserResources,
+    ) {
+        let external = matches!(&input, ModuleInput::External(..));
+        let input_label = match &input {
+            ModuleInput::External(src, _) => Some(src.clone()),
+            ModuleInput::Inline(_) => None,
+        };
+        let started = std::time::Instant::now();
+        let result = match input {
+            ModuleInput::External(src, attributes) => match crate::browser::resource_address(&base, &src) {
+                Some(url) => self.run_module_script(base, Some(url), None, Some(&attributes), loader),
+                None => Err(Error::new(ErrorKind::Type, "invalid module script URL")),
+            },
+            ModuleInput::Inline(source) => {
+                self.run_module_script(base, None, Some(&source), None, loader)
+            }
+        };
+        if self.trace_enabled {
+            eprintln!(
+                "KAZE_MODULE_TIME {:.1}ms {}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                match &input_label {
+                    Some(label) => label.as_str(),
+                    None => "inline module",
+                }
+            );
+        }
+        let event = if let Err(mut error) = result {
+            error.message.push_str(" (module script)");
+            self.dom.as_mut().unwrap().errors.push(error);
+            "error"
+        } else {
+            "load"
+        };
+        if external && let Ok(target) = self.dom_wrapper(script) {
+            self.dispatch_listeners(target, event, false);
+        }
+    }
+
+    fn run_inserted_scripts(&mut self, loader: &mut impl ParserResources) {
+        self.dom.as_mut().unwrap().deferred_external_scripts = false;
+        while self.steps > 0 {
+            let dom = self.dom.as_ref().unwrap();
+            let Some((id, node)) = dom.document.walk(Document::ROOT).find(|(id, node)| {
+                dom.inserted_scripts.contains(id)
+                    && node.attribute("nomodule").is_none()
+                    && (classic_javascript(node.attribute("type"))
+                        || is_module_script(node.attribute("type")))
+                    && (node.attribute("src").is_some() || !node.children.is_empty())
+            }) else {
+                if !self.run_inserted_stylesheets(loader) && !self.run_pending_module_import(loader)
+                {
+                    break;
+                }
+                continue;
+            };
+            let src = node.attribute("src");
+            if src.is_some_and(|src| !src.trim().is_empty()) && !loader.can_load_external_scripts() {
+                self.dom.as_mut().unwrap().deferred_external_scripts = true;
+                break;
+            }
+            if src.is_none() && !self.script_policy.allows_inline(
+                &dom.document.text_content(id), node.attribute("nonce"), false,
+            ) {
+                self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
+                if self.charge(1).is_err() {
+                    break;
+                }
+                continue;
+            }
+            let attributes = ScriptAttributes::from_node(node, true);
+            if is_module_script(node.attribute("type")) {
+                let base = loader.module_base(&dom.document);
+                let input = src.map_or_else(
+                    || ModuleInput::Inline(dom.document.text_content(id)),
+                    |url| ModuleInput::External(url.to_owned(), attributes),
+                );
+                self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
+                if self.charge(1).is_err() {
+                    break;
+                }
+                self.evaluate_module_element(id, base, input, loader);
+                continue;
+            }
+            let label = src.map(|src| {
+                src.split('?')
+                    .next()
+                    .unwrap_or(src)
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(src)
+                    .to_owned()
+            });
+            let source = match src {
+                Some(src) if !src.trim().is_empty() => loader.script(&dom.document, src, &self.script_policy, &attributes),
+                Some(_) => None,
+                None => Some(dom.document.text_content(id)),
+            };
+            self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
+            if let Some(source) = &source {
+                let label = label.as_ref().map_or_else(
+                    || "dynamically inserted script".to_owned(),
+                    |name| format!("dynamically inserted script {name:?}"),
+                );
+                self.evaluate_page_script(id, source, &label);
+            } else if self.charge(1).is_err() {
+                break;
+            }
+            if label.is_some()
+                && let Ok(target) = self.dom_wrapper(id)
+            {
+                self.dispatch_listeners(
+                    target,
+                    if source.is_some() { "load" } else { "error" },
+                    false,
+                );
+            }
+        }
+    }
+
+    fn run_inserted_stylesheets(&mut self, loader: &mut impl ParserResources) -> bool {
+        let dom = self.dom.as_ref().unwrap();
+        if dom.inserted_stylesheets.is_empty() {
+            return false;
+        }
+        let pending = dom
+            .document
+            .walk(Document::ROOT)
+            .filter_map(|(id, node)| {
+                let last = dom.inserted_stylesheets.get(&id)?;
+                let reference = node
+                    .attribute("href")
+                    .filter(|href| !href.trim().is_empty())?;
+                let stylesheet = node
+                    .attribute("rel")?
+                    .split_ascii_whitespace()
+                    .any(|rel| rel.eq_ignore_ascii_case("stylesheet"));
+                (stylesheet && last.as_deref() != Some(reference))
+                    .then(|| (id, reference.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        if pending.is_empty() || self.charge(pending.len()).is_err() {
+            return false;
+        }
+        let dom = self.dom.as_mut().unwrap();
+        dom.css_resources = loader.styles(&dom.document);
+        dom.query_containers.get_mut().take();
+        dom.geometry = None;
+        for (id, reference) in pending {
+            let dom = self.dom.as_mut().unwrap();
+            dom.inserted_stylesheets.insert(id, Some(reference));
+            let loaded = dom.css_resources.styles.contains_key(&id);
+            if let Ok(target) = self.dom_wrapper(id) {
+                self.dispatch_listeners(target, if loaded { "load" } else { "error" }, false);
+            }
+        }
+        true
+    }
+
+    fn update_focus(&mut self, target: Option<NodeId>) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        let previous = dom.forms.focused(&dom.document);
+        if previous == target {
+            return Ok(());
+        }
+        dom.forms.focus = target;
+        if let Some(previous) = previous {
+            let wrapper = self.dom_wrapper(previous)?;
+            self.fire_event(wrapper, "blur", false, None, &[], false);
+            self.fire_event(wrapper, "focusout", true, None, &[], false);
+        }
+        if let Some(target) = target
+            && self.dom.as_ref().unwrap().forms.focus == Some(target)
+        {
+            let wrapper = self.dom_wrapper(target)?;
+            self.fire_event(wrapper, "focus", false, None, &[], false);
+            self.fire_event(wrapper, "focusin", true, None, &[], false);
+        }
+        Ok(())
+    }
+
+    fn reflect_single_selection(&mut self, select: NodeId, option: Option<NodeId>) {
+        let dom = self.dom.as_mut().unwrap();
+        let before = dom.document.node_count();
+        let remaining = self.limits.allocations.saturating_sub(self.allocations);
+        dom.document
+            .reflect_single_selection(select, option, remaining);
+        self.allocations += dom.document.node_count() - before;
+    }
+
+    fn update_selection(&mut self, select: NodeId, option: Option<NodeId>) {
+        self.dom
+            .as_mut()
+            .unwrap()
+            .forms
+            .select(select, option.into_iter().collect());
+        self.reflect_single_selection(select, option);
+    }
+
+    pub(super) fn install_navigator(
+        &mut self,
+        user_agent: &str,
+        preferences: std::sync::Arc<crate::browser::settings::Settings>,
+    ) {
+        let navigator = self.builtin(ObjectKind::Ordinary);
+        let language = preferences.preferred_language();
+        let languages = self.array_values([Value::String(language.as_str().into())].into_iter())
+            .unwrap_or(Value::Undefined);
+        self.web_user_agent = user_agent.to_owned();
+        let identity = preferences.platform.identity(user_agent);
+        let agent = &identity.user_agent;
+        self.web_time_zone = preferences.time_zone.as_deref().and_then(|name| jiff::tz::TimeZone::get(name).ok());
+        self.web_preferences = preferences;
+        let version = agent
+            .strip_prefix("Mozilla/")
+            .unwrap_or(agent)
+            .to_owned();
+        for (key, value) in [
+            ("userAgent", Value::String(agent.as_str().into())),
+            ("appVersion", Value::String(version.as_str().into())),
+            ("appName", Value::String("Netscape".into())),
+            ("appCodeName", Value::String("Mozilla".into())),
+            ("product", Value::String("Gecko".into())),
+            ("productSub", Value::String(identity.product_sub.into())),
+            ("vendor", Value::String(identity.vendor.into())),
+            ("vendorSub", Value::String("".into())),
+            ("onLine", Value::Boolean(true)),
+            ("cookieEnabled", Value::Boolean(true)),
+            ("webdriver", Value::Boolean(false)),
+            ("hardwareConcurrency", Value::Number(8.0)),
+            ("deviceMemory", Value::Number(8.0)),
+            ("maxTouchPoints", Value::Number(0.0)),
+            ("language", Value::String(language.as_str().into())),
+            ("languages", languages),
+            ("platform", Value::String(identity.navigator_platform.into())),
+        ] {
+            self.objects[navigator.0].properties.insert(key.into(), value);
+            self.objects[navigator.0].descriptors.insert(key.into(), super::properties::Attributes::data(false, true, true));
+        }
+        self.install_navigator_extras(navigator, &identity);
+        self.define_global("navigator", navigator);
+    }
+
+    fn install_dom(&mut self, user_agent: &str, preferences: std::sync::Arc<crate::browser::settings::Settings>) {
+        self.install_navigator(user_agent, preferences);
+        let root = self.builtin(ObjectKind::DomNode(Document::ROOT));
+        self.define_global("document", root);
+        self.define_global("window", ObjectId(0));
+        self.define_global("self", ObjectId(0));
+        self.define_global("parent", ObjectId(0));
+        self.define_global("top", ObjectId(0));
+        self.install_window_api();
+        for name in ["onhashchange", "onpopstate", "onunload"] {
+            let _ = self.set_property(ObjectId(0), name.into(), Value::Null);
+        }
+        let _ = self.evaluate(include_str!("dom_extras.js"));
+        let location = self.builtin(ObjectKind::Location);
+        for (name, method, length) in [
+            ("assign", LocationMethod::Assign, 1.0),
+            ("replace", LocationMethod::Replace, 1.0),
+            ("reload", LocationMethod::Reload, 0.0),
+            ("toString", LocationMethod::ToString, 0.0),
+        ] {
+            let function = self.builtin(ObjectKind::Native(Native::Location(method)));
+            let object = &mut self.objects[function.0];
+            object
+                .properties
+                .insert("name".into(), Value::String(name.into()));
+            object
+                .properties
+                .insert("length".into(), Value::Number(length));
+            for key in ["name", "length"] {
+                object.descriptors.insert(
+                    key.into(),
+                    super::properties::Attributes::data(false, false, true),
+                );
+            }
+            self.objects[location.0]
+                .properties
+                .insert(name.into(), Value::Object(function));
+        }
+        self.define_global("location", location);
+        let css = self.builtin(ObjectKind::Ordinary);
+        let supports = self.builtin(ObjectKind::Native(Native::CssSupports));
+        let function = &mut self.objects[supports.0];
+        function
+            .properties
+            .insert("name".into(), Value::String("supports".into()));
+        function
+            .properties
+            .insert("length".into(), Value::Number(1.0));
+        for key in ["name", "length"] {
+            function.descriptors.insert(
+                key.into(),
+                super::properties::Attributes::data(false, false, true),
+            );
+        }
+        self.objects[css.0]
+            .properties
+            .insert("supports".into(), Value::Object(supports));
+        self.define_global("CSS", css);
+        let mut methods = HashMap::new();
+        let all = [
+            DomMethod::Node,
+            DomMethod::Element,
+            DomMethod::HtmlElement,
+            DomMethod::Document,
+            DomMethod::DocumentFragment,
+            DomMethod::CreateDocumentFragment,
+            DomMethod::CreateComment,
+            DomMethod::CloneNode,
+            DomMethod::InsertBefore,
+            DomMethod::ReplaceChild,
+            DomMethod::Append,
+            DomMethod::Prepend,
+            DomMethod::ReplaceChildren,
+            DomMethod::Before,
+            DomMethod::After,
+            DomMethod::ReplaceWith,
+            DomMethod::QuerySelectorAll,
+            DomMethod::Matches,
+            DomMethod::Closest,
+            DomMethod::CollectionItem,
+            DomMethod::Contains,
+            DomMethod::CompareDocumentPosition,
+            DomMethod::IsEqualNode,
+            DomMethod::AttachShadow,
+            DomMethod::GetRootNode,
+            DomMethod::GetElementById,
+            DomMethod::GetElementsByName,
+            DomMethod::GetElementsByTagName,
+            DomMethod::GetElementsByClassName,
+            DomMethod::QuerySelector,
+            DomMethod::Write,
+            DomMethod::Writeln,
+            DomMethod::CreateElement,
+            DomMethod::CreateElementNs,
+            DomMethod::CreateEvent,
+            DomMethod::CreateTextNode,
+            DomMethod::GetAttribute,
+            DomMethod::HasAttribute,
+            DomMethod::SetAttribute,
+            DomMethod::RemoveAttribute,
+            DomMethod::GetAttributeNs,
+            DomMethod::HasAttributeNs,
+            DomMethod::SetAttributeNs,
+            DomMethod::RemoveAttributeNs,
+            DomMethod::RemoveAttributeNode,
+            DomMethod::GetAttributeNames,
+            DomMethod::HasAttributes,
+            DomMethod::GetClientRects,
+            DomMethod::ScrollIntoViewIfNeeded,
+            DomMethod::CheckVisibility,
+            DomMethod::ToggleAttribute,
+            DomMethod::InsertAdjacentHtml,
+            DomMethod::InsertAdjacentText,
+            DomMethod::InsertAdjacentElement,
+            DomMethod::AppendChild,
+            DomMethod::RemoveChild,
+            DomMethod::Remove,
+            DomMethod::Click,
+            DomMethod::Focus,
+            DomMethod::Blur,
+            DomMethod::GetBoundingClientRect,
+            DomMethod::ScrollIntoView,
+            DomMethod::ElementFromPoint,
+            DomMethod::Animate,
+            DomMethod::GetAnimations,
+        ];
+        for method in all {
+            let arity = match method {
+                DomMethod::Animate => 1,
+                DomMethod::CompareDocumentPosition
+                | DomMethod::IsEqualNode
+                | DomMethod::GetElementsByClassName => 1,
+                DomMethod::GetAttributeNs
+                | DomMethod::HasAttributeNs
+                | DomMethod::RemoveAttributeNs => 2,
+                DomMethod::SetAttributeNs => 3,
+                _ => 0,
+            };
+            let id = self.function_builtin(method.name(), arity, Native::Dom(method));
+            methods.insert(method.name(), (method, id));
+        }
+        let events = self.install_events();
+        self.install_screen();
+        self.install_messaging();
+        self.install_worker_api(events.target_prototype);
+        self.install_form_api(events.target_prototype);
+        self.install_misc_api(events.target_prototype);
+        self.install_audio(events.target_prototype);
+        let abort = self.install_abort(events.target_prototype);
+        let node_prototype = self.builtin(ObjectKind::Ordinary);
+        let first_child = self.function_builtin("get firstChild", 0, Native::NodeFirstChild);
+        self.define_accessor(node_prototype, "firstChild", Value::Object(first_child), None, true);
+        let document_prototype = self.builtin(ObjectKind::Ordinary);
+        let referrer = self.function_builtin("get referrer", 0, Native::DocumentReferrer);
+        self.define_accessor(document_prototype, "referrer", Value::Object(referrer), None, true);
+        let images = self.function_builtin("get images", 0, Native::DocumentImages);
+        self.define_accessor(document_prototype, "images", Value::Object(images), None, true);
+        self.install_dom_parser();
+        let implementation = self.builtin(ObjectKind::DomImplementation);
+        let create_document = self.function_builtin(
+            "createHTMLDocument",
+            0,
+            Native::Dom(DomMethod::CreateHtmlDocument),
+        );
+        self.install_builtin_method(implementation, "createHTMLDocument", create_document);
+        let fragment_prototype = self.builtin(ObjectKind::Ordinary);
+        let shadow_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[shadow_prototype.0].prototype = Some(fragment_prototype);
+        let shadow_constructor =
+            self.function_builtin("ShadowRoot", 0, Native::Dom(DomMethod::Node));
+        self.link_constructor(shadow_constructor, shadow_prototype);
+        self.define_global("ShadowRoot", shadow_constructor);
+        let element_prototype = self.builtin(ObjectKind::Ordinary);
+        let html_element_prototype = self.builtin(ObjectKind::Ordinary);
+        let svg_element_prototype = self.builtin(ObjectKind::Ordinary);
+        let input_prototype = self.builtin(ObjectKind::Ordinary);
+        let iframe_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[iframe_prototype.0].prototype = Some(html_element_prototype);
+        self.install_iframe_accessors(iframe_prototype);
+        let script_prototype = self.install_script_element(html_element_prototype);
+        let dialog_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[dialog_prototype.0].prototype = Some(html_element_prototype);
+        let dialog_constructor =
+            self.function_builtin("HTMLDialogElement", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(dialog_constructor, dialog_prototype);
+        self.define_global("HTMLDialogElement", dialog_constructor);
+        for method in [
+            DomMethod::ShowDialog,
+            DomMethod::ShowDialogModal,
+            DomMethod::CloseDialog,
+        ] {
+            let function = self.function_builtin(method.name(), 0, Native::Dom(method));
+            self.install_builtin_method(dialog_prototype, method.name(), function);
+        }
+        let node_list_prototype = self.builtin(ObjectKind::Ordinary);
+        let html_collection_prototype = self.builtin(ObjectKind::Ordinary);
+        let array = self.array_prototype.unwrap();
+        let Some(Value::Object(values)) = self.own_property(array, &"values".into()) else {
+            unreachable!("array iterator installed before the DOM");
+        };
+        for (name, prototype) in [
+            ("NodeList", node_list_prototype),
+            ("HTMLCollection", html_collection_prototype),
+        ] {
+            let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+            self.install_iterator_alias(prototype, values);
+        }
+        for name in ["keys", "values", "entries", "forEach"] {
+            let Some(Value::Object(method)) = self.own_property(array, &name.into()) else {
+                unreachable!("array method installed before the DOM");
+            };
+            self.install_builtin_method(node_list_prototype, name, method);
+        }
+        for method in [
+            DomMethod::GetAttribute,
+            DomMethod::HasAttribute,
+            DomMethod::SetAttribute,
+            DomMethod::RemoveAttribute,
+            DomMethod::GetAttributeNs,
+            DomMethod::HasAttributeNs,
+            DomMethod::SetAttributeNs,
+            DomMethod::RemoveAttributeNs,
+            DomMethod::RemoveAttributeNode,
+            DomMethod::GetAttributeNames,
+            DomMethod::ToggleAttribute,
+            DomMethod::InsertAdjacentHtml,
+            DomMethod::InsertAdjacentText,
+            DomMethod::InsertAdjacentElement,
+            DomMethod::AttachShadow,
+            DomMethod::Append,
+            DomMethod::Prepend,
+            DomMethod::ReplaceChildren,
+            DomMethod::Before,
+            DomMethod::After,
+            DomMethod::ReplaceWith,
+            DomMethod::Remove,
+            DomMethod::QuerySelector,
+            DomMethod::QuerySelectorAll,
+            DomMethod::Matches,
+            DomMethod::Closest,
+            DomMethod::GetElementsByTagName,
+            DomMethod::GetElementsByClassName,
+        ] {
+            let name = method.name();
+            self.install_builtin_method(element_prototype, name, methods[name].1);
+        }
+        let token_prototypes = self.install_tokens(element_prototype);
+        self.objects[node_prototype.0].prototype = Some(events.target_prototype);
+        self.objects[document_prototype.0].prototype = Some(node_prototype);
+        let get_title = self.function_builtin("get title", 0, Native::Dom(DomMethod::GetTitle));
+        let set_title = self.function_builtin("set title", 1, Native::Dom(DomMethod::SetTitle));
+        self.define_accessor(
+            document_prototype,
+            "title",
+            Value::Object(get_title),
+            Some(Value::Object(set_title)),
+            true,
+        );
+        self.objects[fragment_prototype.0].prototype = Some(node_prototype);
+        self.objects[element_prototype.0].prototype = Some(node_prototype);
+        self.objects[html_element_prototype.0].prototype = Some(element_prototype);
+        self.objects[svg_element_prototype.0].prototype = Some(element_prototype);
+        let character_data_prototype = self.builtin(ObjectKind::Ordinary);
+        let text_prototype = self.builtin(ObjectKind::Ordinary);
+        let comment_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[character_data_prototype.0].prototype = Some(node_prototype);
+        self.objects[text_prototype.0].prototype = Some(character_data_prototype);
+        self.objects[comment_prototype.0].prototype = Some(character_data_prototype);
+        for (name, method, prototype) in [
+            ("Text", DomMethod::Text, text_prototype),
+            ("Comment", DomMethod::Comment, comment_prototype),
+        ] {
+            let constructor = self.function_builtin(name, 0, Native::Dom(method));
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+        }
+        let character_data = self.function_builtin("CharacterData", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(character_data, character_data_prototype);
+        self.define_global("CharacterData", character_data);
+        // Interfaces that sites feature-detect even though they cannot be
+        // constructed (the shady DOM polyfill walks `window[name].prototype`).
+        let cdata_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[cdata_prototype.0].prototype = Some(text_prototype);
+        let instruction_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[instruction_prototype.0].prototype = Some(character_data_prototype);
+        let doctype_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[doctype_prototype.0].prototype = Some(node_prototype);
+        let attr_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[attr_prototype.0].prototype = Some(node_prototype);
+        let unknown_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[unknown_prototype.0].prototype = Some(html_element_prototype);
+        for (name, prototype) in [
+            ("CDATASection", cdata_prototype),
+            ("ProcessingInstruction", instruction_prototype),
+            ("DocumentType", doctype_prototype),
+            ("Attr", attr_prototype),
+            ("HTMLUnknownElement", unknown_prototype),
+        ] {
+            let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+        }
+        // Element interfaces exist so `element instanceof HTMLDivElement` and the
+        // `'HTMLTemplateElement' in window` probes behave like a browser. Tags
+        // with dedicated prototypes (img, canvas, input, iframe, script, dialog,
+        // form, select, textarea, button) keep their own interfaces.
+        const ELEMENT_INTERFACES: &[(&str, &[&str])] = &[
+            ("HTMLAnchorElement", &["a"]),
+            ("HTMLAreaElement", &["area"]),
+            ("HTMLBRElement", &["br"]),
+            ("HTMLBaseElement", &["base"]),
+            ("HTMLBodyElement", &["body"]),
+            ("HTMLDListElement", &["dl"]),
+            ("HTMLDataElement", &["data"]),
+            ("HTMLDataListElement", &["datalist"]),
+            ("HTMLDetailsElement", &["details"]),
+            ("HTMLDivElement", &["div"]),
+            ("HTMLEmbedElement", &["embed"]),
+            ("HTMLFieldSetElement", &["fieldset"]),
+            ("HTMLHRElement", &["hr"]),
+            ("HTMLHeadElement", &["head"]),
+            ("HTMLHeadingElement", &["h1", "h2", "h3", "h4", "h5", "h6"]),
+            ("HTMLHtmlElement", &["html"]),
+            ("HTMLLIElement", &["li"]),
+            ("HTMLLabelElement", &["label"]),
+            ("HTMLLegendElement", &["legend"]),
+            ("HTMLLinkElement", &["link"]),
+            ("HTMLMapElement", &["map"]),
+            ("HTMLMenuElement", &["menu"]),
+            ("HTMLMetaElement", &["meta"]),
+            ("HTMLMeterElement", &["meter"]),
+            ("HTMLModElement", &["del", "ins"]),
+            ("HTMLOListElement", &["ol"]),
+            ("HTMLObjectElement", &["object"]),
+            ("HTMLOptGroupElement", &["optgroup"]),
+            ("HTMLOptionElement", &["option"]),
+            ("HTMLOutputElement", &["output"]),
+            ("HTMLParagraphElement", &["p"]),
+            ("HTMLPictureElement", &["picture"]),
+            ("HTMLPreElement", &["pre"]),
+            ("HTMLProgressElement", &["progress"]),
+            ("HTMLQuoteElement", &["blockquote", "q"]),
+            ("HTMLSlotElement", &["slot"]),
+            ("HTMLSourceElement", &["source"]),
+            ("HTMLSpanElement", &["span"]),
+            ("HTMLStyleElement", &["style"]),
+            ("HTMLTableCaptionElement", &["caption"]),
+            ("HTMLTableCellElement", &["td", "th"]),
+            ("HTMLTableColElement", &["col", "colgroup"]),
+            ("HTMLTableElement", &["table"]),
+            ("HTMLTableRowElement", &["tr"]),
+            ("HTMLTableSectionElement", &["tbody", "thead", "tfoot"]),
+            ("HTMLTemplateElement", &["template"]),
+            ("HTMLTimeElement", &["time"]),
+            ("HTMLTitleElement", &["title"]),
+            ("HTMLTrackElement", &["track"]),
+            ("HTMLUListElement", &["ul"]),
+            ("HTMLVideoElement", &["video"]),
+            ("HTMLAudioElement", &["audio"]),
+            ("HTMLFontElement", &["font"]),
+            ("HTMLDirectoryElement", &["dir"]),
+            ("HTMLMarqueeElement", &["marquee"]),
+            ("HTMLFrameSetElement", &["frameset"]),
+            ("HTMLFrameElement", &["frame"]),
+            ("HTMLParamElement", &["param"]),
+            ("HTMLBaseFontElement", &["basefont"]),
+            ("HTMLContentElement", &[]),
+            ("HTMLShadowElement", &["shadow"]),
+        ];
+        let mut element_prototypes = HashMap::new();
+        for (name, tags) in ELEMENT_INTERFACES {
+            let prototype = self.builtin(ObjectKind::Ordinary);
+            self.objects[prototype.0].prototype = Some(html_element_prototype);
+            let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+            for tag in *tags {
+                element_prototypes.insert(*tag, prototype);
+            }
+        }
+        // `HTMLMediaElement` is the shared base of audio/video.
+        let media_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[media_prototype.0].prototype = Some(html_element_prototype);
+        let media_constructor =
+            self.function_builtin("HTMLMediaElement", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(media_constructor, media_prototype);
+        self.define_global("HTMLMediaElement", media_constructor);
+        for tag in ["video", "audio"] {
+            if let Some(&prototype) = element_prototypes.get(tag) {
+                self.objects[prototype.0].prototype = Some(media_prototype);
+            }
+        }
+        // `Window` is an interface object even though it cannot be constructed;
+        // the shady DOM polyfill walks `window.Window.prototype`.
+        let window_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[window_prototype.0].prototype = Some(events.target_prototype);
+        let window_constructor =
+            self.function_builtin("Window", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(window_constructor, window_prototype);
+        self.define_global("Window", window_constructor);
+        // `XMLSerializer` serializes a node with the HTML serializer.
+        let serializer_prototype = self.builtin(ObjectKind::Ordinary);
+        let serializer = self.function_builtin("XMLSerializer", 0, Native::Dom(DomMethod::XmlSerializer));
+        self.link_constructor(serializer, serializer_prototype);
+        self.define_global("XMLSerializer", serializer);
+        let serialize = self.function_builtin("serializeToString", 1, Native::Dom(DomMethod::SerializeHtml));
+        self.install_builtin_method(serializer_prototype, "serializeToString", serialize);
+        self.xml_serializer_prototype = Some(serializer_prototype);
+        let _ = self.evaluate(include_str!("dom_character_data.js"));
+        // Event handler content properties, so `"onclick" in element` mirrors a
+        // browser. Frameworks probe these before choosing how to bind events.
+        const EVENT_HANDLERS: [&str; 63] = [
+            "onabort",
+            "onanimationend",
+            "onanimationiteration",
+            "onanimationstart",
+            "onauxclick",
+            "onbeforeinput",
+            "onblur",
+            "oncancel",
+            "onchange",
+            "onclick",
+            "onclose",
+            "oncompositionend",
+            "oncompositionstart",
+            "oncompositionupdate",
+            "oncontextmenu",
+            "oncopy",
+            "oncut",
+            "ondblclick",
+            "ondrag",
+            "ondragend",
+            "ondragenter",
+            "ondragleave",
+            "ondragover",
+            "ondragstart",
+            "ondrop",
+            "onerror",
+            "onfocus",
+            "onfocusin",
+            "onfocusout",
+            "oninput",
+            "oninvalid",
+            "onkeydown",
+            "onkeypress",
+            "onkeyup",
+            "onload",
+            "onmousedown",
+            "onmouseenter",
+            "onmouseleave",
+            "onmousemove",
+            "onmouseout",
+            "onmouseover",
+            "onmouseup",
+            "onpaste",
+            "onpointercancel",
+            "onpointerdown",
+            "onpointerenter",
+            "onpointerleave",
+            "onpointermove",
+            "onpointerout",
+            "onpointerover",
+            "onpointerup",
+            "onreset",
+            "onresize",
+            "onscroll",
+            "onscrollend",
+            "onselect",
+            "onsubmit",
+            "ontoggle",
+            "ontouchend",
+            "ontouchmove",
+            "ontouchstart",
+            "ontransitionend",
+            "onwheel",
+        ];
+        for name in EVENT_HANDLERS {
+            for prototype in [element_prototype, html_element_prototype] {
+                self.objects[prototype.0].properties.insert(name.into(), Value::Null);
+                self.objects[prototype.0].descriptors.insert(
+                    name.into(),
+                    super::properties::Attributes::data(true, false, true),
+                );
+            }
+        }
+        for prototype in [document_prototype, ObjectId(0)] {
+            for name in ["onbeforeinput", "oninput", "onchange"] {
+                self.objects[prototype.0].properties.insert(name.into(), Value::Null);
+                self.objects[prototype.0].descriptors.insert(
+                    name.into(),
+                    super::properties::Attributes::data(true, false, true),
+                );
+            }
+        }
+
+        self.objects[input_prototype.0].prototype = Some(html_element_prototype);
+        self.objects[root.0].prototype = Some(document_prototype);
+        for (&name, &(method, id)) in &methods {
+            for (prototype, kind, active) in [
+                (node_prototype, NodeKind::Comment(String::new()), false),
+                (document_prototype, NodeKind::Document, true),
+                (fragment_prototype, NodeKind::Fragment, false),
+            ] {
+                if method.on_prototype(&kind, active) {
+                    self.objects[prototype.0]
+                        .properties
+                        .insert(name.into(), Value::Object(id));
+                    self.objects[prototype.0].descriptors.insert(
+                        name.into(),
+                        super::properties::Attributes::data(true, true, true),
+                    );
+                }
+            }
+        }
+
+        for (name, prototype) in [
+            ("Node", node_prototype),
+            ("Element", element_prototype),
+            ("HTMLElement", html_element_prototype),
+            ("Document", document_prototype),
+            ("DocumentFragment", fragment_prototype),
+        ] {
+            let (_, constructor) = methods[name];
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+        }
+        let node_types = [
+            ("ELEMENT_NODE", 1),
+            ("ATTRIBUTE_NODE", 2),
+            ("TEXT_NODE", 3),
+            ("CDATA_SECTION_NODE", 4),
+            ("ENTITY_REFERENCE_NODE", 5),
+            ("ENTITY_NODE", 6),
+            ("PROCESSING_INSTRUCTION_NODE", 7),
+            ("COMMENT_NODE", 8),
+            ("DOCUMENT_NODE", 9),
+            ("DOCUMENT_TYPE_NODE", 10),
+            ("DOCUMENT_FRAGMENT_NODE", 11),
+            ("NOTATION_NODE", 12),
+        ];
+        for (name, flag) in POSITION_FLAGS.into_iter().chain(node_types) {
+            for target in [node_prototype, methods["Node"].1] {
+                self.objects[target.0]
+                    .properties
+                    .insert(name.into(), Value::Number(f64::from(flag)));
+                self.objects[target.0].descriptors.insert(
+                    name.into(),
+                    super::properties::Attributes::data(false, true, false),
+                );
+            }
+        }
+        self.objects[methods["Element"].1.0].prototype = Some(methods["Node"].1);
+        self.objects[methods["HTMLElement"].1.0].prototype = Some(methods["Element"].1);
+        {
+            let constructor =
+                self.function_builtin("SVGElement", 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(constructor, svg_element_prototype);
+            self.define_global("SVGElement", constructor);
+            let svg = self.function_builtin("SVGSVGElement", 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(svg, svg_element_prototype);
+            self.define_global("SVGSVGElement", svg);
+            let path = self.function_builtin("SVGPathElement", 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(path, svg_element_prototype);
+            self.define_global("SVGPathElement", path);
+            let graphics = self.function_builtin(
+                "SVGGraphicsElement",
+                0,
+                Native::Dom(DomMethod::HtmlElement),
+            );
+            self.link_constructor(graphics, svg_element_prototype);
+            self.define_global("SVGGraphicsElement", graphics);
+        }
+        for (name, tags) in [
+            ("HTMLIFrameElement", &["iframe"][..]),
+            ("HTMLInputElement", &["input"][..]),
+            ("HTMLTextAreaElement", &["textarea"][..]),
+            ("HTMLSelectElement", &["select"][..]),
+            ("HTMLButtonElement", &["button"][..]),
+            ("HTMLFormElement", &["form"][..]),
+        ] {
+            let prototype = match name {
+                "HTMLInputElement" => input_prototype,
+                "HTMLIFrameElement" => iframe_prototype,
+                _ => {
+                    let prototype = self.builtin(ObjectKind::Ordinary);
+                    self.objects[prototype.0].prototype = Some(html_element_prototype);
+                    prototype
+                }
+            };
+            let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
+            self.link_constructor(constructor, prototype);
+            self.define_global(name, constructor);
+            for tag in tags {
+                element_prototypes.insert(*tag, prototype);
+            }
+        }
+        let get = self.function_builtin("get size", 0, Native::InputSizeGet);
+        let set = self.function_builtin("set size", 1, Native::InputSizeSet);
+        self.objects[input_prototype.0].descriptors.insert(
+            "size".into(),
+            super::properties::Attributes::accessor(Value::Object(get), Value::Object(set)),
+        );
+        for (name, field) in [("type", InputField::Type), ("name", InputField::Name)] {
+            let get = self.function_builtin(
+                &format!("get {name}"), 0, Native::InputProperty(field, false),
+            );
+            let set = self.function_builtin(
+                &format!("set {name}"), 1, Native::InputProperty(field, true),
+            );
+            self.define_accessor(
+                input_prototype, name, Value::Object(get), Some(Value::Object(set)), true,
+            );
+        }
+        let computed_style_prototype = self.install_computed_style();
+        let (stylesheet_prototype, style_rule_prototype) = self.install_stylesheets();
+        self.install_style_property(element_prototype);
+        let media_prototype = self.install_media(events.target_prototype);
+        let image_prototype = self.install_image(html_element_prototype);
+        let canvas = self.install_canvas(html_element_prototype);
+        self.install_path2d(html_element_prototype);
+        self.install_animation(html_element_prototype);
+        self.install_websocket(events.target_prototype);
+        let history = self.install_history();
+        let mutation_observers = self.install_mutation_observers();
+        let resize_interfaces = self.install_resize_observers();
+        let intersection_observers = self.install_intersection_observers();
+        let custom_elements = self.install_custom_elements();
+        self.dom = Some(DomState {
+            custom_elements,
+            mutation_observers,
+            canvas,
+            canvas_contexts: HashMap::new(),
+            webgl_contexts: HashMap::new(),
+            geometry: None,
+            style_snapshot: std::cell::RefCell::new(None),
+            resize_interfaces,
+            resize_observers: Default::default(),
+            intersection_observers,
+            cookies: None,
+            forms: FormState::default(),
+            css_resources: Resources::default(),
+            query_containers: Default::default(),
+            viewport: Viewport::default(),
+            computed_style_prototype,
+            media_prototype,
+            media_lists: Vec::new(),
+            document: Document::default(),
+            wrappers: HashMap::from([(Document::ROOT, root)]),
+            methods,
+            node_prototype,
+            document_prototype,
+            implementation,
+            fragment_prototype,
+            shadow_prototype,
+            shadows: HashMap::new(),
+            shadow_hosts: HashMap::new(),
+            element_prototype,
+            html_element_prototype,
+            text_prototype,
+            comment_prototype,
+            element_prototypes,
+            svg_element_prototype,
+            node_list_prototype,
+            html_collection_prototype,
+            input_prototype,
+            iframe_prototype,
+            script_prototype,
+            dialog_prototype,
+            image_prototype,
+            token_prototypes,
+            class_lists: HashMap::new(),
+            stylesheet_prototype,
+            style_rule_prototype,
+            style_sheets: HashMap::new(),
+            adopted_styles_array: None,
+            font_set: None,
+            animation_start: None,
+            animation_frame: Default::default(),
+            style_declarations: HashMap::new(),
+            datasets: HashMap::new(),
+            location: url::Url::parse("about:blank").expect("valid default URL"),
+            character_set: "UTF-8",
+            document_domain: None,
+            location_object: location,
+            history,
+            navigation: None,
+            collections: HashMap::new(),
+            image_collections: HashMap::new(),
+            attribute_maps: HashMap::new(),
+            events,
+            activating: HashSet::new(),
+            abort,
+            ready: ReadyState::Loading,
+            errors: Vec::new(),
+            script_steps: self.limits.steps,
+            write_buffer: None,
+            written_bytes: 0,
+            inserted_scripts: HashSet::new(),
+            deferred_external_scripts: false,
+            image_sources_changed: false,
+            pending_image_events: HashSet::new(),
+            image_events: Default::default(),
+            inserted_stylesheets: HashMap::new(),
+            current_script: None,
+            animations: Vec::new(),
+        });
+    }
+
+    pub(super) fn css_supports(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
+        let mut arguments = arguments.into_iter();
+        let first = arguments.next().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Type,
+                "CSS.supports requires a condition or property",
+            )
+        })?;
+        let first = self.as_string(first)?.to_string_lossy();
+        self.charge(1 + first.len())?;
+        let result = if let Some(value) = arguments.next() {
+            let value = self.as_string(value)?.to_string_lossy();
+            self.charge(1 + value.len())?;
+            supports_property(&first, &value)
+        } else {
+            supports_text(&first)
+        };
+        Ok(Value::Boolean(result))
+    }
+
+    /// The host element of a shadow root node.
+    pub(super) fn shadow_host_of(&self, root: NodeId) -> Option<NodeId> {
+        self.dom
+            .as_ref()
+            .unwrap()
+            .shadow_hosts
+            .get(&root)
+            .copied()
+    }
+
+    pub(super) fn dom_wrapper(&mut self, node: NodeId) -> RuntimeResult<ObjectId> {
+        if let Some(&id) = self.dom.as_ref().unwrap().wrappers.get(&node) {
+            return Ok(id);
+        }
+        let id = self.object(ObjectKind::DomNode(node))?;
+        let dom = self.dom.as_mut().unwrap();
+        let entry = dom.document.node(node);
+        self.objects[id.0].prototype = Some(match entry.kind {
+            NodeKind::Document => dom.document_prototype,
+            NodeKind::Fragment if dom.shadow_hosts.contains_key(&node) => dom.shadow_prototype,
+            NodeKind::Fragment => dom.fragment_prototype,
+            NodeKind::Element { .. } if forms::is_html(entry, "img") => dom.image_prototype,
+            NodeKind::Element { .. } if forms::is_html(entry, "canvas") => dom.canvas.element,
+            NodeKind::Element { .. } if forms::is_html(entry, "input") => dom.input_prototype,
+            NodeKind::Element { .. } if forms::is_html(entry, "iframe") => dom.iframe_prototype,
+            NodeKind::Element { .. } if forms::is_html(entry, "script") => dom.script_prototype,
+            NodeKind::Element { .. } if forms::is_html(entry, "dialog") => dom.dialog_prototype,
+            NodeKind::Element {
+                namespace: Namespace::Html,
+                ref name,
+                ..
+            } => dom
+                .element_prototypes
+                .get(name.as_str())
+                .copied()
+                .unwrap_or(dom.html_element_prototype),
+            NodeKind::Element {
+                namespace: Namespace::Svg,
+                ..
+            } => dom.svg_element_prototype,
+            NodeKind::Element { .. } => dom.element_prototype,
+            NodeKind::Text(_) => dom.text_prototype,
+            NodeKind::Comment(_) => dom.comment_prototype,
+            _ => dom.node_prototype,
+        });
+        dom.wrappers.insert(node, id);
+        Ok(id)
+    }
+
+    fn dom_value(&mut self, node: Option<NodeId>) -> RuntimeResult<Value> {
+        node.map(|node| self.dom_wrapper(node).map(Value::Object))
+            .unwrap_or(Ok(Value::Null))
+    }
+
+    fn click_element(&mut self, node: NodeId) -> RuntimeResult<()> {
+        let target = self.dom_wrapper(node)?;
+        let dom = self.dom.as_mut().unwrap();
+        let entry = dom.document.node(node);
+        let kind = forms::input(entry);
+        if (kind.is_some() || forms::is_html(entry, "button") || forms::is_html(entry, "select"))
+            && forms::disabled(&dom.document, node)
+        {
+            return Ok(());
+        }
+        if !dom.activating.insert(node) {
+            return Ok(());
+        }
+        let checked = dom.forms.checked(&dom.document, node);
+        let change = kind == Some(Input::Checkbox) || kind == Some(Input::Radio) && !checked;
+        let previous_radio = if change {
+            dom.forms.set_checked(&dom.document, node, !checked)
+        } else {
+            None
+        };
+        let allowed = self.fire_event(target, "click", true, None, &[], false);
+        let dom = self.dom.as_mut().unwrap();
+        let label = forms::is_html(dom.document.node(node), "label");
+        let label_target = if allowed && label {
+            forms::label_control(&dom.document, node)
+        } else {
+            None
+        };
+        if change && !allowed && forms::input(dom.document.node(node)) == kind {
+            dom.forms.set_checked(&dom.document, node, checked);
+            if let Some(previous) = previous_radio {
+                dom.forms.set_checked(&dom.document, previous, true);
+            }
+        }
+        if change
+            && allowed
+            && std::iter::successors(Some(node), |&id| dom.document.dom_parent(id))
+                .last()
+                .is_some_and(|id| matches!(dom.document.node(id).kind, NodeKind::Document))
+        {
+            self.fire_event(target, "input", true, None, &[], true);
+            self.fire_event(target, "change", true, None, &[], true);
+        }
+        let result = if let Some(control) = label_target {
+            self.click_element(control)
+        } else {
+            if allowed {
+                let dom = self.dom.as_mut().unwrap();
+                if let Some(details) = forms::details_for_summary(&dom.document, node) {
+                    let open = dom.document.node(details).attribute("open").is_some();
+                    dom.document
+                        .set_attribute(details, "open".into(), (!open).then(String::new));
+                }
+            }
+            self.activate_dialog_submitter(node, allowed)
+        };
+        self.dom.as_mut().unwrap().activating.remove(&node);
+        result
+    }
+
+    fn input_receiver(&self, receiver: &Value) -> RuntimeResult<NodeId> {
+        let node = self.node_id(receiver)?;
+        if !forms::is_html(self.dom.as_ref().unwrap().document.node(node), "input") {
+            return Err(Error::new(ErrorKind::Type, "HTMLInputElement receiver required").into());
+        }
+        Ok(node)
+    }
+
+    fn install_script_element(&mut self, base: ObjectId) -> ObjectId {
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[prototype.0].prototype = Some(base);
+        let constructor =
+            self.function_builtin("HTMLScriptElement", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(constructor, prototype);
+        self.define_global("HTMLScriptElement", constructor);
+        for (name, field) in [
+            ("src", ScriptField::Source),
+            ("type", ScriptField::Type),
+            ("text", ScriptField::Text),
+            ("defer", ScriptField::Defer),
+            ("noModule", ScriptField::NoModule),
+        ] {
+            let get = self.function_builtin(
+                &format!("get {name}"),
+                0,
+                Native::ScriptProperty(field, false),
+            );
+            let set = self.function_builtin(
+                &format!("set {name}"),
+                1,
+                Native::ScriptProperty(field, true),
+            );
+            self.objects[prototype.0].descriptors.insert(
+                name.into(),
+                super::properties::Attributes::accessor(Value::Object(get), Value::Object(set)),
+            );
+        }
+        prototype
+    }
+
+    pub(super) fn script_property(
+        &mut self,
+        receiver: Value,
+        field: ScriptField,
+        write: Option<Value>,
+    ) -> RuntimeResult<Value> {
+        let node = self.node_id(&receiver)?;
+        let dom = self.dom.as_ref().unwrap();
+        let entry = dom.document.node(node);
+        if !forms::is_html(entry, "script") {
+            return Err(Error::new(ErrorKind::Type, "HTMLScriptElement receiver required").into());
+        }
+        let attr = field.attribute();
+        let boolean = matches!(field, ScriptField::Defer | ScriptField::NoModule);
+        if let Some(value) = write {
+            let value = if boolean {
+                value.truthy().then(String::new)
+            } else {
+                Some(self.as_string(value)?.to_string_lossy())
+            };
+            self.allocate()?;
+            let document = &mut self.dom.as_mut().unwrap().document;
+            if matches!(field, ScriptField::Text) {
+                document.replace_text(node, value.unwrap());
+            } else {
+                document.set_attribute(node, attr.into(), value);
+            }
+            return Ok(Value::Undefined);
+        }
+        if boolean {
+            return Ok(Value::Boolean(entry.attribute(attr).is_some()));
+        }
+        let text = match field {
+            ScriptField::Text => dom.document.text_content(node),
+            ScriptField::Source => entry.attribute(attr).map_or_else(String::new, |source| {
+                crate::browser::document_base(&dom.document, &dom.location)
+                    .join(source)
+                    .map_or_else(|_| source.to_owned(), |url| url.to_string())
+            }),
+            _ => entry.attribute(attr).unwrap_or("").to_owned(),
+        };
+        Ok(Value::String(text.as_str().into()))
+    }
+
+    pub(super) fn input_size_get(&self, receiver: Value) -> RuntimeResult<Value> {
+        let node = self.input_receiver(&receiver)?;
+        let entry = self.dom.as_ref().unwrap().document.node(node);
+        Ok(Value::Number(f64::from(forms::input_size(entry))))
+    }
+
+    pub(super) fn input_property(
+        &mut self,
+        receiver: Value,
+        field: InputField,
+        value: Option<Value>,
+    ) -> RuntimeResult<Value> {
+        let node = self.input_receiver(&receiver)?;
+        let attribute = match field {
+            InputField::Type => "type",
+            InputField::Name => "name",
+        };
+        if let Some(value) = value {
+            let value = self.as_string(value)?.to_string_lossy();
+            self.allocate()?;
+            self.set_dom_attribute(node, attribute.into(), Some(value));
+            return Ok(Value::Undefined);
+        }
+        let raw = self.dom.as_ref().unwrap().document.node(node).attribute(attribute);
+        Ok(Value::String(match field {
+            InputField::Type => forms::input_type(raw),
+            InputField::Name => raw.unwrap_or(""),
+        }.into()))
+    }
+
+    fn set_dom_attribute(&mut self, node: NodeId, name: String, value: Option<String>) {
+        let dom = self.dom.as_mut().unwrap();
+        if name == "type" && forms::is_html(dom.document.node(node), "input") {
+            dom.forms.set_input_type(&mut dom.document, node, value);
+        } else {
+            dom.document.set_attribute(node, name, value);
+        }
+    }
+
+    pub(super) fn input_size_set(&mut self, receiver: Value, value: Value) -> RuntimeResult<Value> {
+        let node = self.input_receiver(&receiver)?;
+        let size = super::to_u32(self.as_number(value)?);
+        if size == 0 {
+            return Err(Fault::Throw(self.dom_exception(
+                "IndexSizeError".into(),
+                "The input size must be greater than zero.".into(),
+            )?));
+        }
+        let size = if size <= forms::MAX_REFLECTED_INPUT_SIZE {
+            size
+        } else {
+            forms::DEFAULT_INPUT_SIZE
+        };
+        self.allocate()?;
+        self.dom.as_mut().unwrap().document.set_attribute(
+            node,
+            "size".into(),
+            Some(size.to_string()),
+        );
+        Ok(Value::Undefined)
+    }
+
+    pub(super) fn dom_get(
+        &mut self,
+        id: ObjectId,
+        node: NodeId,
+        property: &JsString,
+    ) -> RuntimeResult<Value> {
+        let name = property.to_string_lossy();
+        let dom = self.dom.as_ref().unwrap();
+        let entry = dom.document.node(node);
+        let element = entry.name().is_some();
+        let key = super::PropertyKey::from(property.clone());
+        if self.own_property(id, &key).is_some() || self.custom_element_overrides(node, id, &key) {
+            return self.read_property(&Value::Object(id), &key);
+        }
+        let is_document = matches!(entry.kind, NodeKind::Document);
+        if let Some(&(method, id)) = dom.methods.get(name.as_str())
+            && method.applies_to(entry, node == Document::ROOT)
+        {
+            return Ok(Value::Object(id));
+        }
+        Ok(match name.as_str() {
+            "src" if forms::is_html(entry, "iframe") => {
+                let Some(src) = entry.attribute("src") else {
+                    return Ok(Value::String("".into()));
+                };
+                let base = crate::browser::document_base(&dom.document, &dom.location);
+                Value::String(base.join(src).map_or_else(|_| src.into(), |url| url.as_str().into()))
+            }
+            "srcdoc" | "name" if forms::is_html(entry, "iframe") => {
+                Value::String(entry.attribute(name.as_str()).unwrap_or("").into())
+            }
+            "adoptedStyleSheets" if node == Document::ROOT => return self.adopted_stylesheets(),
+            "styleSheets" if node == Document::ROOT => return self.document_style_sheets(),
+            "fonts" if node == Document::ROOT => {
+                if let Some(id) = dom.font_set {
+                    return Ok(Value::Object(id));
+                }
+                let set = self.object(ObjectKind::Ordinary)?;
+                let ready = self.host_promise()?;
+                self.settle_host_promise(ready, Ok(Value::Object(set)))?;
+                self.objects[set.0].properties.insert("ready".into(), Value::Object(ready));
+                self.objects[set.0].properties.insert("status".into(), Value::String("loaded".into()));
+                self.dom.as_mut().unwrap().font_set = Some(set);
+                Value::Object(set)
+            }
+            "sheet" if forms::is_html(entry, "style") => {
+                let enabled = entry.attribute("type").is_none_or(|kind| {
+                    kind.is_empty() || kind.eq_ignore_ascii_case("text/css")
+                });
+                // A style sheet exists once the element sits in a document,
+                // including documents made by createHTMLDocument(), whose
+                // root is not this realm's main document.
+                let connected = matches!(
+                    dom.document.node(dom.tree_root(node, true)).kind,
+                    NodeKind::Document
+                );
+                if enabled && connected {
+                    return self.css_sheet(node);
+                }
+                Value::Null
+            }
+            "activeElement" if is_document => {
+                let active = dom.forms.focused(&dom.document).or_else(|| {
+                    dom.document
+                        .walk(node)
+                        .find_map(|(child, entry)| forms::is_html(entry, "body").then_some(child))
+                });
+                return self.dom_value(active);
+            }
+            "nodeType" => Value::Number(match &entry.kind {
+                NodeKind::Element { .. } => 1.0,
+                NodeKind::Text(_) => 3.0,
+                NodeKind::ProcessingInstruction { .. } => 7.0,
+                NodeKind::Comment(_) => 8.0,
+                NodeKind::Document => 9.0,
+                NodeKind::Doctype { .. } => 10.0,
+                NodeKind::Fragment => 11.0,
+            }),
+            "namespaceURI" => entry.namespace().map_or(Value::Null, |namespace| {
+                Value::String(
+                    match namespace {
+                        Namespace::Html => "http://www.w3.org/1999/xhtml",
+                        Namespace::Svg => "http://www.w3.org/2000/svg",
+                        Namespace::MathMl => "http://www.w3.org/1998/Math/MathML",
+                        Namespace::Other => "",
+                    }
+                    .into(),
+                )
+            }),
+            "localName" if element => Value::String(entry.name().unwrap().into()),
+            "nodeName" => Value::String(match &entry.kind {
+                NodeKind::Document => "#document".into(),
+                NodeKind::Fragment => "#document-fragment".into(),
+                NodeKind::Text(_) => "#text".into(),
+                NodeKind::Comment(_) => "#comment".into(),
+                NodeKind::Doctype { name, .. } => name.as_str().into(),
+                NodeKind::ProcessingInstruction { target, .. } => target.as_str().into(),
+                NodeKind::Element { .. } => return self.dom_get(id, node, &"tagName".into()),
+            }),
+            "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" | "scrollWidth"
+            | "scrollHeight" | "clientLeft" | "clientTop"
+                if element =>
+            {
+                let viewport = dom.viewport;
+                let root = forms::is_html(entry, "html") && entry.parent == Some(Document::ROOT);
+                let geometry = self.node_geometry(node)?;
+                let dimension = match name.as_str() {
+                    "clientWidth" if root => viewport.width,
+                    "clientHeight" if root => viewport.height,
+                    "clientWidth" => geometry.client[0],
+                    "clientHeight" => geometry.client[1],
+                    "offsetWidth" => geometry.border.width,
+                    "offsetHeight" => geometry.border.height,
+                    "clientLeft" => geometry.client_origin[0],
+                    "clientTop" => geometry.client_origin[1],
+                    "scrollWidth" => geometry.overflow[0],
+                    _ => geometry.overflow[1],
+                };
+                Value::Number(dimension.round())
+            }
+            "offsetLeft" | "offsetTop" | "offsetParent" if element => {
+                let geometry = self.node_geometry(node)?;
+                let parent = if geometry.layout_box || geometry.border.width > 0.0 {
+                    self.offset_parent(node)?
+                } else {
+                    return Ok(if name == "offsetParent" { Value::Null } else { Value::Number(0.0) });
+                };
+                if name == "offsetParent" {
+                    return parent.map_or(Ok(Value::Null), |node| self.dom_wrapper(node).map(Value::Object));
+                }
+                let parent = parent.map(|node| self.cached_node_geometry(node)).unwrap_or_default();
+                let offset = if name == "offsetLeft" {
+                    geometry.border.x - parent.border.x - parent.client_origin[0]
+                } else {
+                    geometry.border.y - parent.border.y - parent.client_origin[1]
+                };
+                Value::Number(offset.round())
+            }
+            "tagName" if element => {
+                let name = entry.name().unwrap();
+                Value::String(
+                    if dom.document.is_html() && entry.namespace() == Some(Namespace::Html) {
+                        name.to_ascii_uppercase().as_str().into()
+                    } else {
+                        name.into()
+                    },
+                )
+            }
+            "id" if element => Value::String(entry.attribute("id").unwrap_or("").into()),
+            "dir" if entry.namespace() == Some(Namespace::Html) && element => {
+                let value = entry.attribute("dir").unwrap_or("");
+                let direction = ["ltr", "rtl", "auto"]
+                    .into_iter()
+                    .find(|direction| direction.eq_ignore_ascii_case(value))
+                    .unwrap_or("");
+                Value::String(direction.into())
+            }
+            "dataset" if element => {
+                if let Some(&cached) = self.dom.as_ref().unwrap().datasets.get(&node) {
+                    return Ok(Value::Object(cached));
+                }
+                let object = self.object(ObjectKind::Dataset(node))?;
+                self.dom.as_mut().unwrap().datasets.insert(node, object);
+                return Ok(Value::Object(object));
+            }
+            "className" if element => Value::String(entry.attribute("class").unwrap_or("").into()),
+            "value" | "selectedIndex" if forms::is_html(entry, "select") => {
+                self.charge(1 + dom.document.node_count() / 32)?;
+                let dom = self.dom.as_ref().unwrap();
+                let options = forms::select_options(&dom.document, node);
+                let selected = dom.forms.selection(&dom.document, node, &options);
+                if name == "selectedIndex" {
+                    Value::Number(
+                        selected
+                            .first()
+                            .and_then(|id| options.iter().position(|option| option == id))
+                            .map_or(-1.0, |index| index as f64),
+                    )
+                } else {
+                    Value::String(
+                        selected
+                            .first()
+                            .map_or_else(String::new, |&option| {
+                                forms::option_value(&dom.document, option)
+                            })
+                            .as_str()
+                            .into(),
+                    )
+                }
+            }
+            "value" if forms::is_html(entry, "option") => {
+                Value::String(forms::option_value(&dom.document, node).as_str().into())
+            }
+            "value" if forms::input(entry).is_some() || forms::is_html(entry, "button") => {
+                Value::String(dom.forms.value(&dom.document, node).as_ref().into())
+            }
+            "checked" if forms::is_html(entry, "input") => {
+                Value::Boolean(dom.forms.checked(&dom.document, node))
+            }
+            "open" if forms::is_html(entry, "details") || forms::is_html(entry, "dialog") => {
+                Value::Boolean(entry.attribute("open").is_some())
+            }
+            "returnValue"
+                if forms::is_html(entry, "dialog")
+                    && self.own_property(id, &"returnValue".into()).is_none() =>
+            {
+                Value::String("".into())
+            }
+            "control" if forms::is_html(entry, "label") => {
+                return self.dom_value(forms::label_control(&dom.document, node));
+            }
+            "href"
+                if ["a", "area", "link"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(
+                    entry
+                        .attribute(&name)
+                        .map_or_else(String::new, |source| {
+                            crate::browser::document_base(&dom.document, &dom.location)
+                                .join(source)
+                                .map_or_else(|_| source.to_owned(), |url| url.to_string())
+                        })
+                        .as_str()
+                        .into(),
+                )
+            }
+            "rel"
+                if ["a", "area", "link", "form"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("rel").unwrap_or("").into())
+            }
+            "currentScript" if node == Document::ROOT => return self.dom_value(dom.current_script),
+            "data" | "nodeValue" => match &entry.kind {
+                NodeKind::Text(text)
+                | NodeKind::Comment(text)
+                | NodeKind::ProcessingInstruction { data: text, .. } => {
+                    Value::String(text.as_str().into())
+                }
+                _ if name == "nodeValue" => Value::Null,
+                _ => return self.read_property(&Value::Object(id), &property.clone().into()),
+            },
+            "innerHTML" if element || matches!(entry.kind, NodeKind::Fragment) => {
+                self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 16)?;
+                let document = &self.dom.as_ref().unwrap().document;
+                Value::String(serialize_html(document, node, false).as_str().into())
+            }
+            "outerHTML" if element => {
+                self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 16)?;
+                let document = &self.dom.as_ref().unwrap().document;
+                Value::String(serialize_html(document, node, true).as_str().into())
+            }
+            "textContent" => match &entry.kind {
+                NodeKind::Document | NodeKind::Doctype { .. } => Value::Null,
+                NodeKind::Comment(text) | NodeKind::ProcessingInstruction { data: text, .. } => {
+                    Value::String(text.as_str().into())
+                }
+                _ => {
+                    self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 32)?;
+                    let text = self.dom.as_ref().unwrap().document.text_content(node);
+                    Value::String(text.as_str().into())
+                }
+            },
+            "cookie" if is_document => {
+                let value = if node == Document::ROOT {
+                    dom.cookies
+                        .as_ref()
+                        .map_or_else(String::new, DocumentCookies::get)
+                } else {
+                    String::new()
+                };
+                self.charge(1 + value.len() / 16)?;
+                Value::String(value.as_str().into())
+            }
+            "content" if forms::is_html(entry, "template") => {
+                return self.dom_value(dom.document.template_content(node));
+            }
+            "ownerDocument" => return self.dom_value(dom.document.owner_document(node)),
+            "parentNode" => return self.dom_value(dom.document.dom_parent(node)),
+            "parentElement" => {
+                return self.dom_value(
+                    dom.document
+                        .dom_parent(node)
+                        .filter(|&parent| dom.document.node(parent).name().is_some()),
+                );
+            }
+            "lastChild" => return self.dom_value(dom.document.dom_children(node).last().copied()),
+            "firstElementChild" | "lastElementChild" => {
+                let children = dom.document.dom_children(node);
+                let element = if name == "firstElementChild" {
+                    children.iter().find(|&&child| Self::is_element_node(&dom.document, child))
+                } else {
+                    children.iter().rev().find(|&&child| Self::is_element_node(&dom.document, child))
+                };
+                return self.dom_value(element.copied());
+            }
+            "childElementCount" => {
+                return Ok(Value::Number(
+                    dom.document
+                        .dom_children(node)
+                        .iter()
+                        .filter(|&&child| Self::is_element_node(&dom.document, child))
+                        .count() as f64,
+                ));
+            }
+            "nextElementSibling" | "previousElementSibling" => {
+                let sibling = dom.document.dom_parent(node).and_then(|parent| {
+                    let nodes = dom.document.dom_children(parent);
+                    let index = nodes.iter().position(|&child| child == node)?;
+                    let forward = name == "nextElementSibling";
+                    let mut cursor = index;
+                    while let Some(next) = if forward {
+                        nodes.get(cursor + 1).copied()
+                    } else {
+                        cursor.checked_sub(1).and_then(|index| nodes.get(index).copied())
+                    } {
+                        if Self::is_element_node(&dom.document, next) {
+                            return Some(next);
+                        }
+                        cursor = if forward { cursor + 1 } else { cursor.checked_sub(1)? };
+                    }
+                    None
+                });
+                return self.dom_value(sibling);
+            }
+            "nextSibling" | "previousSibling" => {
+                let sibling = dom.document.dom_parent(node).and_then(|parent| {
+                    let nodes = dom.document.dom_children(parent);
+                    let index = nodes.iter().position(|&child| child == node)?;
+                    let index = if name == "nextSibling" {
+                        index + 1
+                    } else {
+                        index.checked_sub(1)?
+                    };
+                    nodes.get(index).copied()
+                });
+                return self.dom_value(sibling);
+            }
+            "children" | "childNodes" => {
+                let elements = name == "children";
+                if let Some(&id) = dom.collections.get(&(node, elements)) {
+                    return Ok(Value::Object(id));
+                }
+                let id = self.new_dom_collection(Collection::Children(node, elements))?;
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .collections
+                    .insert((node, elements), id);
+                Value::Object(id)
+            }
+            "attributes" if entry.name().is_some() => {
+                if let Some(&id) = dom.attribute_maps.get(&node) {
+                    return Ok(Value::Object(id));
+                }
+                let id = self.object(ObjectKind::DomAttributes(node))?;
+                self.dom.as_mut().unwrap().attribute_maps.insert(node, id);
+                Value::Object(id)
+            }
+            "isConnected" => Value::Boolean(matches!(
+                dom.document.node(dom.tree_root(node, true)).kind,
+                NodeKind::Document
+            )),
+            "shadowRoot" if element => {
+                return self.dom_value(
+                    dom.shadows
+                        .get(&node)
+                        .filter(|root| root.open)
+                        .map(|root| root.root),
+                );
+            }
+            "host" if dom.shadow_hosts.contains_key(&node) => {
+                return self.dom_value(dom.shadow_hosts.get(&node).copied());
+            }
+            "mode" if dom.shadow_hosts.contains_key(&node) => Value::String(
+                if dom.shadows[&dom.shadow_hosts[&node]].open {
+                    "open"
+                } else {
+                    "closed"
+                }
+                .into(),
+            ),
+            "documentElement" if is_document => {
+                return self.dom_value(dom.document.document_element(node));
+            }
+            "implementation" if is_document => Value::Object(dom.implementation),
+            "doctype" if is_document => {
+                return self.dom_value(
+                    entry
+                        .children
+                        .iter()
+                        .copied()
+                        .find(|&id| matches!(dom.document.node(id).kind, NodeKind::Doctype { .. })),
+                );
+            }
+            "head" | "body" if is_document => {
+                let found = entry
+                    .children
+                    .iter()
+                    .filter(|&&id| forms::is_html(dom.document.node(id), "html"))
+                    .flat_map(|&id| dom.document.dom_children(id))
+                    .copied()
+                    .find(|&id| {
+                        let entry = dom.document.node(id);
+                        forms::is_html(entry, name.as_str())
+                            || (name == "body" && forms::is_html(entry, "frameset"))
+                    });
+                return self.dom_value(found);
+            }
+            "URL" | "documentURI" if is_document => {
+                if node == Document::ROOT {
+                    Value::String(dom.location.as_str().into())
+                } else {
+                    Value::String("about:blank".into())
+                }
+            }
+            "scrollingElement" if is_document => {
+                // Standards mode scrolls the document element; quirks mode
+                // scrolls the body.
+                let target = if dom.document.quirks_mode {
+                    dom.document
+                        .walk(Document::ROOT)
+                        .find(|(_, element)| {
+                            element.name() == Some("body")
+                                && element.namespace() == Some(Namespace::Html)
+                        })
+                        .map(|(id, _)| id)
+                } else {
+                    dom.document.document_element(Document::ROOT)
+                };
+                return self.dom_value(target);
+            }
+            "hidden" if is_document => Value::Boolean(false),
+            "visibilityState" if is_document => Value::String("visible".into()),
+            "wasDiscarded" if is_document => Value::Boolean(false),
+            "startViewTransition" if is_document => self
+                .start_view_transition
+                .map(Value::Object)
+                .unwrap_or(Value::Undefined),
+            "domain" if is_document => {
+                // The legacy document.domain: the host, optionally relaxed to
+                // a parent domain by the setter below.
+                let domain = dom
+                    .document_domain
+                    .clone()
+                    .or_else(|| dom.location.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                Value::String(domain.as_str().into())
+            }
+            "compatMode" if is_document => Value::String(
+                if dom.document.quirks_mode {
+                    "BackCompat"
+                } else {
+                    "CSS1Compat"
+                }
+                .into(),
+            ),
+            "characterSet" | "charset" | "inputEncoding" if is_document => {
+                let encoding = if node == Document::ROOT {
+                    dom.character_set
+                } else {
+                    "UTF-8"
+                };
+                Value::String(encoding.into())
+            }
+            "location" if node == Document::ROOT => Value::Object(dom.location_object),
+            "defaultView" if is_document => {
+                if node == Document::ROOT {
+                    Value::Object(ObjectId(0))
+                } else {
+                    self.blank_frame_view(id)
+                }
+            }
+            "baseURI" => Value::String(
+                crate::browser::document_base(&dom.document, &dom.location)
+                    .as_str()
+                    .into(),
+            ),
+            "readyState" if node == Document::ROOT => Value::String(
+                match dom.ready {
+                    ReadyState::Loading => "loading",
+                    ReadyState::Interactive => "interactive",
+                    ReadyState::Complete => "complete",
+                }
+                .into(),
+            ),
+            _ => return self.read_property(&Value::Object(id), &property.clone().into()),
+        })
+    }
+
+    pub(super) fn dom_attributes_get(
+        &mut self,
+        id: ObjectId,
+        node: NodeId,
+        key: &JsString,
+    ) -> RuntimeResult<Value> {
+        let entry = self.dom.as_ref().unwrap().document.node(node);
+        let NodeKind::Element { attributes, .. } = &entry.kind else {
+            unreachable!()
+        };
+        if super::is_ascii(key.units(), "length") {
+            return Ok(Value::Number(attributes.len() as f64));
+        }
+        let attribute = if let Some(index) = super::array_index(key.units()) {
+            attributes.get(index as usize)
+        } else {
+            let name = key.to_string_lossy();
+            attributes.iter().find(|attribute| attribute.name == name)
+        };
+        let Some(attribute) = attribute else {
+            return self.read_property(&Value::Object(id), &key.clone().into());
+        };
+        let name = attribute.name.clone();
+        let value = attribute.value.clone();
+        let attribute = self.object(ObjectKind::DomAttribute(Some(node), name, value))?;
+        Ok(Value::Object(attribute))
+    }
+
+    pub(super) fn dom_attribute_get(
+        &mut self,
+        id: ObjectId,
+        key: &JsString,
+    ) -> RuntimeResult<Value> {
+        let ObjectKind::DomAttribute(node, name, initial) = &self.objects[id.0].kind else {
+            unreachable!()
+        };
+        let value = node.and_then(|node| {
+            self.dom
+                .as_ref()
+                .unwrap()
+                .document
+                .node(node)
+                .attribute(name)
+        });
+        match key.to_string_lossy().as_str() {
+            "compareDocumentPosition" => Ok(Value::Object(
+                self.dom.as_ref().unwrap().methods["compareDocumentPosition"].1,
+            )),
+            "isEqualNode" => Ok(Value::Object(
+                self.dom.as_ref().unwrap().methods["isEqualNode"].1,
+            )),
+            "name" | "nodeName" => Ok(Value::String(name.as_str().into())),
+            "value" | "nodeValue" | "textContent" => {
+                Ok(Value::String(value.unwrap_or(initial).into()))
+            }
+            "specified" => Ok(Value::Boolean(true)),
+            "nodeType" => Ok(Value::Number(2.0)),
+            "ownerElement" => self.dom_value(node.filter(|_| value.is_some())),
+            _ => self.read_property(&Value::Object(id), &key.clone().into()),
+        }
+    }
+
+    pub(super) fn dom_collection_property(
+        &mut self,
+        id: ObjectId,
+        key: &super::PropertyKey,
+    ) -> RuntimeResult<Option<Value>> {
+        if super::is_ascii(key.units(), "item") {
+            return Ok(Some(Value::Object(
+                self.dom.as_ref().unwrap().methods["item"].1,
+            )));
+        }
+        if super::is_ascii(key.units(), "length") {
+            let (_, length) = self.dom_collection_lookup(id, None)?;
+            return Ok(Some(Value::Number(length as f64)));
+        }
+        if let Some(index) = super::array_index(key.units()) {
+            let (node, _) = self.dom_collection_lookup(id, Some(index as usize))?;
+            return node.map(|node| self.dom_value(Some(node))).transpose();
+        }
+        Ok(None)
+    }
+
+    fn new_dom_collection(&mut self, collection: Collection) -> RuntimeResult<ObjectId> {
+        let dom = self.dom.as_ref().unwrap();
+        let prototype = match collection {
+            Collection::Static(_) | Collection::Children(_, false) | Collection::Name(..) => {
+                dom.node_list_prototype
+            }
+            Collection::Tag(..)
+            | Collection::Images(_)
+            | Collection::Class { .. }
+            | Collection::Children(_, true) => {
+                dom.html_collection_prototype
+            }
+        };
+        let id = self.object(ObjectKind::DomCollection(collection))?;
+        self.objects[id.0].prototype = Some(prototype);
+        Ok(id)
+    }
+
+    pub(super) fn dom_collection_has_property(
+        &mut self,
+        id: ObjectId,
+        key: &super::PropertyKey,
+    ) -> RuntimeResult<bool> {
+        if super::is_ascii(key.units(), "length") || super::is_ascii(key.units(), "item") {
+            return Ok(true);
+        }
+        if let Some(index) = super::array_index(key.units()) {
+            let (node, _) = self.dom_collection_lookup(id, Some(index as usize))?;
+            return Ok(node.is_some());
+        }
+        Ok(false)
+    }
+
+    fn dom_collection_lookup(
+        &mut self,
+        id: ObjectId,
+        index: Option<usize>,
+    ) -> RuntimeResult<(Option<NodeId>, usize)> {
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::DomCollection(Collection::Class { .. })
+        ) {
+            self.refresh_class_collection(id)?;
+            let ObjectKind::DomCollection(Collection::Class {
+                cache: Some((_, nodes)),
+                ..
+            }) = &self.objects[id.0].kind
+            else {
+                unreachable!();
+            };
+            return Ok((
+                index.and_then(|index| nodes.get(index)).copied(),
+                nodes.len(),
+            ));
+        }
+        let ObjectKind::DomCollection(collection) = &self.objects[id.0].kind else {
+            return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
+        };
+        if let Collection::Static(nodes) = collection {
+            return Ok((
+                index.and_then(|index| nodes.get(index)).copied(),
+                nodes.len(),
+            ));
+        }
+        let document = &self.dom.as_ref().unwrap().document;
+        let cost = match collection {
+            Collection::Children(_, false) => 1,
+            Collection::Children(root, true) => 1 + document.dom_children(*root).len(),
+            Collection::Tag(..) | Collection::Images(_) | Collection::Name(..) => {
+                document.node_count()
+            }
+            Collection::Static(_) | Collection::Class { .. } => unreachable!(),
+        };
+        self.charge(cost)?;
+        let doc = &self.dom.as_ref().unwrap().document;
+        let ObjectKind::DomCollection(collection) = &self.objects[id.0].kind else {
+            unreachable!()
+        };
+        Ok(match collection {
+            Collection::Children(root, false) => {
+                let nodes = doc.dom_children(*root);
+                (
+                    index.and_then(|index| nodes.get(index).copied()),
+                    nodes.len(),
+                )
+            }
+            Collection::Children(root, true) => {
+                let mut nodes = doc
+                    .dom_children(*root)
+                    .iter()
+                    .copied()
+                    .filter(|&id| doc.node(id).name().is_some());
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::Tag(root, tag) => {
+                let html_tag = tag.to_ascii_lowercase();
+                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
+                    let name = node.name()?;
+                    (tag == "*"
+                        || name
+                            == if doc.is_html() && node.namespace() == Some(Namespace::Html) {
+                                &html_tag
+                            } else {
+                                tag
+                            })
+                    .then_some(id)
+                });
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::Images(root) => {
+                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
+                    forms::is_html(node, "img").then_some(id)
+                });
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::Name(root, name) => {
+                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
+                    (node.namespace() == Some(Namespace::Html)
+                        && node.attribute("name") == Some(name.as_str()))
+                    .then_some(id)
+                });
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::Static(_) | Collection::Class { .. } => unreachable!(),
+        })
+    }
+
+    fn refresh_class_collection(&mut self, id: ObjectId) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        let revision = doc.revision;
+        let ObjectKind::DomCollection(Collection::Class { cache, .. }) = &self.objects[id.0].kind
+        else {
+            unreachable!();
+        };
+        if cache
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == revision)
+        {
+            return Ok(());
+        }
+        let ObjectKind::DomCollection(Collection::Class { root, names, .. }) =
+            &self.objects[id.0].kind
+        else {
+            unreachable!();
+        };
+        let root = *root;
+        let cost = if names.is_empty() {
+            1
+        } else {
+            doc.node_count().saturating_mul(names.len())
+        };
+        self.charge(cost)?;
+        let doc = &self.dom.as_ref().unwrap().document;
+        let quirks = doc.quirks_mode
+            && (root == Document::ROOT || doc.owner_document(root) == Some(Document::ROOT));
+        let ObjectKind::DomCollection(Collection::Class { names, cache, .. }) =
+            &mut self.objects[id.0].kind
+        else {
+            unreachable!();
+        };
+        let nodes = if names.is_empty() {
+            Vec::new()
+        } else {
+            doc.walk(root)
+                .skip(1)
+                .filter_map(|(id, node)| {
+                    let classes = node.attribute("class")?;
+                    names
+                        .iter()
+                        .all(|name| {
+                            classes.split(dom_space).any(|class| {
+                                class == name || (quirks && class.eq_ignore_ascii_case(name))
+                            })
+                        })
+                        .then_some(id)
+                })
+                .collect()
+        };
+        *cache = Some((revision, nodes));
+        Ok(())
+    }
+
+    /// `document.domain = value`: the legacy same-origin relaxation. The new
+    /// domain must be a suffix of the current host, otherwise the assignment
+    /// throws a SecurityError.
+    fn assign_document_domain(&mut self, value: Value) -> RuntimeResult<()> {
+        let requested = self.as_string(value)?.to_string_lossy();
+        let requested = requested.trim().trim_end_matches('.').to_ascii_lowercase();
+        if requested.is_empty() {
+            return Err(Fault::Throw(
+                self.dom_exception("SecurityError".into(), "invalid domain".into())?,
+            ));
+        }
+        let host = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .location
+            .host_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let allowed = host == requested
+            || (host.ends_with(&requested)
+                && host
+                    .as_bytes()
+                    .get(host.len().wrapping_sub(requested.len() + 1))
+                    == Some(&b'.'));
+        if !allowed || host.is_empty() {
+            return Err(Fault::Throw(self.dom_exception(
+                "SecurityError".into(),
+                "the new domain must be a suffix of the current host".into(),
+            )?));
+        }
+        self.dom.as_mut().unwrap().document_domain = Some(requested);
+        Ok(())
+    }
+
+    pub(super) fn dom_set(
+        &mut self,
+        id: ObjectId,
+        node: NodeId,
+        key: JsString,
+        value: Value,
+    ) -> RuntimeResult<()> {
+        let name = key.to_string_lossy();
+        let element = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .node(node)
+            .name()
+            .is_some();
+        match name.as_str() {
+            "title"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document
+                ) =>
+            {
+                return self.assign_property_checked(id, key.into(), value, false);
+            }
+            "adoptedStyleSheets" if node == Document::ROOT => return self.adopt_stylesheets(value),
+            "location" if node == Document::ROOT => return self.navigate_location(value),
+            "domain" if node == Document::ROOT => return self.assign_document_domain(value),
+            "URL" | "documentURI" | "compatMode" | "hidden" | "visibilityState" | "wasDiscarded"
+            | "scrollingElement"
+                if node == Document::ROOT => {}
+            "defaultView"
+            | "characterSet" | "charset" | "inputEncoding"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document
+                ) => {}
+            "baseURI" => {}
+            "contentWindow" | "contentDocument"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") => {}
+            "src" | "srcdoc" | "name"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.set_attribute(node, name, Some(text));
+            }
+            "href" | "rel"
+                if ["a", "area", "link"].iter().any(|tag| {
+                    forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)
+                }) || (name == "rel"
+                    && forms::is_html(self.dom.as_ref().unwrap().document.node(node), "form")) =>
+            {
+                let value = self.as_string(value)?.to_string_lossy();
+                self.allocate()?;
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute(node, name, Some(value));
+            }
+            "cookie" if node == Document::ROOT => {
+                let value = self.as_string(value)?.to_string_lossy();
+                self.charge(1 + value.len() / 16)?;
+                if let Some(cookies) = &self.dom.as_ref().unwrap().cookies {
+                    cookies.set(&value);
+                }
+            }
+            "value" | "selectedIndex"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "select") =>
+            {
+                let index = (name == "selectedIndex")
+                    .then(|| self.as_number(value.clone()))
+                    .transpose()?;
+                let text = if index.is_none() {
+                    Some(self.as_string(value)?.to_string_lossy())
+                } else {
+                    None
+                };
+                let doc = &self.dom.as_ref().unwrap().document;
+                self.charge(1 + doc.node_count() / 32)?;
+                let doc = &self.dom.as_ref().unwrap().document;
+                let options = forms::select_options(doc, node);
+                let option = if let Some(index) = index {
+                    let index = super::to_u32(index) as i32;
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|index| options.get(index).copied())
+                } else {
+                    let text = text.unwrap();
+                    options
+                        .into_iter()
+                        .find(|&option| forms::option_value(doc, option) == text)
+                };
+                self.update_selection(node, option);
+            }
+            "value"
+                if {
+                    let entry = self.dom.as_ref().unwrap().document.node(node);
+                    forms::input(entry).is_some() || forms::is_html(entry, "button")
+                } =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.allocate()?;
+                let dom = self.dom.as_mut().unwrap();
+                if matches!(
+                    forms::input(dom.document.node(node)),
+                    Some(Input::Text | Input::Password | Input::Textarea)
+                ) {
+                    dom.forms.set_value(&dom.document, node, text);
+                } else {
+                    dom.document.set_attribute(node, "value".into(), Some(text));
+                }
+            }
+            "checked"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "input") =>
+            {
+                let checked = value.truthy();
+                let dom = self.dom.as_mut().unwrap();
+                dom.forms.set_checked(&dom.document, node, checked);
+            }
+            "open"
+                if {
+                    let entry = self.dom.as_ref().unwrap().document.node(node);
+                    forms::is_html(entry, "details") || forms::is_html(entry, "dialog")
+                } =>
+            {
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.set_attribute(
+                    node,
+                    "open".into(),
+                    value.truthy().then(String::new),
+                );
+            }
+            "innerHTML"
+                if element
+                    || matches!(
+                        self.dom.as_ref().unwrap().document.node(node).kind,
+                        NodeKind::Fragment
+                    ) =>
+            {
+                let html = self.as_string(value)?.to_string_lossy();
+                self.set_inner_html(node, &html)?;
+            }
+            "outerHTML" if element => {
+                let html = self.as_string(value)?.to_string_lossy();
+                self.set_outer_html(node, &html)?;
+            }
+            "data" | "nodeValue"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Text(_)
+                        | NodeKind::Comment(_)
+                        | NodeKind::ProcessingInstruction { .. }
+                ) =>
+            {
+                let text = if name == "nodeValue" && value == Value::Null {
+                    String::new()
+                } else {
+                    self.as_string(value)?.to_string_lossy()
+                };
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.replace_text(node, text);
+            }
+            "nodeValue" => {}
+            "textContent"
+                if !matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document | NodeKind::Doctype { .. }
+                ) =>
+            {
+                let text = if matches!(value, Value::Null) {
+                    String::new()
+                } else {
+                    self.as_string(value)?.to_string_lossy()
+                };
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.replace_text(node, text);
+            }
+            "dir"
+                if element
+                    && self.dom.as_ref().unwrap().document.node(node).namespace()
+                        == Some(Namespace::Html) =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.allocate()?;
+                self.set_dom_attribute(node, name, Some(text));
+            }
+            "id" | "className" if element => {
+                let attribute = if name == "id" { "id" } else { "class" };
+                let text = self.as_string(value)?.to_string_lossy();
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.set_attribute(
+                    node,
+                    attribute.to_string(),
+                    Some(text),
+                );
+            }
+            "parentNode" | "parentElement" | "firstChild" | "lastChild" | "previousSibling"
+            | "nextSibling" | "children" | "childNodes" | "ownerDocument" | "isConnected"
+            | "nodeName" | "tagName" | "nodeType" => {}
+            "documentElement" | "head" | "body" | "doctype" | "readyState" | "textContent"
+            | "cookie" | "implementation"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document
+                ) => {}
+            _ => {
+                let key = super::PropertyKey::from(key);
+                if !self.objects[id.0].properties.contains_key(&key) {
+                    self.allocate()?;
+                }
+                self.objects[id.0].properties.insert(key, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn node_id(&self, value: &Value) -> RuntimeResult<NodeId> {
+        if let Value::Object(id) = value
+            && let ObjectKind::DomNode(node) = self.objects[id.0].kind
+        {
+            Ok(node)
+        } else {
+            Err(Error::new(ErrorKind::Type, "DOM node receiver required").into())
+        }
+    }
+
+    pub(super) fn document_referrer(&self, receiver: Value) -> RuntimeResult<Value> {
+        let node = self.node_id(&receiver)?;
+        if !matches!(self.dom.as_ref().unwrap().document.node(node).kind, NodeKind::Document) {
+            return Err(Error::new(ErrorKind::Type, "Document receiver required").into());
+        }
+        // Kaze's document requests currently omit the Referer header.
+        Ok(Value::String("".into()))
+    }
+
+    pub(super) fn document_images(&mut self, receiver: Value) -> RuntimeResult<Value> {
+        let node = self.node_id(&receiver)?;
+        let dom = self.dom.as_ref().unwrap();
+        if !matches!(dom.document.node(node).kind, NodeKind::Document) {
+            return Err(Error::new(ErrorKind::Type, "Document receiver required").into());
+        }
+        if let Some(&id) = dom.image_collections.get(&node) {
+            return Ok(Value::Object(id));
+        }
+        let id = self.new_dom_collection(Collection::Images(node))?;
+        self.dom.as_mut().unwrap().image_collections.insert(node, id);
+        Ok(Value::Object(id))
+    }
+
+    pub(super) fn node_first_child(&mut self, receiver: Value) -> RuntimeResult<Value> {
+        let node = self.node_id(&receiver)?;
+        let child = self.dom.as_ref().unwrap().document.dom_children(node).first().copied();
+        self.dom_value(child)
+    }
+
+    pub(super) fn dom_call(
+        &mut self,
+        method: DomMethod,
+        receiver: Value,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        if matches!(method, DomMethod::GetTitle | DomMethod::SetTitle) {
+            let node = self.node_id(&receiver)?;
+            let document = &self.dom.as_ref().unwrap().document;
+            if !matches!(document.node(node).kind, NodeKind::Document) {
+                return Err(Error::new(ErrorKind::Type, "Document receiver required").into());
+            }
+            if matches!(method, DomMethod::GetTitle) {
+                return Ok(Value::String(document.title(node).as_str().into()));
+            }
+            let title = self.as_string(arg(0))?.to_string_lossy();
+            self.set_document_title(node, title)?;
+            return Ok(Value::Undefined);
+        }
+        if matches!(method, DomMethod::CompareDocumentPosition) {
+            return self.compare_document_position(&receiver, &arg(0));
+        }
+        if matches!(method, DomMethod::IsEqualNode) {
+            return self.is_equal_node(&receiver, arguments.first());
+        }
+        if matches!(method, DomMethod::CreateHtmlDocument) {
+            if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation))
+            {
+                return Err(
+                    Error::new(ErrorKind::Type, "DOMImplementation receiver required").into(),
+                );
+            }
+            let title = (arg(0) != Value::Undefined)
+                .then(|| self.as_string(arg(0)).map(|title| title.to_string_lossy()))
+                .transpose()?;
+            return self.create_html_document(title);
+        }
+        if matches!(method, DomMethod::CollectionItem) {
+            let Value::Object(id) = receiver else {
+                return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
+            };
+            if !matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_)) {
+                return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
+            }
+            if arguments.is_empty() {
+                return Err(Error::new(ErrorKind::Type, "item requires an index").into());
+            }
+            let index = super::to_u32(self.as_number(arg(0))?) as usize;
+            let (node, _) = self.dom_collection_lookup(id, Some(index))?;
+            return self.dom_value(node);
+        }
+        let node = self.node_id(&receiver)?;
+        if !method.applies_to(
+            self.dom.as_ref().unwrap().document.node(node),
+            node == Document::ROOT,
+        ) {
+            return Err(Error::new(
+                ErrorKind::Type,
+                "this DOM method does not apply to the receiver",
+            )
+            .into());
+        }
+        match method {
+            DomMethod::ShowDialog | DomMethod::ShowDialogModal => {
+                let modal = matches!(method, DomMethod::ShowDialogModal);
+                self.show_dialog(node, modal)?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::CloseDialog => {
+                self.close_dialog(node, arguments.first().cloned())?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::AttachShadow => {
+                let options = arg(0);
+                let mode = self.read_property(&options, &"mode".into())?;
+                let open = match mode {
+                    Value::String(mode) if super::is_ascii(mode.units(), "open") => true,
+                    Value::String(mode) if super::is_ascii(mode.units(), "closed") => false,
+                    _ => return Err(Error::new(ErrorKind::Type, "invalid shadow root mode").into()),
+                };
+                let dom = self.dom.as_ref().unwrap();
+                let entry = dom.document.node(node);
+                let valid_host = entry.namespace() == Some(Namespace::Html)
+                    && entry.name().is_some_and(|tag| {
+                        tag.contains('-')
+                            || matches!(
+                                tag,
+                                "article"
+                                    | "aside"
+                                    | "blockquote"
+                                    | "body"
+                                    | "div"
+                                    | "footer"
+                                    | "h1"
+                                    | "h2"
+                                    | "h3"
+                                    | "h4"
+                                    | "h5"
+                                    | "h6"
+                                    | "header"
+                                    | "main"
+                                    | "nav"
+                                    | "p"
+                                    | "section"
+                                    | "span"
+                            )
+                    });
+                if !valid_host || dom.shadows.contains_key(&node) {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "NotSupportedError".into(),
+                        "this element cannot attach another shadow root".into(),
+                    )?));
+                }
+                let owner = dom.document.owner_document(node).unwrap_or(Document::ROOT);
+                let root = self.create_dom_node(NodeKind::Fragment, owner)?;
+                let dom = self.dom.as_mut().unwrap();
+                dom.shadows.insert(node, ShadowRoot { root, open });
+                dom.shadow_hosts.insert(root, node);
+                dom.document.register_custom_element_shadow_root(node, root);
+                self.dom_value(Some(root))
+            }
+            DomMethod::GetRootNode => {
+                let options = arg(0);
+                let composed = !options.nullish()
+                    && self.read_property(&options, &"composed".into())?.truthy();
+                let root = self.dom.as_ref().unwrap().tree_root(node, composed);
+                self.dom_value(Some(root))
+            }
+            DomMethod::Write | DomMethod::Writeln => {
+                if self.dom.as_ref().unwrap().write_buffer.is_none() {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "document.write requires an active HTML parser",
+                    )
+                    .into());
+                }
+                let mut text = String::new();
+                for value in arguments {
+                    let part = self.as_string(value)?.to_string_lossy();
+                    let bytes = self
+                        .dom
+                        .as_ref()
+                        .unwrap()
+                        .written_bytes
+                        .saturating_add(text.len())
+                        .saturating_add(part.len());
+                    if bytes > self.limits.value_units() {
+                        return Err(Error::new(
+                            ErrorKind::Limit,
+                            "document.write exceeds the byte limit",
+                        )
+                        .into());
+                    }
+                    text.push_str(&part);
+                }
+                if matches!(method, DomMethod::Writeln) {
+                    text.push('\n');
+                }
+                self.charge(1 + text.len() / 8)?;
+                let dom = self.dom.as_mut().unwrap();
+                dom.written_bytes += text.len();
+                dom.write_buffer.as_mut().unwrap().push_str(&text);
+                Ok(Value::Undefined)
+            }
+            DomMethod::GetElementsByTagName | DomMethod::GetElementsByName => {
+                let value = self.as_string(arg(0))?.to_string_lossy();
+                let filter = if matches!(method, DomMethod::GetElementsByName) {
+                    Collection::Name(node, value)
+                } else {
+                    Collection::Tag(node, value)
+                };
+                let collection = self.new_dom_collection(filter)?;
+                Ok(Value::Object(collection))
+            }
+            DomMethod::GetElementsByClassName => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "class names are required").into());
+                }
+                let input = self.as_string(arg(0))?.to_string_lossy();
+                let mut names = input
+                    .split(dom_space)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                names.dedup();
+                let id = self.new_dom_collection(Collection::Class {
+                    root: node,
+                    names,
+                    cache: None,
+                })?;
+                Ok(Value::Object(id))
+            }
+            DomMethod::Remove => {
+                let document = &mut self.dom.as_mut().unwrap().document;
+                if let Some(parent) = document.node(node).parent {
+                    document.remove_child(parent, node);
+                }
+                Ok(Value::Undefined)
+            }
+            DomMethod::GetElementById
+            | DomMethod::QuerySelector
+            | DomMethod::QuerySelectorAll
+            | DomMethod::Matches
+            | DomMethod::Closest => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "a selector or ID is required").into());
+                }
+                let value = self.as_string(arg(0))?.to_string_lossy();
+                self.charge(1 + self.dom.as_ref().unwrap().document.node_count())?;
+                let dom = self.dom.as_ref().unwrap();
+                let doc = &dom.document;
+                if matches!(method, DomMethod::GetElementById) {
+                    let matched = doc.walk(node).skip(1).find_map(|(id, entry)| {
+                        (entry.attribute("id") == Some(&value)).then_some(id)
+                    });
+                    return self.dom_value(matched);
+                }
+                let Some(selectors) = compile_selectors(&value) else {
+                    let error = self.dom_exception(
+                        "SyntaxError".into(),
+                        format!("'{value}' is not a valid selector").as_str().into(),
+                    )?;
+                    return Err(Fault::Throw(error));
+                };
+                let matches_element = |id| {
+                    selectors
+                        .iter()
+                        .any(|selector| selector.matches_with_forms(doc, id, Some(&dom.forms)))
+                };
+                if matches!(method, DomMethod::Matches) {
+                    return Ok(Value::Boolean(matches_element(node)));
+                }
+                if matches!(method, DomMethod::Closest) {
+                    let closest = std::iter::successors(Some(node), |&id| doc.dom_parent(id))
+                        .find(|&id| matches_element(id));
+                    return self.dom_value(closest);
+                }
+                let mut matches = doc
+                    .walk(node)
+                    .skip(1)
+                    .filter_map(|(id, _)| matches_element(id).then_some(id));
+                if matches!(method, DomMethod::QuerySelector) {
+                    let first = matches.next();
+                    drop(matches);
+                    self.dom_value(first)
+                } else {
+                    let nodes = matches.collect();
+                    Ok(Value::Object(
+                        self.new_dom_collection(Collection::Static(nodes))?,
+                    ))
+                }
+            }
+            DomMethod::CreateElement
+            | DomMethod::CreateElementNs
+            | DomMethod::CreateTextNode
+            | DomMethod::CreateComment
+            | DomMethod::CreateDocumentFragment => {
+                let kind = if matches!(method, DomMethod::CreateDocumentFragment) {
+                    NodeKind::Fragment
+                } else {
+                    if arguments.is_empty() {
+                        return Err(
+                            Error::new(ErrorKind::Type, "a name or text is required").into()
+                        );
+                    }
+                    let value = if matches!(method, DomMethod::CreateElementNs) {
+                        self.as_string(arg(1))?.to_string_lossy()
+                    } else {
+                        self.as_string(arg(0))?.to_string_lossy()
+                    };
+                    match method {
+                        DomMethod::CreateElement | DomMethod::CreateElementNs => {
+                            if !valid_name(&value) {
+                                let error = self.dom_exception(
+                                    "InvalidCharacterError".into(),
+                                    "invalid element name".into(),
+                                )?;
+                                return Err(Fault::Throw(error));
+                            }
+                            let namespace = if matches!(method, DomMethod::CreateElementNs) {
+                                match self.as_string(arg(0))?.to_string_lossy().as_str() {
+                                    "http://www.w3.org/1999/xhtml" => Namespace::Html,
+                                    "http://www.w3.org/2000/svg" => Namespace::Svg,
+                                    "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
+                                    _ => Namespace::Other,
+                                }
+                            } else {
+                                Namespace::Html
+                            };
+                            let name = if matches!(namespace, Namespace::Html) {
+                                value.to_ascii_lowercase()
+                            } else {
+                                value
+                            };
+                            NodeKind::Element {
+                                namespace,
+                                name,
+                                attributes: Vec::new(),
+                            }
+                        }
+                        DomMethod::CreateTextNode => NodeKind::Text(value),
+                        DomMethod::CreateComment => NodeKind::Comment(value),
+                        _ => unreachable!(),
+                    }
+                };
+                if matches!(method, DomMethod::CreateElement | DomMethod::CreateElementNs) {
+                    let owner = if matches!(self.dom.as_ref().unwrap().document.node(node).kind, NodeKind::Document) {
+                        node
+                    } else {
+                        self.dom.as_ref().unwrap().document.owner_document(node).unwrap_or(Document::ROOT)
+                    };
+                    let Value::Object(element) = self.create_dom_value(kind, owner)? else {
+                        unreachable!();
+                    };
+                    let created = self.node_id(&Value::Object(element))?;
+                    let upgraded = self.upgrade_created_custom_element(created, owner)?;
+                    self.dom_value(Some(upgraded))
+                } else {
+                    self.create_dom_value(kind, node)
+                }
+            }
+            DomMethod::CloneNode => {
+                let deep = arg(0).truthy();
+                let document = &self.dom.as_ref().unwrap().document;
+                let count = if deep {
+                    let mut pending = vec![node];
+                    let mut count = 0;
+                    while let Some(id) = pending.pop() {
+                        count += 1;
+                        pending.extend_from_slice(&document.node(id).children);
+                    }
+                    count
+                } else {
+                    1 + usize::from(document.template_content(node).is_some())
+                };
+                self.charge(count)?;
+                for _ in 0..count {
+                    self.allocate()?;
+                }
+                let dom = self.dom.as_mut().unwrap();
+                let clone = dom.document.clone_dom(node, deep, &mut dom.forms);
+                self.upgrade_custom_element_subtree(clone, None)?;
+                self.dom_value(Some(clone))
+            }
+            DomMethod::Contains => {
+                if arguments.is_empty() {
+                    return Err(
+                        Error::new(ErrorKind::Type, "contains requires a node or null").into(),
+                    );
+                }
+                let value = arg(0);
+                if value.nullish() {
+                    return Ok(Value::Boolean(false));
+                }
+                let child = self.node_id(&value)?;
+                let doc = &self.dom.as_ref().unwrap().document;
+                Ok(Value::Boolean(
+                    std::iter::successors(Some(child), |&id| doc.dom_parent(id))
+                        .any(|id| id == node),
+                ))
+            }
+            DomMethod::GetAttribute
+            | DomMethod::HasAttribute
+            | DomMethod::SetAttribute
+            | DomMethod::RemoveAttribute => {
+                let mut name = self.as_string(arg(0))?.to_string_lossy();
+                if self.dom.as_ref().unwrap().document.node(node).namespace()
+                    == Some(Namespace::Html)
+                {
+                    name.make_ascii_lowercase();
+                }
+                match method {
+                    DomMethod::GetAttribute | DomMethod::HasAttribute => {
+                        let value = self
+                            .dom
+                            .as_ref()
+                            .unwrap()
+                            .document
+                            .node(node)
+                            .attribute(&name);
+                        if matches!(method, DomMethod::HasAttribute) {
+                            Ok(Value::Boolean(value.is_some()))
+                        } else {
+                            Ok(value.map_or(Value::Null, |value| Value::String(value.into())))
+                        }
+                    }
+                    _ => {
+                        let value = if matches!(method, DomMethod::SetAttribute) {
+                            if !valid_name(&name) {
+                                return Err(
+                                    Error::new(ErrorKind::Type, "invalid attribute name").into()
+                                );
+                            }
+                            self.allocate()?;
+                            Some(self.as_string(arg(1))?.to_string_lossy())
+                        } else {
+                            None
+                        };
+                        self.set_dom_attribute(node, name, value);
+                        Ok(Value::Undefined)
+                    }
+                }
+            }
+            DomMethod::GetAttributeNs
+            | DomMethod::HasAttributeNs
+            | DomMethod::SetAttributeNs
+            | DomMethod::RemoveAttributeNs => {
+                let minimum = if matches!(method, DomMethod::SetAttributeNs) {
+                    3
+                } else {
+                    2
+                };
+                if arguments.len() < minimum {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        format!("{} requires {minimum} arguments", method.name()),
+                    )
+                    .into());
+                }
+                let namespace = if arg(0).nullish() {
+                    None
+                } else {
+                    let uri = self.as_string(arg(0))?.to_string_lossy();
+                    (!uri.is_empty()).then(|| AttributeNamespace::from_uri(&uri))
+                };
+                let name = self.as_string(arg(1))?.to_string_lossy();
+                match method {
+                    DomMethod::SetAttributeNs => {
+                        let value = self.as_string(arg(2))?.to_string_lossy();
+                        if let Err(error) = validate_attribute_namespace(namespace.as_ref(), &name)
+                        {
+                            return Err(Fault::Throw(
+                                self.dom_exception(error.into(), name.as_str().into())?,
+                            ));
+                        }
+                        self.allocate()?;
+                        if namespace.is_none() && name == "type" {
+                            self.set_dom_attribute(node, name, Some(value));
+                        } else {
+                            self.dom.as_mut().unwrap().document.set_attribute_ns(
+                                node,
+                                Attribute {
+                                    name,
+                                    value,
+                                    namespace,
+                                },
+                            );
+                        }
+                        Ok(Value::Undefined)
+                    }
+                    DomMethod::RemoveAttributeNs => {
+                        if namespace.is_none() && name == "type" {
+                            self.set_dom_attribute(node, name, None);
+                        } else {
+                            self.dom.as_mut().unwrap().document.remove_attribute_ns(
+                                node,
+                                namespace.as_ref(),
+                                &name,
+                            );
+                        }
+                        Ok(Value::Undefined)
+                    }
+                    _ => {
+                        let value = self
+                            .dom
+                            .as_ref()
+                            .unwrap()
+                            .document
+                            .node(node)
+                            .attribute_ns(namespace.as_ref(), &name);
+                        if matches!(method, DomMethod::HasAttributeNs) {
+                            Ok(Value::Boolean(value.is_some()))
+                        } else {
+                            Ok(value.map_or(Value::Null, |value| Value::String(value.into())))
+                        }
+                    }
+                }
+            }
+            DomMethod::HasAttributes => {
+                let document = &self.dom.as_ref().unwrap().document;
+                let NodeKind::Element { attributes, .. } = &document.node(node).kind else {
+                    return Ok(Value::Boolean(false));
+                };
+                Ok(Value::Boolean(!attributes.is_empty()))
+            }
+            DomMethod::GetClientRects => {
+                let rect = self.node_geometry(node)?.border;
+                let list = self.layout_rect_value(rect, false)?;
+                self.array_values(std::iter::once(list))
+            }
+            DomMethod::ScrollIntoViewIfNeeded => Ok(Value::Undefined),
+            DomMethod::CheckVisibility => Ok(Value::Boolean(true)),
+            DomMethod::GetAttributeNames => {
+                let names = {
+                    let document = &self.dom.as_ref().unwrap().document;
+                    let entry = document.node(node);
+                    let NodeKind::Element { attributes, .. } = &entry.kind else {
+                        return Ok(Value::Undefined);
+                    };
+                    attributes
+                        .iter()
+                        .map(|attribute| attribute.name.clone())
+                        .collect::<Vec<_>>()
+                };
+                self.charge(1 + names.len() / 8)?;
+                let array = self.object(ObjectKind::Array(names.len() as u32))?;
+                for (index, name) in names.iter().enumerate() {
+                    let key = index.to_string().as_str().into();
+                    self.objects[array.0]
+                        .properties
+                        .insert(key, Value::String(name.as_str().into()));
+                }
+                Ok(Value::Object(array))
+            }
+            DomMethod::RemoveAttributeNode => {
+                let attribute = arg(0);
+                let Value::Object(id) = attribute else {
+                    return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
+                };
+                let ObjectKind::DomAttribute(owner, name, _) = &self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
+                };
+                let document = &self.dom.as_ref().unwrap().document;
+                let Some(value) = owner
+                    .filter(|&owner| owner == node)
+                    .and_then(|owner| document.node(owner).attribute(name))
+                else {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "NotFoundError".into(),
+                        "the attribute is not present on the element".into(),
+                    )?));
+                };
+                let name = name.clone();
+                let value = value.to_owned();
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute(node, name.clone(), None);
+                self.objects[id.0].kind = ObjectKind::DomAttribute(None, name, value);
+                Ok(attribute)
+            }
+            DomMethod::ToggleAttribute => {
+                let mut name = self.as_string(arg(0))?.to_string_lossy();
+                if self.dom.as_ref().unwrap().document.node(node).namespace()
+                    == Some(Namespace::Html)
+                {
+                    name.make_ascii_lowercase();
+                }
+                if !valid_name(&name) {
+                    let error = self.dom_exception(
+                        "InvalidCharacterError".into(),
+                        "invalid attribute name".into(),
+                    )?;
+                    return Err(Fault::Throw(error));
+                }
+                let present = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .attribute(&name)
+                    .is_some();
+                let force = arguments.get(1).map(|value| value.truthy());
+                let keep = force.unwrap_or(!present);
+                if keep != present {
+                    self.allocate()?;
+                    self.dom.as_mut().unwrap().document.set_attribute(
+                        node,
+                        name,
+                        keep.then(String::new),
+                    );
+                }
+                Ok(Value::Boolean(keep))
+            }
+            DomMethod::InsertAdjacentHtml => {
+                let position = self.as_string(arg(0))?.to_string_lossy();
+                let html = self.as_string(arg(1))?.to_string_lossy();
+                self.insert_adjacent_html(node, &position, &html)?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::InsertAdjacentText => {
+                let position = self.as_string(arg(0))?.to_string_lossy();
+                let text = self.as_string(arg(1))?.to_string_lossy();
+                self.charge(1 + text.len())?;
+                self.insert_adjacent_text(node, &position, text)?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::InsertAdjacentElement => {
+                let position = self.as_string(arg(0))?.to_string_lossy();
+                let value = arg(1);
+                self.insert_adjacent_element(node, &position, &value)
+            }
+            DomMethod::AppendChild
+            | DomMethod::InsertBefore
+            | DomMethod::ReplaceChild
+            | DomMethod::RemoveChild => {
+                let value = arg(0);
+                let child = self.node_id(&value)?;
+                if matches!(method, DomMethod::RemoveChild) {
+                    let result = if self
+                        .dom
+                        .as_mut()
+                        .unwrap()
+                        .document
+                        .remove_child(node, child)
+                    {
+                        Ok(())
+                    } else {
+                        Err(TreeError::NotFound)
+                    };
+                    self.dom_tree_result(result)?;
+                    return Ok(value);
+                }
+                let position = match method {
+                    DomMethod::InsertBefore => {
+                        if arguments.len() < 2 {
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "insertBefore requires a reference node or null",
+                            )
+                            .into());
+                        }
+                        let reference = arg(1);
+                        InsertPosition::Before(if reference.nullish() {
+                            None
+                        } else {
+                            Some(self.node_id(&reference)?)
+                        })
+                    }
+                    DomMethod::ReplaceChild => InsertPosition::Replace(self.node_id(&arg(1))?),
+                    _ => InsertPosition::Before(None),
+                };
+                self.dom_insert(node, Some(child), position)?;
+                Ok(if matches!(method, DomMethod::ReplaceChild) {
+                    arg(1)
+                } else {
+                    value
+                })
+            }
+            DomMethod::Append
+            | DomMethod::Prepend
+            | DomMethod::ReplaceChildren
+            | DomMethod::Before
+            | DomMethod::After
+            | DomMethod::ReplaceWith => {
+                self.dom_insert_variadic(method, node, arguments)?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::Node
+            | DomMethod::Element
+            | DomMethod::HtmlElement
+            | DomMethod::Document
+            | DomMethod::DocumentFragment
+            | DomMethod::CreateHtmlDocument
+            | DomMethod::GetTitle
+            | DomMethod::SetTitle
+            | DomMethod::CollectionItem
+            | DomMethod::IsEqualNode
+            | DomMethod::CompareDocumentPosition => unreachable!(),
+            DomMethod::Click => {
+                self.click_element(node)?;
+                Ok(Value::Undefined)
+            }
+            DomMethod::GetBoundingClientRect => {
+                let rect = self.node_geometry(node)?.border;
+                self.layout_rect_value(rect, false)
+            }
+            DomMethod::ScrollIntoView => Ok(Value::Undefined),
+            DomMethod::Animate => {
+                return self.animation_native(
+                    animation::Method::Animate,
+                    receiver,
+                    arguments,
+                );
+            }
+            DomMethod::GetAnimations => {
+                return self.animation_native(
+                    animation::Method::GetAnimations,
+                    receiver,
+                    arguments,
+                );
+            }
+            DomMethod::ElementFromPoint => {
+                let x = self.as_number(arg(0))?;
+                let y = self.as_number(arg(1))?;
+                match self.element_at_point(x, y)? {
+                    Some(hit) => self.dom_wrapper(hit).map(Value::Object),
+                    None => Ok(Value::Null),
+                }
+            }
+            DomMethod::Focus => {
+                if forms::focusable(&self.dom.as_ref().unwrap().document, node) {
+                    self.update_focus(Some(node))?;
+                }
+                Ok(Value::Undefined)
+            }
+            DomMethod::Blur => {
+                if self.dom.as_ref().unwrap().forms.focus == Some(node) {
+                    self.update_focus(None)?;
+                }
+                Ok(Value::Undefined)
+            }
+            DomMethod::CreateEvent => {
+                if arguments.is_empty() {
+                    return Err(
+                        Error::new(ErrorKind::Type, "createEvent requires an interface").into(),
+                    );
+                }
+                self.create_legacy_event(arg(0))
+            }
+            DomMethod::SerializeHtml => {
+                let node = self.node_id(&arg(0))?;
+                let document = &self.dom.as_ref().unwrap().document;
+                Ok(Value::String(serialize_html(document, node, true).as_str().into()))
+            }
+            DomMethod::XmlSerializer => {
+                Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
+            }
+            DomMethod::Text | DomMethod::Comment => {
+                Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
+            }
+        }
+    }
+
+    pub(super) fn construct_dom(&mut self, method: DomMethod) -> RuntimeResult<Value> {
+        if matches!(method, DomMethod::XmlSerializer) {
+            let id = self.object(ObjectKind::Ordinary)?;
+            if let Some(prototype) = self.xml_serializer_prototype {
+                self.objects[id.0].prototype = Some(prototype);
+            }
+            return Ok(Value::Object(id));
+        }
+        let kind = match method {
+            DomMethod::Document => NodeKind::Document,
+            DomMethod::DocumentFragment => NodeKind::Fragment,
+            _ => return Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
+        };
+        self.create_dom_value(kind, Document::ROOT)
+    }
+
+    pub(super) fn construct_character_data(
+        &mut self,
+        method: DomMethod,
+        constructor: ObjectId,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let data = match arguments.into_iter().next() {
+            None | Some(Value::Undefined) => String::new(),
+            Some(value) => {
+                let text = self.as_string(value)?;
+                self.charge(1 + text.units().len())?;
+                text.to_string_lossy()
+            }
+        };
+        let kind = match method {
+            DomMethod::Text => NodeKind::Text(data),
+            DomMethod::Comment => NodeKind::Comment(data),
+            _ => return Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
+        };
+        let Value::Object(wrapper) = self.create_dom_value(kind, Document::ROOT)? else {
+            unreachable!();
+        };
+        let prototype = self.read_property(&Value::Object(constructor), &"prototype".into())?;
+        if let Value::Object(prototype) = prototype {
+            self.objects[wrapper.0].prototype = Some(prototype);
+        }
+        Ok(Value::Object(wrapper))
+    }
+
+    fn show_dialog(&mut self, node: NodeId, modal: bool) -> RuntimeResult<()> {
+        let dom = self.dom.as_ref().unwrap();
+        let open = dom.document.node(node).attribute("open").is_some();
+        let was_modal = dom.forms.modal_dialogs.iter().any(|entry| entry.0 == node);
+        if (open && was_modal != modal) || (modal && dom.tree_root(node, true) != Document::ROOT) {
+            let error = self.dom_exception(
+                "InvalidStateError".into(),
+                "the dialog cannot be opened in this mode".into(),
+            )?;
+            return Err(Fault::Throw(error));
+        }
+        if open {
+            return Ok(());
+        }
+        let dom = self.dom.as_mut().unwrap();
+        dom.document
+            .set_attribute(node, "open".into(), Some(String::new()));
+        if modal {
+            dom.forms.modal_dialogs.retain(|entry| entry.0 != node);
+            dom.forms.modal_dialogs.push((node, dom.forms.focus));
+        }
+        let focus = dom
+            .document
+            .walk(node)
+            .skip(1)
+            .filter(|(id, _)| forms::focusable(&dom.document, *id))
+            .min_by_key(|(_, entry)| entry.attribute("autofocus").is_none())
+            .map(|(id, _)| id)
+            .unwrap_or(node);
+        self.update_focus(Some(focus))
+    }
+
+    fn close_dialog(&mut self, node: NodeId, return_value: Option<Value>) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        if dom.document.node(node).attribute("open").is_none() {
+            return Ok(());
+        }
+        dom.document.set_attribute(node, "open".into(), None);
+        let modal = dom
+            .forms
+            .modal_dialogs
+            .iter()
+            .position(|entry| entry.0 == node)
+            .map(|index| dom.forms.modal_dialogs.remove(index));
+        let target = self.dom_wrapper(node)?;
+        if let Some(value) = return_value.filter(|value| *value != Value::Undefined) {
+            let value = self.as_string(value)?;
+            self.set_property(target, "returnValue".into(), Value::String(value))?;
+        }
+        if let Some((_, focus)) = modal {
+            self.update_focus(focus)?;
+        }
+        let callback = self.object(ObjectKind::Native(Native::DialogCloseEvent(target)))?;
+        self.timer_native(
+            super::timers::Method::Timeout,
+            Value::Undefined,
+            vec![Value::Object(callback)],
+        )?;
+        Ok(())
+    }
+
+    fn activate_dialog_submitter(&mut self, node: NodeId, allowed: bool) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        if allowed
+            && forms::is_submitter(doc, node)
+            && let Some(form) = forms::owner(doc, node)
+            && forms::dialog_submission(doc, form, Some(node))
+        {
+            let form_wrapper = self.dom_wrapper(form)?;
+            let submitter = self.dom_wrapper(node)?;
+            if self.fire_event(form_wrapper, "submit", true, Some(submitter), &[], false) {
+                self.finish_dialog_submission(form, Some(node))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_dialog_submission(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        let dialog =
+            forms::ancestors(doc, form).find(|&node| forms::is_html(doc.node(node), "dialog"));
+        if let Some(dialog) = dialog {
+            let value = submitter
+                .map(|node| Value::String(doc.node(node).attribute("value").unwrap_or("").into()));
+            self.close_dialog(dialog, value)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_empty_frame_document(&mut self) -> RuntimeResult<ObjectId> {
+        let node = self.build_html_document(None, false)?;
+        self.dom_wrapper(node)
+    }
+
+    fn create_html_document(&mut self, title: Option<String>) -> RuntimeResult<Value> {
+        let node = self.build_html_document(title, true)?;
+        self.dom_value(Some(node))
+    }
+
+    fn set_document_title(&mut self, root: NodeId, title: String) -> RuntimeResult<()> {
+        let document = &self.dom.as_ref().unwrap().document;
+        let Some(element) = document.document_element(root) else {
+            return Ok(());
+        };
+        let svg = document.node(element).namespace() == Some(Namespace::Svg)
+            && document.node(element).name() == Some("svg");
+        if !svg && document.node(element).namespace() != Some(Namespace::Html) {
+            return Ok(());
+        }
+        let node = if let Some(node) = document.title_element(root) {
+            node
+        } else {
+            let (parent, before, namespace) = if svg {
+                (
+                    element,
+                    document.dom_children(element).first().copied(),
+                    Namespace::Svg,
+                )
+            } else {
+                let Some(head) = document
+                    .dom_children(element)
+                    .iter()
+                    .copied()
+                    .find(|&id| forms::is_html(document.node(id), "head"))
+                else {
+                    return Ok(());
+                };
+                (head, None, Namespace::Html)
+            };
+            let node = self.create_dom_node(
+                NodeKind::Element {
+                    namespace,
+                    name: "title".into(),
+                    attributes: Vec::new(),
+                },
+                root,
+            )?;
+            let result = self.dom.as_mut().unwrap().document.insert_dom(
+                parent,
+                Some(node),
+                InsertPosition::Before(before),
+            );
+            self.dom_tree_result(result)?;
+            node
+        };
+        self.allocate()?;
+        self.dom.as_mut().unwrap().document.replace_text(node, title);
+        Ok(())
+    }
+
+    fn build_html_document(&mut self, title: Option<String>, doctype: bool) -> RuntimeResult<NodeId> {
+        let document = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
+        let kind = |name: &str| NodeKind::Element {
+            namespace: Namespace::Html,
+            name: name.to_owned(),
+            attributes: Vec::new(),
+        };
+        let mut children = Vec::new();
+        if doctype {
+            let doctype = self.create_dom_node(
+                NodeKind::Doctype {
+                    name: "html".to_owned(),
+                    public_id: None,
+                    system_id: None,
+                },
+                document,
+            )?;
+            children.push((document, doctype));
+        }
+        let html = self.create_dom_node(kind("html"), document)?;
+        let head = self.create_dom_node(kind("head"), document)?;
+        let body = self.create_dom_node(kind("body"), document)?;
+        children.extend([(document, html), (html, head), (html, body)]);
+        if let Some(title) = title {
+            let element = self.create_dom_node(kind("title"), document)?;
+            children.push((head, element));
+            if !title.is_empty() {
+                let text = self.create_dom_node(NodeKind::Text(title), document)?;
+                children.push((element, text));
+            }
+        }
+        for (parent, child) in children {
+            let result = self.dom.as_mut().unwrap().document.insert_dom(
+                parent,
+                Some(child),
+                InsertPosition::Before(None),
+            );
+            self.dom_tree_result(result)?;
+        }
+        Ok(document)
+    }
+
+    fn create_dom_value(&mut self, kind: NodeKind, owner: NodeId) -> RuntimeResult<Value> {
+        let script = matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "script");
+        let link = matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "link");
+        let node = self.create_dom_node(kind, owner)?;
+        if script {
+            self.dom.as_mut().unwrap().inserted_scripts.insert(node);
+        }
+        if link {
+            self.dom
+                .as_mut()
+                .unwrap()
+                .inserted_stylesheets
+                .insert(node, None);
+        }
+        self.dom_value(Some(node))
+    }
+
+    pub(super) fn create_dom_node(&mut self, kind: NodeKind, owner: NodeId) -> RuntimeResult<NodeId> {
+        self.allocate()?;
+        if matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "template")
+        {
+            self.allocate()?;
+        }
+        Ok(self
+            .dom
+            .as_mut()
+            .unwrap()
+            .document
+            .create_dom_node(kind, owner))
+    }
+
+    fn dom_tree_result(&mut self, result: Result<(), TreeError>) -> RuntimeResult<()> {
+        let (name, message) = match result {
+            Ok(()) => return Ok(()),
+            Err(TreeError::NotFound) => (
+                "NotFoundError",
+                "the reference node is not a child of this node",
+            ),
+            Err(TreeError::Hierarchy) => (
+                "HierarchyRequestError",
+                "the requested insertion would create an invalid node tree",
+            ),
+        };
+        Err(Fault::Throw(
+            self.dom_exception(name.into(), message.into())?,
+        ))
+    }
+
+    pub(super) fn location_native(
+        &mut self,
+        method: LocationMethod,
+        receiver: Value,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Location))
+        {
+            return Err(Error::new(ErrorKind::Type, "Location receiver required").into());
+        }
+        if matches!(method, LocationMethod::ToString) {
+            return Ok(Value::String(
+                self.dom.as_ref().unwrap().location.as_str().into(),
+            ));
+        }
+        if !matches!(method, LocationMethod::Reload) {
+            self.navigate_location(arguments.into_iter().next().unwrap_or(Value::Undefined))?;
+        }
+        Ok(Value::Undefined)
+    }
+
+    /// Whether only the fragment differs, so the change stays in this document.
+    pub(super) fn same_document(current: &url::Url, target: &url::Url) -> bool {
+        if !matches!(current.scheme(), "http" | "https") {
+            return false;
+        }
+        let mut current = current.clone();
+        let mut target = target.clone();
+        current.set_fragment(None);
+        target.set_fragment(None);
+        current == target
+    }
+
+    /// Fragment-only changes update the document URL in place and report a
+    /// `hashchange` instead of starting a new document navigation.
+    pub(super) fn navigate_fragment(&mut self, url: url::Url) -> RuntimeResult<()> {
+        let old = self.dom.as_ref().unwrap().location.clone();
+        self.set_document_location(&url);
+        self.record_fragment_entry(url.clone());
+        self.dispatch_event_with(
+            ObjectId(0),
+            "hashchange",
+            false,
+            None,
+            &[
+                ("oldURL", Value::String(old.as_str().into())),
+                ("newURL", Value::String(url.as_str().into())),
+            ],
+        );
+        Ok(())
+    }
+
+    pub(super) fn navigate_location(&mut self, value: Value) -> RuntimeResult<()> {
+        let url = self.as_string(value)?.to_string_lossy();
+        self.dom.as_mut().unwrap().navigation = Some(url);
+        Ok(())
+    }
+
+    fn set_inner_html(&mut self, node: NodeId, html: &str) -> RuntimeResult<()> {
+        let (namespace, name, target) = {
+            let document = &self.dom.as_ref().unwrap().document;
+            let entry = document.node(node);
+            (
+                entry.namespace().unwrap_or(Namespace::Html),
+                entry.name().unwrap_or("div").to_string(),
+                document.template_content(node).unwrap_or(node),
+            )
+        };
+        let fragment = parse_fragment(
+            html,
+            FragmentContext {
+                namespace,
+                name: &name,
+            },
+        );
+        let owner = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .owner_document(node)
+            .unwrap_or(Document::ROOT);
+        let mut imported = Vec::new();
+        for child in fragment.node(Document::ROOT).children.clone() {
+            imported.push(self.import_node(&fragment, child, owner)?);
+        }
+        let insertion = self.dom_fragment_for_nodes(owner, &imported)?;
+        self.dom_insert(target, insertion, InsertPosition::ReplaceAll)?;
+        if target == node {
+            self.upgrade_detached_custom_element_fragment(target, owner, &imported)?;
+        }
+        Ok(())
+    }
+
+    fn set_outer_html(&mut self, node: NodeId, html: &str) -> RuntimeResult<()> {
+        let (parent, namespace, name) = {
+            let document = &self.dom.as_ref().unwrap().document;
+            let Some(parent) = document.dom_parent(node) else {
+                return Ok(());
+            };
+            let entry = document.node(node);
+            (
+                parent,
+                entry.namespace().unwrap_or(Namespace::Html),
+                entry.name().unwrap_or("div").to_string(),
+            )
+        };
+        let fragment = parse_fragment(
+            html,
+            FragmentContext {
+                namespace,
+                name: &name,
+            },
+        );
+        let owner = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .owner_document(node)
+            .unwrap_or(Document::ROOT);
+        let mut imported = Vec::new();
+        for child in fragment.node(Document::ROOT).children.clone() {
+            imported.push(self.import_node(&fragment, child, owner)?);
+        }
+        let insertion = self.dom_fragment_for_nodes(owner, &imported)?;
+        self.dom_insert(parent, insertion, InsertPosition::Replace(node))?;
+        self.upgrade_detached_custom_element_fragment(parent, owner, &imported)
+    }
+
+    fn adjacent_position(
+        &self,
+        node: NodeId,
+        position: &str,
+    ) -> RuntimeResult<Option<(NodeId, Option<NodeId>)>> {
+        let document = &self.dom.as_ref().unwrap().document;
+        let resolved = match position.to_ascii_lowercase().as_str() {
+            "beforebegin" => document.dom_parent(node).map(|parent| (parent, Some(node))),
+            "afterbegin" => Some((node, document.dom_children(node).first().copied())),
+            "beforeend" => Some((node, None)),
+            "afterend" => document.dom_parent(node).map(|parent| {
+                let children = document.dom_children(parent);
+                let index = children
+                    .iter()
+                    .position(|&id| id == node)
+                    .unwrap_or(children.len());
+                (parent, children.get(index + 1).copied())
+            }),
+            _ => {
+                return Err(Error::new(ErrorKind::Type, "invalid insertion position").into());
+            }
+        };
+        Ok(resolved)
+    }
+
+    fn insert_adjacent_text(
+        &mut self,
+        node: NodeId,
+        position: &str,
+        text: String,
+    ) -> RuntimeResult<()> {
+        let Some((target, reference)) = self.adjacent_position(node, position)? else {
+            return Ok(());
+        };
+        let owner = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .owner_document(node)
+            .unwrap_or(Document::ROOT);
+        let created = self.create_dom_node(NodeKind::Text(text), owner)?;
+        self.dom_insert(target, Some(created), InsertPosition::Before(reference))
+    }
+
+    fn insert_adjacent_element(
+        &mut self,
+        node: NodeId,
+        position: &str,
+        value: &Value,
+    ) -> RuntimeResult<Value> {
+        let Value::Object(id) = value else {
+            return Ok(Value::Null);
+        };
+        let inserted = match &self.objects[id.0].kind {
+            ObjectKind::DomNode(inserted) => *inserted,
+            _ => return Ok(Value::Null),
+        };
+        let element = matches!(
+            self.dom.as_ref().unwrap().document.node(inserted).kind,
+            NodeKind::Element { .. }
+        );
+        if !element {
+            return Ok(Value::Null);
+        }
+        let Some((target, reference)) = self.adjacent_position(node, position)? else {
+            return Ok(Value::Null);
+        };
+        self.dom_insert(target, Some(inserted), InsertPosition::Before(reference))?;
+        Ok(Value::Object(*id))
+    }
+
+    fn is_element_node(document: &Document, node: NodeId) -> bool {
+    matches!(document.node(node).kind, NodeKind::Element { .. })
+}
+
+fn insert_adjacent_html(
+        &mut self,
+        node: NodeId,
+        position: &str,
+        html: &str,
+    ) -> RuntimeResult<()> {
+        let Some((target, reference)) = self.adjacent_position(node, position)? else {
+            return Ok(());
+        };
+        let (namespace, name) = {
+            let document = &self.dom.as_ref().unwrap().document;
+            let entry = document.node(node);
+            (
+                entry.namespace().unwrap_or(Namespace::Html),
+                entry.name().unwrap_or("div").to_string(),
+            )
+        };
+        let fragment = parse_fragment(
+            html,
+            FragmentContext {
+                namespace,
+                name: &name,
+            },
+        );
+        let owner = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .owner_document(node)
+            .unwrap_or(Document::ROOT);
+        let mut imported = Vec::new();
+        for child in fragment.node(Document::ROOT).children.clone() {
+            imported.push(self.import_node(&fragment, child, owner)?);
+        }
+        let insertion = self.dom_fragment_for_nodes(owner, &imported)?;
+        self.dom_insert(target, insertion, InsertPosition::Before(reference))?;
+        self.upgrade_detached_custom_element_fragment(target, owner, &imported)
+    }
+
+    fn import_node(
+        &mut self,
+        source: &Document,
+        id: NodeId,
+        owner: NodeId,
+    ) -> RuntimeResult<NodeId> {
+        let node = self.create_dom_node(source.node(id).kind.clone(), owner)?;
+        let target = self.dom.as_ref().unwrap().document.template_content(node).unwrap_or(node);
+        let content = source.template_content(id).unwrap_or(id);
+        for &child in source.dom_children(content) {
+            let imported = self.import_node(source, child, owner)?;
+            self.dom_insert(target, Some(imported), InsertPosition::Before(None))?;
+        }
+        Ok(node)
+    }
+
+    fn dom_fragment_for_nodes(&mut self, owner: NodeId, nodes: &[NodeId]) -> RuntimeResult<Option<NodeId>> {
+        match nodes {
+            [] => Ok(None),
+            [node] => Ok(Some(*node)),
+            _ => {
+                let fragment = self.create_dom_node(NodeKind::Fragment, owner)?;
+                for &node in nodes {
+                    self.dom_insert(fragment, Some(node), InsertPosition::Before(None))?;
+                }
+                Ok(Some(fragment))
+            }
+        }
+    }
+
+    fn dom_insert(
+        &mut self,
+        parent: NodeId,
+        node: Option<NodeId>,
+        position: InsertPosition,
+    ) -> RuntimeResult<()> {
+        let dom = self.dom.as_ref().unwrap();
+        let document = &dom.document;
+        if let Some(node) = node {
+            let includes = |descendant| {
+                std::iter::successors(Some(parent), |&id| dom.tree_parent(id, true))
+                    .any(|id| id == descendant)
+            };
+            if dom.shadow_hosts.contains_key(&node)
+                || includes(node)
+                || matches!(document.node(node).kind, NodeKind::Fragment)
+                    && document.dom_children(node).iter().copied().any(includes)
+            {
+                return self.dom_tree_result(Err(TreeError::Hierarchy));
+            }
+        }
+        let moving = node.map_or(0, |id| document.dom_children(id).len());
+        self.charge(1 + (document.dom_children(parent).len() + moving) / 8)?;
+        let result = self
+            .dom
+            .as_mut()
+            .unwrap()
+            .document
+            .insert_dom(parent, node, position);
+        self.dom_tree_result(result)
+    }
+
+    fn dom_insert_variadic(
+        &mut self,
+        method: DomMethod,
+        target: NodeId,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<()> {
+        let sibling = matches!(
+            method,
+            DomMethod::Before | DomMethod::After | DomMethod::ReplaceWith
+        );
+        let document = &self.dom.as_ref().unwrap().document;
+        let parent = if sibling {
+            let Some(parent) = document.dom_parent(target) else {
+                return Ok(());
+            };
+            parent
+        } else {
+            target
+        };
+        let owner = document.owner_document(parent).unwrap_or(parent);
+        // Determine the reference sibling before conversions or moves can alter the tree.
+        let reference = if sibling {
+            let moving = arguments
+                .iter()
+                .filter_map(|value| self.node_id(value).ok())
+                .collect::<HashSet<_>>();
+            let children = document.dom_children(parent);
+            let index = children.iter().position(|&id| id == target).unwrap();
+            if matches!(method, DomMethod::Before) {
+                children[..index]
+                    .iter()
+                    .rev()
+                    .find(|id| !moving.contains(id))
+                    .copied()
+            } else {
+                children[index + 1..]
+                    .iter()
+                    .find(|id| !moving.contains(id))
+                    .copied()
+            }
+        } else {
+            None
+        };
+        // Perform all value conversions before moving any node into the temporary fragment.
+        let mut nodes = Vec::with_capacity(arguments.len());
+        for value in arguments {
+            let node = if let Ok(node) = self.node_id(&value) {
+                node
+            } else {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.create_dom_node(NodeKind::Text(text), owner)?
+            };
+            nodes.push(node);
+        }
+        let node = self.dom_fragment_for_nodes(owner, &nodes)?;
+        let document = &self.dom.as_ref().unwrap().document;
+        let children = document.dom_children(parent);
+        let position = match method {
+            DomMethod::Prepend => InsertPosition::Before(children.first().copied()),
+            DomMethod::Before => InsertPosition::Before(match reference {
+                None => children.first().copied(),
+                Some(previous) => children
+                    .iter()
+                    .position(|&id| id == previous)
+                    .and_then(|index| children.get(index + 1))
+                    .copied(),
+            }),
+            DomMethod::ReplaceChildren => InsertPosition::ReplaceAll,
+            DomMethod::ReplaceWith if document.dom_parent(target) == Some(parent) => {
+                InsertPosition::Replace(target)
+            }
+            _ => InsertPosition::Before(reference),
+        };
+        self.dom_insert(parent, node, position)
+    }
+
+    fn dispatch_listeners(&mut self, target: ObjectId, name: &str, bubble: bool) -> bool {
+        self.dispatch_event(target, name, bubble, None)
+    }
+
+    pub(super) fn dispatch_storage(
+        &mut self,
+        area: ObjectId,
+        change: &crate::browser::storage::Change,
+    ) -> bool {
+        let window = ObjectId(0);
+        if !self.has_event_subscription(window, "storage") {
+            return false;
+        }
+        let text = |value: &Option<Vec<u16>>| {
+            value.as_ref().map_or(Value::Null, |units| {
+                Value::String(JsString::from_units(units.clone()))
+            })
+        };
+        self.reset_budget();
+        self.dispatch_event_with(
+            window,
+            "storage",
+            false,
+            None,
+            &[
+                ("key", text(&change.key)),
+                ("oldValue", text(&change.old_value)),
+                ("newValue", text(&change.new_value)),
+                ("url", Value::String(change.source.as_ref().into())),
+                ("storageArea", Value::Object(area)),
+            ],
+        );
+        true
+    }
+
+    fn dispatch_event(
+        &mut self,
+        target: ObjectId,
+        name: &str,
+        bubble: bool,
+        submitter: Option<ObjectId>,
+    ) -> bool {
+        self.dispatch_event_with(target, name, bubble, submitter, &[])
+    }
+}
+
+fn dom_space(ch: char) -> bool {
+    matches!(ch, '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' | ' ')
+}
+
+fn valid_name(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | ':'))
+        && characters.all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':'))
+}
+
+fn validate_attribute_namespace(
+    namespace: Option<&AttributeNamespace>,
+    qualified_name: &str,
+) -> Result<(), &'static str> {
+    let (prefix, local) = qualified_name
+        .split_once(':')
+        .map_or((None, qualified_name), |(prefix, local)| {
+            (Some(prefix), local)
+        });
+    let invalid = |ch| dom_space(ch) || matches!(ch, '\0' | '/' | '>');
+    if prefix.is_some_and(|prefix| prefix.is_empty() || prefix.contains(invalid))
+        || local.is_empty()
+        || local.contains(|ch| invalid(ch) || ch == '=')
+    {
+        return Err("InvalidCharacterError");
+    }
+    let declares_namespace = qualified_name == "xmlns" || prefix == Some("xmlns");
+    if (prefix.is_some() && namespace.is_none())
+        || (prefix == Some("xml") && namespace != Some(&AttributeNamespace::Xml))
+        || declares_namespace != (namespace == Some(&AttributeNamespace::Xmlns))
+    {
+        return Err("NamespaceError");
+    }
+    Ok(())
+}
+
+fn serialize_html(document: &Document, node: NodeId, outer: bool) -> String {
+    let mut output = String::new();
+    if outer {
+        serialize_node(document, node, &mut output);
+    } else {
+        serialize_children(document, node, &mut output);
+    }
+    output
+}
+
+fn serialize_children(document: &Document, node: NodeId, output: &mut String) {
+    let raw = is_raw_text(document, node);
+    for child in &document.node(node).children {
+        if raw && let NodeKind::Text(text) = &document.node(*child).kind {
+            output.push_str(text);
+        } else {
+            serialize_node(document, *child, output);
+        }
+    }
+}
+
+fn is_raw_text(document: &Document, node: NodeId) -> bool {
+    matches!(
+        &document.node(node).kind,
+        NodeKind::Element {
+            namespace: Namespace::Html,
+            name,
+            ..
+        } if matches!(
+            name.as_str(),
+            "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext"
+        )
+    )
+}
+
+fn serialize_node(document: &Document, node: NodeId, output: &mut String) {
+    let entry = document.node(node);
+    match &entry.kind {
+        NodeKind::Element {
+            namespace,
+            name,
+            attributes,
+        } => {
+            output.push('<');
+            output.push_str(name);
+            for attribute in attributes {
+                output.push(' ');
+                output.push_str(&attribute.name);
+                output.push_str("=\"");
+                escape_attribute(&attribute.value, output);
+                output.push('"');
+            }
+            output.push('>');
+            if *namespace == Namespace::Html && is_void(name) {
+                return;
+            }
+            let raw = is_raw_text(document, node);
+            for child in &entry.children {
+                if raw && let NodeKind::Text(text) = &document.node(*child).kind {
+                    output.push_str(text);
+                } else {
+                    serialize_node(document, *child, output);
+                }
+            }
+            output.push_str("</");
+            output.push_str(name);
+            output.push('>');
+        }
+        NodeKind::Text(text) => escape_text(text, output),
+        NodeKind::Comment(text) => {
+            output.push_str("<!--");
+            output.push_str(text);
+            output.push_str("-->");
+        }
+        NodeKind::ProcessingInstruction { target, data } => {
+            output.push_str("<?");
+            output.push_str(target);
+            output.push(' ');
+            output.push_str(data);
+            output.push_str("?>");
+        }
+        NodeKind::Doctype { name, .. } => {
+            output.push_str("<!DOCTYPE ");
+            output.push_str(name);
+            output.push('>');
+        }
+        NodeKind::Document | NodeKind::Fragment => serialize_children(document, node, output),
+    }
+}
+
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn escape_text(text: &str, output: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            _ => output.push(ch),
+        }
+    }
+}
+
+fn escape_attribute(text: &str, output: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '"' => output.push_str("&quot;"),
+            _ => output.push(ch),
+        }
+    }
+}
+
+pub(super) fn dataset_attribute(name: &str) -> String {
+    let mut attribute = String::from("data-");
+    for ch in name.chars() {
+        if ch.is_ascii_uppercase() {
+            attribute.push('-');
+            attribute.push(ch.to_ascii_lowercase());
+        } else {
+            attribute.push(ch);
+        }
+    }
+    attribute
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn node_first_child_getter_supports_template_prototype_overrides() {
+        let mut page = ScriptPage::parse(r#"<template id="template"><span>child</span></template>"#, Limits::default());
+        assert_eq!(page.evaluate(r#"
+            const template = document.getElementById('template');
+            const original = Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild');
+            const nativeIsCorrect = original.configurable && original.enumerable &&
+                original.set === undefined && original.get.call(template) === null &&
+                original.get.call(template.content).tagName === 'SPAN';
+            let rejectsInvalidReceiver = false;
+            try { original.get.call({}); }
+            catch (error) { rejectsInvalidReceiver = error.name === 'TypeError'; }
+            Object.defineProperty(HTMLTemplateElement.prototype, 'firstChild', {
+                configurable: true,
+                get() {
+                    return this.dataset.reactAriaHidden ? this.content.firstChild : original.get.call(this);
+                }
+            });
+            const initiallyEmpty = template.firstChild === null;
+            template.dataset.reactAriaHidden = 'true';
+            nativeIsCorrect && rejectsInvalidReceiver && initiallyEmpty &&
+                template.firstChild === template.content.firstChild;
+        "#).unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn browser_input_tasks_do_not_inherit_an_expired_watchdog() {
+        let mut page = ScriptPage::parse(r#"
+            <form id="form"><input id="input"><button id="button" type="button">Go</button></form>
+            <script>
+            const events = [];
+            for (const [id, event] of [['input','input'], ['form','submit'], ['button','click']]) {
+                document.getElementById(id).addEventListener(event, () => {
+                    let total = 0;
+                    for (let i = 0; i < 1000; i++) total += i;
+                    events.push(event + ':' + total);
+                });
+            }
+            </script>
+        "#, Limits { wall_clock: Some(Duration::from_secs(1)), ..Limits::default() });
+        let input = page.document().element_by_id("input").unwrap();
+        let form = page.document().element_by_id("form").unwrap();
+        let button = page.document().element_by_id("button").unwrap();
+
+        page.realm.deadline = Some(Instant::now());
+        page.edit_control(input, "value".into()).unwrap();
+        page.realm.deadline = Some(Instant::now());
+        assert!(page.submit(form, None).unwrap());
+        page.realm.deadline = Some(Instant::now());
+        assert!(page.click(button).unwrap());
+
+        assert!(page.errors().is_empty(), "{:?}", page.errors());
+        assert_eq!(
+            page.evaluate("events.join(',')").unwrap(),
+            Value::String("input:499500,submit:499500,click:499500".into()),
+        );
+    }
+}
+

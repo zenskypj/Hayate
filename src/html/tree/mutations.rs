@@ -1,0 +1,226 @@
+use std::collections::HashSet;
+
+use super::{Document, NodeId, NodeKind, forms};
+
+#[derive(Clone, Copy)]
+pub(crate) enum InsertPosition {
+    Before(Option<NodeId>),
+    Replace(NodeId),
+    ReplaceAll,
+}
+
+pub(crate) enum TreeError {
+    Hierarchy,
+    NotFound,
+}
+
+impl Document {
+    pub(crate) fn template_content(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id)
+            .children
+            .first()
+            .copied()
+            .filter(|&child| matches!(self.node(child).kind, NodeKind::Fragment))
+    }
+
+    pub(crate) fn dom_parent(&self, id: NodeId) -> Option<NodeId> {
+        if matches!(self.node(id).kind, NodeKind::Fragment) {
+            None
+        } else {
+            self.node(id).parent
+        }
+    }
+
+    pub(crate) fn dom_children(&self, id: NodeId) -> &[NodeId] {
+        let children = &self.node(id).children;
+        &children[usize::from(self.template_content(id).is_some())..]
+    }
+
+    pub(crate) fn owner_document(&self, id: NodeId) -> Option<NodeId> {
+        (!matches!(self.node(id).kind, NodeKind::Document)).then_some(self.node(id).owner)
+    }
+
+    pub(crate) fn create_dom_node(&mut self, kind: NodeKind, owner: NodeId) -> NodeId {
+        let template = matches!(&kind, NodeKind::Element { namespace: super::Namespace::Html, name, .. } if name == "template");
+        let node = self.create_node(kind);
+        self.nodes[node.0].owner = owner;
+        if template {
+            self.insert(node, None, NodeKind::Fragment);
+        }
+        node
+    }
+
+    pub(crate) fn clone_dom(
+        &mut self,
+        root: NodeId,
+        deep: bool,
+        forms: &mut forms::FormState,
+    ) -> NodeId {
+        let cloned = self.create_node(self.node(root).kind.clone());
+        let owner = self.owner_document(root).unwrap_or(cloned);
+        self.nodes[cloned.0].owner = owner;
+        let mut pending = vec![(root, cloned)];
+        while let Some((original, copy)) = pending.pop() {
+            forms.clone_control(original, copy);
+            let children = if deep {
+                self.node(original).children.clone()
+            } else {
+                self.template_content(original).into_iter().collect()
+            };
+            for child in children {
+                let new_child = self.insert(copy, None, self.node(child).kind.clone());
+                if deep {
+                    pending.push((child, new_child));
+                }
+            }
+        }
+        cloned
+    }
+
+    pub(crate) fn insert_dom(
+        &mut self,
+        parent: NodeId,
+        node: Option<NodeId>,
+        position: InsertPosition,
+    ) -> Result<(), TreeError> {
+        let container = &self.node(parent).kind;
+        if !matches!(
+            container,
+            NodeKind::Document | NodeKind::Element { .. } | NodeKind::Fragment
+        ) {
+            return Err(TreeError::Hierarchy);
+        }
+        let current = &self.node(parent).children;
+        let insertion = match position {
+            InsertPosition::Before(Some(reference)) | InsertPosition::Replace(reference) => {
+                if self.dom_parent(reference) != Some(parent) {
+                    return Err(TreeError::NotFound);
+                }
+                current
+                    .iter()
+                    .position(|&child| child == reference)
+                    .unwrap()
+            }
+            InsertPosition::Before(None) => current.len(),
+            InsertPosition::ReplaceAll => usize::from(self.template_content(parent).is_some()),
+        };
+        let ancestors =
+            std::iter::successors(Some(parent), |id| self.node(*id).parent).collect::<HashSet<_>>();
+        if node.is_some_and(|node| ancestors.contains(&node)) {
+            return Err(TreeError::Hierarchy);
+        }
+        let added = match node {
+            Some(node) if matches!(self.node(node).kind, NodeKind::Fragment) => {
+                self.node(node).children.clone()
+            }
+            Some(node) => vec![node],
+            None => Vec::new(),
+        };
+        let document = matches!(container, NodeKind::Document);
+        if added.iter().any(|&id| {
+            ancestors.contains(&id)
+                || match self.node(id).kind {
+                    NodeKind::Document | NodeKind::Fragment => true,
+                    NodeKind::Doctype { .. } => !document,
+                    NodeKind::Text(_) => document,
+                    _ => false,
+                }
+        }) {
+            return Err(TreeError::Hierarchy);
+        }
+
+        let moving = added.iter().copied().collect::<HashSet<_>>();
+        let mut children = Vec::with_capacity(current.len() + added.len());
+        let mut removed = Vec::new();
+        let mut new_index = 0;
+        for (index, &child) in current.iter().enumerate() {
+            if index == insertion {
+                new_index = children.len();
+                children.extend_from_slice(&added);
+            }
+            if moving.contains(&child) {
+                if matches!(position, InsertPosition::ReplaceAll) {
+                    removed.push(child);
+                }
+                continue;
+            }
+            match position {
+                InsertPosition::Replace(replaced) if child == replaced => removed.push(child),
+                InsertPosition::ReplaceAll if index >= insertion => removed.push(child),
+                _ => children.push(child),
+            }
+        }
+        if insertion == current.len() {
+            new_index = children.len();
+            children.extend_from_slice(&added);
+        }
+        if document {
+            let mut element = false;
+            let mut doctype = false;
+            for &id in &children {
+                match self.node(id).kind {
+                    NodeKind::Element { .. } if !element => element = true,
+                    NodeKind::Doctype { .. } if !doctype && !element => doctype = true,
+                    NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => (),
+                    _ => return Err(TreeError::Hierarchy),
+                }
+            }
+        }
+
+        let fragment = node.filter(|&node| matches!(self.node(node).kind, NodeKind::Fragment));
+        if let Some(fragment) = fragment {
+            for &child in &added {
+                self.preserve_subtree_observers(fragment, child);
+                self.nodes[child.0].parent = None;
+            }
+            self.nodes[fragment.0].children.clear();
+            if self.observers.is_some() {
+                self.queue_child_list(fragment, Vec::new(), added.clone(), None, None);
+            }
+        } else {
+            for &id in &added {
+                if !matches!(position, InsertPosition::ReplaceAll)
+                    || self.dom_parent(id) != Some(parent)
+                {
+                    self.detach(id);
+                }
+            }
+        }
+        for &child in &removed {
+            self.preserve_subtree_observers(parent, child);
+            self.nodes[child.0].parent = None;
+        }
+        self.invalidate_stylesheet_ancestors(parent);
+        self.record_custom_element_tree_change(parent, &removed, false);
+        self.record_custom_element_tree_change(parent, &added, true);
+        if self.observers.is_some() {
+            let (previous, next) = if matches!(position, InsertPosition::ReplaceAll) {
+                (None, None)
+            } else {
+                (
+                    new_index.checked_sub(1).map(|index| children[index]),
+                    children.get(new_index + added.len()).copied(),
+                )
+            };
+            self.queue_child_list(parent, added.clone(), removed, previous, next);
+        }
+        let owner = self.owner_document(parent).unwrap_or(parent);
+        for id in added {
+            self.nodes[id.0].parent = Some(parent);
+            if self.node(id).owner != owner {
+                let mut pending = vec![id];
+                while let Some(node) = pending.pop() {
+                    let entry = &mut self.nodes[node.0];
+                    entry.owner = owner;
+                    pending.extend_from_slice(&entry.children);
+                }
+            }
+        }
+        self.nodes[parent.0].children = children;
+        self.revision += 1;
+        if self.is_svg_subtree(parent) {
+            self.svg_epoch = self.svg_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+}

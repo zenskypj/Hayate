@@ -1,0 +1,523 @@
+use super::{Error, JsString};
+
+include!("identifiers.rs");
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Kind {
+    Word {
+        value: String,
+        escaped: bool,
+    },
+    Private(String),
+    Number(f64),
+    BigInt(super::BigInt),
+    String(JsString),
+    Template {
+        chunk: TemplateChunk,
+        initial: bool,
+        tail: bool,
+    },
+    Punct(&'static str),
+    Invalid(Error),
+    Eof,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TemplateChunk {
+    pub cooked: Option<JsString>,
+    pub raw: JsString,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Token {
+    pub kind: Kind,
+    pub offset: usize,
+    pub newline: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Lexer<'a> {
+    source: &'a str,
+    offset: usize,
+    substitutions: Vec<usize>,
+}
+
+impl<'a> Lexer<'a> {
+    pub(super) fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            offset: 0,
+            substitutions: Vec::new(),
+        }
+    }
+
+    pub(super) fn token(&mut self) -> Token {
+        let offset = self.offset;
+        self.next_token().unwrap_or_else(|error| Token {
+            offset: error.offset.unwrap_or(offset),
+            kind: Kind::Invalid(error),
+            newline: false,
+        })
+    }
+
+    fn next_token(&mut self) -> Result<Token, Error> {
+        let newline = self.skip()?;
+        let offset = self.offset;
+        let kind = match self.peek() {
+            None if !self.substitutions.is_empty() => {
+                return Err(Error::syntax(offset, "unterminated template substitution"));
+            }
+            None => Kind::Eof,
+            Some('`') => {
+                let (chunk, tail) = self.template_chunk()?;
+                if !tail {
+                    if self.substitutions.len() >= 128 {
+                        return Err(Error::syntax(offset, "template nesting limit exceeded"));
+                    }
+                    self.substitutions.push(0);
+                }
+                Kind::Template {
+                    chunk,
+                    initial: true,
+                    tail,
+                }
+            }
+            Some('}') if self.substitutions.last() == Some(&0) => {
+                let (chunk, tail) = self.template_chunk()?;
+                if tail {
+                    self.substitutions.pop();
+                }
+                Kind::Template {
+                    chunk,
+                    initial: false,
+                    tail,
+                }
+            }
+            Some(ch)
+                if ch.is_ascii_digit()
+                    || (ch == '.'
+                        && self
+                            .rest()
+                            .as_bytes()
+                            .get(1)
+                            .is_some_and(u8::is_ascii_digit)) =>
+            {
+                self.number()?
+            }
+            Some('#') => {
+                self.bump();
+                if !self
+                    .peek()
+                    .is_some_and(|ch| identifier_start(ch) || ch == '\\')
+                {
+                    return Err(Error::syntax(offset, "expected an identifier after '#'"));
+                }
+                let Kind::Word { value, .. } = self.word()? else {
+                    unreachable!()
+                };
+                Kind::Private(value)
+            }
+            Some(ch) if identifier_start(ch) || ch == '\\' => self.word()?,
+            Some(ch @ ('"' | '\'')) => self.string(ch)?,
+            Some(_) => self.punctuator()?,
+        };
+        if let Some(depth) = self.substitutions.last_mut() {
+            match kind {
+                Kind::Punct("{") => *depth += 1,
+                Kind::Punct("}") => *depth -= 1,
+                _ => {}
+            }
+        }
+        Ok(Token {
+            kind,
+            offset,
+            newline,
+        })
+    }
+
+    pub(super) fn regexp(&mut self, offset: usize) -> Result<(String, String), Error> {
+        self.offset = offset + 1;
+        let start = self.offset;
+        let mut character_class = false;
+        while let Some(ch) = self.bump().filter(|&ch| !line_terminator(ch)) {
+            match ch {
+                '\\' => {
+                    if self.bump().is_none_or(line_terminator) {
+                        break;
+                    }
+                }
+                '[' => character_class = true,
+                ']' => character_class = false,
+                '/' if !character_class => {
+                    let pattern = self.source[start..self.offset - 1].to_owned();
+                    let flags = self.offset;
+                    while self.peek().is_some_and(identifier_continue) {
+                        self.bump();
+                    }
+                    return Ok((pattern, self.source[flags..self.offset].to_owned()));
+                }
+                _ => {}
+            }
+        }
+        Err(Error::syntax(
+            offset,
+            "unterminated regular expression literal",
+        ))
+    }
+
+    fn rest(&self) -> &str {
+        &self.source[self.offset..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.offset += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn eat(&mut self, prefix: &str) -> bool {
+        if self.rest().starts_with(prefix) {
+            self.offset += prefix.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip(&mut self) -> Result<bool, Error> {
+        let mut newline = false;
+        loop {
+            match self.peek() {
+                Some(ch) if line_terminator(ch) => {
+                    self.bump();
+                    newline = true;
+                }
+                Some(ch) if whitespace(ch) => {
+                    self.bump();
+                }
+                _ if (self.offset == 0 && self.eat("#!")) || self.eat("//") => {
+                    while self.peek().is_some_and(|ch| !line_terminator(ch)) {
+                        self.bump();
+                    }
+                }
+                _ if self.eat("/*") => {
+                    let offset = self.offset - 2;
+                    let Some(end) = self.rest().find("*/") else {
+                        return Err(Error::syntax(offset, "unterminated block comment"));
+                    };
+                    newline |= self.rest()[..end].chars().any(line_terminator);
+                    self.offset += end + 2;
+                }
+                _ => return Ok(newline),
+            }
+        }
+    }
+
+    fn word(&mut self) -> Result<Kind, Error> {
+        let mut value = String::new();
+        let mut escaped = false;
+        let mut first = true;
+        while let Some(ch) = self.peek() {
+            let valid = if first {
+                identifier_start
+            } else {
+                identifier_continue
+            };
+            if ch == '\\' {
+                let offset = self.offset;
+                self.bump();
+                if !self.eat("u") {
+                    return Err(Error::syntax(offset, "expected a Unicode escape"));
+                }
+                let codepoint = self.unicode_escape()?;
+                let decoded = char::from_u32(codepoint)
+                    .filter(|&ch| valid(ch))
+                    .ok_or_else(|| Error::syntax(offset, "invalid escaped identifier character"))?;
+                value.push(decoded);
+                escaped = true;
+            } else if valid(ch) {
+                self.bump();
+                value.push(ch);
+            } else {
+                break;
+            }
+            first = false;
+        }
+        Ok(Kind::Word { value, escaped })
+    }
+
+    fn hex_digits(&mut self, count: usize) -> Result<u32, Error> {
+        let mut number = 0;
+        for _ in 0..count {
+            let digit = self
+                .peek()
+                .and_then(|ch| ch.to_digit(16))
+                .ok_or_else(|| Error::syntax(self.offset, "expected a hexadecimal digit"))?;
+            self.bump();
+            number = number * 16 + digit;
+        }
+        Ok(number)
+    }
+
+    fn unicode_escape(&mut self) -> Result<u32, Error> {
+        if !self.eat("{") {
+            return self.hex_digits(4);
+        }
+        let start = self.offset;
+        let mut number: u32 = 0;
+        while let Some(digit) = self.peek().and_then(|ch| ch.to_digit(16)) {
+            self.bump();
+            number = number.saturating_mul(16).saturating_add(digit);
+        }
+        if self.offset == start || !self.eat("}") || number > 0x10ffff {
+            return Err(Error::syntax(start, "invalid Unicode code point escape"));
+        }
+        Ok(number)
+    }
+
+    fn string(&mut self, quote: char) -> Result<Kind, Error> {
+        let offset = self.offset;
+        self.bump();
+        let mut units = Vec::new();
+        while let Some(ch) = self.bump() {
+            match ch {
+                ch if ch == quote => return Ok(Kind::String(JsString::from_units(units))),
+                '\r' | '\n' => return Err(Error::syntax(offset, "unterminated string literal")),
+                '\\' => {
+                    if let Some(value) = self.escaped_code_point()? {
+                        append_code_point(&mut units, value);
+                    }
+                }
+                ch => units.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
+            }
+        }
+        Err(Error::syntax(offset, "unterminated string literal"))
+    }
+
+    fn digits(&mut self, radix: u32) -> Result<usize, Error> {
+        let mut count = 0;
+        while let Some(ch) = self.peek() {
+            if ch.is_digit(radix) {
+                self.bump();
+                count += 1;
+            } else if ch == '_' && count > 0 {
+                self.bump();
+                if !self.peek().is_some_and(|ch| ch.is_digit(radix)) {
+                    return Err(Error::syntax(
+                        self.offset - 1,
+                        "numeric separator must be between digits",
+                    ));
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(count)
+    }
+
+    fn escaped_code_point(&mut self) -> Result<Option<u32>, Error> {
+        let value = match self.bump() {
+            Some('\r') => {
+                self.eat("\n");
+                return Ok(None);
+            }
+            Some('\n' | '\u{2028}' | '\u{2029}') => return Ok(None),
+            Some('b') => 8,
+            Some('f') => 12,
+            Some('n') => 10,
+            Some('r') => 13,
+            Some('t') => 9,
+            Some('v') => 11,
+            Some('0') if !self.peek().is_some_and(|ch| ch.is_ascii_digit()) => 0,
+            Some('0'..='9') => {
+                return Err(Error::syntax(
+                    self.offset - 1,
+                    "legacy decimal or octal escape is unsupported",
+                ));
+            }
+            Some('x') => self.hex_digits(2)?,
+            Some('u') => self.unicode_escape()?,
+            Some(ch) => ch as u32,
+            None => return Err(Error::syntax(self.offset, "unterminated escape")),
+        };
+        Ok(Some(value))
+    }
+
+    fn template_chunk(&mut self) -> Result<(TemplateChunk, bool), Error> {
+        let offset = self.offset;
+        self.bump();
+        let start = self.offset;
+        let mut units = Vec::new();
+        let mut valid = true;
+        loop {
+            let end = self.offset;
+            let tail = if self.eat("\x60") {
+                true
+            } else if self.eat("${") {
+                false
+            } else {
+                match self.bump() {
+                    Some('\\') => match self.escaped_code_point() {
+                        Ok(Some(point)) => append_code_point(&mut units, point),
+                        Ok(None) => (),
+                        Err(_) => valid = false,
+                    },
+                    Some('\r') => {
+                        self.eat("\n");
+                        units.push(10);
+                    }
+                    Some(ch) => units.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
+                    None => return Err(Error::syntax(offset, "unterminated template literal")),
+                }
+                continue;
+            };
+            let raw = self.source[start..end]
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            return Ok((
+                TemplateChunk {
+                    cooked: valid.then(|| JsString::from_units(units)),
+                    raw: raw.as_str().into(),
+                },
+                tail,
+            ));
+        }
+    }
+
+    fn number(&mut self) -> Result<Kind, Error> {
+        let start = self.offset;
+        let radix = match self.rest().as_bytes().get(..2) {
+            Some(b"0x" | b"0X") => Some(16),
+            Some(b"0o" | b"0O") => Some(8),
+            Some(b"0b" | b"0B") => Some(2),
+            _ => None,
+        };
+        let value = if let Some(radix) = radix {
+            self.offset += 2;
+            let digits = self.offset;
+            if self.digits(radix)? == 0 {
+                return Err(Error::syntax(digits, "expected numeric literal digits"));
+            }
+            let text = self.source[digits..self.offset].replace('_', "");
+            if self.eat("n") {
+                let parsed = super::BigInt::parse_digits(&text, radix)
+                    .ok_or_else(|| Error::syntax(start, "invalid BigInt literal"))?;
+                self.number_suffix()?;
+                return Ok(Kind::BigInt(parsed));
+            }
+            text.chars().filter_map(|ch| ch.to_digit(radix)).fold(
+                0.0,
+                |value, digit| value * f64::from(radix) + f64::from(digit),
+            )
+        } else {
+            let count = self.digits(10)?;
+            if count > 1 && self.source.as_bytes()[start] == b'0' {
+                return Err(Error::syntax(
+                    start,
+                    "legacy leading zero numeric literal is unsupported",
+                ));
+            }
+            if self.eat(".") {
+                self.digits(10)?;
+            }
+            let mut fractional = self.source[start..self.offset].contains('.');
+            if self.eat("e") || self.eat("E") {
+                fractional = true;
+                if !self.eat("+") {
+                    self.eat("-");
+                }
+                if self.digits(10)? == 0 {
+                    return Err(Error::syntax(self.offset, "missing exponent"));
+                }
+            }
+            let text = self.source[start..self.offset].replace('_', "");
+            if !fractional && self.eat("n") {
+                let parsed = super::BigInt::parse_digits(&text, 10)
+                    .ok_or_else(|| Error::syntax(start, "invalid BigInt literal"))?;
+                self.number_suffix()?;
+                return Ok(Kind::BigInt(parsed));
+            }
+            text.parse()
+                .map_err(|_| Error::syntax(start, "invalid numeric literal"))?
+        };
+        self.number_suffix()?;
+        Ok(Kind::Number(value))
+    }
+
+    fn number_suffix(&self) -> Result<(), Error> {
+        if self
+            .peek()
+            .is_some_and(|ch| identifier_continue(ch) || ch == '\\')
+        {
+            return Err(Error::syntax(
+                self.offset,
+                "invalid suffix after numeric literal",
+            ));
+        }
+        Ok(())
+    }
+
+    fn punctuator(&mut self) -> Result<Kind, Error> {
+        const PUNCTUATORS: &[&str] = &[
+            ">>>=", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "...", "=>",
+            "==", "!=", "<=", ">=", "++", "--", "<<", ">>", "&&", "||", "??", "**", "+=", "-=",
+            "*=", "/=", "%=", "&=", "|=", "^=", "?.", "{", "}", "(", ")", "[", "]", ".", ";", ",",
+            "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=",
+        ];
+        for &punctuator in PUNCTUATORS {
+            if punctuator == "?."
+                && self
+                    .rest()
+                    .as_bytes()
+                    .get(2)
+                    .is_some_and(u8::is_ascii_digit)
+            {
+                continue;
+            }
+            if self.eat(punctuator) {
+                return Ok(Kind::Punct(punctuator));
+            }
+        }
+        Err(Error::syntax(self.offset, "unrecognized JavaScript token"))
+    }
+}
+
+fn append_code_point(units: &mut Vec<u16>, code_point: u32) {
+    if code_point <= 0xffff {
+        units.push(code_point as u16);
+    } else {
+        let pair = code_point - 0x10000;
+        units.extend([0xd800 + (pair >> 10) as u16, 0xdc00 + (pair & 0x3ff) as u16]);
+    }
+}
+
+pub(super) fn line_terminator(ch: char) -> bool {
+    matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}')
+}
+
+pub(super) fn whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\x0b' | '\x0c' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
+}
+
+fn in_ranges(ch: char, ranges: &[(u32, u32)]) -> bool {
+    let codepoint = ch as u32;
+    ranges
+        .get(ranges.partition_point(|&(_, end)| end < codepoint))
+        .is_some_and(|&(start, _)| start <= codepoint)
+}
+
+fn identifier_start(ch: char) -> bool {
+    matches!(ch, '$' | '_') || in_ranges(ch, ID_START)
+}
+
+fn identifier_continue(ch: char) -> bool {
+    matches!(ch, '$' | '_' | '\u{200c}' | '\u{200d}') || in_ranges(ch, ID_CONTINUE)
+}

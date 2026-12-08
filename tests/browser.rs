@@ -1,0 +1,2234 @@
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use image::{ImageEncoder, codecs::png::PngEncoder};
+use kaze::{
+    browser::{LoadError, Network, address},
+    css::Viewport,
+    layout::{FragmentKind, layout_with_resources},
+    raster::RasterMeasurer,
+};
+
+struct Server {
+    address: SocketAddr,
+    cancel: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let worker = thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok(stream) = stream {
+                    let _ = respond(stream);
+                }
+            }
+        });
+        Self {
+            address,
+            cancel,
+            worker: Some(worker),
+        }
+    }
+
+    fn url(&self, path: &str) -> url::Url {
+        address(&format!("http://{}{path}", self.address)).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.address);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn respond(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut request = BufReader::new(stream.try_clone()?);
+    let mut first = String::new();
+    request.read_line(&mut first)?;
+    let mut content_length = 0;
+    let mut content_type = String::new();
+    let mut cookies = String::new();
+    let mut host = String::new();
+    let mut referer = String::new();
+    let mut origin = String::new();
+    let mut custom = String::new();
+    let mut authorization = String::new();
+    let mut requested_method = String::new();
+    let mut requested_headers = String::new();
+    loop {
+        let mut line = String::new();
+        if request.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("Content-Length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("Content-Type") {
+                content_type = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Cookie") {
+                cookies = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Host") {
+                host = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Referer") {
+                referer = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Origin") {
+                origin = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("X-Kaze-Test") {
+                custom = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Authorization") {
+                authorization = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Access-Control-Request-Method") {
+                requested_method = value.trim().to_owned();
+            } else if name.eq_ignore_ascii_case("Access-Control-Request-Headers") {
+                requested_headers = value.trim().to_owned();
+            }
+        }
+    }
+    let mut submitted = vec![0; content_length];
+    request.read_exact(&mut submitted)?;
+    let method = first.split_whitespace().next().unwrap_or("");
+    let mut redirect = None::<String>;
+    let mut set_cookies = Vec::new();
+    let mut headers = Vec::<(&str, String)>::new();
+    let port = host.rsplit_once(':').map(|(_, port)| port).unwrap_or("");
+    let path = first.split_whitespace().nth(1).unwrap_or("");
+    let (status, media, body) = match path {
+        "/script-policy" => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use sha2::{Digest, Sha256};
+            let integrity = STANDARD.encode(Sha256::digest(b"window.verified = true;"));
+            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-kaze-test'".into()));
+            headers.push(("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-kaze-test'".into()));
+            let page = format!(r#"<!doctype html>
+                <script>window.unexpectedInline = true;</script>
+                <script nonce="kaze-test">
+                    window.allowedInline = true;
+                    window.rejected = 0;
+                    for (const compile of [() => eval('1'), () => Function('return 1'), () => setTimeout('1')]) {{
+                        try {{ compile(); }} catch (error) {{ window.rejected++; }}
+                    }}
+                    const script = document.createElement('script');
+                    script.textContent = 'window.unexpectedDynamic = true;';
+                    document.head.appendChild(script);
+                </script>
+                <script src="/integrity-valid.js" integrity="sha256-{integrity}"></script>
+                <script src="/integrity-other.js" integrity="sha256-{integrity}"></script>
+                <script type="module" src="/integrity-module.js" integrity="sha256-{integrity}"></script>
+                <body onload="window.unexpectedOnload = true;">
+            "#);
+            ("200 OK", "text/html", page.into_bytes())
+        }
+        "/integrity-valid.js" => ("200 OK", "text/javascript", b"window.verified = true;".to_vec()),
+        "/integrity-other.js" => ("200 OK", "text/javascript", b"window.unexpectedClassic = true;".to_vec()),
+        "/integrity-module.js" => ("200 OK", "text/javascript", b"window.unexpectedModule = true;".to_vec()),
+        "/strict-dynamic-script-policy" => {
+            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-kaze-test' 'strict-dynamic'".into()));
+            ("200 OK", "text/html", br#"<!doctype html>
+                <script src="/integrity-other.js"></script>
+                <script nonce="kaze-test">
+                    const script = document.createElement('script');
+                    script.src = '/integrity-valid.js';
+                    document.head.appendChild(script);
+                </script>
+            "#.to_vec())
+        }
+        "/meta-script-policy" => ("200 OK", "text/html", br#"<!doctype html>
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
+            <script src="/integrity-valid.js"></script>
+            <script>window.unexpectedInline = true;</script>
+        "#.to_vec()),
+        "/xhr-response" => {
+            headers.push(("X-Kaze-Test", "present".into()));
+            ("200 OK", "application/json", br#"{"ready":true}"#.to_vec())
+        }
+        "/embed-observer-parent" => (
+            "200 OK", "text/html",
+            br#"<!doctype html><style>body{margin:0}iframe{display:block;border:0;width:80px;height:60px}</style><iframe src="/embed-observer-child"></iframe>"#.to_vec(),
+        ),
+        "/embed-observer-child" => (
+            "200 OK", "text/html",
+            br##"<!doctype html><style>body{margin:0}</style><div id=target style="height:60px"></div>
+            <script>
+            fetch("/embed-observer-trigger").then(() => {
+                const target = document.getElementById("target");
+                const observer = new IntersectionObserver(([entry]) => {
+                    if (!entry.isIntersecting) return;
+                    observer.disconnect();
+                    const image = new Image();
+                    image.onload = () => {
+                        target.style.backgroundColor = image.naturalWidth === 2 ? "#00785f" : "red";
+                    };
+                    image.src = "/assets/image.png";
+                });
+                observer.observe(target);
+            });
+            </script>"##.to_vec(),
+        ),
+        "/embed-observer-trigger" => {
+            thread::sleep(Duration::from_millis(550));
+            ("200 OK", "text/plain", b"ready".to_vec())
+        }
+        "/embedded-capture-many" => (
+            "200 OK", "text/html",
+            format!(
+                "<!doctype html><style>body{{margin:0}}iframe{{display:block;width:80px;height:24px;border:0}}</style>{}",
+                "<iframe src='/embedded-capture-item'></iframe>".repeat(30),
+            ).into_bytes(),
+        ),
+        "/embedded-capture-item" => (
+            "200 OK", "text/html",
+            b"<!doctype html><style>body{margin:0;background:#00785f}</style>".to_vec(),
+        ),
+        "/ordinary-worker.js" => (
+            "200 OK", "text/javascript",
+            b"onmessage = event => postMessage({ answer: event.data.input + 1, dom: typeof document });".to_vec(),
+        ),
+        "/image-referrer" => (
+            "200 OK", "text/html", format!(
+                "<img id=with-origin src='http://localhost:{port}/require-image-origin'>\
+                <img id=without-origin referrerpolicy=no-referrer src='http://localhost:{port}/reject-image-origin'>"
+            ).into_bytes(),
+        ),
+        "/require-image-origin" | "/reject-image-origin" => {
+            let expected = if path == "/require-image-origin" {
+                format!("http://127.0.0.1:{port}/")
+            } else {
+                String::new()
+            };
+            if referer == expected {
+                ("200 OK", "image/png", include_bytes!("../packaging/kaze-icon.png").to_vec())
+            } else {
+                ("403 Forbidden", "text/plain", Vec::new())
+            }
+        }
+        "/inline-frames" | "/inline-frames-policy" => {
+            if path.ends_with("policy") {
+                headers.push(("Content-Security-Policy", "frame-src 'self'".into()));
+            }
+            ("200 OK", "text/html", format!(
+                "<!doctype html><p>Parent</p>\
+                <iframe id=first src='http://localhost:{port}/inline-child' width=180 height=90 frameborder=0></iframe>\
+                <iframe id=second src='http://localhost:{port}/inline-xfo'></iframe>\
+                <iframe id=third src='http://localhost:{port}/inline-csp'></iframe>"
+            ).into_bytes())
+        }
+        "/inline-child" | "/inline-xfo" | "/inline-csp" => {
+            if path == "/inline-xfo" {
+                headers.push(("X-Frame-Options", "SAMEORIGIN".into()));
+            } else if path == "/inline-csp" {
+                headers.push(("Content-Security-Policy", "frame-ancestors 'none'".into()));
+            }
+            let body = if path == "/inline-child" {
+                "<!doctype html><p id=inside>Embedded</p><script>setTimeout(() => document.querySelector('p').textContent = 'Updated', 1)</script>"
+            } else {
+                "<p>Blocked</p>"
+            };
+            ("200 OK", "text/html", body.as_bytes().to_vec())
+        }
+        "/inline-markup" => (
+            "200 OK", "text/html",
+            br#"<!doctype html>
+            <iframe id="markup" style="width:220px;height:80px" src="/inline-xfo"
+              srcdoc="<p>Inline markup</p><script>document.body.textContent='Unexpected'</script>"></iframe>
+            <iframe id="sandboxed" sandbox src="/inline-child"></iframe>"#.to_vec(),
+        ),
+        "/heading-starts-hidden" | "/heading-script-fails" | "/heading-hidden-from-assistive-tech" => {
+            let script = if path == "/heading-starts-hidden" { "" } else { "<script>missingStartup()</script>" };
+            let hidden = if path == "/heading-hidden-from-assistive-tech" { " aria-hidden=true" } else { "" };
+            ("200 OK", "text/html", format!(r#"
+                <!doctype html><body><header><h1>Site name</h1></header>
+                <main><div id="opening" style="opacity:0"{hidden}><h1>Published title</h1></div>
+                  <div id="other" style="opacity:0">Separate hidden content</div>
+                </main>{script}
+            "#).into_bytes())
+        }
+        "/module-page" => (
+            "200 OK", "text/html",
+            format!(r#"<!doctype html><body>
+            <script type="importmap">{{"imports":{{"fixture-state":"/state-module.js","fixture-cross":"http://localhost:{port}/cors-module.js"}}}}</script>
+            <script>window.moduleOrder = ["classic"]; var value = "classic scope";</script>
+            <script type="module" src="/entry-module.js"></script>
+            <script>
+              document.addEventListener("DOMContentLoaded", () => {{
+                window.moduleOrder.push("ready");
+              }});
+              moduleOrder.push("parser finished");
+              import("http://localhost:{port}/blocked-module.js").then(
+                () => window.corsRejected = false, () => window.corsRejected = true
+              );
+            </script>"#).into_bytes(),
+        ),
+        "/state-module.js" => ("200 OK", "text/javascript", br#"
+            window.moduleOrder.push("state");
+            export let value = 1;
+            export function increase() { value += 1; }
+            export default function get() { return value; }
+        "#.to_vec()),
+        "/facade-module.js" => ("200 OK", "text/javascript", br#"
+            export {value as forwarded} from "fixture-state";
+            export * as namespace from "fixture-state";
+        "#.to_vec()),
+        "/entry-module.js" => ("200 OK", "text/javascript", br#"
+            import state, {increase, value} from "fixture-state";
+            import {forwarded, namespace} from "./facade-module.js";
+            import {allowed} from "fixture-cross";
+            if (this !== undefined || document.currentScript !== null || value !== 1 || !allowed)
+                throw new Error("module scope or initial value");
+            increase();
+            if (state() !== 2 || value !== 2 || forwarded !== 2 || namespace.value !== 2 ||
+                !import.meta.url.endsWith("/entry-module.js"))
+                throw new Error("module bindings");
+            if (Object.keys(namespace).join(",") !== "default,increase,value") throw new Error("namespace keys");
+            window.moduleOrder.push("entry");
+            performance.mark("module-running", {startTime: 12});
+            import("fixture-state").then(result => {
+                if (result !== namespace || result.value !== 2) throw new Error("module cache");
+                document.body.setAttribute("data-modules", "PASS");
+            });
+        "#.to_vec()),
+        "/cors-module.js" => {
+            headers.push(("Access-Control-Allow-Origin", "*".into()));
+            ("200 OK", "text/javascript", b"export const allowed = true;".to_vec())
+        }
+        "/blocked-module.js" => (
+            "200 OK", "text/javascript", b"window.corsRejected = false; export const allowed = false;".to_vec(),
+        ),
+        "/location-start" => {
+            redirect = Some("/location-final?q=Web%20Assembly#result".into());
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/location-final?q=Web%20Assembly" => (
+            "200 OK",
+            "text/html",
+            br#"<!doctype html><base href="/assets/"><script>
+                const initialLocation = [
+                    location.pathname, location.search, location.hash,
+                    decodeURIComponent((location.search + location.hash).substring(1)),
+                    document.URL === location.href,
+                    document.location === window.location,
+                    document.defaultView === window,
+                    String(location) === location.href,
+                    document.baseURI === location.origin + '/assets/'
+                ].join('|');
+                location.search = 'q=next';
+            </script>"#.to_vec(),
+        ),
+        "/legacy-frames" => (
+            "200 OK",
+            "text/html",
+            b"<title>Legacy frames</title><frameset cols='18,82'><frame src='/frame-menu' name='menu'><frame src='/frame-body' name='body'></frameset>".to_vec(),
+        ),
+        "/frame-menu" => (
+            "200 OK",
+            "text/html",
+            b"<body bgcolor='#eef'><a href='/frame-body' target='body'>Menu link</a></body>".to_vec(),
+        ),
+        "/frame-body" => (
+            "200 OK",
+            "text/html",
+            b"<body background='/assets/image.png'><h1 align='center'>Frame body</h1></body>".to_vec(),
+        ),
+        "/wasm.wasm" | "/wasm-wrong-type" | "/wasm-not-found" => {
+            let status = if path == "/wasm-not-found" { "404 Not Found" } else { "200 OK" };
+            let media = if path == "/wasm-wrong-type" { "application/octet-stream" } else { "application/wasm" };
+            // (module (func (export "answer") (result i32) i32.const 42))
+            let body = b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x07\x0a\x01\x06answer\0\0\x0a\x06\x01\x04\0\x41\x2a\x0b";
+            (status, media, body.to_vec())
+        }
+        "/redirect" => {
+            redirect = Some("/page".into());
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/page" => {
+            let html = r#"<!doctype html><meta charset="utf-8">
+                <title>資産付きページ</title><base href="/assets/">
+                <style>#marker { color: blue }</style><link id=sheet rel=stylesheet href="page.css">
+                <script src="page.js" defer></script><script src="not-script.txt"></script>
+                <p id=marker>initial</p><img id=picture src="image.png" alt="pixel" width=32>
+                <a id=next href="../plain">next</a>
+                <script>document.body.addEventListener("click", event => event.preventDefault())</script>"#;
+            let encoded = encoding_rs::SHIFT_JIS.encode(html).0.into_owned();
+            ("200 OK", "text/html; charset=Shift_JIS", encoded)
+        }
+        "/search-fixture" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br#"<!doctype html>
+                <title>WebAssembly results</title>
+                <style>
+                    body { font-family: sans-serif; }
+                    .result { display: block; margin: 8px; }
+                    .result-title { color: #1257a6; font-size: 18px; }
+                    .result-url { color: #188038; }
+                </style>
+                <main id=results aria-label="Search results">
+                  <article class=result>
+                    <a class=result-title href="https://webassembly.org/">WebAssembly</a>
+                    <cite class=result-url>https://webassembly.org/</cite>
+                    <p>WebAssembly is a code format for the web.</p>
+                  </article>
+                  <article class=result>
+                    <a class=result-title href="https://developer.mozilla.org/en-US/docs/WebAssembly">WebAssembly | MDN</a>
+                    <cite class=result-url>https://developer.mozilla.org/</cite>
+                    <p>WebAssembly enables high-performance applications.</p>
+                  </article>
+                </main>
+                <script>
+                  const results = document.querySelectorAll('.result');
+                  document.title = `${results.length} results for WebAssembly`;
+                    const firstResult = results[0];
+                  firstResult.scrollIntoView({block: 'nearest'});
+                  firstResult.setAttribute(
+                    'data-rect-width',
+                    String(firstResult.getBoundingClientRect().width)
+                  );
+                  document.getElementById('results').setAttribute(
+                    'data-browser-api',
+                    [
+                      new Date(0).toGMTString(),
+                      String(performance.timing.navigationStart > 0),
+                      String(performance.now() >= 0)
+                    ].join('|')
+                  );
+                  document.getElementById('results').setAttribute(
+                    'data-summary',
+                    new Intl.ListFormat('en-US').format(
+                      Array.from(results).map(result => result.querySelector('.result-title').textContent)
+                    )
+                  );
+                </script>"#.to_vec(),
+        ),
+        "/google-results-fixture" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            br#"<!doctype html><title>WebAssembly - Google Search</title>
+              <div id="search" role="main" aria-label="Search results">
+                <div class="MjjYud" data-ved="1"><a href="https://webassembly.org/"><h3 role="heading" aria-level="3">WebAssembly</h3></a><cite>https://webassembly.org/</cite><span>WebAssembly is a standard.</span></div>
+                <div class="MjjYud" data-ved="2"><a href="https://developer.mozilla.org/en-US/docs/WebAssembly"><h3 role="heading" aria-level="3">WebAssembly | MDN</h3></a><cite>https://developer.mozilla.org/</cite><span>Learn WebAssembly.</span></div>
+              </div>
+              <script>
+                const cards = document.querySelectorAll('.MjjYud');
+                const links = Array.from(cards).map(card =>
+                  new URL(card.querySelector('a').getAttribute('href'))
+                );
+                const result = {};
+                Object.defineProperties(result, {
+                  count: {value: new Intl.NumberFormat('en-US').format(cards.length)},
+                  firstHost: {value: links[0].hostname},
+                  cardWidth: {value: cards[0].getBoundingClientRect().width}
+                });
+                document.getElementById('search').setAttribute('data-result-count', result.count);
+                document.getElementById('search').setAttribute('data-first-host', result.firstHost);
+                document.getElementById('search').setAttribute('data-card-width', String(result.cardWidth));
+              </script>"#.to_vec(),
+        ),
+        "/test-app/" => (
+            "200 OK",
+            "text/html",
+            br#"<!doctype html><title>Sample site</title><link rel=manifest href="/test-app/site.webmanifest">"#.to_vec(),
+        ),
+        "/test-app/site.webmanifest" => (
+            "200 OK",
+            "application/manifest+json",
+            br#"{"name":"Sample App","id":"sample-app","start_url":"./home","scope":"./","display":"standalone"}"#.to_vec(),
+        ),
+        "/test-app/home" => ("200 OK", "text/html", b"<title>App Home</title>".to_vec()),
+        "/assets/page.css" => (
+            "200 OK",
+            "text/css",
+            b"#marker {color: red} img {width:24px}".to_vec(),
+        ),
+        "/dynamic-scripts" => (
+            "200 OK", "text/html",
+            br#"<!doctype html><p id=marker></p><script id=initial>
+            const marker = document.getElementById('marker');
+            marker.dataset.initial = document.currentScript.id;
+            const script = document.createElement("script");
+            script.id = "external";
+            script.src = "/assets/dynamic.js";
+            script.addEventListener("load", () => marker.dataset.loaded = "yes");
+            script.onload = () => marker.dataset.handler = "yes";
+            document.head.appendChild(script);
+            const inert = document.createElement('div');
+            inert.innerHTML = '<script>marker.dataset.inert="no"<\/script>';
+            document.body.appendChild(inert);
+            </script>"#.to_vec(),
+        ),
+        "/assets/dynamic.js" => (
+            "200 OK", "text/javascript",
+            br#"marker.dataset.external = document.currentScript.id;
+                Promise.resolve().then(() => marker.dataset.after = String(document.currentScript));"#.to_vec(),
+        ),
+        "/assets/page.js" => (
+            "200 OK",
+            "text/javascript",
+            br#"
+            document.getElementById("marker").textContent = "after defer";
+            document.getElementById("picture").setAttribute("height", "13");
+        "#
+            .to_vec(),
+        ),
+        "/assets/not-script.txt" => (
+            "200 OK",
+            "application/json",
+            b"throw 'invalid MIME ran';".to_vec(),
+        ),
+        "/assets/replacement.png" | "/assets/image.png" => {
+            let mut png = Vec::new();
+            let width = if path == "/assets/replacement.png" {
+                4
+            } else {
+                2
+            };
+            let pixels = vec![200; width as usize * 4];
+            PngEncoder::new(&mut png)
+                .write_image(&pixels, width, 1, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            ("200 OK", "image/png", png)
+        }
+        "/forms" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            r#"<!doctype html><base href="/assets/">
+              <form id=form method=POST action="redirect307">
+                <input id=term name=q value=before>
+                <input name=ignore type=checkbox>
+                <input id=check name=check type=checkbox>
+                <input name=_charset_ type=hidden>
+                <fieldset disabled><legend><input name=legend value=ok></legend><input name=ignore value=no></fieldset>
+                <textarea name=lines>1
+2</textarea>
+                <select name=choice><option disabled>first<option value=two>second</select>
+                <button id=send name=which value=post>Send</button>
+                <button id=get name=which value=get formmethod=get formaction="/echo?old=discard#keep">Find</button>
+                <button id=plain name=which value=plain formenctype=text/plain formaction="/echo-plain">Plain text</button>
+                <button id=cancel formmethod=get formaction="/forbidden">Cancel</button>
+              </form>
+              <input form=form name=tail value=last>
+              <script>
+                var form = document.getElementById("form");
+                var term = document.getElementById("term");
+                form.addEventListener("submit", event => {
+                    if (event.submitter.id === "cancel") { event.preventDefault(); }
+                    else if (event.submitter.id === "send") { term.value = "東京 + test"; }
+                });
+                document.getElementById("check").checked = true;
+              </script>"#.as_bytes().to_vec(),
+        ),
+        "/assets/redirect307" => {
+            redirect = Some("../redirect303".into());
+            ("307 Temporary Redirect", "text/plain", Vec::new())
+        }
+        "/redirect303" => {
+            let expected = b"q=%E6%9D%B1%E4%BA%AC+%2B+test&check=on&_charset_=UTF-8&legend=ok&lines=1%0D%0A2&choice=two&which=post&tail=last";
+            if method == "POST" && content_type == "application/x-www-form-urlencoded" && submitted == expected {
+                redirect = Some("/echo?post=ok".into());
+                ("303 See Other", "text/plain", Vec::new())
+            } else {
+                ("400 Bad Request", "text/plain", submitted)
+            }
+        }
+        path if path.starts_with("/echo?") => (
+            "200 OK",
+            "text/plain; charset=utf-8",
+            format!("{method} {path} length={content_length}").into_bytes(),
+        ),
+        "/echo-plain" if method == "POST" && content_type == "text/plain" => {
+            ("200 OK", "text/plain; charset=utf-8", submitted)
+        }
+        "/import-page" => (
+            "200 OK", "text/html; charset=utf-8",
+            br#"<!doctype html><base href="/inline/">
+                <style id=inline>
+                    @import "false.css" supports(display: unsupported-layout);
+                    @import "width.css" supports(display: flex) screen and (min-width:400px);
+                    #target {height:10px}
+                    @import "late.css";
+                </style>
+                <link rel=stylesheet href=/assets/css-jump>
+                <div id=target></div>"#.to_vec(),
+        ),
+        "/assets/css-jump" => {
+            redirect = Some("/theme/root.css".into());
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/theme/root.css" => (
+            "200 OK", "text/css",
+            br#"@import url(deep/core.css);
+                @import "wrong-type";
+                #target {height:20px}"#.to_vec(),
+        ),
+        "/theme/deep/core.css" => (
+            "200 OK", "text/css",
+            br#"@import "../root.css";
+                #target {height:15px; padding-left:3px}"#.to_vec(),
+        ),
+        "/theme/wrong-type" => (
+            "200 OK", "text/plain",
+            b"#target {width:95px}".to_vec(),
+        ),
+        "/inline/width.css" => ("200 OK", "text/css", b"#target {width:34px}".to_vec()),
+        "/computed-page" => (
+            "200 OK", "text/html",
+            br#"<!doctype html><style id=inline>
+                html { --ink: blue }
+                #tile { width: 45%; padding: 5px; border: 2px solid red }
+                @media (min-width:450px) { #tile { width: 50% } }
+                </style>
+                <link rel=stylesheet href="/computed.css">
+                <main style="width:400px"><div id=tile>example</div></main>
+                <script>
+                    window.report = [];
+                    let tile = document.getElementById('tile');
+                    let style = getComputedStyle(tile);
+                    report.push(style.color, style.getPropertyValue('font-size'), style.width);
+                    document.getElementById('inline').textContent += '#tile { width: 130px }';
+                    report.push(style.width);
+                </script>
+                <script src="/computed-deferred.js" defer></script>"#.to_vec()
+        ),
+        "/computed.css" => (
+            "200 OK", "text/css",
+            b"@import '/computed-import.css' layer(theme); main { font-size: 22px }".to_vec()
+        ),
+        "/computed-import.css" => (
+            "200 OK", "text/css",
+            b"#tile { color: var(--ink); background-color: rgba(0, 128, 0, 0.5) }".to_vec()
+        ),
+        "/computed-deferred.js" => (
+            "200 OK", "text/javascript",
+            b"report.push(getComputedStyle(document.getElementById('tile')).backgroundColor);".to_vec()
+        ),
+        "/layer-page" => (
+            "200 OK", "text/html",
+            br#"<!doctype html>
+                <style>
+                @layer reset, framework.components;
+                @import "/layer-import.css" layer(framework.components) supports(display:grid);
+                @import "/layer-anonymous.css" layer screen and (min-width:400px);
+                @layer late;
+                @import "/inline/false.css";
+                @layer reset { #box { width: 20px; height: 10px !important } }
+                @layer framework.components { #box { width: 40px } }
+                </style><div id=box></div>"#.to_vec(),
+        ),
+        "/layer-import.css" => (
+            "200 OK", "text/css",
+            b"@import '/layer-nested.css' layer(nested); #box { width: 25px; height: 14px !important }".to_vec(),
+        ),
+        "/layer-nested.css" => (
+            "200 OK", "text/css", b"#box { width: 15px; padding-left:5px }".to_vec(),
+        ),
+        "/layer-anonymous.css" => (
+            "200 OK", "text/css", b"#box { width: 68px; height: 15px !important }".to_vec(),
+        ),
+        "/inline/false.css" => {
+            set_cookies.push("unsupported_import_fetched=1; Path=/");
+            ("200 OK", "text/css", b"#target {height:999px}".to_vec())
+        }
+        "/inline/late.css" => ("200 OK", "text/css", b"#target {width:999px}".to_vec()),
+        "/inline/new.css" => ("200 OK", "text/css", b"#target {width:60px}".to_vec()),
+        "/xhtml" => {
+            let source = r#"<?xml version="1.0" encoding="UTF-16"?>
+                <!DOCTYPE html SYSTEM "unused.dtd">
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                <head><title>日本語の XHTML</title>
+                <style><![CDATA[div > p { color: red } #box { width: 42px }]]></style>
+                </head><body><div id="box"/><p id="after" Data-Case="Kept">Hello &amp; XML</p></body></html>"#;
+            let body = [0xff, 0xfe].into_iter().chain(
+                source.encode_utf16().flat_map(u16::to_le_bytes)
+            ).collect();
+            ("200 OK", "application/xhtml+xml", body)
+        }
+        "/invalid-xhtml" => (
+            "200 OK", "application/xhtml+xml", b"<html><body></html>".to_vec(),
+        ),
+        "/internal-dtd" => (
+            "200 OK", "application/xhtml+xml",
+            br#"<!DOCTYPE html [<!ENTITY greeting "hello">]><html>&greeting;</html>"#.to_vec(),
+        ),
+        "/session/start" => {
+            set_cookies.extend([
+                "server=alive; Path=/; HttpOnly; SameSite=Strict",
+                "lax=alive; Path=/; SameSite=Lax",
+                "private=only; Path=/session",
+                "discarded=unsafe; Path=/; SameSite=None",
+                "expired=gone; Path=/; Max-Age=0",
+            ]);
+            redirect = Some("/session/continue".into());
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/session/continue" => (
+            "200 OK", "text/html; charset=utf-8",
+            format!(r#"<!doctype html><p id=incoming>{cookies}</p><p id=script></p>
+                <script>
+                    document.cookie = "client=on; Path=/";
+                    document.cookie = "server=bad; Path=/";
+                    document.cookie = "spoof=bad; Path=/; HttpOnly";
+                    document.getElementById("script").textContent = document.cookie;
+                </script>"#).into_bytes(),
+        ),
+        "/session/expire" => {
+            set_cookies.push("lax=gone; Max-Age=0; Path=/");
+            ("200 OK", "text/plain", Vec::new())
+        }
+        "/foreign" => (
+            "200 OK", "text/html; charset=utf-8",
+            format!(r#"<!doctype html><p id=network>pending</p>
+                <script src="http://127.0.0.1:{port}/stamp.js"></script>
+                <form id=foreign action="http://127.0.0.1:{port}/cookie-post" method=post>
+                    <button id=submit>Send</button>
+                </form>"#).into_bytes(),
+        ),
+        "/own-resource" => (
+            "200 OK", "text/html; charset=utf-8",
+            b"<!doctype html><p id=network>pending</p><script src=/stamp.js></script>".to_vec(),
+        ),
+        "/stamp.js" => {
+            set_cookies.push("resource=kept; Path=/; SameSite=Lax");
+            ("200 OK", "text/javascript",
+             format!("document.getElementById('network').textContent = '{}';", cookies).into_bytes())
+        }
+        "/cookie-post" if method == "POST" && cookies.is_empty() => {
+            redirect = Some("/cookie-echo".into());
+            ("303 See Other", "text/plain", Vec::new())
+        }
+        "/session/hop" => {
+            redirect = Some(format!("http://localhost:{port}/turn-back"));
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/turn-back" => {
+            redirect = Some(format!("http://127.0.0.1:{port}/cookie-echo"));
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/fetch-abort" => ("200 OK", "text/html", b"<!doctype html><title>Abort</title>".to_vec()),
+        "/fetch-abort-no-request" => {
+            set_cookies.push("unexpected=1; Path=/");
+            ("200 OK", "text/plain", b"unexpected".to_vec())
+        }
+        "/fetch-abort-response" => ("200 OK", "text/plain", b"buffered".to_vec()),
+        "/fetch" => {
+            set_cookies.push("api=session; Path=/; HttpOnly");
+            ("200 OK", "text/html; charset=utf-8", br#"<!doctype html><base href="/api/">
+                <p id=marker>initial</p><button id=go>Fetch</button>
+                <script>
+                var marker = document.getElementById('marker');
+                var trace = 'sync';
+                fetch('redirect', {
+                    method: 'post', body: 'payload',
+                    headers: [['X-Kaze-Test', ' custom '], ['Cookie', 'forged=1']]
+                }).then(response => {
+                    if (trace !== 'sync,microtask' || response.status !== 404 ||
+                        response.ok || !response.redirected || response.bodyUsed ||
+                        !response.headers.has('CONTENT-TYPE') ||
+                        response.headers.get('Set-Cookie') !== null) { throw 'metadata'; }
+                    return response.json().then(value => {
+                        if (!response.bodyUsed || value.answer[0] !== 42) { throw 'JSON'; }
+                        return response.text().then(() => { throw 'body reusable'; }, error => error.name);
+                    });
+                }).then(result => { marker.textContent = result; })
+                  .catch(error => { marker.textContent = 'failure ' + error; });
+                queueMicrotask(() => { trace += ',microtask'; });
+                document.getElementById('go').addEventListener('click', () => {
+                    fetch('cross').then(() => 'leaked', error => error.name)
+                        .then(value => fetch('/cookie-echo#ignore', {credentials: 'omit'})
+                            .then(response => response.text())
+                            .then(cookies => { marker.textContent = value + ':' + cookies; }));
+                });
+                </script>"#.to_vec())
+        }
+        "/api/redirect" if method == "POST" && submitted == b"payload"
+            && cookies == "api=session" && custom == "custom"
+            && origin == format!("http://{host}") => {
+            redirect = Some("result".into());
+            ("303 See Other", "text/plain", Vec::new())
+        }
+        "/api/result" if method == "GET" && cookies == "api=session" && content_type.is_empty() => {
+            set_cookies.push("api_result=stored; Path=/");
+            ("404 Not Found", "application/json", br#"{"answer":[42]}"#.to_vec())
+        }
+        "/api/cross" => {
+            redirect = Some(format!("http://localhost:{port}/cookie-echo"));
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/cors-seed" => {
+            set_cookies.push("cross=permitted; Path=/; SameSite=None; Secure; HttpOnly");
+            ("200 OK", "text/html", b"<!doctype html><p>seeded</p>".to_vec())
+        }
+        "/cors-page" => (
+            "200 OK", "text/html",
+            format!(r#"<!doctype html><p id=out>waiting</p><script>
+                var remote = 'http://localhost:{port}';
+                var out = document.getElementById('out');
+                var get = fetch(remote + '/cors-open').then(response => {{
+                    if (response.type !== 'cors' || response.headers.has('x-hidden') ||
+                        response.headers.get('x-visible') !== 'shown' ||
+                        response.headers.has('set-cookie')) throw 'filter';
+                    return response.text();
+                }});
+                var write = get.then(payload => fetch(remote + '/cors-write', {{
+                    method:'PUT', headers:{{'X-Kaze-Test':'preflight', 'Content-Type':'application/json'}},
+                    credentials:'include', body: JSON.stringify({{ok:payload === 'default'}})
+                }})).then(response => response.text());
+                var denied = (promise) => promise.then(() => 'unexpected', error => error.name);
+                var jump = fetch(remote+'/cors-jump', {{headers:{{Authorization:'test value'}}}})
+                    .then(response => {{ if (!response.redirected) throw 'not redirected'; return response.text(); }});
+                Promise.all([get,write,jump,
+                    denied(fetch(remote+'/cors-open', {{credentials:'include'}})),
+                    denied(fetch(remote+'/cors-open', {{mode:'same-origin'}})),
+                    denied(fetch(remote+'/cors-denied', {{method:'PUT'}}))
+                ]).then(values => {{ out.textContent = values.join('|'); }})
+                  .catch(error => {{ out.textContent = 'failure ' + error; }});
+            </script>"#).into_bytes(),
+        ),
+        "/cors-open" if origin == format!("http://127.0.0.1:{port}") => {
+            headers.extend([
+                ("Access-Control-Allow-Origin", "*".into()),
+                ("Access-Control-Expose-Headers", "X-Visible, Set-Cookie".into()),
+                ("X-Visible", "shown".into()),
+                ("X-Hidden", "secret".into()),
+            ]);
+            set_cookies.push("not_exposed=yes; Path=/");
+            ("200 OK", "text/plain", if cookies.is_empty() {b"default".to_vec()} else {b"credentialed".to_vec()})
+        }
+        "/cors-write" if method == "OPTIONS" && cookies.is_empty()
+            && requested_method == "PUT" && requested_headers == "content-type,x-kaze-test"
+            && origin == format!("http://127.0.0.1:{port}") => {
+            headers.extend([
+                ("Access-Control-Allow-Origin", origin),
+                ("Access-Control-Allow-Credentials", "true".into()),
+                ("Access-Control-Allow-Methods", "PUT".into()),
+                ("Access-Control-Allow-Headers", "Content-Type, X-Kaze-Test".into()),
+            ]);
+            ("204 No Content", "text/plain", Vec::new())
+        }
+        "/cors-write" if method == "PUT" && cookies == "cross=permitted"
+            && custom == "preflight" && submitted == br#"{"ok":true}"#
+            && origin == format!("http://127.0.0.1:{port}") => {
+            headers.extend([
+                ("Access-Control-Allow-Origin", origin),
+                ("Access-Control-Allow-Credentials", "true".into()),
+            ]);
+            ("200 OK", "text/plain", b"write".to_vec())
+        }
+        "/cors-jump" if method == "OPTIONS" && requested_method == "GET"
+            && requested_headers == "authorization" && authorization.is_empty() => {
+            headers.push(("Access-Control-Allow-Origin", "*".into()));
+            headers.push(("Access-Control-Allow-Headers", "Authorization".into()));
+            ("204 No Content", "text/plain", Vec::new())
+        }
+        "/cors-jump" if authorization == "test value"
+            && origin == format!("http://127.0.0.1:{port}") => {
+            headers.push(("Access-Control-Allow-Origin", "*".into()));
+            redirect = Some(format!("http://127.0.0.1:{port}/cors-return"));
+            ("302 Found", "text/plain", Vec::new())
+        }
+        "/cors-return" if origin == "null" && authorization.is_empty()
+            && cookies.is_empty() => {
+            headers.push(("Access-Control-Allow-Origin", "null".into()));
+            ("200 OK", "text/plain", b"redirected".to_vec())
+        }
+        "/cors-denied" if method == "OPTIONS" => (
+            "403 Forbidden", "text/plain", Vec::new(),
+        ),
+        "/cors-denied" => {
+            set_cookies.push("unexpected_write=1; Path=/; SameSite=None; Secure");
+            ("200 OK", "text/plain", Vec::new())
+        }
+        "/cookie-echo" | "/session-cookie-lookalike" => ("200 OK", "text/plain", cookies.into_bytes()),
+        "/plain" => (
+            "200 OK",
+            "text/plain; charset=utf-8",
+            b"<script>bad</script>&\n".to_vec(),
+        ),
+        "/loop" => {
+            redirect = Some("/loop".into());
+            ("301 Moved Permanently", "text/plain", Vec::new())
+        }
+        _ => (
+            "404 Not Found",
+            "text/html",
+            b"<title>missing</title>".to_vec(),
+        ),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    )?;
+    if let Some(location) = redirect {
+        write!(stream, "Location: {location}\r\n")?;
+    }
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    for cookie in set_cookies {
+        write!(stream, "Set-Cookie: {cookie}\r\n")?;
+    }
+    write!(stream, "\r\n")?;
+    stream.write_all(&body)
+}
+
+#[test]
+fn installed_site_apps_persist_and_require_browser_initiated_installation() {
+    let profile = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    let source = server.url("/test-app/");
+    let cancel = AtomicBool::new(false);
+    let network = Network::default().with_extension_profile(profile.path());
+    let mut install = address("kaze:apps").unwrap();
+    install
+        .query_pairs_mut()
+        .append_pair("install", source.as_str());
+    let unauthorized = network
+        .navigate_from(install.clone(), &source, &cancel)
+        .unwrap();
+    assert!(
+        !unauthorized
+            .document()
+            .text_content(kaze::html::Document::ROOT)
+            .contains("Sample App")
+    );
+    assert!(
+        network
+            .load(install, &cancel)
+            .unwrap()
+            .document()
+            .text_content(kaze::html::Document::ROOT)
+            .contains("追加しました")
+    );
+    let reopened = Network::default().with_extension_profile(profile.path());
+    let manager = reopened
+        .load(address("kaze:apps").unwrap(), &cancel)
+        .unwrap();
+    let start = server.url("/test-app/home");
+    let link = manager
+        .document()
+        .walk(kaze::html::Document::ROOT)
+        .find_map(|(id, node)| (node.attribute("href") == Some(start.as_str())).then_some(id))
+        .unwrap();
+    let launch = manager.link(link).unwrap();
+    assert_eq!(
+        reopened
+            .navigate_from(launch, manager.url(), &cancel)
+            .unwrap()
+            .title(),
+        "App Home"
+    );
+}
+
+#[test]
+fn initial_scripts_see_the_redirected_location_and_can_navigate() {
+    use kaze::js::Value;
+
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/location-start"), &AtomicBool::new(false))
+        .unwrap();
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(
+        page.scripts().evaluate("initialLocation").unwrap(),
+        Value::String(
+            "/location-final|?q=Web%20Assembly|#result|q=Web Assembly#result|true|true|true|true|true"
+                .into()
+        ),
+    );
+    assert_eq!(
+        page.scripts().take_navigation().as_deref(),
+        Some(server.url("/location-final?q=next#result").as_str()),
+    );
+}
+
+#[test]
+fn http_document_uses_final_url_charsets_assets_and_script_order() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network
+        .load(server.url("/redirect#marker"), &cancel)
+        .unwrap();
+    assert_eq!(page.url(), &server.url("/page#marker"));
+    assert_eq!(page.status(), Some(200));
+    assert_eq!(page.title(), "資産付きページ");
+    let document = page.document();
+    let marker = document.element_by_id("marker").unwrap();
+    let picture = document.element_by_id("picture").unwrap();
+    let next = document.element_by_id("next").unwrap();
+    assert_eq!(document.text_content(marker), "after defer");
+    assert_eq!(page.link(next), Some(server.url("/plain")));
+    assert_eq!(page.resources().images.get(&picture).unwrap().width, 2);
+    let mut shaper = RasterMeasurer::new().unwrap();
+    let layout = layout_with_resources(
+        document,
+        page.resources(),
+        Viewport {
+            width: 500.0,
+            height: 300.0,
+        },
+        &mut shaper,
+    );
+    assert!(layout.fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(paint) if paint.color == kaze::css::Color(255,0,0,255) && paint.text == "after")
+    }));
+    assert!(layout.fragments().any(|(rect, fragment)| {
+        matches!(fragment.kind, FragmentKind::Image(_)) && rect.width == 24.0 && rect.height == 13.0
+    }));
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert!(!page.scripts().click(next).unwrap());
+    page.scripts()
+        .evaluate(r#"document.getElementById("picture").setAttribute("src", "replacement.png")"#)
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert_eq!(page.resources().images.get(&picture).unwrap().width, 4);
+}
+
+#[test]
+fn real_search_result_fixture_runs_scripts_and_renders_result_text() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network
+        .load(server.url("/search-fixture"), &cancel)
+        .unwrap();
+    let document = page.document();
+    let results = document
+        .walk(kaze::html::Document::ROOT)
+        .filter(|(_, node)| node.attribute("class") == Some("result"))
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 2);
+    assert_eq!(page.title(), "2 results for WebAssembly");
+    let results_node = document.element_by_id("results").unwrap();
+    let summary = document
+        .node(results_node)
+        .attribute("data-summary")
+        .unwrap();
+    assert_eq!(summary, "WebAssembly and WebAssembly | MDN");
+    assert_eq!(
+        document.node(results[0].0).attribute("data-rect-width"),
+        Some("768")
+    );
+    assert!(
+        document
+            .node(results_node)
+            .attribute("data-browser-api")
+            .is_some_and(|value| value.ends_with("|true|true"))
+    );
+    let mut shaper = RasterMeasurer::new().unwrap();
+    let layout = page.layout(
+        Viewport {
+            width: 1280.0,
+            height: 800.0,
+        },
+        &mut shaper,
+    );
+    let text = layout
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(paint) => Some(paint.text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(text.contains("WebAssembly"));
+    assert!(text.contains("webassembly.org"));
+    assert!(text.contains("WebAssembly enables high-performance applications."));
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+}
+
+#[test]
+fn google_result_fixture_covers_result_cards_and_number_formatting() {
+    let server = Server::start();
+    let network = Network::default();
+    let mut page = network
+        .load(
+            server.url("/google-results-fixture"),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let document = page.document();
+    let cards = document
+        .walk(kaze::html::Document::ROOT)
+        .filter(|(_, node)| node.attribute("class") == Some("MjjYud"))
+        .collect::<Vec<_>>();
+    assert_eq!(cards.len(), 2);
+    let search = document.element_by_id("search").unwrap();
+    assert_eq!(
+        document.node(search).attribute("data-result-count"),
+        Some("2")
+    );
+    assert_eq!(
+        document.node(search).attribute("data-first-host"),
+        Some("webassembly.org")
+    );
+    assert_eq!(
+        document.node(search).attribute("data-card-width"),
+        Some("784")
+    );
+    assert_eq!(document.node(cards[0].0).attribute("data-ved"), Some("1"));
+    assert_eq!(page.title(), "WebAssembly - Google Search");
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+}
+
+#[test]
+fn builtin_settings_page_is_addressable_and_renders() {
+    for input in ["kaze:settings", "kaze:settings?theme=dark"] {
+        let url = address(input).unwrap();
+        assert_eq!(url.scheme(), "kaze");
+        assert_eq!(url.path(), "settings");
+    }
+    assert!(matches!(
+        address("kaze:unknown"),
+        Err(LoadError::UnsupportedScheme)
+    ));
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let page = network
+        .load(address("kaze:settings").unwrap(), &cancel)
+        .unwrap();
+    let text = page.document().text_content(kaze::html::Document::ROOT);
+    assert!(text.contains("設定"), "{text}");
+    assert!(text.contains("外観"), "{text}");
+    let link = page
+        .document()
+        .walk(kaze::html::Document::ROOT)
+        .find_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
+        .expect("a settings option link");
+    assert_eq!(link.scheme(), "kaze");
+    assert_eq!(link.path(), "settings");
+    assert!(link.query().is_some_and(|query| query.contains("theme=")));
+}
+
+#[test]
+fn builtin_licenses_page_opens_from_settings() {
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let settings = network.load(address("kaze:settings").unwrap(), &cancel).unwrap();
+    let link = settings
+        .document()
+        .walk(kaze::html::Document::ROOT)
+        .filter_map(|(id, _)| settings.link(id))
+        .find(|url| url.path() == "licenses")
+        .expect("license link in settings");
+    assert_eq!(link, address("kaze:licenses").unwrap());
+    let licenses = network.load(link, &cancel).unwrap();
+    assert_eq!(licenses.title(), "オープンソースライセンス – Kaze Browser");
+    let text = licenses.document().text_content(kaze::html::Document::ROOT);
+    assert!(text.contains("Mozilla Public License Version 2.0"));
+    assert!(text.contains("Material Symbols"));
+    assert!(text.contains("rustls"));
+}
+
+#[test]
+fn scheme_redirect_cancel_and_plain_text_are_handled() {
+    let network = Network::default();
+    let server = Server::start();
+    let stop = AtomicBool::new(false);
+    let plain = network.load(server.url("/plain"), &stop).unwrap();
+    assert_eq!(
+        plain.document().text_content(kaze::html::Document::ROOT),
+        "<script>bad</script>&\n"
+    );
+    assert!(matches!(
+        address("file:///tmp/a"),
+        Err(LoadError::UnsupportedScheme)
+    ));
+    assert!(matches!(
+        address("http://user@localhost"),
+        Err(LoadError::InvalidAddress)
+    ));
+    assert!(matches!(
+        network.load(server.url("/loop"), &stop),
+        Err(LoadError::Redirect)
+    ));
+    assert_eq!(
+        network
+            .load(server.url("/no-file"), &stop)
+            .unwrap()
+            .status(),
+        Some(404)
+    );
+    stop.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        network.load(server.url("/page"), &stop),
+        Err(LoadError::Cancelled)
+    ));
+}
+
+#[test]
+fn native_form_submission_serializes_controls_dispatches_submit_and_follows_redirects() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/forms"), &cancel).unwrap();
+    let node = |page: &kaze::browser::Page, id| page.document().element_by_id(id).unwrap();
+    let form = node(&page, "form");
+    assert!(page.scripts().errors().is_empty());
+
+    let cancelled = node(&page, "cancel");
+    assert!(
+        page.form_submission(form, Some(cancelled))
+            .unwrap()
+            .is_none()
+    );
+
+    let search = node(&page, "get");
+    let request = page.form_submission(form, Some(search)).unwrap().unwrap();
+    let target = "/echo?q=before&check=on&_charset_=UTF-8&legend=ok&lines=1%0D%0A2&choice=two&which=get&tail=last";
+    assert_eq!(request.url(), &server.url(&format!("{target}#keep")));
+    let results = network.submit(request, &cancel).unwrap();
+    assert_eq!(results.url().fragment(), Some("keep"));
+    assert_eq!(
+        results.document().text_content(kaze::html::Document::ROOT),
+        format!("GET {target} length=0")
+    );
+
+    let plain = node(&page, "plain");
+    let request = page.form_submission(form, Some(plain)).unwrap().unwrap();
+    let results = network.submit(request, &cancel).unwrap();
+    assert_eq!(results.status(), Some(200));
+    assert_eq!(
+        results.document().text_content(kaze::html::Document::ROOT),
+        "q=before\ncheck=on\n_charset_=UTF-8\nlegend=ok\nlines=1\n2\nchoice=two\nwhich=plain\ntail=last\n"
+    );
+
+    let send = node(&page, "send");
+    let request = page.form_submission(form, Some(send)).unwrap().unwrap();
+    assert_eq!(request.url(), &server.url("/assets/redirect307"));
+    let result = network.submit(request, &cancel).unwrap();
+    assert_eq!(result.url(), &server.url("/echo?post=ok"));
+    assert_eq!(
+        result.document().text_content(kaze::html::Document::ROOT),
+        "GET /echo?post=ok length=0"
+    );
+}
+
+#[test]
+fn http_stylesheet_imports_keep_their_origin_order_media_and_final_url() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/import-page"), &cancel).unwrap();
+    let target = page.document().element_by_id("target").unwrap();
+    let bounds = |page: &kaze::browser::Page, width| {
+        let mut measure = RasterMeasurer::new().unwrap();
+        page.layout(
+            Viewport {
+                width,
+                height: 300.0,
+            },
+            &mut measure,
+        )
+        .box_rect(target)
+        .unwrap()
+    };
+    assert_eq!(
+        page.scripts().evaluate("document.cookie").unwrap(),
+        kaze::js::Value::String("".into())
+    );
+    let wide = bounds(&page, 500.0);
+    assert_eq!(wide.width, 37.0);
+    assert_eq!(wide.height, 20.0);
+    assert_eq!(bounds(&page, 300.0).width, 284.0);
+
+    page.scripts()
+        .evaluate(r#"document.getElementById("inline").textContent = '@import "new.css";'"#)
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert_eq!(bounds(&page, 500.0).width, 63.0);
+}
+
+#[test]
+fn xhtml_loading_uses_xml_namespaces_encoding_and_empty_elements() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let page = network.load(server.url("/xhtml"), &cancel).unwrap();
+    let doc = page.document();
+    let first = doc.element_by_id("box").unwrap();
+    let second = doc.element_by_id("after").unwrap();
+    assert_eq!(page.title(), "日本語の XHTML");
+    assert_eq!(doc.node(first).parent, doc.node(second).parent);
+    assert!(doc.node(first).children.is_empty());
+    assert_eq!(doc.node(second).attribute("Data-Case"), Some("Kept"));
+    assert_eq!(doc.text_content(second), "Hello & XML");
+    let mut measure = RasterMeasurer::new().unwrap();
+    let layout = page.layout(
+        Viewport {
+            width: 500.0,
+            height: 300.0,
+        },
+        &mut measure,
+    );
+    assert_eq!(layout.box_rect(first).unwrap().width, 42.0);
+    for url in ["/invalid-xhtml", "/internal-dtd"] {
+        assert!(matches!(
+            network.load(server.url(url), &cancel),
+            Err(LoadError::InvalidXhtml(_))
+        ));
+    }
+}
+
+#[test]
+fn cookies_survive_redirects_and_follow_navigation_and_script_scope() {
+    use kaze::html::Document;
+    let server = Server::start();
+    let network = Network::default();
+    let open_tab = network.clone();
+    let cancel = AtomicBool::new(false);
+    let text = |page: &kaze::browser::Page, id| {
+        let doc = page.document();
+        doc.text_content(doc.element_by_id(id).unwrap())
+    };
+
+    let page = network.load(server.url("/session/start"), &cancel).unwrap();
+    assert_eq!(page.url(), &server.url("/session/continue"));
+    assert_eq!(
+        text(&page, "incoming"),
+        "private=only; server=alive; lax=alive"
+    );
+    assert_eq!(text(&page, "script"), "private=only; lax=alive; client=on");
+    let echo = open_tab
+        .load(server.url("/session-cookie-lookalike"), &cancel)
+        .unwrap();
+    assert_eq!(
+        echo.document().text_content(Document::ROOT),
+        "server=alive; lax=alive; client=on"
+    );
+
+    let mut cross_site = server.url("/foreign");
+    cross_site.set_host(Some("localhost")).unwrap();
+    let mut foreign = open_tab.load(cross_site.clone(), &cancel).unwrap();
+    assert_eq!(text(&foreign, "network"), "");
+    let echo = open_tab
+        .navigate_from(server.url("/cookie-echo"), &cross_site, &cancel)
+        .unwrap();
+    assert_eq!(
+        echo.document().text_content(Document::ROOT),
+        "lax=alive; client=on"
+    );
+    let form = foreign.document().element_by_id("foreign").unwrap();
+    let submit = foreign.document().element_by_id("submit").unwrap();
+    let request = foreign
+        .form_submission(form, Some(submit))
+        .unwrap()
+        .unwrap();
+    let result = open_tab.submit(request, &cancel).unwrap();
+    assert_eq!(result.status(), Some(200));
+    assert_eq!(
+        result.document().text_content(Document::ROOT),
+        "lax=alive; client=on"
+    );
+    let redirected = open_tab.load(server.url("/session/hop"), &cancel).unwrap();
+    assert_eq!(
+        redirected.document().text_content(Document::ROOT),
+        "lax=alive; client=on"
+    );
+
+    let same_site = open_tab.load(server.url("/own-resource"), &cancel).unwrap();
+    assert_eq!(
+        text(&same_site, "network"),
+        "server=alive; lax=alive; client=on"
+    );
+    open_tab
+        .load(server.url("/session/expire"), &cancel)
+        .unwrap();
+    let echo = open_tab.load(server.url("/cookie-echo"), &cancel).unwrap();
+    assert_eq!(
+        echo.document().text_content(Document::ROOT),
+        "server=alive; client=on; resource=kept"
+    );
+}
+
+#[test]
+fn scripts_obey_document_csp_and_external_integrity() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/script-policy"), &cancel).unwrap();
+    assert_eq!(
+        page.scripts().evaluate(r#"
+            allowedInline && verified && rejected === 3 &&
+            [typeof unexpectedInline, typeof unexpectedDynamic, typeof unexpectedOnload,
+             typeof unexpectedClassic, typeof unexpectedModule].every(value => value === 'undefined')
+        "#).unwrap(),
+        kaze::js::Value::Boolean(true),
+    );
+    let mut page = network.load(server.url("/strict-dynamic-script-policy"), &cancel).unwrap();
+    assert_eq!(
+        page.scripts().evaluate("verified && typeof unexpectedClassic === 'undefined'").unwrap(),
+        kaze::js::Value::Boolean(true),
+    );
+    let mut page = network.load(server.url("/meta-script-policy"), &cancel).unwrap();
+    assert_eq!(
+        page.scripts().evaluate("typeof verified === 'undefined' && typeof unexpectedInline === 'undefined'").unwrap(),
+        kaze::js::Value::Boolean(true),
+    );
+}
+
+#[test]
+fn browser_modules_link_live_exports_in_document_order_and_enforce_cors() {
+    use kaze::js::Value;
+
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/module-page"), &cancel).unwrap();
+    let scripts = page.scripts();
+    assert!(scripts.errors().is_empty(), "{:?}", scripts.errors());
+    assert_eq!(
+        scripts
+            .evaluate("document.body.getAttribute('data-modules')")
+            .unwrap(),
+        Value::String("PASS".into())
+    );
+    assert_eq!(
+        scripts.evaluate("moduleOrder.join('/')").unwrap(),
+        Value::String("classic/parser finished/state/entry/ready".into())
+    );
+    assert_eq!(
+        scripts.evaluate("value").unwrap(),
+        Value::String("classic scope".into())
+    );
+    assert_eq!(
+        scripts.evaluate("corsRejected").unwrap(),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        scripts
+            .evaluate("performance.getEntriesByName('module-running')[0].startTime")
+            .unwrap(),
+        Value::Number(12.0)
+    );
+}
+
+#[test]
+fn fetch_resumes_scripts_with_cookies_and_checks_each_redirect_origin() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/fetch"), &cancel).unwrap();
+    let marker = page.document().element_by_id("marker").unwrap();
+    assert_eq!(page.document().text_content(marker), "initial");
+    let settle = |page: &mut kaze::browser::Page| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+            if !page.scripts().poll_fetch() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(!page.has_pending_fetch());
+        assert!(
+            page.scripts().errors().is_empty(),
+            "{:?}",
+            page.scripts().errors()
+        );
+    };
+    settle(&mut page);
+    assert_eq!(page.document().text_content(marker), "TypeError");
+    assert_eq!(
+        page.scripts().evaluate("document.cookie").unwrap(),
+        kaze::js::Value::String("api_result=stored".into())
+    );
+    let button = page.document().element_by_id("go").unwrap();
+    page.scripts().click(button).unwrap();
+    settle(&mut page);
+    assert_eq!(page.document().text_content(marker), "TypeError:");
+}
+
+#[test]
+fn failed_page_startup_reveals_the_published_main_title_only() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let viewport = Viewport { width: 600.0, height: 400.0 };
+    let mut measure = RasterMeasurer::new().unwrap();
+    for (path, expected) in [
+        ("/heading-starts-hidden", 0.0),
+        ("/heading-script-fails", 1.0),
+        ("/heading-hidden-from-assistive-tech", 0.0),
+    ] {
+        let mut page = network.load(server.url(path), &cancel).unwrap();
+        let title = page.document().element_by_id("opening").unwrap();
+        let other = page.document().element_by_id("other").unwrap();
+        let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);
+        let opacity = |node| {
+            layout.fragments().find_map(|(_, fragment)| {
+                if fragment.node == Some(node) && let FragmentKind::Box(paint) = &fragment.kind {
+                    Some(paint.opacity)
+                } else {
+                    None
+                }
+            })
+        };
+        assert_eq!(opacity(title), Some(expected), "{path}");
+        assert_eq!(opacity(other), Some(0.0), "{path}");
+        assert_eq!(page.document().node(title).attribute("style"), Some("opacity:0"));
+    }
+}
+
+#[test]
+fn legacy_frames_render_separate_documents_and_backgrounds() {
+    let server = Server::start();
+    let page = Network::default()
+        .load(server.url("/legacy-frames"), &AtomicBool::new(false))
+        .unwrap();
+    let viewport = Viewport {
+        width: 1000.0,
+        height: 400.0,
+    };
+    let layout = page.layout(viewport, &mut RasterMeasurer::new().unwrap());
+    assert_eq!(page.title(), "Legacy frames");
+    assert_eq!(layout.fragments[0].rect.width, 180.0);
+    assert_eq!(layout.fragments[1].rect.x, 180.0);
+    assert!(layout.fragments().any(|(rect, fragment)| rect.x < 180.0
+        && matches!(&fragment.kind, FragmentKind::Text(text) if text.text.contains("Menu"))));
+    assert!(layout.fragments().any(|(rect, fragment)| rect.x >= 180.0
+        && matches!(&fragment.kind, FragmentKind::Text(text) if text.text.contains("Frame"))));
+    assert!(
+        layout
+            .fragments()
+            .any(|(_, fragment)| matches!(&fragment.kind, FragmentKind::TiledBackground(_)))
+    );
+}
+
+#[test]
+fn cross_origin_iframes_own_their_viewport_and_respect_embedding_policies() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/inline-frames"), &cancel).unwrap();
+    let viewport = Viewport { width: 900.0, height: 500.0 };
+    let first = page.document().element_by_id("first").unwrap();
+    let mut measure = RasterMeasurer::new().unwrap();
+    let layout = page.layout(viewport, &mut measure);
+    let rect = layout.box_rect(first).unwrap();
+    assert_eq!((rect.width, rect.height), (180.0, 90.0));
+    assert!(layout.fragments().any(|(_, fragment)| {
+        fragment.node == Some(first)
+            && matches!(&fragment.kind, FragmentKind::Box(paint) if paint.background.3 == 0)
+    }));
+    assert!(page.document().element_by_id("inside").is_none());
+    let embedded = layout.fragments().find_map(|(rect, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
+            .then_some((rect, fragment.node))
+    }).unwrap();
+    assert_eq!(embedded.1, None);
+    assert_eq!(layout.node_at(embedded.0.x + 2.0, embedded.0.y + 2.0), Some(first));
+    assert!(!layout.fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Blocked")
+    }));
+    thread::sleep(Duration::from_millis(10));
+    assert!(page.poll_embedded_tasks(&cancel));
+    assert!(page.layout(viewport, &mut measure).fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Updated")
+    }));
+
+    let blocked = network.load(server.url("/inline-frames-policy"), &cancel).unwrap();
+    assert!(!blocked.layout(viewport, &mut measure).fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
+    }));
+}
+
+#[test]
+fn inline_markup_and_sandboxed_frames_render_without_running_scripts() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/inline-markup"), &cancel).unwrap();
+    let viewport = Viewport { width: 800.0, height: 400.0 };
+    let mut measure = RasterMeasurer::new().unwrap();
+    let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);
+    let rect = layout.box_rect(page.document().element_by_id("markup").unwrap()).unwrap();
+    assert_eq!((rect.width, rect.height), (224.0, 84.0));
+    assert!(layout.fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if text.text.contains("markup"))
+    }));
+    assert!(!page.poll_embedded_tasks(&cancel));
+    assert!(!layout.fragments().any(|(_, fragment)| {
+        matches!(&fragment.kind, FragmentKind::Text(text) if ["Unexpected", "Blocked", "Updated"].contains(&text.text.as_str()))
+    }));
+}
+
+#[test]
+fn cross_origin_images_send_only_the_origin_and_honor_no_referrer() {
+    let server = Server::start();
+    let page = Network::default()
+        .load(server.url("/image-referrer"), &AtomicBool::new(false))
+        .unwrap();
+    for id in ["with-origin", "without-origin"] {
+        let node = page.document().element_by_id(id).unwrap();
+        assert!(page.resources().images.contains_key(&node), "{id}");
+    }
+}
+
+#[test]
+fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated() {
+    let server = Server::start();
+    let mut page = Network::default().load(server.url("/page"), &AtomicBool::new(false)).unwrap();
+    page.scripts().evaluate(r#"
+        var remoteResult, localResult, ticks = 0;
+        const remote = new Worker(new URL('/ordinary-worker.js', location.href).href);
+        remote.addEventListener('message', event => remoteResult = event.data);
+        remote.postMessage({input: 41});
+        const url = URL.createObjectURL(new Blob([
+          'const id = setInterval(() => postMessage({worker: self === globalThis}), 5);'
+        ], {type: 'text/javascript'}));
+        const local = new Worker(url);
+        URL.revokeObjectURL(url);
+        local.onmessage = (event) => {
+            localResult = event.data;
+            ++ticks;
+            local.terminate();
+        };
+    "#).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        page.scripts().poll_timer();
+        if page.scripts().evaluate("remoteResult !== undefined && localResult !== undefined").unwrap() == kaze::js::Value::Boolean(true) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{:?}", page.scripts().errors());
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(30));
+    page.scripts().poll_timer();
+    assert_eq!(page.scripts().evaluate(
+        "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && ticks === 1"
+    ).unwrap(), kaze::js::Value::Boolean(true));
+}
+
+#[test]
+fn audio_context_decodes_wav_and_resumes_after_a_trusted_pointer_click() {
+    let mut page = kaze::js::ScriptPage::parse("<button id=play>Play</button>", kaze::js::Limits::default());
+    page.evaluate(r#"
+        var resumed = false, decoded;
+        const context = new AudioContext();
+        context.resume().then(() => resumed = true);
+        const bytes = new Uint8Array(48);
+        const data = new DataView(bytes.buffer);
+        function tag(offset, name) {
+            for (let i = 0; i < name.length; i++) bytes[offset+i] = name.charCodeAt(i);
+        }
+        tag(0,'RIFF'); data.setUint32(4,40,true); tag(8,'WAVE'); tag(12,'fmt ');
+        data.setUint32(16,16,true); data.setUint16(20,1,true); data.setUint16(22,1,true);
+        data.setUint32(24,44100,true); data.setUint32(28,88200,true);
+        data.setUint16(32,2,true); data.setUint16(34,16,true); tag(36,'data');
+        data.setUint32(40,4,true); data.setInt16(44,16384,true); data.setInt16(46,-16384,true);
+        context.decodeAudioData(bytes.buffer).then(buffer => decoded = buffer);
+    "#).unwrap();
+    assert_eq!(page.evaluate(
+        "context.state === 'suspended' && !resumed && decoded.length === 2 && decoded.getChannelData(0)[1] === -0.5"
+    ).unwrap(), kaze::js::Value::Boolean(true));
+    let button = page.document().element_by_id("play").unwrap();
+    page.click(button).unwrap();
+    assert_eq!(page.evaluate("context.state === 'running' && resumed").unwrap(), kaze::js::Value::Boolean(true));
+    assert_eq!(page.evaluate("context.close(); context.state").unwrap(), kaze::js::Value::String("closed".into()));
+}
+
+#[test]
+fn image_constructor_and_performance_are_available_to_documents() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/page"), &cancel).unwrap();
+    let result = page.scripts().evaluate(r#"
+        const start = performance.now();
+        const picture = new Image(12, 24);
+        picture.id = 'constructed-image';
+        picture.src = 'replacement.png';
+        picture.alt = 'example';
+        picture.width = 16;
+        const source = picture.src;
+        let invalidReceiver = false;
+        try { performance.now.call({}); } catch (error) { invalidReceiver = error instanceof TypeError; }
+        invalidReceiver && performance.now() >= start && performance.timeOrigin > 0 &&
+            picture instanceof Image && picture instanceof HTMLImageElement &&
+            picture.ownerDocument === document && !picture.isConnected &&
+            picture.getAttribute('width') === '16' && picture.height === 24 &&
+            picture.getAttribute('alt') === 'example'
+    "#).unwrap();
+    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(
+        page.scripts().evaluate("source").unwrap(),
+        kaze::js::Value::String(server.url("/assets/replacement.png").as_str().into()),
+    );
+    page.scripts()
+        .evaluate("document.body.appendChild(picture)")
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    let node = page.document().element_by_id("constructed-image").unwrap();
+    assert_eq!(page.resources().images.get(&node).unwrap().width, 4);
+}
+
+#[test]
+fn fetch_binary_bodies_and_wasm_streaming() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(r#"
+            var wasmResults;
+            const rejected = promise => promise.then(() => 'unexpected success', error => error.name);
+            const url = '/wasm.wasm';
+            const wasm = WebAssembly;
+            Promise.all([
+                fetch(url).then(response => response.arrayBuffer().then(buffer =>
+                    buffer instanceof ArrayBuffer && response.bodyUsed && wasm.validate(buffer))),
+                fetch(url).then(response => response.bytes().then(bytes =>
+                    bytes instanceof Uint8Array && bytes[1] === 97 && wasm.validate(bytes))),
+                wasm.instantiateStreaming(fetch(url)).then(result => result.instance.exports.answer()),
+                fetch(url).then(response => wasm.compileStreaming(response).then(module =>
+                    rejected(wasm.compileStreaming(response)).then(error =>
+                        module instanceof wasm.Module && response.bodyUsed && error === 'TypeError'))),
+                rejected(wasm.compileStreaming(fetch('/wasm-wrong-type'))),
+                rejected(wasm.instantiateStreaming(fetch('/wasm-not-found'))),
+                rejected(wasm.compileStreaming({ ok: true })),
+                wasm.compileStreaming(Promise.reject('original')).catch(reason => reason)
+            ]).then(result => { wasmResults = result.join('|'); });
+        "#)
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        if !page.scripts().poll_fetch() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(!page.has_pending_fetch());
+    assert_eq!(
+        page.scripts().evaluate("wasmResults").unwrap(),
+        kaze::js::Value::String("true|true|42|true|TypeError|TypeError|TypeError|original".into())
+    );
+}
+
+#[test]
+fn cors_filters_responses_and_preflights_credentialed_requests() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut seed = server.url("/cors-seed");
+    seed.set_host(Some("localhost")).unwrap();
+    network.load(seed.clone(), &cancel).unwrap();
+
+    let mut page = network.load(server.url("/cors-page"), &cancel).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        if !page.scripts().poll_fetch() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let out = page.document().element_by_id("out").unwrap();
+    assert_eq!(
+        page.document().text_content(out),
+        "default|write|redirected|TypeError|TypeError|TypeError"
+    );
+    let seeded = network
+        .load(seed.join("/cookie-echo").unwrap(), &cancel)
+        .unwrap();
+    assert_eq!(
+        seeded.document().text_content(kaze::html::Document::ROOT),
+        "cross=permitted"
+    );
+}
+
+#[test]
+fn web_storage_survives_navigation_and_isolates_tabs_and_origins() {
+    use kaze::js::Value;
+
+    let server = Server::start();
+    let other_origin = Server::start();
+    let profile = std::env::temp_dir().join(format!(
+        "kaze-profile-test-{}-{}",
+        std::process::id(),
+        server.address.port()
+    ));
+    let db = profile.join("local.sqlite3");
+    let cancel = AtomicBool::new(false);
+    let url = server.url("/own-resource");
+    let browser = Network::with_storage_profile(db.clone());
+    let first_tab = browser.new_tab();
+    let second_tab = browser.new_tab();
+    let mut page = first_tab.load(url.clone(), &cancel).unwrap();
+
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+        localStorage.clear();
+        sessionStorage.clear();
+        localStorage.theme = 'dark';
+        localStorage.setItem('private', '\ud800');
+        localStorage.setItem('clear', 5);
+        sessionStorage.setItem(10, 'cart');
+        localStorage === window.localStorage && localStorage instanceof Storage &&
+          localStorage.length === 3 && localStorage.key(0) === 'theme' &&
+          localStorage.key(9) === null && localStorage.getItem('unknown') === null &&
+          localStorage.unknown === undefined && localStorage.private === '\ud800' &&
+          localStorage.getItem('clear') === '5' && typeof localStorage.clear === 'function' &&
+          ('theme' in localStorage) && sessionStorage[10] === 'cart' &&
+          Object.keys(localStorage).join(',') === 'theme,private' &&
+          Object.entries(localStorage)[0][1] === 'dark';
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+
+    let mut sibling = second_tab.load(url.clone(), &cancel).unwrap();
+    assert_eq!(
+        sibling
+            .scripts()
+            .evaluate("localStorage.theme === 'dark' && sessionStorage.length === 0")
+            .unwrap(),
+        Value::Boolean(true)
+    );
+    let mut external = first_tab
+        .load(other_origin.url("/own-resource"), &cancel)
+        .unwrap();
+    assert_eq!(
+        external
+            .scripts()
+            .evaluate("localStorage.length === 0 && sessionStorage.length === 0")
+            .unwrap(),
+        Value::Boolean(true)
+    );
+
+    let mut reopened = first_tab.load(server.url("/forms"), &cancel).unwrap();
+    assert_eq!(reopened.scripts().evaluate(
+        "delete localStorage.theme; !('theme' in localStorage) && sessionStorage[10] === 'cart'"
+    ).unwrap(), Value::Boolean(true));
+
+    {
+        // A separate browser instance also sees committed values without overwriting them.
+        let independent = Network::with_storage_profile(db.clone());
+        let mut page = independent.load(url.clone(), &cancel).unwrap();
+        assert_eq!(
+            page.scripts()
+                .evaluate("localStorage.private === '\\ud800' && sessionStorage.length === 0")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        page.scripts()
+            .evaluate("localStorage.published = 'yes';")
+            .unwrap();
+        assert_eq!(
+            sibling
+                .scripts()
+                .evaluate("localStorage.published")
+                .unwrap(),
+            Value::String("yes".into())
+        );
+    }
+
+    drop((
+        page, sibling, external, reopened, first_tab, second_tab, browser,
+    ));
+    let mut fresh = Network::with_storage_profile(db.clone())
+        .load(url, &cancel)
+        .unwrap();
+    assert_eq!(
+        fresh
+            .scripts()
+            .evaluate("localStorage.published === 'yes' && sessionStorage.length === 0")
+            .unwrap(),
+        Value::Boolean(true)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = std::fs::metadata(&db).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    drop(fresh);
+    std::fs::remove_file(db).unwrap();
+    std::fs::remove_dir(profile).unwrap();
+}
+
+#[test]
+fn opaque_documents_deny_storage_access() {
+    let mut page = kaze::js::ScriptPage::parse("<!doctype html>", Default::default());
+    assert_eq!(
+        page.evaluate(
+            r#"
+        let errors = [];
+        try { localStorage; } catch (error) { errors.push(error.name); }
+        try { window.sessionStorage; } catch (error) { errors.push(error.name); }
+        errors.join(',') === 'SecurityError,SecurityError';
+    "#
+        )
+        .unwrap(),
+        kaze::js::Value::Boolean(true)
+    );
+}
+
+#[test]
+fn storage_events_are_asynchronous_and_scoped_to_other_documents() {
+    use kaze::js::Value;
+
+    let server = Server::start();
+    let other_origin = Server::start();
+    let browser = Network::default();
+    let cancel = AtomicBool::new(false);
+    let source = server.url("/own-resource#writer");
+    let mut writer = browser.new_tab().load(source.clone(), &cancel).unwrap();
+    let mut listener = browser
+        .new_tab()
+        .load(server.url("/forms"), &cancel)
+        .unwrap();
+    let mut foreign = browser
+        .new_tab()
+        .load(other_origin.url("/own-resource"), &cancel)
+        .unwrap();
+    for page in [&mut writer, &mut listener, &mut foreign] {
+        page.scripts()
+            .evaluate(
+                r#"
+            let events = [];
+            let handlerCount = 0;
+            window.onstorage = () => { handlerCount += 1; };
+            window.addEventListener('storage', event => {
+                events.push([event.key, event.oldValue, event.newValue, event.url,
+                    event.storageArea === localStorage, event.target === window,
+                    event.currentTarget === window, event.bubbles, event.cancelable]);
+            });
+        "#,
+            )
+            .unwrap();
+    }
+    writer
+        .scripts()
+        .evaluate(
+            r#"
+        localStorage.a = '1';
+        localStorage.a = '1';
+        localStorage.setItem('a', '2');
+        delete localStorage.a;
+        localStorage.removeItem('a');
+        localStorage.setItem('b', 'kept until clear');
+        localStorage.clear();
+        localStorage.clear();
+        sessionStorage.setItem('private', 'other tabs cannot see this');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        listener.scripts().evaluate("events.length").unwrap(),
+        Value::Number(0.0)
+    );
+    assert!(!writer.scripts().poll_storage());
+    assert!(!foreign.scripts().poll_storage());
+    assert!(listener.scripts().poll_storage());
+    assert!(!listener.scripts().poll_storage());
+    assert_eq!(
+        listener
+            .scripts()
+            .evaluate(&format!(
+                r#"
+        const url = '{}';
+        events.length === 5 && handlerCount === 5 &&
+        events[0][0] === 'a' && events[0][1] === null && events[0][2] === '1' &&
+        events[0][3] === url && events[0][4] && events[0][5] && events[0][6] &&
+        !events[0][7] && !events[0][8] &&
+        events[1][1] === '1' && events[1][2] === '2' &&
+        events[2][1] === '2' && events[2][2] === null &&
+        events[3][0] === 'b' &&
+        events[4][0] === null && events[4][1] === null && events[4][2] === null &&
+        localStorage.length === 0 && sessionStorage.length === 0;
+    "#,
+                source.as_str()
+            ))
+            .unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn layered_imports_keep_named_order_nested_rules_and_media_conditions() {
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/layer-page"), &cancel).unwrap();
+    let target = page.document().element_by_id("box").unwrap();
+    let bounds = |width| {
+        page.layout(
+            Viewport {
+                width,
+                height: 300.0,
+            },
+            &mut RasterMeasurer::new().unwrap(),
+        )
+        .box_rect(target)
+        .unwrap()
+    };
+    assert_eq!(bounds(500.0).width, 73.0);
+    assert_eq!(bounds(300.0).width, 45.0);
+    assert_eq!(bounds(500.0).height, 10.0);
+    assert_eq!(
+        page.scripts().evaluate("document.cookie").unwrap(),
+        kaze::js::Value::String("".into())
+    );
+}
+
+#[test]
+fn computed_style_reads_loaded_styles_during_parsing_and_is_live_after_dom_updates() {
+    use kaze::js::Value;
+
+    let server = Server::start();
+    let network = Network::default().with_viewport(Viewport {
+        width: 500.0,
+        height: 300.0,
+    });
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/computed-page"), &cancel).unwrap();
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+        report.join('|') === 'rgb(0, 0, 255)|22px|200px|130px|rgba(0, 128, 0, 0.5)' &&
+        style.getPropertyValue('color') === style.color &&
+        style.getPropertyValue('--ink') === 'blue' &&
+        style.getPropertyValue('unknown') === '' &&
+        style.getPropertyPriority('color') === '' &&
+        style.item(0) === style[0] && style.item(0) === 'align-content' &&
+        style.item(style.length - 1) === '--ink' &&
+        style.item(style.length) === '' &&
+        getComputedStyle(document.createElement('div')).length === 0;
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+        tile.setAttribute('style', 'box-sizing:border-box;width:100px; color:red');
+        let caught = '';
+        try { style.color = 'blue'; } catch (error) { caught += error.name; }
+        try { style.removeProperty('color'); } catch (error) { caught += error.name; }
+        caught === 'NoModificationAllowedErrorNoModificationAllowedError' &&
+          style.color === 'rgb(255, 0, 0)' && style.width === '100px';
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+
+    let small = network.with_viewport(Viewport {
+        width: 400.0,
+        height: 300.0,
+    });
+    let mut narrow = small.load(server.url("/computed-page"), &cancel).unwrap();
+    assert_eq!(
+        narrow.scripts().evaluate("report[2]").unwrap(),
+        Value::String("180px".into())
+    );
+}
+
+#[test]
+fn aborting_fetch_rejects_pending_requests_and_unread_bodies() {
+    let server = Server::start();
+    let network = Network::default();
+    let mut page = network
+        .load(server.url("/fetch-abort"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        const stop = new AbortController();
+        const before = AbortSignal.abort("pre-aborted");
+        const body = new AbortController();
+        const custom = { code: 42 };
+        const output = [];
+        fetch("/fetch-abort-no-request", { signal: before })
+            .catch(error => output.push(error === "pre-aborted" ? "before" : "failure"));
+        fetch("/fetch-abort-response", { signal: stop.signal })
+            .catch(error => output.push(error === custom ? "pending" : "failure"));
+        stop.abort(custom);
+        fetch("/fetch-abort-response", { signal: body.signal }).then(response => {
+            body.abort(custom);
+            return response.text().then(() => output.push("body read"), error => {
+                output.push(error === custom && response.bodyUsed ? "body" : "failure");
+            });
+        });
+        fetch("/fetch-abort-response", { signal: {} })
+            .catch(error => output.push(error instanceof TypeError ? "invalid" : "failure"));
+        "#,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        if !page.scripts().poll_fetch() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(!page.has_pending_fetch());
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(
+        page.scripts()
+            .evaluate("output.join(',') + ':' + document.cookie")
+            .unwrap(),
+        kaze::js::Value::String("before,pending,invalid,body:".into())
+    );
+}
+
+#[test]
+fn dynamic_classic_scripts_load_once_and_report_the_current_script() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let network = Network::default();
+    let mut page = network
+        .load(server.url("/dynamic-scripts"), &cancel)
+        .unwrap();
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(page.scripts().evaluate(
+        r#"JSON.stringify([marker.dataset.initial, marker.dataset.external, marker.dataset.loaded,
+                           marker.dataset.after, marker.dataset.handler, "inert" in marker.dataset])"#
+    ).unwrap(), kaze::js::Value::String(r#"["initial","external","yes","null","yes",false]"#.into()));
+    page.scripts()
+        .evaluate("document.getElementById('external').remove(); marker.dataset.external = 'once';")
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert_eq!(
+        page.scripts().evaluate("marker.dataset.external").unwrap(),
+        kaze::js::Value::String("once".into())
+    );
+}
+
+#[test]
+fn url_capture_waits_for_frames_beyond_the_initial_render() {
+    let server = Server::start();
+    let profile = tempfile::tempdir().unwrap();
+    let capture = profile.path().join("capture.png");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kaze"))
+        .env("XDG_DATA_HOME", profile.path())
+        .env("LOCALAPPDATA", profile.path())
+        .arg("--render-url")
+        .arg(server.url("/embedded-capture-many").as_str())
+        .arg(&capture)
+        .args(["100", "760"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = image::open(capture).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(15, 5).0, [0, 120, 95]);
+    assert_eq!(image.get_pixel(15, 29 * 24 + 5).0, [0, 120, 95]);
+}
+
+#[test]
+fn xhr_reads_response_headers_and_fires_async_events() {
+    let server = Server::start();
+    let mut page = Network::default().load(server.url("/"), &AtomicBool::new(false)).unwrap();
+    page.scripts().evaluate(r#"
+        const xhr = new XMLHttpRequest();
+        const states = [];
+        const events = [];
+        xhr.onreadystatechange = () => states.push(xhr.readyState);
+        xhr.onload = () => events.push("load");
+        xhr.addEventListener("loadend", () => events.push("end"));
+        xhr.onerror = () => events.push("error");
+        xhr.open("GET", "/xhr-response");
+        xhr.send();
+        if (events.length !== 0 || xhr.readyState !== xhr.OPENED) throw "synchronous request";
+    "#).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        page.scripts().poll_fetch();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(page.scripts().errors().is_empty(), "{:?}", page.scripts().errors());
+    assert_eq!(page.scripts().evaluate(r#"
+        states.join() === "1,2,3,4" && events.join() === "load,end" &&
+        xhr.status === 200 && JSON.parse(xhr.responseText).ready &&
+        xhr.getResponseHeader("x-kaze-test") === "present" &&
+        xhr.getAllResponseHeaders().includes("content-type: application/json")
+    "#).unwrap(), kaze::js::Value::Boolean(true));
+}
+
+#[test]
+fn detached_image_loads_and_notifies_with_intrinsic_dimensions() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let network = Network::default();
+    let mut page = network.load(server.url("/"), &cancel).unwrap();
+    page.scripts().evaluate(r#"
+        const image = new Image();
+        let ready = false;
+        image.onload = () => {
+            ready = image.complete && image.naturalWidth > 0 && image.naturalHeight > 0 &&
+                image.parentNode === null;
+        };
+        image.src = "/assets/image.png";
+        if (image.complete) throw "image completed synchronously";
+    "#).unwrap();
+    assert!(page.scripts().needs_script_resources());
+    network.refresh_assets(&mut page, &cancel);
+    assert!(page.scripts().poll_timer());
+    assert_eq!(page.scripts().evaluate("ready").unwrap(), kaze::js::Value::Boolean(true));
+    assert!(page.scripts().errors().is_empty());
+}
+
+#[test]
+fn url_capture_waits_for_an_embedded_observer_and_its_image_callback() {
+    let server = Server::start();
+    let profile = tempfile::tempdir().unwrap();
+    let capture = profile.path().join("frame-observer.png");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kaze"))
+        .env("XDG_DATA_HOME", profile.path())
+        .env("LOCALAPPDATA", profile.path())
+        .arg("--render-url")
+        .arg(server.url("/embed-observer-parent").as_str())
+        .arg(&capture)
+        .args(["100", "80"])
+        .output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(image::open(capture).unwrap().to_rgb8().get_pixel(20, 20).0, [0, 120, 95]);
+}

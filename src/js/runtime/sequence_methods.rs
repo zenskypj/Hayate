@@ -1,0 +1,856 @@
+use super::{
+    Error, ErrorKind, JsString, Native, ObjectKind, Realm, RuntimeResult, Value, primitive_kind,
+    symbols::WellKnown, to_u32,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Method {
+    Concat,
+    StringConcat,
+    IndexOf,
+    LastIndexOf,
+    Includes,
+    StartsWith,
+    EndsWith,
+    CharAt,
+    CharCodeAt,
+    Split,
+    FromCharCode,
+    FromCodePoint,
+    ToUpperCase,
+    ToLowerCase,
+    Normalize,
+    LocaleCompare,
+    Substring,
+    Substr,
+    Slice,
+    Replace,
+    Match,
+    MatchAll,
+    Trim,
+    TrimStart,
+    TrimEnd,
+    PadStart,
+    PadEnd,
+    StringAt,
+    StringRepeat,
+    StringCodePointAt,
+    ReplaceAll,
+    StringSearch,
+}
+
+fn whole_number(value: f64) -> f64 {
+    if value.is_finite() { value.trunc() } else { 0.0 }
+}
+
+impl Realm {
+    fn normalize_string(&mut self, text: JsString, form: Value) -> RuntimeResult<Value> {
+        use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+        let form = if form == Value::Undefined {
+            "NFC".into()
+        } else {
+            self.as_string(form)?
+        };
+        let form = form.to_string_lossy();
+        let normalize = |units: &[u16], result: &mut Vec<u16>| {
+            let characters = char::decode_utf16(units.iter().copied()).map(Result::unwrap);
+            let append =
+                |character: char| result.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+            match form.as_str() {
+                "NFC" => ComposingNormalizerBorrowed::new_nfc()
+                    .normalize_iter(characters)
+                    .for_each(append),
+                "NFD" => DecomposingNormalizerBorrowed::new_nfd()
+                    .normalize_iter(characters)
+                    .for_each(append),
+                "NFKC" => ComposingNormalizerBorrowed::new_nfkc()
+                    .normalize_iter(characters)
+                    .for_each(append),
+                "NFKD" => DecomposingNormalizerBorrowed::new_nfkd()
+                    .normalize_iter(characters)
+                    .for_each(append),
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Range,
+                        "invalid Unicode normalization form",
+                    ));
+                }
+            }
+            Ok(())
+        };
+        let units = text.units();
+        self.charge(1 + units.len())?;
+        let mut result = Vec::with_capacity(units.len());
+        let mut start = 0;
+        let mut offset = 0;
+        for scalar in char::decode_utf16(units.iter().copied()) {
+            match scalar {
+                Ok(character) => offset += character.len_utf16(),
+                Err(error) => {
+                    normalize(&units[start..offset], &mut result)?;
+                    result.push(error.unpaired_surrogate());
+                    offset += 1;
+                    start = offset;
+                }
+            }
+        }
+        normalize(&units[start..], &mut result)?;
+        self.string_from_units(result)
+    }
+
+    pub(super) fn install_sequence_methods(&mut self) {
+        let array = self.array_prototype.unwrap();
+        let string =
+            self.primitive_prototypes[primitive_kind(&Value::String("".into())).unwrap()].unwrap();
+        let Some(Value::Object(constructor)) = self.own_property(string, &"constructor".into())
+        else {
+            unreachable!("String prototype has a constructor");
+        };
+        for (prototype, name, length, method) in [
+            (array, "concat", 1, Method::Concat),
+            (string, "concat", 1, Method::StringConcat),
+            (string, "indexOf", 1, Method::IndexOf),
+            (string, "lastIndexOf", 1, Method::LastIndexOf),
+            (string, "includes", 1, Method::Includes),
+            (string, "startsWith", 1, Method::StartsWith),
+            (string, "endsWith", 1, Method::EndsWith),
+            (string, "charAt", 1, Method::CharAt),
+            (string, "charCodeAt", 1, Method::CharCodeAt),
+            (string, "split", 2, Method::Split),
+            (string, "toUpperCase", 0, Method::ToUpperCase),
+            (string, "toLowerCase", 0, Method::ToLowerCase),
+            (string, "normalize", 0, Method::Normalize),
+            (string, "localeCompare", 1, Method::LocaleCompare),
+            (string, "substring", 2, Method::Substring),
+            (string, "substr", 2, Method::Substr),
+            (string, "slice", 2, Method::Slice),
+            (string, "replace", 2, Method::Replace),
+            (string, "replaceAll", 2, Method::ReplaceAll),
+            (string, "at", 1, Method::StringAt),
+            (string, "repeat", 1, Method::StringRepeat),
+            (string, "codePointAt", 1, Method::StringCodePointAt),
+            (string, "search", 1, Method::StringSearch),
+            (string, "match", 1, Method::Match),
+            (string, "matchAll", 1, Method::MatchAll),
+            (string, "trim", 0, Method::Trim),
+            (string, "trimStart", 0, Method::TrimStart),
+            (string, "trimEnd", 0, Method::TrimEnd),
+            (string, "padStart", 1, Method::PadStart),
+            (string, "padEnd", 1, Method::PadEnd),
+            (constructor, "fromCharCode", 1, Method::FromCharCode),
+            (constructor, "fromCodePoint", 1, Method::FromCodePoint),
+        ] {
+            let function = self.builtin(ObjectKind::Native(Native::Sequence(method)));
+            let entry = &mut self.objects[function.0];
+            entry
+                .properties
+                .insert("name".into(), Value::String(name.into()));
+            entry
+                .properties
+                .insert("length".into(), Value::Number(f64::from(length)));
+            self.install_builtin_method(prototype, name, function);
+            if matches!(method, Method::TrimStart | Method::TrimEnd) {
+                let alias = if matches!(method, Method::TrimStart) {
+                    "trimLeft"
+                } else {
+                    "trimRight"
+                };
+                self.install_builtin_method(prototype, alias, function);
+            }
+        }
+    }
+
+    pub(super) fn sequence_native(
+        &mut self,
+        method: Method,
+        receiver: Value,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if matches!(method, Method::FromCharCode | Method::FromCodePoint) {
+            return self.string_from_codes(method, args);
+        }
+        if receiver.nullish() {
+            return Err(Error::new(ErrorKind::Type, "method requires a non-null receiver").into());
+        }
+        if matches!(method, Method::Concat) {
+            return self.concat_arrays(receiver, args);
+        }
+        if matches!(method, Method::StringConcat) {
+            let mut units = Vec::new();
+            for value in std::iter::once(receiver).chain(args) {
+                let text = self.as_string(value)?;
+                if units.len().saturating_add(text.units().len()) > self.limits.value_units() {
+                    return Err(
+                        Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into(),
+                    );
+                }
+                self.charge(1 + text.units().len() / 16)?;
+                units.extend_from_slice(text.units());
+            }
+            return self.string_from_units(units);
+        }
+        let first = args.first().cloned().unwrap_or(Value::Undefined);
+        if matches!(method, Method::Match | Method::MatchAll | Method::StringSearch) {
+            let all = matches!(method, Method::MatchAll);
+            let key = self.symbol_key(match method {
+                Method::StringSearch => WellKnown::Search,
+                Method::MatchAll => WellKnown::MatchAll,
+                _ => WellKnown::Match,
+            });
+            if !first.nullish() {
+                if all
+                    && matches!(first, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::RegExp(_)))
+                {
+                    let flags = self.read_property(&first, &"flags".into())?;
+                    if !self.as_string(flags)?.to_string_lossy().contains('g') {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "matchAll requires a global regular expression",
+                        )
+                        .into());
+                    }
+                }
+                let matcher = self.read_property(&first, &key)?;
+                if !matcher.nullish() {
+                    return self.call(matcher, first, vec![receiver]);
+                }
+            }
+            let text = self.as_string(receiver)?;
+            let pattern = self.regexp_native(
+                super::regexp::Method::Constructor,
+                Value::Undefined,
+                if all {
+                    vec![first, Value::String("g".into())]
+                } else {
+                    vec![first]
+                },
+            )?;
+            let matcher = self.read_property(&pattern, &key)?;
+            return self.call(matcher, pattern, vec![Value::String(text)]);
+        }
+        if matches!(method, Method::Split) {
+            let limit = args.get(1).cloned().unwrap_or(Value::Undefined);
+            return self.split_string(receiver, first, limit);
+        }
+        if matches!(method, Method::Replace) {
+            let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
+            if !first.nullish() {
+                let method = self.read_property(&first, &self.symbol_key(WellKnown::Replace))?;
+                if !method.nullish() {
+                    return self.call(method, first, vec![receiver, replacement]);
+                }
+            }
+            let text = self.as_string(receiver)?;
+            let needle = self.as_string(first)?;
+            let replacement = self.prepare_replacement(replacement)?;
+            self.charge(1 + text.units().len() + needle.units().len())?;
+            let found = find_utf16(text.units(), needle.units()).map(|start| ReplacementMatch {
+                start,
+                end: start + needle.units().len(),
+                captures: Vec::new(),
+            });
+            return self.replace_matches(text, replacement, found.into_iter(), &[]);
+        }
+        if matches!(method, Method::ReplaceAll) {
+            let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
+            if let Value::Object(_) = &first {
+                let flags = self.read_property(&first, &"flags".into())?;
+                if !self.as_string(flags)?.to_string_lossy().contains('g') {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "replaceAll requires a global regular expression",
+                    )
+                    .into());
+                }
+                return self.sequence_native(Method::Replace, receiver, args);
+            }
+            let text = self.as_string(receiver)?;
+            let needle = self.as_string(first)?;
+            let replacement = self.prepare_replacement(replacement)?;
+            self.charge(1 + text.units().len())?;
+            if needle.units().is_empty() {
+                let mut matches = Vec::new();
+                for start in 0..=text.units().len() {
+                    matches.push(ReplacementMatch {
+                        start,
+                        end: start,
+                        captures: Vec::new(),
+                    });
+                }
+                return self.replace_matches(text, replacement, matches.into_iter(), &[]);
+            }
+            let mut matches = Vec::new();
+            let mut cursor = 0;
+            while let Some(start) = find_utf16(&text.units()[cursor..], needle.units()) {
+                let start = cursor + start;
+                matches.push(ReplacementMatch {
+                    start,
+                    end: start + needle.units().len(),
+                    captures: Vec::new(),
+                });
+                cursor = start + needle.units().len();
+            }
+            return self.replace_matches(text, replacement, matches.into_iter(), &[]);
+        }
+        let text = self.as_string(receiver)?;
+        if matches!(method, Method::StringAt) {
+            let index = whole_number(self.as_number(first)?);
+            let length = text.units().len() as f64;
+            let index = if index < 0.0 { length + index } else { index };
+            if index < 0.0 || index >= length {
+                return Ok(Value::Undefined);
+            }
+            let index = index as usize;
+            let units = &text.units()[index..];
+            let ch: Option<char> = char::decode_utf16(units.iter().copied())
+                .next()
+                .and_then(Result::ok);
+            return Ok(match ch {
+                Some(ch) => {
+                    let mut buffer = [0u16; 2];
+                    let slice = ch.encode_utf16(&mut buffer);
+                    Value::String(JsString::from_units(slice.to_vec()))
+                }
+                None => Value::Undefined,
+            });
+        }
+        if matches!(method, Method::StringRepeat) {
+            let count = self.as_number(first)?;
+            if !count.is_finite() || count < 0.0 {
+                return Err(Error::new(ErrorKind::Range, "invalid repeat count").into());
+            }
+            let count = count.trunc() as usize;
+            let units = text.units();
+            if units.is_empty() || count == 1 {
+                return Ok(Value::String(text));
+            }
+            let total = units.len().saturating_mul(count);
+            if total > self.limits.value_units() {
+                return Err(Error::new(ErrorKind::Range, "repeated string is too large").into());
+            }
+            let mut output = Vec::with_capacity(total);
+            for _ in 0..count {
+                output.extend_from_slice(units);
+            }
+            return self.string_from_units(output);
+        }
+        if matches!(method, Method::StringCodePointAt) {
+            let index = whole_number(self.as_number(first)?);
+            if index < 0.0 || index >= text.units().len() as f64 {
+                return Ok(Value::Undefined);
+            }
+            let index = index as usize;
+            let units = &text.units()[index..];
+            let ch: Option<char> = char::decode_utf16(units.iter().copied())
+                .next()
+                .and_then(Result::ok);
+            return Ok(match ch {
+                Some(ch) => Value::Number(f64::from(u32::from(ch))),
+                None => Value::Undefined,
+            });
+        }
+        if matches!(method, Method::PadStart | Method::PadEnd) {
+            let length = self.as_number(first)?.trunc() as usize;
+            if length <= text.units().len() {
+                return Ok(Value::String(text));
+            }
+            let fill = match args.get(1).cloned().unwrap_or(Value::Undefined) {
+                Value::Undefined => JsString::from(" "),
+                value => self.as_string(value)?,
+            };
+            if fill.units().is_empty() {
+                return Ok(Value::String(text));
+            }
+            if length > self.limits.value_units() {
+                return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
+            }
+            self.charge(length)?;
+            let padding = fill.units().iter().copied().cycle().take(length - text.units().len());
+            let text = text.units().iter().copied();
+            return self.string_from_units(if matches!(method, Method::PadStart) {
+                padding.chain(text).collect()
+            } else {
+                text.chain(padding).collect()
+            });
+        }
+        if matches!(method, Method::Trim | Method::TrimStart | Method::TrimEnd) {
+            let units = text.units();
+            let whitespace = |unit| {
+                char::from_u32(u32::from(unit)).is_some_and(|ch| {
+                    crate::js::lexer::whitespace(ch) || crate::js::lexer::line_terminator(ch)
+                })
+            };
+            self.charge(1 + units.len() / 16)?;
+            let start = if matches!(method, Method::TrimEnd) {
+                0
+            } else {
+                units
+                    .iter()
+                    .copied()
+                    .position(|unit| !whitespace(unit))
+                    .unwrap_or(units.len())
+            };
+            let end = if matches!(method, Method::TrimStart) {
+                units.len()
+            } else {
+                units[start..]
+                    .iter()
+                    .copied()
+                    .rposition(|unit| !whitespace(unit))
+                    .map_or(start, |index| start + index + 1)
+            };
+            return self.string_from_units(units[start..end].to_vec());
+        }
+        if matches!(method, Method::Substring | Method::Substr | Method::Slice) {
+            let length = text.units().len();
+            let relative = !matches!(method, Method::Substring);
+            let start = string_index(self.as_number(first)?, length, relative);
+            let end = match args.get(1) {
+                None | Some(Value::Undefined) => length,
+                Some(value) if matches!(method, Method::Substr) => {
+                    start + string_index(self.as_number(value.clone())?, length - start, false)
+                }
+                Some(value) => string_index(self.as_number(value.clone())?, length, relative),
+            };
+            let (start, end) = if relative {
+                (start, end.max(start))
+            } else {
+                (start.min(end), start.max(end))
+            };
+            self.charge(1 + (end - start) / 16)?;
+            return self.string_from_units(text.units()[start..end].to_vec());
+        }
+        if matches!(method, Method::Normalize) {
+            return self.normalize_string(text, first);
+        }
+        if matches!(method, Method::LocaleCompare) {
+            return self.compare_localized(
+                text,
+                first,
+                args.get(1).cloned().unwrap_or(Value::Undefined),
+                args.get(2).cloned().unwrap_or(Value::Undefined),
+            );
+        }
+        if matches!(method, Method::ToUpperCase | Method::ToLowerCase) {
+            self.charge(1 + text.units().len())?;
+            let uppercase = matches!(method, Method::ToUpperCase);
+            let mut result = Vec::with_capacity(text.units().len());
+            let mut run = String::new();
+            let flush = |run: &mut String, result: &mut Vec<u16>| {
+                let converted = if uppercase {
+                    run.to_uppercase()
+                } else {
+                    run.to_lowercase()
+                };
+                result.extend(converted.encode_utf16());
+                run.clear();
+            };
+            for scalar in char::decode_utf16(text.units().iter().copied()) {
+                match scalar {
+                    Ok(ch) => run.push(ch),
+                    Err(error) => {
+                        flush(&mut run, &mut result);
+                        result.push(error.unpaired_surrogate());
+                    }
+                }
+            }
+            flush(&mut run, &mut result);
+            return self.string_from_units(result);
+        }
+        if matches!(method, Method::CharAt | Method::CharCodeAt) {
+            let index = self.as_number(first)?.trunc();
+            let index = if index.is_nan() { 0.0 } else { index };
+            let unit = (index >= 0.0)
+                .then(|| text.units().get(index as usize).copied())
+                .flatten();
+            return Ok(match (method, unit) {
+                (Method::CharAt, Some(unit)) => Value::String(JsString::from_units(vec![unit])),
+                (Method::CharAt, None) => Value::String("".into()),
+                (_, unit) => Value::Number(unit.map_or(f64::NAN, f64::from)),
+            });
+        }
+        let needle = self.as_string(first)?;
+        let length = text.units().len();
+        if matches!(method, Method::LastIndexOf) {
+            let position = self.as_number(args.get(1).cloned().unwrap_or(Value::Undefined))?;
+            let position = if position.is_nan() {
+                length
+            } else {
+                position.trunc().clamp(0.0, length as f64) as usize
+            };
+            let needle = needle.units();
+            let units = text.units();
+            let end = position.saturating_add(needle.len()).min(length);
+            self.charge(1 + end + needle.len())?;
+            let found = if needle.is_empty() {
+                Some(position)
+            } else {
+                rfind_utf16(&units[..end], needle)
+            };
+            return Ok(Value::Number(found.map_or(-1.0, |index| index as f64)));
+        }
+        let position = match args.get(1) {
+            None | Some(Value::Undefined) if matches!(method, Method::EndsWith) => length,
+            Some(value) => self
+                .as_number(value.clone())?
+                .trunc()
+                .clamp(0.0, length as f64) as usize,
+            None => 0,
+        };
+        let units = text.units();
+        let needle = needle.units();
+        self.charge(1 + needle.len())?;
+        Ok(match method {
+            Method::StartsWith => Value::Boolean(units[position..].starts_with(needle)),
+            Method::EndsWith => Value::Boolean(units[..position].ends_with(needle)),
+            Method::IndexOf | Method::Includes => {
+                self.charge(units.len() - position)?;
+                let found = find_utf16(&units[position..], needle);
+                if matches!(method, Method::IndexOf) {
+                    Value::Number(found.map_or(-1.0, |offset| (position + offset) as f64))
+                } else {
+                    Value::Boolean(found.is_some())
+                }
+            }
+            _ => unreachable!(),
+        })
+    }
+
+    fn string_from_codes(&mut self, method: Method, args: Vec<Value>) -> RuntimeResult<Value> {
+        self.charge(1 + args.len())?;
+        let mut units = Vec::with_capacity(args.len());
+        for value in args {
+            let code = self.as_number(value)?;
+            if matches!(method, Method::FromCharCode) {
+                units.push(to_u32(code) as u16);
+            } else if (0.0..=0x10ffff as f64).contains(&code) && code.fract() == 0.0 {
+                if let Some(ch) = char::from_u32(code as u32) {
+                    units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+                } else {
+                    units.push(code as u16);
+                }
+            } else {
+                return Err(Error::new(ErrorKind::Range, "invalid Unicode code point").into());
+            }
+        }
+        self.string_from_units(units)
+    }
+
+    fn string_from_units(&self, units: Vec<u16>) -> RuntimeResult<Value> {
+        if units.len() > self.limits.value_units() {
+            return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
+        }
+        Ok(Value::String(JsString::from_units(units)))
+    }
+
+    fn split_string(
+        &mut self,
+        receiver: Value,
+        separator: Value,
+        limit: Value,
+    ) -> RuntimeResult<Value> {
+        if !separator.nullish() {
+            let method = self.read_property(&separator, &self.symbol_key(WellKnown::Split))?;
+            if !method.nullish() {
+                return self.call(method, separator, vec![receiver, limit]);
+            }
+        }
+        let text = self.as_string(receiver)?;
+        let limit = self.split_limit(limit)?;
+        let omitted = separator == Value::Undefined;
+        let separator = self.as_string(separator)?;
+        if limit == 0 {
+            return self.array_values(std::iter::empty());
+        }
+        if omitted {
+            return self.array_values(std::iter::once(Value::String(text)));
+        }
+        let units = text.units();
+        let separator = separator.units();
+        if separator.is_empty() {
+            return self.array_values(
+                units
+                    .iter()
+                    .take(limit)
+                    .map(|&unit| Value::String(JsString::from_units(vec![unit]))),
+            );
+        }
+        self.charge(units.len() + separator.len())?;
+        let fallback = prefix_table(separator);
+        let mut input = units.iter().enumerate();
+        let mut start = Some(0);
+        let parts = std::iter::from_fn(|| {
+            let part_start = start.take()?;
+            let mut equal = 0;
+            for (index, &unit) in input.by_ref() {
+                while equal > 0 && separator[equal] != unit {
+                    equal = fallback[equal - 1];
+                }
+                equal += usize::from(separator[equal] == unit);
+                if equal == separator.len() {
+                    let end = index + 1;
+                    start = Some(end);
+                    return Some(Value::String(JsString::from_units(
+                        units[part_start..end - equal].to_vec(),
+                    )));
+                }
+            }
+            Some(Value::String(JsString::from_units(
+                units[part_start..].to_vec(),
+            )))
+        });
+        self.array_values(parts.take(limit))
+    }
+
+    pub(super) fn split_limit(&mut self, value: Value) -> RuntimeResult<usize> {
+        if value == Value::Undefined {
+            Ok(u32::MAX as usize)
+        } else {
+            self.as_number(value).map(|number| to_u32(number) as usize)
+        }
+    }
+
+    fn concat_arrays(&mut self, receiver: Value, args: Vec<Value>) -> RuntimeResult<Value> {
+        let receiver = if let Value::Object(_) = receiver {
+            receiver
+        } else {
+            let prototype = self.primitive_prototypes[primitive_kind(&receiver).unwrap()];
+            let box_id = self.object(ObjectKind::Boxed(receiver))?;
+            self.objects[box_id.0].prototype = prototype;
+            Value::Object(box_id)
+        };
+        let result = self.object(ObjectKind::Array(0))?;
+        let mut next = 0u32;
+        for value in std::iter::once(receiver).chain(args) {
+            let array = match value {
+                Value::Object(id) => match self.objects[id.0].kind {
+                    ObjectKind::Array(len) => Some((id, len)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let count = array.map_or(1, |(_, count)| count);
+            let end = next
+                .checked_add(count)
+                .ok_or_else(|| Error::new(ErrorKind::Range, "invalid array length"))?;
+            self.charge(1 + count as usize)?;
+            if let Some((id, len)) = array {
+                for index in 0..len {
+                    let key = index.to_string().as_str().into();
+                    if self.property_owner(id, &key)?.is_some() {
+                        let value = self.read_property(&Value::Object(id), &key)?;
+                        self.set_property(
+                            result,
+                            (next + index).to_string().as_str().into(),
+                            value,
+                        )?;
+                    }
+                }
+            } else {
+                self.set_property(result, next.to_string().as_str().into(), value)?;
+            }
+            next = end;
+        }
+        self.objects[result.0].kind = ObjectKind::Array(next);
+        Ok(Value::Object(result))
+    }
+}
+
+pub(super) struct ReplacementMatch {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) captures: Vec<Option<std::ops::Range<usize>>>,
+}
+
+impl Realm {
+    pub(super) fn prepare_replacement(&mut self, value: Value) -> RuntimeResult<Value> {
+        if self.callable(&value) {
+            Ok(value)
+        } else {
+            self.as_string(value).map(Value::String)
+        }
+    }
+
+    pub(super) fn replace_matches(
+        &mut self,
+        text: JsString,
+        replacement: Value,
+        matches: impl Iterator<Item = ReplacementMatch>,
+        names: &[(JsString, usize)],
+    ) -> RuntimeResult<Value> {
+        let units = text.units();
+        let mut result = Vec::new();
+        let mut end = 0;
+        for found in matches {
+            self.charge(1 + found.captures.len())?;
+            self.append_replacement(&mut result, &units[end..found.start])?;
+            if let Value::String(template) = &replacement {
+                self.expand_replacement(&mut result, units, &found, template.units(), names)?;
+            } else {
+                let mut args =
+                    Vec::with_capacity(3 + found.captures.len() + usize::from(!names.is_empty()));
+                let matched =
+                    |start, end| Value::String(JsString::from_units(units[start..end].to_vec()));
+                args.push(matched(found.start, found.end));
+                args.extend(found.captures.iter().map(|capture| {
+                    capture
+                        .as_ref()
+                        .map_or(Value::Undefined, |span| matched(span.start, span.end))
+                }));
+                args.push(Value::Number(found.start as f64));
+                args.push(Value::String(text.clone()));
+                if !names.is_empty() {
+                    let groups = self.object(ObjectKind::Ordinary)?;
+                    self.objects[groups.0].prototype = None;
+                    for (name, index) in names {
+                        self.set_property(groups, name.clone().into(), args[*index].clone())?;
+                    }
+                    args.push(Value::Object(groups));
+                }
+                let value = self.call(replacement.clone(), Value::Undefined, args)?;
+                let value = self.as_string(value)?;
+                self.append_replacement(&mut result, value.units())?;
+            }
+            end = found.end;
+        }
+        self.append_replacement(&mut result, &units[end..])?;
+        self.string_from_units(result)
+    }
+
+    fn append_replacement(&mut self, result: &mut Vec<u16>, units: &[u16]) -> RuntimeResult<()> {
+        if result.len().saturating_add(units.len()) > self.limits.value_units() {
+            return Err(
+                Error::new(ErrorKind::Limit, "replacement exceeds the code unit limit").into(),
+            );
+        }
+        self.charge(1 + units.len() / 16)?;
+        result.extend_from_slice(units);
+        Ok(())
+    }
+
+    fn expand_replacement(
+        &mut self,
+        result: &mut Vec<u16>,
+        input: &[u16],
+        found: &ReplacementMatch,
+        template: &[u16],
+        names: &[(JsString, usize)],
+    ) -> RuntimeResult<()> {
+        self.charge(1 + template.len())?;
+        let capture = |index: usize| {
+            found
+                .captures
+                .get(index - 1)
+                .and_then(Option::as_ref)
+                .map_or(&[][..], |span| &input[span.clone()])
+        };
+        let mut cursor = 0;
+        while cursor < template.len() {
+            let rest = &template[cursor..];
+            if rest[0] != u16::from(b'$') || rest.len() < 2 {
+                self.append_replacement(result, &rest[..1])?;
+                cursor += 1;
+                continue;
+            }
+            let (part, used) = match rest[1] {
+                36 => (&rest[..1], 2),
+                38 => (&input[found.start..found.end], 2),
+                96 => (&input[..found.start], 2),
+                39 => (&input[found.end..], 2),
+                48..=57 => {
+                    let first = usize::from(rest[1] - 48);
+                    let pair = rest
+                        .get(2)
+                        .filter(|&&unit| (48..=57).contains(&unit))
+                        .map(|&unit| first * 10 + usize::from(unit - 48));
+                    match pair.filter(|&index| (1..=found.captures.len()).contains(&index)) {
+                        Some(index) => (capture(index), 3),
+                        None if (1..=found.captures.len()).contains(&first) => (capture(first), 2),
+                        None => (&rest[..1], 1),
+                    }
+                }
+                60 if !names.is_empty() => {
+                    self.charge(1 + rest.len() / 16)?;
+                    if let Some(close) = rest[2..].iter().position(|&unit| unit == u16::from(b'>'))
+                    {
+                        let name = &rest[2..2 + close];
+                        let part = names
+                            .iter()
+                            .find(|(key, _)| key.units() == name)
+                            .map_or(&[][..], |(_, index)| capture(*index));
+                        (part, close + 3)
+                    } else {
+                        (&rest[..1], 1)
+                    }
+                }
+                _ => (&rest[..1], 1),
+            };
+            self.append_replacement(result, part)?;
+            cursor += used;
+        }
+        Ok(())
+    }
+}
+
+// Match UTF-16 units in linear time, including unpaired surrogates.
+fn find_utf16(haystack: &[u16], needle: &[u16]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    let fallback = prefix_table(needle);
+    let mut equal = 0;
+    for (index, &unit) in haystack.iter().enumerate() {
+        while equal > 0 && needle[equal] != unit {
+            equal = fallback[equal - 1];
+        }
+        equal += usize::from(needle[equal] == unit);
+        if equal == needle.len() {
+            return Some(index + 1 - equal);
+        }
+    }
+    None
+}
+
+fn rfind_utf16(haystack: &[u16], needle: &[u16]) -> Option<usize> {
+    let fallback = prefix_table(needle);
+    let mut equal = 0;
+    let mut found = None;
+    for (index, &unit) in haystack.iter().enumerate() {
+        while equal > 0 && needle[equal] != unit {
+            equal = fallback[equal - 1];
+        }
+        equal += usize::from(needle[equal] == unit);
+        if equal == needle.len() {
+            found = Some(index + 1 - equal);
+            equal = fallback[equal - 1];
+        }
+    }
+    found
+}
+
+fn prefix_table(needle: &[u16]) -> Vec<usize> {
+    let mut fallback = vec![0; needle.len()];
+    let mut equal = 0;
+    for index in 1..needle.len() {
+        while equal > 0 && needle[equal] != needle[index] {
+            equal = fallback[equal - 1];
+        }
+        equal += usize::from(needle[equal] == needle[index]);
+        fallback[index] = equal;
+    }
+    fallback
+}
+
+fn string_index(index: f64, length: usize, relative: bool) -> usize {
+    let index = index.trunc();
+    let length = length as f64;
+    let index = if relative && index < 0.0 {
+        length + index
+    } else {
+        index
+    };
+    index.clamp(0.0, length) as usize
+}

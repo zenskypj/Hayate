@@ -1,0 +1,2649 @@
+//! Native GTK window. Each tab owns a worker and communicates with GTK through channels.
+
+mod agent_cli;
+mod agent_client;
+mod agent_oauth;
+mod agent_page;
+mod agent_ui;
+mod autoscroll;
+mod context_menu;
+mod download_ui;
+mod drag_ui;
+mod engine;
+mod extension_ui;
+mod find;
+mod find_ui;
+mod gtk;
+mod icon;
+mod library;
+mod library_ui;
+mod menu_ui;
+mod password_device;
+mod password_import;
+mod password_ui;
+mod password_vault;
+mod restore;
+mod select_ui;
+mod session;
+mod tab_menu;
+mod tab_search;
+
+use std::{
+    cell::{Cell, RefCell},
+    ffi::{CStr, CString, c_int, c_uint, c_void},
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use crate::{
+    browser::settings::{BookmarksBar, Settings, Theme},
+    css::Viewport,
+    html::NodeId,
+    js::PointerClick,
+    layout::{Rect, TextAlignment},
+    raster::Tile,
+};
+use gtk::*;
+use icon::Icon;
+use session::{Action, Command, Editor, EditorKind, View};
+
+const MAX_TABS: usize = 12;
+const ZOOM_LEVELS: [u16; 12] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+struct NativeEditor {
+    id: NodeId,
+    widget: *mut Widget,
+    source: *mut Widget,
+    kind: NativeControl,
+    rect: Rect,
+    credential_field: Option<session::CredentialField>,
+    credential_has_login: bool,
+}
+
+enum NativeControl {
+    Entry,
+    Textarea,
+    Dropdown(select_ui::Picker),
+}
+
+struct Tab {
+    id: u64,
+    surface: *mut Widget,
+    adjustment: *mut Adjustment,
+    scrollbar: *mut Widget,
+    canvas: *mut Widget,
+    overlay: *mut Widget,
+    editor: Option<NativeEditor>,
+    header: *mut Widget,
+    selector: *mut Widget,
+    closer: *mut Widget,
+    label: *mut Widget,
+    commands: engine::Tab,
+    views: mpsc::Receiver<engine::Update>,
+    engine: engine::Client,
+    title: String,
+    address: String,
+    committed: String,
+    displayed_address: String,
+    pending_destination: bool,
+    home: bool,
+    site: Option<String>,
+    status: String,
+    version: u64,
+    back: bool,
+    forward: bool,
+    viewport: Viewport,
+    zoom: u16,
+    rendered_zoom: u16,
+    page_height: Option<f64>,
+    scroll_regions: Vec<(Rect, [bool; 2])>,
+    autoscroll: Option<autoscroll::Autoscroll>,
+    observes_intersections: bool,
+    reported_viewport_offset: Cell<Option<(u64, f64)>>,
+    page_background: crate::css::Color,
+    tile: Option<Tile>,
+    paint_sequence: u64,
+    first_paint_sequence: u64,
+    displayed_paint_sequence: u64,
+    paint_key: Option<(i32, i32, u16, u64)>,
+    engine_online: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    loading: bool,
+    jump: Option<f64>,
+    restored_scroll: Option<f64>,
+    hovered_link: Option<String>,
+    cursor: Option<String>,
+    find: find::Result,
+    selection: find::TextSelection,
+    press: Option<PrimaryPress>,
+    drag_uri: Option<String>,
+    credential_draft: Option<password_ui::Draft>,
+}
+
+struct PrimaryPress {
+    point: (f64, f64),
+    input: PointerClick,
+    dragged: bool,
+    document_point: (f64, f64),
+    uri: Option<String>,
+}
+
+fn paint_region(width: i32, height: i32, scroll: f64) -> Option<(f64, i32)> {
+    if width <= 1 || height <= 1 || !scroll.is_finite() || scroll < 0.0 {
+        return None;
+    }
+    let max_height = (crate::raster::MAX_TILE_PIXELS / width as usize) as i32;
+    if height > max_height {
+        return None;
+    }
+    let margin = (height / 2).min((max_height - height) / 2);
+    if margin == 0 {
+        return Some((scroll, height));
+    }
+    let step = f64::from(margin);
+    let top = ((scroll / step).floor() * step - step).max(0.0);
+    Some((top, height + 2 * margin))
+}
+
+#[cfg(test)]
+#[test]
+fn scroll_paint_region_covers_nearby_viewports_and_respects_the_pixel_limit() {
+    for scroll in [0.0, 110.0, 600.0, 801.5, 60_001.0] {
+        let (top, height) = paint_region(800, 400, scroll).unwrap();
+        assert!(top <= (scroll - 110.0_f64).max(0.0));
+        assert!(top + f64::from(height) >= scroll + 400.0);
+    }
+    let (_, height) = paint_region(7680, 2160, 600.0).unwrap();
+    assert!(height >= 2160);
+    assert!(7680 * height as usize <= crate::raster::MAX_TILE_PIXELS);
+}
+
+impl Tab {
+    fn target_scroll(&self) -> f64 {
+        self.restored_scroll
+            .or_else(|| self.jump.map(|offset| offset / self.scale()))
+            .unwrap_or_else(|| self.scroll())
+    }
+
+    fn saved(&self) -> restore::SavedTab {
+        restore::SavedTab::new(&self.committed, self.zoom, self.target_scroll())
+    }
+
+    fn cancel(&mut self) {
+        self.stop_autoscroll();
+        self.loading = false;
+        self.pending_destination = false;
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+            self.commands.cancel();
+        }
+    }
+
+    fn navigate(&mut self, action: Action) {
+        let scroll = self.scroll();
+        let (version, cancel) = self.begin();
+        if self
+            .commands
+            .send(Command::Navigate {
+                action,
+                version,
+                scroll,
+                cancel,
+            })
+            .is_err()
+        {
+            self.cancel();
+            self.status = "タブの処理が終了しました。".to_owned();
+        }
+    }
+
+    fn begin(&mut self) -> (u64, Arc<AtomicBool>) {
+        self.cancel();
+        self.version += 1;
+        self.jump = None;
+        self.press = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        (self.version, cancel)
+    }
+
+    fn scroll_pixels(&self) -> f64 {
+        unsafe { gtk_adjustment_get_value(self.adjustment) }
+    }
+
+    fn scroll(&self) -> f64 {
+        self.scroll_pixels() / self.scale()
+    }
+
+    fn scale(&self) -> f64 {
+        f64::from(self.rendered_zoom) / 100.0
+    }
+
+    fn widget_rect(&self) -> Rect {
+        unsafe {
+            Rect {
+                width: f64::from(gtk_widget_get_allocated_width(self.canvas)),
+                height: f64::from(gtk_widget_get_allocated_height(self.canvas)),
+                ..Rect::default()
+            }
+        }
+    }
+
+    fn apply_jump(&mut self) {
+        let page_size = self.widget_rect().height;
+        if page_size <= 1.0 {
+            return;
+        }
+        let height = self.page_height.unwrap_or(0.0) * self.scale();
+        let upper = page_size.max(height);
+        let jump = self.jump.take();
+        unsafe {
+            let visible = height > page_size + 0.5;
+            if (gtk_widget_get_visible(self.scrollbar) != 0) != visible {
+                gtk_widget_set_visible(self.scrollbar, visible.into());
+            }
+            if gtk_adjustment_get_upper(self.adjustment) != upper
+                || gtk_adjustment_get_page_size(self.adjustment) != page_size
+            {
+                gtk_adjustment_configure(
+                    self.adjustment,
+                    jump.unwrap_or_else(|| self.scroll_pixels()),
+                    0.0,
+                    upper,
+                    48.0,
+                    page_size * 0.9,
+                    page_size,
+                );
+                self.scroll_changed();
+                self.report_viewport_offset();
+            } else if let Some(offset) = jump {
+                self.scroll_to(offset);
+            }
+        }
+    }
+
+    fn scroll_to(&self, offset: f64) {
+        unsafe { gtk_adjustment_set_value(self.adjustment, offset) };
+        self.scroll_changed();
+        self.report_viewport_offset();
+    }
+
+    fn scroll_changed(&self) {
+        self.position_editor();
+        unsafe { gtk_widget_queue_draw(self.canvas) };
+    }
+
+    fn report_viewport_offset(&self) {
+        if !self.observes_intersections {
+            self.reported_viewport_offset.set(None);
+            return;
+        }
+        let current = (self.version, self.scroll());
+        if self.reported_viewport_offset.get() != Some(current)
+            && self.commands.send(Command::ViewportOffset {
+                version: current.0,
+                scroll: current.1,
+            }).is_ok()
+        {
+            self.reported_viewport_offset.set(Some(current));
+        }
+    }
+
+    fn scroll_at(&self, (x, y): (f64, f64), delta: [f64; 2]) -> bool {
+        let scale = self.scale();
+        let (x, y) = (x / scale, y / scale + self.scroll());
+        if self.scroll_regions.iter().any(|(bounds, axes)| {
+            (0..2).any(|axis| axes[axis] && delta[axis] != 0.0)
+                && (bounds.x..bounds.right()).contains(&x)
+                && (bounds.y..bounds.bottom()).contains(&y)
+        }) && self.commands.send(Command::Scroll {
+            x, y, delta: delta.map(|axis| axis / scale), version: self.version,
+        }).is_ok() {
+            return true;
+        }
+        if delta[1] != 0.0 {
+            self.scroll_to(self.scroll_pixels() + delta[1]);
+            return true;
+        }
+        false
+    }
+
+    fn stop_autoscroll(&mut self) -> bool {
+        if self.autoscroll.take().is_none() {
+            return false;
+        }
+        self.update_pointer();
+        true
+    }
+
+    fn update_pointer(&self) {
+        let name = if self.autoscroll.as_ref().is_some_and(|scroll| scroll.active) {
+            Some("all-scroll")
+        } else {
+            self.cursor.as_deref()
+        };
+        unsafe {
+            let window = gtk_widget_get_window(self.canvas);
+            if !window.is_null() {
+                let cursor = name.map_or(ptr::null_mut(), |name| {
+                    gdk_cursor_new_from_name(gtk_widget_get_display(self.canvas), ctext(name).as_ptr())
+                });
+                gdk_window_set_cursor(window, cursor);
+                if !cursor.is_null() {
+                    g_object_unref(cursor.cast());
+                }
+            }
+        }
+    }
+
+    fn position_editor(&self) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let scale = self.scale();
+        let top = editor.rect.y * scale - self.scroll_pixels();
+        let bottom = top + (editor.rect.height * scale);
+        let visible = top >= 0.0 && bottom <= self.widget_rect().height;
+        unsafe {
+            gtk_widget_set_margin_start(
+                editor.widget,
+                (editor.rect.x * scale).round().max(0.0) as c_int,
+            );
+            gtk_widget_set_margin_top(editor.widget, top.round().max(0.0) as c_int);
+            gtk_widget_set_size_request(
+                editor.widget,
+                (editor.rect.width * scale).round() as c_int,
+                (editor.rect.height * scale).round() as c_int,
+            );
+            gtk_widget_set_visible(editor.widget, visible.into());
+        }
+    }
+
+    fn resize(&mut self, zoom: u16) {
+        let scale = f64::from(zoom) / 100.0;
+        let mut viewport = unsafe {
+            Viewport {
+                width: f64::from(gtk_widget_get_allocated_width(self.canvas)) / scale,
+                height: f64::from(gtk_widget_get_allocated_height(self.canvas)) / scale,
+            }
+        };
+        if viewport.width <= 1.0 || viewport.height <= 1.0 {
+            if zoom == self.zoom {
+                return;
+            }
+            let ratio = f64::from(self.zoom) / f64::from(zoom);
+            viewport = Viewport {
+                width: self.viewport.width * ratio,
+                height: self.viewport.height * ratio,
+            };
+        }
+        if zoom != self.zoom
+            || viewport.width != self.viewport.width
+            || viewport.height != self.viewport.height
+        {
+            let _ = self.commands.send(Command::Resize {
+                viewport,
+                zoom,
+                scroll: self.target_scroll(),
+            });
+            self.zoom = zoom;
+            self.viewport = viewport;
+        }
+    }
+
+    fn accept(&mut self, view: View, callbacks: *mut c_void, search: Option<&str>) {
+        if view.version != self.version {
+            return;
+        }
+        if view.committed {
+            if view.visit {
+                self.committed.clone_from(&view.url);
+            } else {
+                self.committed.clear();
+            }
+        }
+        self.home = view.home;
+        if let Some(text) = view.clipboard {
+            context_menu::copy_text(self.canvas, &text);
+        }
+        if let Some(image) = view.clipboard_image {
+            context_menu::copy_image(self.canvas, &image);
+        }
+        if let Some(selection) = view.selection {
+            self.selection = selection;
+            unsafe { gtk_widget_queue_draw(self.canvas) };
+        }
+        if let Some(target) = view.drag_target
+            && let Some(press) = &mut self.press
+            && press.document_point == target.point
+        {
+            press.uri = target.uri;
+        }
+        self.title = view.title;
+        if view.committed || view.done {
+            self.displayed_address.clone_from(&view.url);
+        }
+        self.pending_destination = view.loading && self.page_height.is_some()
+            && view.url != self.displayed_address;
+        self.address = view.url;
+        self.status = view.status;
+        self.back = view.back;
+        self.forward = view.forward;
+        if let Some(regions) = view.scroll_regions {
+            self.scroll_regions = regions;
+        }
+        if let Some(scroll) = &mut self.autoscroll {
+            if view.autoscroll {
+                scroll.active = true;
+                self.update_pointer();
+            } else if view.done && !scroll.active {
+                self.stop_autoscroll();
+            }
+        }
+        self.observes_intersections = view.observes_intersections;
+        if !self.observes_intersections {
+            self.reported_viewport_offset.set(None);
+        }
+        self.loading = view.loading && self.cancel.is_some();
+        if view.done {
+            self.cancel = None;
+        }
+        if let Some(height) = view
+            .page_height
+            .filter(|height| height.is_finite() && *height > 0.0)
+        {
+            if self.rendered_zoom != view.zoom || view.committed {
+                self.tile = None;
+                self.first_paint_sequence = self.paint_sequence + 1;
+            }
+            if let Some(background) = view.page_background {
+                self.page_background = background;
+            }
+            self.rendered_zoom = view.zoom;
+            self.restored_scroll = None;
+            self.page_height = Some(height);
+            self.paint_key = None;
+            unsafe { gtk_widget_queue_draw(self.canvas) };
+        }
+        if view.jump.is_some() {
+            self.jump = view.jump.map(|offset| offset * self.scale());
+        }
+        if view.scroll_delta.is_finite() && view.scroll_delta != 0.0 {
+            self.scroll_to(self.scroll_pixels() + view.scroll_delta * self.scale());
+        }
+        unsafe {
+            let title = if self.address.is_empty() {
+                "新しいタブ"
+            } else {
+                &self.title
+            };
+            let title = ctext(title);
+            gtk_label_set_text(self.label, title.as_ptr());
+            gtk_widget_set_tooltip_text(self.selector, title.as_ptr());
+        }
+        if let Some(update) = view.find {
+            self.find = update.result;
+            if update.reveal
+                && search == Some(self.find.query.as_str())
+                && let Some(rect) = self.find.target()
+            {
+                let height = self.widget_rect().height;
+                let top = self.scroll_pixels();
+                let scale = self.scale();
+                if rect.y * scale < top || rect.bottom() * scale > top + height {
+                    self.jump = Some((rect.y * scale - height / 3.0).max(0.0));
+                }
+            }
+            unsafe { gtk_widget_queue_draw(self.canvas) };
+        }
+        if view.credential_editor_changed
+            && let Some(editor) = self.editor.take()
+        {
+            unsafe { gtk_widget_destroy(editor.widget) };
+        }
+        self.show_editor(view.editor, callbacks);
+        self.hovered_link = view.hovered_link;
+        if self.cursor != view.cursor {
+            self.cursor = view.cursor;
+            self.update_pointer();
+        }
+    }
+
+    fn request_paint(&mut self) {
+        if self.page_height.is_none() || !self.engine_online {
+            return;
+        }
+        let viewport = self.widget_rect();
+        let width = viewport.width as i32;
+        let height = viewport.height as i32;
+        let Some((top, height)) = paint_region(width, height, self.scroll_pixels()) else {
+            return;
+        };
+        let key = (width, height, self.rendered_zoom, top.to_bits());
+        if self.paint_key == Some(key) {
+            return;
+        }
+        self.paint_key = Some(key);
+        self.paint_sequence += 1;
+        if self
+            .commands
+            .paint(engine::PaintRequest {
+                sequence: self.paint_sequence,
+                width,
+                height,
+                zoom: self.rendered_zoom,
+                top,
+            })
+            .is_err()
+        {
+            self.engine_stopped();
+        }
+    }
+
+    fn accept_tile(&mut self, sequence: u64, tile: Tile) {
+        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence {
+            return;
+        }
+        let viewport = self.widget_rect();
+        let scroll = self.scroll_pixels();
+        let previous = self
+            .tile
+            .as_ref()
+            .map_or(0.0, |tile| tile.overlap(viewport, scroll));
+        let incoming = tile.overlap(viewport, scroll);
+        if sequence == self.paint_sequence || (incoming > 0.0 && incoming >= previous) {
+            self.displayed_paint_sequence = sequence;
+            self.tile = Some(tile);
+            unsafe { gtk_widget_queue_draw(self.canvas) };
+        }
+    }
+
+    fn engine_stopped(&mut self) {
+        if self.engine_online {
+            self.engine_online = false;
+            self.stop_autoscroll();
+            self.pending_destination = false;
+            self.cancel.take();
+            self.status = "ページ処理プロセスが終了しました。".to_owned();
+        }
+    }
+
+    fn show_editor(&mut self, editor: Option<Editor>, callbacks: *mut c_void) {
+        if self.editor.as_ref().map(|editor| editor.id) != editor.as_ref().map(|editor| editor.id)
+            && let Some(previous) = self.editor.take()
+        {
+            unsafe { gtk_widget_destroy(previous.widget) };
+        }
+        let Some(editor) = editor else { return };
+        let create = self.editor.is_none();
+        unsafe {
+            if create {
+                let (widget, source, kind) = match editor.kind {
+                    EditorKind::Textarea(value) => {
+                        let widget = gtk_text_view_new();
+                        let buffer = gtk_text_view_get_buffer(widget);
+                        gtk_text_view_set_wrap_mode(widget, 3);
+                        gtk_text_buffer_set_text(buffer, ctext(&value).as_ptr(), -1);
+                        (widget, buffer, NativeControl::Textarea)
+                    }
+                    EditorKind::Entry { value, password } => {
+                        let widget = gtk_entry_new();
+                        gtk_entry_set_visibility(widget, (!password).into());
+                        gtk_entry_set_width_chars(widget, 1);
+                        gtk_entry_set_max_length(widget, 16384);
+                        gtk_entry_set_text(widget, ctext(&value).as_ptr());
+                        connect(
+                            widget,
+                            c"activate",
+                            editor_activate as *const c_void,
+                            callbacks,
+                        );
+                        (widget, widget, NativeControl::Entry)
+                    }
+                    EditorKind::Dropdown { options, active } => {
+                        let widget = gtk_box_new(BOX_VERTICAL, 0);
+                        let picker = select_ui::Picker::new(widget, options, active, callbacks);
+                        (widget, picker.list, NativeControl::Dropdown(picker))
+                    }
+                };
+                style_class(widget, c"kaze-page-control");
+                gtk_widget_set_halign(widget, ALIGN_START);
+                gtk_widget_set_valign(widget, ALIGN_START);
+                gtk_overlay_add_overlay(self.overlay, widget);
+                if matches!(kind, NativeControl::Entry | NativeControl::Textarea) {
+                    connect(source, c"changed", editor_changed as *const c_void, callbacks);
+                    connect(widget, c"populate-popup", context_menu::add_alignment_items as *const c_void, callbacks);
+                }
+                self.editor = Some(NativeEditor {
+                    id: editor.id,
+                    widget,
+                    source,
+                    kind,
+                    rect: editor.rect,
+                    credential_field: editor.credential_field,
+                    credential_has_login: editor.credential_has_login,
+                });
+            }
+            let native = self.editor.as_mut().unwrap();
+            native.rect = editor.rect;
+            native.credential_field = editor.credential_field;
+            native.credential_has_login = editor.credential_has_login;
+            let widget = native.widget;
+            match native.kind {
+                NativeControl::Entry => gtk_entry_set_alignment(widget, match editor.alignment {
+                    TextAlignment::Left => 0.0,
+                    TextAlignment::Center => 0.5,
+                    TextAlignment::Right => 1.0,
+                }),
+                NativeControl::Textarea => gtk_text_view_set_justification(widget, match editor.alignment {
+                    TextAlignment::Left => 0,
+                    TextAlignment::Center => 2,
+                    TextAlignment::Right => 1,
+                }),
+                NativeControl::Dropdown(_) => {}
+            }
+            if create {
+                gtk_widget_show_all(widget);
+            }
+            self.position_editor();
+            if create {
+                gtk_widget_grab_focus(widget);
+                match &self.editor.as_ref().unwrap().kind {
+                    NativeControl::Entry => gtk_editable_set_position(widget, -1),
+                    NativeControl::Dropdown(picker) => {
+                        picker.open(widget, editor.rect.width * self.scale());
+                    }
+                    NativeControl::Textarea => {}
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+struct State {
+    window: *mut Widget,
+    notebook: *mut Widget,
+    strip: *mut Widget,
+    address: *mut Widget,
+    status: *mut Widget,
+    back: *mut Widget,
+    forward: *mut Widget,
+    reload: *mut Widget,
+    extension_download: *mut Widget,
+    extension_install: *mut Widget,
+    extension_profile: Option<std::path::PathBuf>,
+    extension_widgets: extension_ui::Widgets,
+    shown_zoom: u16,
+    tabs: Vec<Tab>,
+    next_tab: u64,
+    shown_tab: Option<u64>,
+    loading: bool,
+    shown_address: Option<(u64, String)>,
+    callbacks: *mut c_void,
+    alive: bool,
+    fullscreen: bool,
+    library: library::Library,
+    library_widgets: library_ui::LibraryWidgets,
+    menu_widgets: menu_ui::Widgets,
+    password_button: *mut Widget,
+    agent: agent_ui::Sidebar,
+    tab_search: tab_search::Widgets,
+    context_popup: Option<context_menu::Popup>,
+    tab_popup: Option<tab_menu::Popup>,
+    style_provider: *mut Widget,
+    theme: Theme,
+    default_zoom: u16,
+    bookmarks_bar: BookmarksBar,
+    bookmarks_dirty: bool,
+    settings_path: Option<std::path::PathBuf>,
+    settings_stamp: Option<std::time::SystemTime>,
+    next_settings_check: Instant,
+    find_widgets: find_ui::Widgets,
+    find_open: bool,
+    find_query: String,
+    downloads: download_ui::Downloads,
+    restore: Option<restore::Store>,
+    next_save: Instant,
+}
+
+impl State {
+    fn current(&self) -> Option<usize> {
+        let page = unsafe { gtk_notebook_get_current_page(self.notebook) };
+        usize::try_from(page)
+            .ok()
+            .filter(|&index| index < self.tabs.len())
+    }
+
+    fn create(&mut self, address: String) {
+        let zoom = self.default_zoom;
+        self.create_tab(address, zoom, None);
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.committed.starts_with("kaze:settings"))
+        {
+            self.select_tab(index);
+        } else {
+            self.create("kaze:settings".to_string());
+        }
+    }
+
+    fn create_tab(&mut self, address: String, zoom: u16, restored_scroll: Option<f64>) {
+        let restored = restored_scroll.map(|scroll| (address.clone(), scroll));
+        let scroll = restored_scroll.filter(|_| !address.is_empty());
+        self.add_tab(Action::Address(address, scroll), zoom, restored, true);
+    }
+
+    fn add_tab(
+        &mut self,
+        action: Action,
+        zoom: u16,
+        restored: Option<(String, f64)>,
+        foreground: bool,
+    ) {
+        if self.tabs.len() >= MAX_TABS {
+            unsafe {
+                gtk_label_set_text(self.status, c"タブ数が上限に達しました。".as_ptr())
+            };
+            return;
+        }
+        let focus_address =
+            foreground && matches!(&action, Action::Address(text, _) if text.is_empty());
+        let (committed, restored_scroll) = restored.map_or_else(
+            || (String::new(), None),
+            |(address, scroll)| (address, Some(scroll)),
+        );
+        let site = library::site_origin(&committed);
+        let zoom = site
+            .as_deref()
+            .and_then(|site| {
+                self.library.site_zoom(site).unwrap_or_else(|error| {
+                    eprintln!("サイトの倍率を読み込めません: {error}");
+                    None
+                })
+            })
+            .unwrap_or(zoom);
+        let (engine, commands, views) = match self.start_tab_engine(zoom) {
+            Ok(session) => session,
+            Err(error) => {
+                unsafe {
+                    gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr());
+                }
+                return;
+            }
+        };
+        unsafe {
+            let surface = gtk_box_new(BOX_HORIZONTAL, 0);
+            let scrollbar = gtk_scrollbar_new(BOX_VERTICAL, ptr::null_mut());
+            let adjustment = gtk_range_get_adjustment(scrollbar);
+            let canvas = gtk_drawing_area_new();
+            drag_ui::connect_page(canvas, self.callbacks);
+            let overlay = gtk_overlay_new();
+            let header = gtk_box_new(BOX_HORIZONTAL, 2);
+            let selector = gtk_button_new();
+            let closer = Icon::Close.button(c"タブを閉じる (Ctrl+W)");
+            let label = gtk_label_new(c"新しいタブ".as_ptr());
+            style_class(header, c"kaze-tab");
+            style_class(selector, c"kaze-tab-button");
+            style_class(closer, c"kaze-tab-close");
+            gtk_label_set_xalign(label, 0.0);
+            gtk_label_set_ellipsize(label, 3);
+            gtk_label_set_max_width_chars(label, 18);
+            gtk_widget_set_size_request(selector, 124, -1);
+            gtk_container_add(selector, label);
+            gtk_box_pack_start(header, selector, 1, 1, 0);
+            gtk_box_pack_start(header, closer, 0, 0, 0);
+            gtk_box_pack_start(self.strip, header, 0, 0, 0);
+            gtk_box_reorder_child(self.strip, header, self.tabs.len() as c_int);
+            connect(
+                selector,
+                c"clicked",
+                tab_selected as *const c_void,
+                self.callbacks,
+            );
+            gtk_widget_add_events(selector, BUTTON_PRESS_MASK);
+            connect(selector, c"button-press-event", tab_menu::press as *const c_void, self.callbacks);
+            connect(
+                closer,
+                c"clicked",
+                tab_closed as *const c_void,
+                self.callbacks,
+            );
+            gtk_widget_set_can_focus(canvas, 1);
+            gtk_widget_add_events(
+                canvas,
+                BUTTON_PRESS_MASK
+                    | BUTTON_RELEASE_MASK
+                    | POINTER_MOTION_MASK
+                    | LEAVE_NOTIFY_MASK
+                    | SCROLL_MASK
+                    | SMOOTH_SCROLL_MASK,
+            );
+            gtk_widget_add_events(surface, SCROLL_MASK | SMOOTH_SCROLL_MASK);
+            gtk_container_add(overlay, canvas);
+            gtk_widget_set_name(scrollbar, c"kaze-page-scrollbar".as_ptr());
+            gtk_widget_set_halign(scrollbar, ALIGN_END);
+            gtk_widget_set_no_show_all(scrollbar, 1);
+            gtk_overlay_add_overlay(overlay, scrollbar);
+            gtk_box_pack_start(surface, overlay, 1, 1, 0);
+            connect(
+                surface,
+                c"scroll-event",
+                viewport_scroll as *const c_void,
+                self.callbacks,
+            );
+            connect(
+                adjustment.cast(),
+                c"value-changed",
+                adjustment_changed as *const c_void,
+                self.callbacks,
+            );
+            connect(canvas, c"draw", draw as *const c_void, self.callbacks);
+            connect(
+                canvas,
+                c"button-press-event",
+                button_press as *const c_void,
+                self.callbacks,
+            );
+            connect(
+                canvas,
+                c"button-release-event",
+                button_release as *const c_void,
+                self.callbacks,
+            );
+            connect(
+                canvas,
+                c"motion-notify-event",
+                motion_notify as *const c_void,
+                self.callbacks,
+            );
+            connect(
+                canvas,
+                c"leave-notify-event",
+                leave_canvas as *const c_void,
+                self.callbacks,
+            );
+            let index = gtk_notebook_append_page(self.notebook, surface, ptr::null_mut());
+            self.next_tab += 1;
+            let scale = f64::from(zoom) / 100.0;
+            self.tabs.push(Tab {
+                id: self.next_tab,
+                surface,
+                adjustment,
+                scrollbar,
+                canvas,
+                overlay,
+                editor: None,
+                header,
+                selector,
+                closer,
+                label,
+                commands,
+                views,
+                engine,
+                title: "Kaze Browser".to_owned(),
+                address: String::new(),
+                committed,
+                displayed_address: String::new(),
+                pending_destination: false,
+                home: false,
+                site,
+                status: String::new(),
+                version: 0,
+                back: false,
+                forward: false,
+                viewport: Viewport {
+                    width: 1000.0 / scale,
+                    height: 700.0 / scale,
+                },
+                zoom,
+                rendered_zoom: zoom,
+                page_height: None,
+                scroll_regions: Vec::new(),
+                autoscroll: None,
+                observes_intersections: false,
+                reported_viewport_offset: Cell::new(None),
+                page_background: crate::css::Color(255, 255, 255, 255),
+                tile: None,
+                paint_sequence: 0,
+                first_paint_sequence: 0,
+                displayed_paint_sequence: 0,
+                paint_key: None,
+                engine_online: true,
+                cancel: None,
+                loading: false,
+                jump: None,
+                restored_scroll,
+                hovered_link: None,
+                cursor: None,
+                find: find::Result::default(),
+                selection: find::TextSelection::default(),
+                press: None,
+                drag_uri: None,
+                credential_draft: None,
+            });
+            gtk_widget_show_all(surface);
+            gtk_widget_show_all(header);
+            if foreground {
+                gtk_notebook_set_current_page(self.notebook, index);
+            }
+        }
+        if let Some(tab) = self.tabs.last_mut() {
+            if foreground {
+                tab.resize(zoom);
+            }
+            tab.navigate(action);
+        }
+        self.update_chrome();
+        if focus_address {
+            unsafe { gtk_widget_grab_focus(self.address) };
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(index) = self.current() {
+            self.close_at(index);
+        }
+    }
+
+    fn close_at(&mut self, index: usize) {
+        self.dismiss_context_menus();
+        let tab = self.tabs.remove(index);
+        let closed = if tab.address.starts_with("kaze:") {
+            restore::SavedTab::closed(&tab.address, tab.zoom, tab.target_scroll())
+        } else {
+            tab.saved()
+        };
+        if !closed.address.is_empty()
+            && let Err(error) = self.library.remember_closed(&closed)
+        {
+            eprintln!("閉じたタブを保存できません: {error}");
+        }
+        unsafe {
+            gtk_widget_destroy(tab.header);
+            gtk_notebook_remove_page(self.notebook, index as c_int);
+        }
+        drop(tab);
+        if self.tabs.is_empty() {
+            self.create(String::new());
+        } else {
+            self.update_chrome();
+        }
+        self.save_session();
+    }
+
+    fn reopen_tab(&mut self) {
+        self.dismiss_context_menus();
+        if self.tabs.len() >= MAX_TABS {
+            unsafe { gtk_label_set_text(self.status, c"タブ数が上限に達しました。".as_ptr()) };
+            return;
+        }
+        match self.library.take_closed() {
+            Ok(Some((id, tab))) => {
+                let before = self.tabs.len();
+                self.create_tab(tab.address.clone(), tab.zoom, Some(tab.scroll));
+                if self.tabs.len() > before {
+                    self.save_session();
+                } else if let Err(error) = self.library.return_closed(id, &tab) {
+                    eprintln!("閉じたタブを保存し直せません: {error}");
+                }
+            }
+            Ok(None) => {
+                if let Some(index) = self.current() {
+                    self.tabs[index].status = "復元できるタブがありません。".to_owned();
+                    self.update_chrome();
+                }
+            }
+            Err(error) => eprintln!("閉じたタブを取得できません: {error}"),
+        }
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        self.dismiss_context_menus();
+        if let Some(previous) = self.current().filter(|&previous| previous != index) {
+            self.tabs[previous].stop_autoscroll();
+        }
+        if index < self.tabs.len() {
+            unsafe { gtk_notebook_set_current_page(self.notebook, index as c_int) };
+            self.tabs[index].update_pointer();
+            self.update_chrome();
+        }
+    }
+
+    fn cycle_tab(&mut self, reverse: bool) {
+        if let Some(index) = self.current() {
+            let count = self.tabs.len();
+            self.select_tab((index + if reverse { count - 1 } else { 1 }) % count);
+        }
+    }
+
+    fn open_tab_search(&mut self) {
+        self.search_tabs("");
+    }
+
+    fn toggle_tab_search(&mut self) {
+        if !self.tab_search.close_if_open() {
+            self.open_tab_search();
+        }
+    }
+
+    fn open_browser_menu(&mut self) {
+        if !self.menu_widgets.close_if_open() {
+            self.dismiss_popovers();
+            self.menu_widgets.show(self.window, self.library_widgets.bar_visible());
+        }
+    }
+
+    fn toggle_downloads(&mut self) {
+        if !self.downloads.close_if_open() {
+            self.dismiss_popovers();
+            self.downloads.show();
+        }
+    }
+
+    fn search_tabs(&mut self, query: &str) {
+        self.dismiss_popovers();
+        self.tab_search.show(&self.tabs, query);
+    }
+
+    fn toggle_bookmarks_bar(&mut self) {
+        let mut settings = Settings::load();
+        let home = self.current().is_some_and(|index| self.tabs[index].home);
+        settings.bookmarks_bar = match (self.library_widgets.bar_visible(), home) {
+            (false, _) => BookmarksBar::Always,
+            (true, false) => BookmarksBar::Home,
+            (true, true) => BookmarksBar::Never,
+        };
+        settings.save();
+        self.bookmarks_bar = settings.bookmarks_bar;
+        self.update_chrome();
+    }
+
+    fn copy_page_address(&self) {
+        if let Some(page) = self.current_library_page() {
+            context_menu::copy_text(self.address, &page.url);
+        }
+    }
+
+    fn change_zoom(&mut self, direction: i8) {
+        let Some(index) = self.current() else { return };
+        let tab = &mut self.tabs[index];
+        let zoom = match direction {
+            1 => ZOOM_LEVELS.iter().copied().find(|&level| level > tab.zoom),
+            -1 => ZOOM_LEVELS
+                .iter()
+                .rev()
+                .copied()
+                .find(|&level| level < tab.zoom),
+            _ => Some(self.default_zoom),
+        };
+        if let Some(zoom) = zoom {
+            if let Some(site) = &tab.site
+                && let Err(error) = self
+                    .library
+                    .set_site_zoom(site, (direction != 0).then_some(zoom))
+            {
+                eprintln!("サイトの倍率を保存できません: {error}");
+            }
+            if let Some(site) = tab.site.clone() {
+                for other in &mut self.tabs {
+                    if other.site.as_deref() == Some(site.as_str()) {
+                        other.resize(zoom);
+                    }
+                }
+            } else {
+                tab.resize(zoom);
+            }
+            self.update_chrome();
+        }
+    }
+
+    fn reload_or_stop(&mut self) {
+        if self.current().is_some_and(|index| self.tabs[index].loading) {
+            self.stop();
+        } else {
+            self.navigate(Action::Reload);
+        }
+    }
+
+    fn navigate(&mut self, action: Action) {
+        let Some(index) = self.current() else { return };
+        self.dismiss_context_menus();
+        if matches!(action, Action::Back) && self.tabs[index].pending_destination {
+            self.stop();
+            return;
+        }
+        if !self.tabs[index].engine_online || self.tabs[index].engine.is_closed() {
+            self.restart_tab_engine(index, action);
+        } else {
+            self.tabs[index].navigate(action);
+        }
+        self.update_chrome();
+    }
+
+    fn start_tab_engine(
+        &self,
+        zoom: u16,
+    ) -> std::io::Result<(engine::Client, engine::Tab, mpsc::Receiver<engine::Update>)> {
+        let mut engine = engine::Client::start(self.extension_profile.as_deref())?;
+        let (commands, views) = engine.open(zoom)?;
+        Ok((engine, commands, views))
+    }
+
+    fn restart_tab_engine(&mut self, index: usize, action: Action) {
+        let (engine, commands, views) = match self.start_tab_engine(self.tabs[index].zoom) {
+            Ok(session) => session,
+            Err(error) => {
+                self.tabs[index].status = error.to_string();
+                return;
+            }
+        };
+        let tab = &mut self.tabs[index];
+        tab.cancel();
+        tab.commands = commands;
+        tab.views = views;
+        tab.engine = engine;
+        tab.engine_online = true;
+        tab.paint_key = None;
+        tab.back = false;
+        tab.forward = false;
+        tab.find = find::Result::default();
+        tab.show_editor(None, self.callbacks);
+        let _ = tab.commands.send(Command::Resize {
+            viewport: tab.viewport,
+            zoom: tab.zoom,
+            scroll: tab.scroll(),
+        });
+        let action = match action {
+            action @ Action::Address(_, _) => action,
+            _ => {
+                let address = if tab.committed.is_empty() { &tab.address } else { &tab.committed };
+                Action::Address(address.clone(), Some(tab.scroll()))
+            }
+        };
+        tab.navigate(action);
+    }
+
+    fn download_extension(&mut self) {
+        let listing = self
+            .current()
+            .and_then(|index| store_listing(&self.tabs[index].address));
+        if let Some(listing) = listing {
+            self.navigate(Action::DownloadExtension(listing));
+        }
+    }
+
+    fn install_extension(&mut self) {
+        let listing = self
+            .current()
+            .and_then(|index| store_listing(&self.tabs[index].address));
+        if let (Some(listing), Some(profile)) = (listing, self.extension_profile.clone()) {
+            self.navigate(Action::InstallExtension(listing, profile));
+        }
+    }
+
+    fn go(&mut self) {
+        let text = unsafe { gtk_entry_get_text(self.address) };
+        if !text.is_null() {
+            let value = unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned();
+            let input = value.trim();
+            let (command, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+            if matches!(command, "@bookmarks" | "@history" | "@tabs") {
+                self.shown_address = None;
+                self.update_chrome();
+            }
+            match command {
+                "@bookmarks" | "@history" => {
+                    self.dismiss_popovers();
+                    self.show_library(command == "@history", query.trim());
+                }
+                "@tabs" => self.search_tabs(query.trim()),
+                _ => self.navigate(Action::Address(value, None)),
+            }
+        }
+    }
+
+    fn open_find(&mut self) {
+        self.find_open = true;
+        unsafe {
+            gtk_widget_set_visible(self.find_widgets.bar, 1);
+            gtk_widget_grab_focus(self.find_widgets.entry);
+            gtk_editable_select_region(self.find_widgets.entry, 0, -1);
+        }
+        self.step_find(find::Direction::Current);
+    }
+
+    fn close_find(&mut self) {
+        self.find_open = false;
+        if let Some(index) = self.current() {
+            let tab = &self.tabs[index];
+            let _ = tab
+                .commands
+                .send(Command::Find(String::new(), find::Direction::Current));
+            unsafe { gtk_widget_queue_draw(tab.canvas) };
+        }
+        self.find_widgets.update(None);
+        unsafe {
+            gtk_widget_set_visible(self.find_widgets.bar, 0);
+            gtk_widget_grab_focus(self.address);
+        }
+    }
+
+    fn find_changed(&mut self) {
+        self.find_query = unsafe { read_c_string(gtk_entry_get_text(self.find_widgets.entry)) };
+        self.step_find(find::Direction::Current);
+    }
+
+    fn step_find(&self, direction: find::Direction) {
+        if self.find_open
+            && let Some(index) = self.current()
+        {
+            let tab = &self.tabs[index];
+            let _ = tab
+                .commands
+                .send(Command::Find(self.find_query.clone(), direction));
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen = !self.fullscreen;
+        unsafe {
+            if self.fullscreen {
+                gtk_window_fullscreen(self.window);
+            } else {
+                gtk_window_unfullscreen(self.window);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        let Some(index) = self.current() else { return };
+        let tab = &mut self.tabs[index];
+        if tab.cancel.is_some() {
+            tab.cancel();
+            tab.version += 1;
+            tab.address.clone_from(&tab.displayed_address);
+            let _ = tab.commands.send(Command::Stop(tab.version));
+            tab.status = "読み込みを停止しました。".to_string();
+        }
+        self.update_chrome();
+    }
+
+    fn poll(&mut self) {
+
+        if Instant::now() >= self.next_settings_check {
+            self.next_settings_check = Instant::now() + Duration::from_millis(400);
+            self.sync_settings();
+        }
+        let mut visits = Vec::new();
+        let mut new_tabs = Vec::new();
+        let mut context = None;
+        let mut tab_labels_changed = false;
+        let current = self.current();
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if current == Some(index) {
+                tab.apply_jump();
+                if let Some(scroll) = &mut tab.autoscroll {
+                    let origin = scroll.origin();
+                    let delta = scroll.step(Instant::now());
+                    if delta != [0.0; 2] {
+                        tab.scroll_at(origin, delta);
+                    }
+                }
+            }
+            loop {
+                let mut view = match tab.views.try_recv() {
+                    Ok(engine::Update::View(view)) => *view,
+                    Ok(engine::Update::Paint { sequence, tile }) => {
+                        match tile {
+                            Ok(tile) => tab.accept_tile(sequence, tile),
+                            Err(error) if sequence == tab.paint_sequence => tab.status = error,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        tab.engine_stopped();
+                        break;
+                    }
+                };
+                if view.version == tab.version
+                    && let Some(download) = view.download.take()
+                {
+                    self.downloads.enqueue(download);
+                }
+                if view.version == tab.version
+                    && let Some(tab) = view.new_tab.take()
+                {
+                    new_tabs.push(tab);
+                }
+                if view.version == tab.version
+                    && view.visit
+                    && let Some(page) = library::Page::new(&view.url, &view.title)
+                {
+                    visits.push(page);
+                }
+                if view.version == tab.version && current == Some(index)
+                    && let Some(menu) = view.context_menu.take()
+                {
+                    context = Some((tab.id, menu));
+                }
+                if let Some(signal) = view.agent.take() {
+                    self.agent.page_reply(tab.id, signal);
+                }
+                let search =
+                    (self.find_open && current == Some(index)).then_some(self.find_query.as_str());
+                if view.version == tab.version && view.focus_chrome && current == Some(index) {
+                    unsafe { gtk_widget_grab_focus(self.address) };
+                }
+                tab_labels_changed |= view.version == tab.version
+                    && (view.title != tab.title || view.url != tab.address);
+                let mut new_zoom = None;
+                if view.version == tab.version && view.committed {
+                    let site = library::site_origin(&view.url);
+                    if tab.credential_draft.as_ref().is_some_and(|draft| {
+                        site.as_deref() != Some(draft.credential.origin.as_str())
+                    }) {
+                        tab.credential_draft = None;
+                    }
+                    if tab.site != site {
+                        let stored_zoom = site.as_deref().and_then(|site| {
+                            self.library.site_zoom(site).unwrap_or_else(|error| {
+                                eprintln!("サイトの倍率を読み込めません: {error}");
+                                None
+                            })
+                        });
+                        new_zoom = Some(stored_zoom.unwrap_or(self.default_zoom));
+                        tab.site = site;
+                    }
+                }
+                tab.accept(view, self.callbacks, search);
+                if let Some(zoom) = new_zoom {
+                    tab.resize(zoom);
+                }
+            }
+        }
+        tab_labels_changed |= !new_tabs.is_empty();
+        for tab in new_tabs {
+            self.add_tab(
+                Action::Link(tab.url, tab.source),
+                self.default_zoom,
+                None,
+                tab.foreground,
+            );
+        }
+        if tab_labels_changed && self.tab_search.visible() {
+            self.tab_search.refresh(&self.tabs);
+        }
+        if let Some((tab, menu)) = context {
+            self.show_context_menu(tab, menu);
+        }
+        if !visits.is_empty() {
+            for page in visits {
+                if let Err(error) = self.library.visit(&page) {
+                    eprintln!("閲覧履歴に保存できません: {error}");
+                }
+            }
+            self.library_refresh();
+        }
+        if let Some(index) = self.current() {
+            let tab = &mut self.tabs[index];
+            tab.resize(tab.zoom);
+            tab.request_paint();
+        }
+        if std::mem::take(&mut self.bookmarks_dirty) {
+            self.library_refresh();
+        }
+        self.agent.poll(&mut self.tabs);
+        self.downloads.poll(self.window, self.callbacks);
+        self.update_chrome();
+        if self.restore.is_some() && Instant::now() >= self.next_save {
+            self.save_session();
+            self.next_save = Instant::now() + Duration::from_secs(1);
+        }
+    }
+
+    fn save_session(&mut self) {
+        let Some(selected) = self.current() else {
+            return;
+        };
+        let Some(store) = &mut self.restore else {
+            return;
+        };
+        let tabs = self.tabs.iter().map(Tab::saved).collect();
+        match store.save(restore::Snapshot { tabs, selected }) {
+            Ok(true) => {}
+            Ok(false) => self.restore = None,
+            Err(error) => eprintln!("タブの状態を保存できません: {error}"),
+        }
+    }
+
+    fn update_chrome(&mut self) {
+        password_ui::update_button(self);
+        let Some(index) = self.current() else { return };
+        let tab = &self.tabs[index];
+        self.library_widgets.set_bar_visible(self.bookmarks_bar.visible(tab.home));
+        let changed_tab = self.shown_tab != Some(tab.id);
+        if self.find_open && changed_tab {
+            if let Some(previous) = self
+                .shown_tab
+                .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+            {
+                let _ = previous
+                    .commands
+                    .send(Command::Find(String::new(), find::Direction::Current));
+            }
+            self.step_find(find::Direction::Current);
+        }
+        self.find_widgets
+            .update((self.find_open && tab.find.query == self.find_query).then_some(&tab.find));
+        let address = (tab.id, tab.address.clone());
+        let page = self.current_library_page();
+        self.library_widgets.update_star(page.as_ref());
+        unsafe {
+            if self.shown_address.as_ref() != Some(&address) {
+                gtk_entry_set_text(self.address, ctext(&address.1).as_ptr());
+                self.shown_address = Some(address);
+            }
+            gtk_window_set_title(
+                self.window,
+                ctext(&format!("{} — Kaze Browser", tab.title)).as_ptr(),
+            );
+            let status = if tab.loading {
+                &tab.status
+            } else {
+                tab.hovered_link.as_deref().unwrap_or(&tab.status)
+            };
+            gtk_label_set_text(self.status, ctext(status).as_ptr());
+            gtk_widget_set_visible(self.status, (!status.is_empty()).into());
+            gtk_widget_set_sensitive(self.back, (tab.back || tab.pending_destination).into());
+            gtk_widget_set_sensitive(self.forward, tab.forward.into());
+            let is_extension_listing = store_listing(&tab.address).is_some();
+            gtk_widget_set_visible(self.extension_download, is_extension_listing.into());
+            gtk_widget_set_visible(
+                self.extension_install,
+                (is_extension_listing && self.extension_profile.is_some()).into(),
+            );
+            gtk_widget_set_sensitive(self.extension_install, tab.cancel.is_none().into());
+            gtk_widget_set_sensitive(self.extension_download, tab.cancel.is_none().into());
+            if self.shown_tab != Some(tab.id) {
+                for item in &self.tabs {
+                    let context = gtk_widget_get_style_context(item.header);
+                    if item.id == tab.id {
+                        gtk_style_context_add_class(context, c"active".as_ptr());
+                    } else {
+                        gtk_style_context_remove_class(context, c"active".as_ptr());
+                    }
+                }
+                self.shown_tab = Some(tab.id);
+            }
+            if self.shown_zoom != tab.zoom {
+                gtk_button_set_label(self.menu_widgets.zoom_reset, ctext(&format!("{}%", tab.zoom)).as_ptr());
+                self.shown_zoom = tab.zoom;
+            }
+            let loading = tab.loading;
+            if loading != self.loading {
+                let (icon, tooltip) = if loading {
+                    (Icon::Close, c"読み込みを停止 (Esc)")
+                } else {
+                    (Icon::Refresh, c"再読み込み (Ctrl+R)")
+                };
+                icon.set_button(self.reload, tooltip);
+                if !loading {
+                    gtk_entry_set_progress_fraction(self.address, 0.0);
+                }
+                self.loading = loading;
+            }
+            if loading {
+                gtk_entry_progress_pulse(self.address);
+            }
+        }
+    }
+
+    fn dismiss_outside_panels(&mut self, target: *mut Widget) {
+        for panel in [
+            self.library_widgets.popover,
+            self.extension_widgets.popover,
+            self.downloads.panel,
+            self.menu_widgets.popover,
+            self.tab_search.popover,
+        ] {
+            unsafe {
+                if panel.is_null() || gtk_widget_get_visible(panel) == 0 {
+                    continue;
+                }
+                let anchor = gtk_popover_get_relative_to(panel);
+                let contains = |widget: *mut Widget| {
+                    !target.is_null() && !widget.is_null()
+                        && (target == widget || gtk_widget_is_ancestor(target, widget) != 0)
+                };
+                if !contains(panel) && !contains(anchor) {
+                    gtk_popover_popdown(panel);
+                }
+            }
+        }
+    }
+
+    fn dismiss_popovers(&mut self) {
+        unsafe {
+            self.library_widgets.popdown();
+            self.extension_widgets.popdown();
+            self.downloads.popdown();
+            self.menu_widgets.popdown();
+            self.tab_search.popdown();
+        }
+        self.dismiss_context_menus();
+    }
+
+    fn dismiss_context_menus(&mut self) {
+        unsafe {
+            if let Some(popup) = self.context_popup.take() {
+                gtk_widget_destroy(popup.widget);
+            }
+            if let Some(popup) = self.tab_popup.take() {
+                gtk_widget_destroy(popup.widget);
+            }
+        }
+    }
+
+    fn sync_settings(&mut self) {
+        let stamp = settings_stamp(self.settings_path.as_deref());
+        if stamp == self.settings_stamp {
+            return;
+        }
+        self.settings_stamp = stamp;
+        let settings = Settings::load();
+        self.agent.set_enabled(settings.ai_sidebar, &self.tabs);
+        self.default_zoom = settings.zoom;
+        self.bookmarks_bar = settings.bookmarks_bar;
+        self.library_widgets.set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
+        if settings.theme != self.theme {
+            self.theme = settings.theme;
+            unsafe { load_chrome_style(self.style_provider, self.theme == Theme::Dark) };
+        }
+    }
+
+    fn mouse_history(&mut self, event: *const GdkEvent) -> c_int {
+        let mut button = 0;
+        if unsafe { gdk_event_get_button(event, &mut button) } == 0 {
+            return 0;
+        }
+        let action = match button {
+            8 => Action::Back,
+            9 => Action::Forward,
+            // GDK Win32 reports the two XBUTTON messages as press buttons 4 and 5.
+            4 if cfg!(windows) => Action::Back,
+            5 if cfg!(windows) => Action::Forward,
+            _ => return 0,
+        };
+        self.navigate(action);
+        1
+    }
+
+    fn mouse(&mut self, canvas: *mut Widget, x: f64, y: f64, input: PointerClick) {
+        self.dismiss_context_menus();
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.canvas == canvas) else {
+            return;
+        };
+        if tab.cancel.is_some() || tab.page_height.is_none() || tab.rendered_zoom != tab.zoom {
+            return;
+        }
+        let scroll = tab.scroll();
+        let (version, cancel) = tab.begin();
+        if input.middle {
+            tab.autoscroll = Some(autoscroll::Autoscroll::new((x, y)));
+        }
+        if tab
+            .commands
+            .send(Command::Click {
+                x: x / tab.scale(),
+                y: y / tab.scale() + scroll,
+                input,
+                version,
+                scroll,
+                cancel,
+            })
+            .is_err()
+        {
+            tab.cancel();
+        }
+    }
+
+    fn hover(&mut self, canvas: *mut Widget, point: Option<(f64, f64)>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.canvas == canvas) else {
+            return;
+        };
+        let point = point
+            .filter(|_| tab.rendered_zoom == tab.zoom)
+            .map(|(x, y)| (x / tab.scale(), y / tab.scale() + tab.scroll()));
+        let _ = tab.commands.send(Command::Hover(point));
+    }
+
+    fn editor_changed(&mut self, source: *mut Widget) {
+        for tab in &mut self.tabs {
+            let Some(editor) = tab.editor.as_ref().filter(|editor| editor.source == source) else {
+                continue;
+            };
+            let id = editor.id;
+            let value = unsafe {
+                match &editor.kind {
+                    NativeControl::Entry => read_c_string(gtk_entry_get_text(source)),
+                    NativeControl::Textarea => {
+                        let mut value = ptr::null_mut::<std::ffi::c_char>();
+                        g_object_get(
+                            source,
+                            c"text".as_ptr(),
+                            &mut value,
+                            ptr::null::<std::ffi::c_char>(),
+                        );
+                        let contents = read_c_string(value);
+                        g_free(value.cast());
+                        contents
+                    }
+                    NativeControl::Dropdown(_) => return,
+                }
+            };
+            if let Some(field) = editor.credential_field {
+                password_ui::remember(tab, field, &value);
+            }
+            let _ = tab.commands.send(Command::Edit { id, value });
+            break;
+        }
+    }
+
+    fn editor_activate(&mut self, widget: *mut Widget) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| {
+            tab.editor
+                .as_ref()
+                .is_some_and(|editor| editor.widget == widget)
+        }) else {
+            return;
+        };
+        let id = tab.editor.as_ref().unwrap().id;
+        let scroll = tab.scroll();
+        let (version, cancel) = tab.begin();
+        if tab
+            .commands
+            .send(Command::Commit {
+                id,
+                version,
+                scroll,
+                cancel,
+            })
+            .is_err()
+        {
+            tab.cancel();
+        }
+    }
+}
+
+unsafe fn read_c_string(ptr: *const std::ffi::c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn close_visible_panel(panel: *mut Widget) -> bool {
+    unsafe {
+        if gtk_widget_get_visible(panel) == 0 {
+            return false;
+        }
+        gtk_widget_set_visible(panel, 0);
+        true
+    }
+}
+
+fn ctext(text: &str) -> CString {
+    CString::new(text.replace('\0', "\u{fffd}")).expect("NULs removed")
+}
+
+unsafe fn connect(widget: *mut Widget, signal: &CStr, handler: *const c_void, data: *mut c_void) {
+    // The caller supplies a C callback with the signature of this specific GTK signal.
+    unsafe {
+        g_signal_connect_data(widget, signal.as_ptr(), handler, data, None, 0);
+    }
+}
+
+fn callback(data: *mut c_void, action: impl FnOnce(&mut State) -> c_int) -> c_int {
+    match catch_unwind(AssertUnwindSafe(|| {
+        // run() keeps this box alive until the GTK loop exits and removes its timer.
+        let cell = unsafe { &*data.cast::<RefCell<State>>() };
+        if let Ok(mut state) = cell.try_borrow_mut()
+            && state.alive
+        {
+            return action(&mut state);
+        }
+        0
+    })) {
+        Ok(result) => result,
+        Err(_) => {
+            eprintln!("GTK のコールバックを続行できませんでした。");
+            unsafe {
+                gtk_main_quit();
+            }
+            0
+        }
+    }
+}
+
+fn store_listing(address: &str) -> Option<crate::browser::store::Listing> {
+    crate::browser::store::Listing::parse(&url::Url::parse(address).ok()?)
+}
+
+extern "C" fn download_extension(_button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.download_extension();
+        0
+    });
+}
+
+extern "C" fn install_extension(_button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.install_extension();
+        0
+    });
+}
+
+extern "C" fn delete_event(
+    _window: *mut Widget,
+    _event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        state.save_session();
+        0
+    })
+}
+
+extern "C" fn dismiss(_widget: *mut Widget, data: *mut c_void) -> c_int {
+    callback(data, |state| {
+        state.dismiss_context_menus();
+        0
+    })
+}
+
+extern "C" fn capture_press(
+    gesture: *mut Widget,
+    _count: c_int,
+    _x: f64,
+    _y: f64,
+    data: *mut c_void,
+) {
+    let target = unsafe {
+        let event = gtk_gesture_get_last_event(gesture, gtk_gesture_single_get_current_sequence(gesture));
+        if event.is_null() { return; }
+        gtk_get_event_widget(event)
+    };
+    callback(data, |state| {
+        if let Some(index) = state.current() {
+            let tab = &mut state.tabs[index];
+            if target != tab.canvas {
+                tab.stop_autoscroll();
+            }
+        }
+        state.dismiss_outside_panels(target);
+        0
+    });
+}
+
+extern "C" fn window_press(
+    _window: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        state.dismiss_context_menus();
+        state.mouse_history(event)
+    })
+}
+
+extern "C" fn destroy(_window: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.alive = false;
+        for tab in &mut state.tabs {
+            tab.cancel();
+        }
+        0
+    });
+    unsafe {
+        gtk_main_quit();
+    }
+}
+
+extern "C" fn timer(data: *mut c_void) -> c_int {
+    callback(data, |state| {
+        state.poll();
+        1
+    })
+}
+
+extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -> c_int {
+    callback(data, |state| {
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas) {
+            let scale = tab.scale();
+            let widget = tab.widget_rect();
+            let scroll = tab.scroll_pixels();
+            unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
+            if let Some(tile) = &mut tab.tile {
+                unsafe {
+                    tile.draw(cairo, widget, scroll);
+                    crate::raster::draw_selection(cairo, &tab.selection.rects, scale, scroll, widget);
+                    if state.find_open && state.find_query == tab.find.query {
+                        crate::raster::draw_highlights(
+                            cairo,
+                            &tab.find.hits,
+                            tab.find.selected,
+                            scale,
+                            scroll,
+                            widget,
+                        );
+                    }
+                }
+            }
+        }
+        0
+    })
+}
+
+extern "C" fn adjustment_changed(adjustment: *mut Adjustment, data: *mut c_void) {
+    callback(data, |state| {
+        if let Some(tab) = state.tabs.iter().find(|tab| tab.adjustment == adjustment) {
+            tab.scroll_changed();
+            tab.report_viewport_offset();
+        }
+        0
+    });
+}
+
+extern "C" fn viewport_scroll(
+    surface: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        let Some(tab) = state.tabs.iter().find(|tab| tab.surface == surface) else {
+            return 0;
+        };
+        let (mut dx, mut dy, mut direction, mut modifiers) = (0.0, 0.0, 0, 0);
+        unsafe {
+            gdk_event_get_state(event, &mut modifiers);
+            if modifiers & CONTROL_MASK != 0 {
+                return 0;
+            }
+            if gdk_event_get_scroll_deltas(event, &mut dx, &mut dy) == 0 {
+                if gdk_event_get_scroll_direction(event, &mut direction) == 0 {
+                    return 0;
+                }
+                dy = match direction {
+                    0 => -1.0,
+                    1 => 1.0,
+                    _ => 0.0,
+                };
+                dx = match direction {
+                    2 => -1.0,
+                    3 => 1.0,
+                    _ => 0.0,
+                };
+            }
+        }
+        if !dx.is_finite() || !dy.is_finite() || dx == 0.0 && dy == 0.0 {
+            return 0;
+        }
+        if modifiers & SHIFT_MASK != 0 && dx == 0.0 {
+            dx = dy;
+            dy = 0.0;
+        }
+        let mut point = (0.0, 0.0);
+        if unsafe { gdk_event_get_coords(event, &mut point.0, &mut point.1) } == 0 {
+            point = (-1.0, -1.0);
+        }
+        tab.scroll_at(point, [dx * 48.0, dy * 48.0]).into()
+    })
+}
+
+extern "C" fn button_press(
+    canvas: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        let (mut button, mut x, mut y) = (0, 0.0, 0.0);
+        if unsafe { gdk_event_get_button(event, &mut button) == 0
+            || gdk_event_get_coords(event, &mut x, &mut y) == 0 }
+        {
+            return 0;
+        }
+        if !matches!(button, 1..=3) {
+            return state.mouse_history(event);
+        }
+        state.dismiss_context_menus();
+        let mut modifiers = 0;
+        unsafe {
+            gdk_event_get_state(event, &mut modifiers);
+            gtk_widget_grab_focus(canvas);
+        }
+        let input = PointerClick {
+            middle: button == 2,
+            control: modifiers & CONTROL_MASK != 0,
+            shift: modifiers & SHIFT_MASK != 0,
+            alt: modifiers & MOD1_MASK != 0,
+            meta: modifiers & META_MASK != 0,
+        };
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas)
+            && tab.stop_autoscroll()
+        {
+            return 1;
+        }
+        if button == 2 {
+            state.mouse(canvas, x, y, input);
+            return 1;
+        }
+        let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas) else { return 0 };
+        if tab.cancel.is_some() || tab.page_height.is_none() || tab.rendered_zoom != tab.zoom {
+            return 1;
+        }
+        let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+        let version = tab.version;
+        if button == 3 {
+            let _ = tab.commands.send(Command::ContextMenu { point, version, widget_point: (x as i32, y as i32) });
+        } else {
+            tab.selection = find::TextSelection::default();
+            unsafe { gtk_widget_queue_draw(canvas) };
+            tab.press = Some(PrimaryPress { point: (x, y), document_point: point, input, dragged: false, uri: None });
+            let _ = tab.commands.send(Command::BeginSelection { point, version });
+        }
+        1
+    })
+}
+
+extern "C" fn motion_notify(
+    canvas: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        let (mut x, mut y) = (0.0, 0.0);
+        if unsafe { gdk_event_get_coords(event, &mut x, &mut y) } == 0 {
+            return 0;
+        }
+        if let Some(scroll) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas)
+            .and_then(|tab| tab.autoscroll.as_mut())
+        {
+            scroll.point_at(Some((x, y)));
+            return 0;
+        }
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas)
+            && let Some(press) = &mut tab.press
+        {
+            press.dragged |= (press.point.0 - x).abs().max((press.point.1 - y).abs()) >= 4.0;
+            if press.dragged {
+                if !press.input.alt && !press.input.shift
+                    && let Some(uri) = press.uri.take()
+                {
+                    tab.drag_uri = Some(uri);
+                    if drag_ui::start_page_drag(canvas, event, press.point) {
+                        tab.press = None;
+                        return 1;
+                    }
+                    tab.drag_uri = None;
+                }
+                let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+                let _ = tab.commands.send(Command::ExtendSelection { point, version: tab.version });
+            }
+        }
+        state.hover(canvas, Some((x, y)));
+        0
+    })
+}
+
+extern "C" fn button_release(
+    canvas: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        let (mut button, mut x, mut y) = (0, 0.0, 0.0);
+        if unsafe { gdk_event_get_button(event, &mut button) } == 0 || button != 1 {
+            return 0;
+        }
+        let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas) else { return 0 };
+        let Some(press) = tab.press.take() else { return 0 };
+        if unsafe { gdk_event_get_coords(event, &mut x, &mut y) } == 0 {
+            (x, y) = press.point;
+        }
+        if press.dragged || (press.point.0 - x).abs().max((press.point.1 - y).abs()) >= 4.0 {
+            let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+            let _ = tab.commands.send(Command::ExtendSelection { point, version: tab.version });
+            let _ = tab.commands.send(Command::ReleaseScrollbar);
+        } else {
+            state.mouse(canvas, x, y, press.input);
+        }
+        1
+    })
+}
+
+extern "C" fn leave_canvas(
+    canvas: *mut Widget,
+    _event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    callback(data, |state| {
+        if let Some(scroll) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas)
+            .and_then(|tab| tab.autoscroll.as_mut())
+        {
+            scroll.point_at(None);
+        }
+        state.hover(canvas, None);
+        0
+    })
+}
+
+extern "C" fn tab_selected(button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        if let Some(index) = state.tabs.iter().position(|tab| tab.selector == button) {
+            state.select_tab(index);
+        }
+        0
+    });
+}
+
+extern "C" fn tab_closed(button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        if let Some(index) = state.tabs.iter().position(|tab| tab.closer == button) {
+            state.close_at(index);
+        }
+        0
+    });
+}
+
+extern "C" fn editor_changed(source: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.editor_changed(source);
+        0
+    });
+}
+
+extern "C" fn editor_activate(widget: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.editor_activate(widget);
+        0
+    });
+}
+
+extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut c_void) -> c_int {
+    callback(data, |state| {
+        let mut key: c_uint = 0;
+        let mut modifiers: c_uint = 0;
+        if unsafe { gdk_event_get_keyval(event, &mut key) == 0 } {
+            return 0;
+        }
+        unsafe {
+            gdk_event_get_state(event, &mut modifiers);
+        }
+        if modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
+            && let Some(index) = state.current()
+            && select_ui::key(&mut state.tabs[index], key)
+        {
+            return 1;
+        }
+        if modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
+            && (key == 0xff1b || state.menu_widgets.has_focus(state.window))
+            && state.menu_widgets.handle_key(key)
+        {
+            return 1;
+        }
+        if key == 0xff1b
+            && let Some(index) = state.current()
+            && state.tabs[index].stop_autoscroll()
+        {
+            return 1;
+        }
+        let shift = modifiers & SHIFT_MASK != 0;
+        if let Some(tab) = state.current().and_then(|index| state.tabs.get_mut(index))
+            && modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
+            && unsafe { gtk_widget_has_focus(tab.canvas) } != 0
+        {
+            if matches!(key, 0xff09 | 0xfe20) && tab.page_height.is_some() {
+                let _ = tab.commands.send(Command::FocusNext {
+                    reverse: shift,
+                    scroll: tab.scroll(),
+                });
+                return 1;
+            }
+            if matches!(key, 0xff0d | 0xff8d) && tab.page_height.is_some() && tab.cancel.is_none() {
+                let scroll = tab.scroll();
+                let (version, cancel) = tab.begin();
+                if tab
+                    .commands
+                    .send(Command::ActivateFocus {
+                        version,
+                        scroll,
+                        cancel,
+                    })
+                    .is_err()
+                {
+                    tab.cancel();
+                }
+                return 1;
+            }
+            let page = tab.widget_rect().height * 0.9;
+            let top = tab.scroll_pixels();
+            let offset = match key {
+                0xff52 => Some(top - 48.0),
+                0xff54 => Some(top + 48.0),
+                0xff55 => Some(top - page),
+                0xff56 => Some(top + page),
+                0xff50 => Some(0.0),
+                0xff57 => Some(unsafe { gtk_adjustment_get_upper(tab.adjustment) }),
+                0x20 => Some(if shift { top - page } else { top + page }),
+                _ => None,
+            };
+            if let Some(offset) = offset {
+                tab.scroll_to(offset);
+                return 1;
+            }
+        }
+        if modifiers & CONTROL_MASK != 0 && modifiers & MOD1_MASK == 0
+            && let Some(tab) = state.current().map(|index| &state.tabs[index])
+            && unsafe { gtk_widget_has_focus(tab.canvas) } != 0
+        {
+            match key {
+                0x61 | 0x41 if !shift => {
+                    let _ = tab.commands.send(Command::SelectAll(tab.version));
+                    return 1;
+                }
+                0x63 | 0x43 => {
+                    let _ = tab.commands.send(Command::CopySelection(tab.version));
+                    return 1;
+                }
+                _ => {}
+            }
+        }
+        match (
+            key,
+            modifiers & CONTROL_MASK != 0,
+            modifiers & MOD1_MASK != 0,
+        ) {
+            (0x66 | 0x46, false, true) if !shift => state.open_browser_menu(),
+            (0x66 | 0x46, true, false) => state.open_find(),
+            (0x6a | 0x4a, true, false) => state.toggle_downloads(),
+            (0xffc0, _, false) => {
+                if state.find_open {
+                    state.step_find(if shift {
+                        find::Direction::Previous
+                    } else {
+                        find::Direction::Next
+                    });
+                } else {
+                    state.open_find();
+                }
+            }
+            (0xff0d | 0xff8d, false, false)
+                if shift
+                    && state.find_open
+                    && unsafe { gtk_widget_has_focus(state.find_widgets.entry) } != 0 =>
+            {
+                state.step_find(find::Direction::Previous);
+            }
+            (0xff1b, _, _)
+                if state.tab_search.close_if_open()
+                    || state.library_widgets.close_if_open()
+                    || state.extension_widgets.close_if_open()
+                    || state.downloads.close_if_open() => {}
+            (0xff1b, _, _) if state.find_open => state.close_find(),
+            (0x6c | 0x4c, true, _) => unsafe {
+                gtk_widget_grab_focus(state.address);
+                gtk_editable_select_region(state.address, 0, -1);
+            },
+            (0xff0d | 0xff8d, false, true)
+                if unsafe { gtk_widget_has_focus(state.address) } != 0 =>
+            {
+                let address = unsafe { read_c_string(gtk_entry_get_text(state.address)) };
+                state.create(address);
+            }
+            (0xff50, false, true) => state.navigate(Action::Address(String::new(), None)),
+            (0x74 | 0x54, true, _) if shift => state.reopen_tab(),
+            (0x74 | 0x54, true, _) => state.create(String::new()),
+            (0x61 | 0x41, true, false) if shift => state.toggle_tab_search(),
+            (0x2c, true, _) => state.open_settings(),
+            (0xff09 | 0xfe20, true, _) => state.cycle_tab(shift),
+            (0x31..=0x38, true, _) => state.select_tab((key - 0x31) as usize),
+            (0x39, true, _) => state.select_tab(state.tabs.len().saturating_sub(1)),
+            (0x64 | 0x44, true, false) if shift => state.bookmark_tabs(),
+            (0x64 | 0x44, true, false) => state.toggle_bookmark(),
+            (0x62 | 0x42, true, false) if shift => state.toggle_bookmarks_bar(),
+            (0x6f | 0x4f, true, _) if shift => state.open_library(false),
+            (0x68 | 0x48, true, _) => state.open_library(true),
+            (0x77 | 0x57, true, _) => state.close(),
+            (0x2b | 0x3d | 0xffab, true, false) => state.change_zoom(1),
+            (0x2d | 0xffad, true, false) => state.change_zoom(-1),
+            (0x30 | 0xffb0, true, false) => state.change_zoom(0),
+            (0x72 | 0x52, true, _) | (0xffc2, _, _) => state.navigate(Action::Reload),
+            (0xff51, _, true) | (0x1008ff26, _, _) => state.navigate(Action::Back),
+            (0xff53, _, true) | (0x1008ff27, _, _) => state.navigate(Action::Forward),
+            (0xff1b, _, _) => state.stop(),
+            (0xffc8, _, _) => state.toggle_fullscreen(),
+            _ => return 0,
+        }
+        1
+    })
+}
+
+macro_rules! action {
+    ($name:ident, $operation:expr) => {
+        extern "C" fn $name(_widget: *mut Widget, data: *mut c_void) {
+            callback(data, |state| {
+                $operation(state);
+                0
+            });
+        }
+    };
+}
+
+action!(go, State::go);
+action!(back, |state: &mut State| state.navigate(Action::Back));
+action!(forward, |state: &mut State| state.navigate(Action::Forward));
+action!(reload, State::reload_or_stop);
+action!(new_tab, |state: &mut State| state.create(String::new()));
+action!(search_tabs, State::toggle_tab_search);
+action!(reset_zoom, |state: &mut State| state.change_zoom(0));
+action!(zoom_out, |state: &mut State| state.change_zoom(-1));
+action!(zoom_in, |state: &mut State| state.change_zoom(1));
+
+pub(crate) fn profile_directory() -> Option<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    let directory = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|home| home.join(".local/share"))
+        });
+    #[cfg(windows)]
+    let directory = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute());
+    directory.map(|directory| directory.join("kaze"))
+}
+
+pub(crate) fn page_profile_directory() -> Option<std::path::PathBuf> {
+    match resolve_page_profile(profile_directory().as_deref()) {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("Kaze page data directory: {error}");
+            None
+        }
+    }
+}
+
+fn resolve_page_profile(root: Option<&std::path::Path>) -> std::io::Result<Option<std::path::PathBuf>> {
+    #[cfg(windows)]
+    if let Some(root) = root {
+        return crate::sandbox::page_directory(root);
+    }
+    Ok(root.map(std::path::Path::to_path_buf))
+}
+
+// Chrome colors do not replace the page's HTML/CSS control styles.
+unsafe fn load_chrome_style(provider: *mut Widget, dark: bool) {
+    let css = if dark {
+        concat!(
+            include_str!("chrome.css"),
+            "\n",
+            include_str!("chrome-dark.css")
+        )
+    } else {
+        include_str!("chrome.css")
+    };
+    unsafe {
+        gtk_css_provider_load_from_data(
+            provider,
+            css.as_ptr().cast(),
+            css.len() as isize,
+            ptr::null_mut(),
+        );
+    }
+}
+
+fn settings_stamp(path: Option<&std::path::Path>) -> Option<std::time::SystemTime> {
+    path.and_then(|path| {
+        std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    })
+}
+
+unsafe fn style_class(widget: *mut Widget, class: &CStr) {
+    unsafe { gtk_style_context_add_class(gtk_widget_get_style_context(widget), class.as_ptr()) };
+}
+
+#[cfg(windows)]
+fn configure_bundled_gtk() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let share = exe.parent()?.parent()?.join("share");
+    let schemas = share.join("glib-2.0/schemas");
+    if schemas.join("gschemas.compiled").is_file()
+        && std::env::var_os("GSETTINGS_SCHEMA_DIR").is_none()
+    {
+        // Setting a process environment variable is thread-safe on Windows.
+        unsafe { std::env::set_var("GSETTINGS_SCHEMA_DIR", schemas) };
+    }
+    Some(share)
+}
+
+fn install_application_icon() {
+    let png = include_bytes!("../../packaging/kaze-icon.png");
+    // The stream borrows static bytes, and GTK retains its own icon reference.
+    unsafe {
+        let stream = g_memory_input_stream_new_from_data(png.as_ptr(), png.len() as isize, None);
+        let icon = gdk_pixbuf_new_from_stream(stream, ptr::null_mut(), ptr::null_mut());
+        g_object_unref(stream);
+        if !icon.is_null() {
+            gtk_window_set_default_icon(icon);
+            g_object_unref(icon);
+        }
+    }
+}
+
+/// Runs GTK on the calling thread, which must be the application's main thread.
+pub fn run(addresses: Vec<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    let gtk_share = configure_bundled_gtk();
+    let profile = profile_directory();
+    let page_profile = resolve_page_profile(profile.as_deref()).map_err(|error| error.to_string())?;
+    let library = library::Library::open(
+        profile
+            .as_ref()
+            .map(|directory| directory.join("browsing.sqlite3"))
+            .as_deref(),
+    )
+    .or_else(|error| {
+        eprintln!("閲覧データを開けません: {error}");
+        library::Library::open(None)
+    })
+    .map_err(|error| error.to_string())?;
+    unsafe {
+        crate::fonts::initialize();
+        if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == 0 {
+            return Err("ディスプレイに接続できません。".to_string());
+        }
+        #[cfg(windows)]
+        if let Some(icons) = gtk_share
+            .map(|share| share.join("icons"))
+            .filter(|path| path.is_dir())
+        {
+            gtk_icon_theme_append_search_path(
+                gtk_icon_theme_get_default(),
+                ctext(&icons.to_string_lossy()).as_ptr(),
+            );
+        }
+        let (restore, snapshot) = if addresses.is_empty()
+            && let Some(directory) = &profile
+        {
+            match restore::Store::open(&directory.join("session.sqlite3")) {
+                Ok((store, snapshot)) => (Some(store), snapshot),
+                Err(error) => {
+                    eprintln!("タブの状態を読み取れません: {error}");
+                    (None, restore::Snapshot::default())
+                }
+            }
+        } else {
+            (None, restore::Snapshot::default())
+        };
+        let settings = Settings::load();
+        let settings_path = Settings::path();
+        let style_provider = gtk_css_provider_new();
+        load_chrome_style(style_provider, settings.theme == Theme::Dark);
+        gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), style_provider, 600);
+        install_application_icon();
+        let window = gtk_window_new(TOPLEVEL);
+        gtk_window_set_default_size(window, 1080, 760);
+        let layout = gtk_box_new(BOX_VERTICAL, 0);
+        let bar = gtk_box_new(BOX_HORIZONTAL, 0);
+        let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+        let strip = gtk_box_new(BOX_HORIZONTAL, 0);
+        let add_button = Icon::Add.button(c"新しいタブ (Ctrl+T)");
+        let tab_search_button = Icon::Next.button(c"タブを検索 (Ctrl+Shift+A)");
+        gtk_widget_set_name(bar, c"kaze-tabs".as_ptr());
+        gtk_widget_set_name(scroll, c"kaze-tab-strip".as_ptr());
+        gtk_widget_set_name(add_button, c"kaze-new-tab".as_ptr());
+        gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
+        gtk_box_pack_start(strip, add_button, 0, 0, 0);
+        gtk_container_add(scroll, strip);
+        gtk_box_pack_start(bar, scroll, 1, 1, 0);
+        style_class(tab_search_button, c"kaze-tool-button");
+        gtk_box_pack_start(bar, tab_search_button, 0, 0, 0);
+
+        let toolbar = gtk_box_new(BOX_HORIZONTAL, 6);
+        gtk_widget_set_name(toolbar, c"kaze-toolbar".as_ptr());
+        let back_button = Icon::Back.button(c"戻る (Alt+←)");
+        let forward_button = Icon::Forward.button(c"進む (Alt+→)");
+        let reload_button = Icon::Refresh.button(c"再読み込み (Ctrl+R)");
+        let omnibox = gtk_overlay_new();
+        let entry = gtk_entry_new();
+        gtk_widget_set_name(entry, c"kaze-address".as_ptr());
+        gtk_entry_set_placeholder_text(entry, c"URL または検索語を入力".as_ptr());
+        gtk_entry_set_progress_pulse_step(entry, 0.08);
+        for widget in [back_button, forward_button, reload_button] {
+            style_class(widget, c"kaze-tool-button");
+            gtk_box_pack_start(toolbar, widget, 0, 0, 0);
+        }
+        gtk_container_add(omnibox, entry);
+        gtk_box_pack_start(toolbar, omnibox, 1, 1, 0);
+        let find_widgets = find_ui::Widgets::new();
+        let extension_download = Icon::Download.button(c"拡張機能を保存");
+        style_class(extension_download, c"kaze-tool-button");
+        gtk_box_pack_start(toolbar, extension_download, 0, 0, 0);
+        let extension_install = Icon::Install.button(c"拡張機能をインストール");
+        style_class(extension_install, c"kaze-tool-button");
+        gtk_box_pack_start(toolbar, extension_install, 0, 0, 0);
+        let extension_widgets = extension_ui::Widgets::new(toolbar);
+        let downloads = download_ui::Downloads::new(toolbar);
+        let password_button = gtk_button_new_from_icon_name(c"dialog-password-symbolic".as_ptr(), 1);
+        gtk_widget_set_tooltip_text(password_button, c"パスワードマネージャー".as_ptr());
+        style_class(password_button, c"kaze-tool-button");
+        gtk_box_pack_start(toolbar, password_button, 0, 0, 0);
+        let mut agent = agent_ui::Sidebar::new(toolbar);
+        agent.set_enabled(settings.ai_sidebar, &[]);
+        let menu_widgets = menu_ui::Widgets::new(toolbar);
+        let library_widgets = library_ui::LibraryWidgets::new(entry, omnibox, menu_widgets.button);
+        let tab_search = tab_search::Widgets::new(tab_search_button);
+
+        let surface = gtk_overlay_new();
+        let notebook = gtk_notebook_new();
+        gtk_notebook_set_show_tabs(notebook, 0);
+        gtk_notebook_set_show_border(notebook, 0);
+        gtk_container_add(surface, notebook);
+        let status = gtk_label_new(c"".as_ptr());
+        gtk_widget_set_name(status, c"kaze-status".as_ptr());
+        gtk_widget_set_halign(status, ALIGN_START);
+        gtk_widget_set_valign(status, ALIGN_END);
+        gtk_label_set_ellipsize(status, 3);
+        gtk_label_set_max_width_chars(status, 85);
+        gtk_overlay_add_overlay(surface, status);
+        gtk_overlay_set_overlay_pass_through(surface, status, 1);
+        {
+            let titlebar = gtk_header_bar_new();
+            gtk_widget_set_name(titlebar, c"kaze-window-titlebar".as_ptr());
+            gtk_header_bar_set_has_subtitle(titlebar, 0);
+            gtk_header_bar_set_show_close_button(titlebar, 1);
+            #[cfg(windows)]
+            gtk_header_bar_set_decoration_layout(titlebar, c":minimize,maximize,close".as_ptr());
+            gtk_widget_set_hexpand(bar, 1);
+            let drag_space = gtk_label_new(c"".as_ptr());
+            gtk_widget_set_size_request(drag_space, 42, -1);
+            gtk_box_pack_start(bar, drag_space, 0, 0, 0);
+            gtk_header_bar_set_custom_title(titlebar, bar);
+            gtk_window_set_titlebar(window, titlebar);
+        }
+        gtk_box_pack_start(layout, toolbar, 0, 0, 0);
+        gtk_box_pack_start(layout, library_widgets.bar(), 0, 0, 0);
+        gtk_box_pack_start(layout, find_widgets.bar, 0, 0, 0);
+        let content = gtk_box_new(BOX_HORIZONTAL, 0);
+        gtk_box_pack_start(content, surface, 1, 1, 0);
+        gtk_box_pack_start(content, agent.root, 0, 0, 0);
+        gtk_box_pack_start(layout, content, 1, 1, 0);
+        gtk_container_add(window, layout);
+        let state = Box::new(RefCell::new(State {
+            window,
+            notebook,
+            strip,
+            address: entry,
+            status,
+            back: back_button,
+            forward: forward_button,
+            reload: reload_button,
+            extension_download,
+            extension_install,
+            extension_profile: page_profile,
+            extension_widgets,
+            shown_zoom: 100,
+            tabs: Vec::new(),
+            next_tab: 0,
+            shown_tab: None,
+            loading: false,
+            shown_address: None,
+            callbacks: ptr::null_mut(),
+            alive: true,
+            fullscreen: false,
+            library,
+            library_widgets,
+            menu_widgets,
+            password_button,
+            agent,
+            tab_search,
+            context_popup: None,
+            tab_popup: None,
+            style_provider,
+            theme: settings.theme,
+            default_zoom: settings.zoom,
+            bookmarks_bar: settings.bookmarks_bar,
+            bookmarks_dirty: false,
+            settings_stamp: settings_stamp(settings_path.as_deref()),
+            settings_path,
+            next_settings_check: Instant::now() + Duration::from_millis(400),
+            find_widgets,
+            find_open: false,
+            find_query: String::new(),
+            downloads,
+            restore,
+            next_save: Instant::now() + Duration::from_secs(1),
+        }));
+        let data = (&*state as *const RefCell<State>)
+            .cast_mut()
+            .cast::<c_void>();
+        {
+            let mut state = state.borrow_mut();
+            state.callbacks = data;
+            state.library_widgets.connect(data);
+            state.extension_widgets.connect(data);
+            state.menu_widgets.connect(data);
+            state.agent.connect(data);
+            state.tab_search.connect(data);
+            state.find_widgets.connect(data);
+            state.downloads.connect(data);
+            drag_ui::connect_tabs(strip, data);
+            state.library_widgets.set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
+            state.library_refresh();
+        }
+        for (widget, signal, handler) in [
+            (window, c"destroy", destroy as *const c_void),
+            (window, c"delete-event", delete_event as *const c_void),
+            (window, c"key-press-event", key_press as *const c_void),
+            (window, c"button-press-event", window_press as *const c_void),
+            (entry, c"activate", go as *const c_void),
+            (back_button, c"clicked", back as *const c_void),
+            (back_button, c"clicked", dismiss as *const c_void),
+            (forward_button, c"clicked", forward as *const c_void),
+            (forward_button, c"clicked", dismiss as *const c_void),
+            (reload_button, c"clicked", reload as *const c_void),
+            (reload_button, c"clicked", dismiss as *const c_void),
+            (add_button, c"clicked", new_tab as *const c_void),
+            (add_button, c"clicked", dismiss as *const c_void),
+            (tab_search_button, c"clicked", search_tabs as *const c_void),
+            (password_button, c"clicked", password_ui::open as *const c_void),
+            (
+                extension_download,
+                c"clicked",
+                download_extension as *const c_void,
+            ),
+            (
+                extension_install,
+                c"clicked",
+                install_extension as *const c_void,
+            ),
+        ] {
+            connect(widget, signal, handler, data);
+        }
+        let outside_click = gtk_gesture_multi_press_new(window);
+        gtk_gesture_single_set_button(outside_click, 0);
+        gtk_event_controller_set_propagation_phase(outside_click, 1);
+        connect(outside_click, c"pressed", capture_press as *const c_void, data);
+        gtk_widget_show_all(window);
+        gtk_widget_set_visible(extension_download, 0);
+        gtk_widget_set_visible(extension_install, 0);
+        gtk_widget_set_visible(state.borrow().find_widgets.bar, 0);
+        {
+            let mut state = state.borrow_mut();
+            if !snapshot.tabs.is_empty() {
+                for tab in snapshot.tabs {
+                    state.create_tab(tab.address, tab.zoom, Some(tab.scroll));
+                }
+                state.select_tab(snapshot.selected);
+            } else if addresses.is_empty() {
+                state.create(String::new());
+            } else {
+                for address in addresses {
+                    state.create(address);
+                }
+            }
+        }
+        gtk_widget_grab_focus(entry);
+        let timer_id = g_timeout_add(35, timer, data);
+        gtk_main();
+        g_object_unref(outside_click.cast());
+        if !g_main_context_find_source_by_id(ptr::null_mut(), timer_id).is_null() {
+            g_source_remove(timer_id);
+        }
+        if state.borrow().alive {
+            gtk_widget_destroy(window);
+        }
+        state.borrow_mut().downloads.shutdown();
+        drop(state);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn check_installed_page_protocol() -> std::io::Result<()> {
+    engine::check_installed_protocol()
+}
+
+#[doc(hidden)]
+pub fn run_engine_worker(arguments: &[std::ffi::OsString]) -> std::io::Result<()> {
+    engine::run_worker(arguments)
+}

@@ -1,0 +1,62 @@
+use kaze::js::{Realm, Value};
+
+#[test]
+fn locale_uses_canonical_tags_likely_subtags_and_script_direction() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const locale = new Intl.Locale('IW-il-u-nu-latn', {calendar: 'gregory', numeric: true});
+        const expanded = locale.maximize();
+        const copy = new Intl.Locale(locale, {language: 'en', region: 'gb'});
+        const ltr = new Intl.Locale('az-Latn');
+        const rtl = new Intl.Locale('az-Arab');
+        const withVariants = new Intl.Locale('en', {variants: 'fonipa-1901'});
+        let errors = [];
+        for (const use of [
+            () => Intl.Locale('en'),
+            () => new Intl.Locale('en_US'),
+            () => new Intl.Locale('en', {hourCycle: 'bad'}),
+            () => new Intl.Locale('en', {calendar: 'ab'}),
+            () => new Intl.Locale('en', {variants: 'fonipa-FONIPA'}),
+            () => Intl.Locale.prototype.getTextInfo.call({})
+        ]) {
+            try { use(); } catch (error) { errors.push(error.name); }
+        }
+        locale.language === 'he' && locale.region === 'IL' && locale.script === undefined &&
+            locale.baseName === 'he-IL' && locale.calendar === 'gregory' && locale.numeric &&
+            expanded instanceof Intl.Locale && expanded !== locale &&
+            String(expanded) === 'he-Hebr-IL-u-ca-gregory-kn-nu-latn' &&
+            expanded.minimize().baseName === 'he' &&
+            copy.baseName === 'en-GB' && copy.numberingSystem === 'latn' &&
+            withVariants.variants === '1901-fonipa' &&
+            new Intl.Locale('und-Armn-SU', {language: 'ru'}).region === 'AM' &&
+            expanded.getTextInfo().direction === 'rtl' &&
+            ltr.getTextInfo().direction === 'ltr' && rtl.getTextInfo().direction === 'rtl' &&
+            Object.prototype.toString.call(locale) === '[object Intl.Locale]' &&
+            errors.join(',') === 'TypeError,RangeError,RangeError,RangeError,RangeError,TypeError'
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn intl_formatters_cover_number_date_and_list_fallbacks_used_by_sites() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const number = new Intl.NumberFormat('en-US');
+        const compact = new Intl.NumberFormat('en-US', {notation: 'compact'});
+        const percent = new Intl.NumberFormat('en-US', {style: 'percent'});
+        const date = new Intl.DateTimeFormat('en-US');
+        const list = new Intl.ListFormat('en-US', {type: 'conjunction'});
+        number.format(1234.5) === '1234.5' &&
+            compact.format(1234) === '1.23K' &&
+            percent.format(0.25) === '25%' &&
+            date.format(0) === '1/1/1970' &&
+            list.format(['one', 'two', 'three']) === 'one, two, and three'
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

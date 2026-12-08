@@ -1,0 +1,48 @@
+#kaze-tabs { background-color: #202124; }
+.kaze-tab:hover { background-color: #35363a; }
+.kaze-tab.active { background-color: #35363a; }
+.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab { color: #9aa0a6; }
+.active .kaze-tab-button { color: #e8eaed; }
+.kaze-tab-button:hover, .kaze-tab-close:hover, .kaze-tool-button:hover, #kaze-new-tab:hover {
+  background-color: #3c4043;
+}
+.kaze-tab:hover .kaze-tab-button:hover, .kaze-tab:hover .kaze-tab-close:hover {
+  background-color: #4a4d51;
+}
+.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus {
+  border-color: #8ab4f8;
+}
+.kaze-tool-button:disabled { color: #5f6368; }
+#kaze-toolbar { background-color: #35363a; border-bottom-color: #3c4043; }
+#kaze-address { background: #202124; color: #e8eaed; }
+#kaze-address:focus { background: #202124; border-color: #8ab4f8; }
+#kaze-address progress { background-color: #8ab4f8; border-color: #8ab4f8; }
+#kaze-address-bookmark.saved { color: #8ab4f8; }
+#kaze-bookmarks-bar { background: #292a2d; border-color: #3c4043; }
+.kaze-bookmark-item { color: #e8eaed; }
+.kaze-bookmark-item:hover { background: #3c4043; }
+.kaze-bookmark-item:focus { border-color: #8ab4f8; }
+#kaze-status { background-color: #3c4043; color: #e8eaed; border-color: #3c4043; }
+
+#kaze-library, #kaze-downloads, #kaze-menu { background: #292a2d; color: #e8eaed; }
+#kaze-library .kaze-library-row { color: #e8eaed; }
+#kaze-library .kaze-library-row:hover { background: #3c4043; }
+#kaze-library .kaze-library-row:focus { border-color: #8ab4f8; }
+#kaze-library .kaze-library-empty { color: #9aa0a6; }
+#kaze-menu .kaze-menu-item { color: #e8eaed; }
+#kaze-menu .kaze-menu-item:hover { background: #3c4043; }
+#kaze-menu .kaze-menu-shortcut { color: #bdc1c6; }
+#kaze-menu .kaze-menu-divider { background: #3c4043; }
+#kaze-menu .kaze-menu-item:focus { border-color: #8ab4f8; }
+#kaze-menu list row { color: #e8eaed; }
+#kaze-menu list row:hover { background: #3c4043; }
+#kaze-menu list row:selected { background: #394457; color: #e8f0fe; }
+#kaze-menu list row:selected label { color: #e8f0fe; }
+
+#kaze-find { background-color: #292a2d; color: #e8eaed; border-bottom-color: #3c4043; }
+#kaze-window-titlebar { background: #202124; }
+
+.kaze-choice-popover { background: #292a2d; color: #e8eaed; }
+.kaze-choice-popover row:hover { background: #3c4043; }
+.kaze-choice-popover row:selected { background: #394457; color: #e8f0fe; }
+.kaze-choice-popover row:selected label { color: #e8f0fe; }

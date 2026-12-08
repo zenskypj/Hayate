@@ -1,0 +1,797 @@
+use icu_locale::{
+    Direction, Locale, LocaleCanonicalizer, LocaleDirectionality, LocaleExpander,
+    extensions::unicode::{Key, Value as KeywordValue},
+    subtags::Variants,
+};
+
+use super::{
+    Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    properties::Attributes, symbols::WellKnown,
+};
+
+pub(super) mod collator;
+mod datetime;
+pub(super) mod segmenter;
+
+const CANONICALIZER: LocaleCanonicalizer = LocaleCanonicalizer::new_extended();
+const EXPANDER: LocaleExpander = LocaleExpander::new_extended();
+const DIRECTIONALITY: LocaleDirectionality = LocaleDirectionality::new_extended();
+
+const KEYWORDS: [(&str, &str); 7] = [
+    ("calendar", "ca"),
+    ("collation", "co"),
+    ("hourCycle", "hc"),
+    ("caseFirst", "kf"),
+    ("numeric", "kn"),
+    ("numberingSystem", "nu"),
+    ("firstDayOfWeek", "fw"),
+];
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Method {
+    Constructor,
+    BaseName,
+    Language,
+    Script,
+    Region,
+    Variants,
+    Keyword(&'static str),
+    ToString,
+    Maximize,
+    Minimize,
+    TextInfo,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FormatMethod {
+    NumberConstructor,
+    NumberFormat,
+    DateConstructor,
+    DateFormat,
+    DateResolvedOptions,
+    DateFormatToParts,
+    ListConstructor,
+    ListFormat,
+    SupportedLocalesOf,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DateDefaults {
+    Both,
+    Date,
+    Time,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Formatter {
+    Number { compact: bool, percent: bool },
+    Date(Box<datetime::Options>),
+    List { conjunction: bool },
+}
+
+impl Realm {
+    pub(super) fn install_intl(&mut self) {
+        let intl = self.builtin(ObjectKind::Ordinary);
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.locale_prototype = Some(prototype);
+        let constructor = self.locale_function("Locale", Method::Constructor, 1.0);
+        self.link_constructor(constructor, prototype);
+        self.objects[constructor.0]
+            .descriptors
+            .insert("prototype".into(), Attributes::data(false, false, false));
+        self.install_builtin_method(intl, "Locale", constructor);
+        for (name, method) in [
+            ("baseName", Method::BaseName),
+            ("language", Method::Language),
+            ("script", Method::Script),
+            ("region", Method::Region),
+            ("variants", Method::Variants),
+        ]
+        .into_iter()
+        .chain(KEYWORDS.map(|(name, key)| (name, Method::Keyword(key))))
+        {
+            let getter = self.locale_function(&format!("get {name}"), method, 0.0);
+            let mut attributes = Attributes::getter(Value::Object(getter));
+            attributes.enumerable = false;
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), attributes);
+        }
+        for (name, method) in [
+            ("toString", Method::ToString),
+            ("maximize", Method::Maximize),
+            ("minimize", Method::Minimize),
+            ("getTextInfo", Method::TextInfo),
+        ] {
+            let function = self.locale_function(name, method, 0.0);
+            self.install_builtin_method(prototype, name, function);
+        }
+        let tag = self.symbol_key(WellKnown::ToStringTag);
+        for (object, name) in [(intl, "Intl"), (prototype, "Intl.Locale")] {
+            self.objects[object.0]
+                .properties
+                .insert(tag.clone(), Value::String(name.into()));
+            self.objects[object.0]
+                .descriptors
+                .insert(tag.clone(), Attributes::data(false, false, true));
+        }
+        self.define_global("Intl", intl);
+        self.install_collator(intl);
+        self.install_segmenter(intl);
+        for (name, constructor, method) in [
+            (
+                "NumberFormat",
+                FormatMethod::NumberConstructor,
+                FormatMethod::NumberFormat,
+            ),
+            (
+                "DateTimeFormat",
+                FormatMethod::DateConstructor,
+                FormatMethod::DateFormat,
+            ),
+            (
+                "ListFormat",
+                FormatMethod::ListConstructor,
+                FormatMethod::ListFormat,
+            ),
+        ] {
+            let prototype = self.builtin(ObjectKind::Ordinary);
+            let constructor_id = self.builtin(ObjectKind::Native(Native::IntlFormat(constructor)));
+            self.link_constructor(constructor_id, prototype);
+            self.objects[constructor_id.0]
+                .properties
+                .insert("name".into(), Value::String(name.into()));
+            self.objects[constructor_id.0]
+                .properties
+                .insert("length".into(), Value::Number(0.0));
+            let format = self.builtin(ObjectKind::Native(Native::IntlFormat(method)));
+            self.objects[format.0]
+                .properties
+                .insert("name".into(), Value::String("format".into()));
+            self.install_builtin_method(prototype, "format", format);
+            if matches!(constructor, FormatMethod::DateConstructor) {
+                let parts = self.builtin(ObjectKind::Native(Native::IntlFormat(
+                    FormatMethod::DateFormatToParts,
+                )));
+                self.objects[parts.0]
+                    .properties
+                    .insert("name".into(), Value::String("formatToParts".into()));
+                self.install_builtin_method(prototype, "formatToParts", parts);
+                let resolved = self.builtin(ObjectKind::Native(Native::IntlFormat(
+                    FormatMethod::DateResolvedOptions,
+                )));
+                self.objects[resolved.0]
+                    .properties
+                    .insert("name".into(), Value::String("resolvedOptions".into()));
+                self.install_builtin_method(prototype, "resolvedOptions", resolved);
+            }
+            let supported = self.builtin(ObjectKind::Native(Native::IntlFormat(
+                FormatMethod::SupportedLocalesOf,
+            )));
+            self.objects[supported.0]
+                .properties
+                .insert("name".into(), Value::String("supportedLocalesOf".into()));
+            self.objects[supported.0]
+                .properties
+                .insert("length".into(), Value::Number(1.0));
+            self.install_builtin_method(constructor_id, "supportedLocalesOf", supported);
+            self.install_builtin_method(intl, name, constructor_id);
+        }
+    }
+
+    pub(super) fn format_date_locale(
+        &mut self,
+        millis: f64,
+        locale: String,
+        options: Option<ObjectId>,
+        defaults: DateDefaults,
+    ) -> RuntimeResult<String> {
+        let zone = self
+            .web_time_zone
+            .clone()
+            .unwrap_or_else(jiff::tz::TimeZone::system);
+        let options = self.date_options(locale, zone, options, defaults)?;
+        Ok(datetime::format(&options, millis)?)
+    }
+
+    fn date_options(
+        &mut self,
+        locale: String,
+        zone: jiff::tz::TimeZone,
+        options: Option<ObjectId>,
+        defaults: DateDefaults,
+    ) -> RuntimeResult<datetime::Options> {
+        use datetime::{Month, Num, Style, Width};
+        let mut out = datetime::Options::new(locale, zone);
+        let mut date_style = None;
+        let mut time_style = None;
+        if let Some(id) = options {
+            let object = Value::Object(id);
+            macro_rules! text {
+                ($name:expr) => {{
+                    let value = self.read_property(&object, &$name.into())?;
+                    if value == Value::Undefined {
+                        None
+                    } else {
+                        let text = self.as_string(value)?.to_string_lossy();
+                        Some(text)
+                    }
+                }};
+            }
+            if let Some(text) = text!("weekday") {
+                out.weekday = Some(match text.as_str() {
+                    "long" => Width::Long,
+                    "short" => Width::Short,
+                    "narrow" => Width::Narrow,
+                    _ => return Err(Error::new(ErrorKind::Range, "invalid weekday").into()),
+                });
+            }
+            if let Some(text) = text!("year") {
+                out.year = Some(match text.as_str() {
+                    "numeric" => Num::Numeric,
+                    "2-digit" => Num::TwoDigit,
+                    _ => return Err(Error::new(ErrorKind::Range, "invalid year").into()),
+                });
+            }
+            if let Some(text) = text!("month") {
+                out.month = Some(match text.as_str() {
+                    "numeric" => Month::Numeric,
+                    "2-digit" => Month::TwoDigit,
+                    "long" => Month::Long,
+                    "short" => Month::Short,
+                    "narrow" => Month::Narrow,
+                    _ => return Err(Error::new(ErrorKind::Range, "invalid month").into()),
+                });
+            }
+            if let Some(text) = text!("day") {
+                out.day = Some(match text.as_str() {
+                    "numeric" => Num::Numeric,
+                    "2-digit" => Num::TwoDigit,
+                    _ => return Err(Error::new(ErrorKind::Range, "invalid day").into()),
+                });
+            }
+            for (name, slot) in [
+                ("hour", &mut out.hour),
+                ("minute", &mut out.minute),
+                ("second", &mut out.second),
+            ] {
+                if let Some(text) = text!(name) {
+                    *slot = Some(match text.as_str() {
+                        "numeric" => Num::Numeric,
+                        "2-digit" => Num::TwoDigit,
+                        _ => return Err(Error::new(ErrorKind::Range, "invalid time field").into()),
+                    });
+                }
+            }
+            let value = self.read_property(&object, &"fractionalSecondDigits".into())?;
+            if value != Value::Undefined {
+                let digits = self.as_number(value)?;
+                if !(1.0..=3.0).contains(&digits) {
+                    return Err(Error::new(ErrorKind::Range, "invalid fractionalSecondDigits").into());
+                }
+                out.fractional = Some(digits as u8);
+            }
+            let value = self.read_property(&object, &"hour12".into())?;
+            if value != Value::Undefined {
+                out.hour12 = Some(value.truthy());
+            }
+            if text!("dayPeriod").is_some() {
+                out.day_period = true;
+            }
+            if let Some(text) = text!("timeZoneName") {
+                out.time_zone_name = Some(match text.as_str() {
+                    "long" => Width::Long,
+                    _ => Width::Short,
+                });
+            }
+            let style = |realm: &mut Realm, name: &str| -> RuntimeResult<Option<Style>> {
+                let value = realm.read_property(&object, &name.into())?;
+                if value == Value::Undefined {
+                    return Ok(None);
+                }
+                let text = realm.as_string(value)?.to_string_lossy();
+                Ok(Some(match text.as_str() {
+                    "full" => Style::Full,
+                    "long" => Style::Long,
+                    "medium" => Style::Medium,
+                    "short" => Style::Short,
+                    _ => return Err(Error::new(ErrorKind::Range, "invalid style").into()),
+                }))
+            };
+            date_style = style(self, "dateStyle")?;
+            time_style = style(self, "timeStyle")?;
+        }
+        out.apply_styles(date_style, time_style);
+        if out.is_empty() {
+            if !matches!(defaults, DateDefaults::Time) {
+                out.year = Some(Num::Numeric);
+                out.month = Some(Month::Numeric);
+                out.day = Some(Num::Numeric);
+            }
+            if !matches!(defaults, DateDefaults::Date) {
+                out.hour = Some(Num::Numeric);
+                out.minute = Some(Num::TwoDigit);
+                out.second = Some(Num::TwoDigit);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Canonicalizes the requested BCP 47 tags for `supportedLocalesOf`.
+    fn requested_locales(&mut self, value: &Value) -> RuntimeResult<Vec<String>> {
+        let mut tags = Vec::new();
+        match value {
+            Value::Undefined => {}
+            Value::Object(id) => {
+                let object = Value::Object(*id);
+                let length = self.array_like_length(*id)?;
+                for index in 0..length {
+                    let item = self.read_property(&object, &index.to_string().as_str().into())?;
+                    tags.push(self.as_string(item)?.to_string_lossy());
+                }
+            }
+            other => tags.push(self.as_string(other.clone())?.to_string_lossy()),
+        }
+        let mut canonical = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let mut locale = parse_locale(&tag)?;
+            CANONICALIZER.canonicalize(&mut locale);
+            let mut language = icu_locale::LanguageIdentifier::from(locale.id.language);
+            EXPANDER.maximize(&mut language);
+            if language.script.is_some() {
+                let tag = locale.to_string();
+                if !canonical.contains(&tag) {
+                    canonical.push(tag);
+                }
+            }
+        }
+        Ok(canonical)
+    }
+
+    fn locale_function(&mut self, name: &str, method: Method, length: f64) -> ObjectId {
+        let function = self.builtin(ObjectKind::Native(Native::IntlLocale(method)));
+        let object = &mut self.objects[function.0];
+        for (key, value) in [
+            ("name", Value::String(name.into())),
+            ("length", Value::Number(length)),
+        ] {
+            object.properties.insert(key.into(), value);
+            object
+                .descriptors
+                .insert(key.into(), Attributes::data(false, false, true));
+        }
+        function
+    }
+
+    pub(super) fn construct_locale(&mut self, args: Vec<Value>) -> RuntimeResult<Value> {
+        let mut args = args.into_iter();
+        let tag = args.next().unwrap_or(Value::Undefined);
+        let mut locale = if let Value::Object(id) = tag
+            && let ObjectKind::IntlLocale(locale) = &self.objects[id.0].kind
+        {
+            (**locale).clone()
+        } else if matches!(tag, Value::String(_) | Value::Object(_)) {
+            let tag = self.as_string(tag)?;
+            self.charge(1 + tag.units().len())?;
+            parse_locale(&tag.to_string_lossy())?
+        } else {
+            return Err(Error::new(ErrorKind::Type, "Intl.Locale requires a language tag").into());
+        };
+        CANONICALIZER.canonicalize(&mut locale);
+        if let Some(options) = args.next().filter(|value| *value != Value::Undefined) {
+            let options = Value::Object(self.to_object(options)?);
+            self.locale_options(&mut locale, &options)?;
+            CANONICALIZER.canonicalize(&mut locale);
+        }
+        self.locale_object(locale)
+    }
+
+    fn locale_options(&mut self, locale: &mut Locale, options: &Value) -> RuntimeResult<()> {
+        for name in ["language", "script", "region", "variants"] {
+            let value = self.read_property(options, &name.into())?;
+            if value == Value::Undefined {
+                continue;
+            }
+            let text = self.as_string(value)?.to_string_lossy();
+            self.charge(1 + text.len())?;
+            match name {
+                "language" if valid_language(&text) => {
+                    locale.id.language = text.parse().map_err(|_| invalid_locale())?;
+                }
+                "script" => locale.id.script = Some(text.parse().map_err(|_| invalid_locale())?),
+                "region" => locale.id.region = Some(text.parse().map_err(|_| invalid_locale())?),
+                "variants" => {
+                    let mut variants = Variants::new();
+                    for part in text.split('-') {
+                        if !variants.push(part.parse().map_err(|_| invalid_locale())?) {
+                            return Err(invalid_locale().into());
+                        }
+                    }
+                    locale.id.variants = variants;
+                }
+                _ => return Err(invalid_locale().into()),
+            }
+        }
+        for (name, key) in KEYWORDS {
+            let value = self.read_property(options, &name.into())?;
+            if value == Value::Undefined {
+                continue;
+            }
+            let text = if name == "numeric" {
+                value.truthy().to_string()
+            } else {
+                self.as_string(value)?.to_string_lossy()
+            };
+            self.charge(1 + text.len())?;
+            let text = match name {
+                "hourCycle" if !matches!(text.as_str(), "h11" | "h12" | "h23" | "h24") => {
+                    return Err(invalid_locale().into());
+                }
+                "caseFirst" if !matches!(text.as_str(), "upper" | "lower" | "false") => {
+                    return Err(invalid_locale().into());
+                }
+                "firstDayOfWeek" => match text.as_str() {
+                    "1" => "mon",
+                    "2" => "tue",
+                    "3" => "wed",
+                    "4" => "thu",
+                    "5" => "fri",
+                    "6" => "sat",
+                    "0" | "7" => "sun",
+                    _ => &text,
+                },
+                _ => &text,
+            };
+            if !text.split('-').all(|part| {
+                (3..=8).contains(&part.len())
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            }) {
+                return Err(invalid_locale().into());
+            }
+            let value = KeywordValue::try_from_str(text).map_err(|_| invalid_locale())?;
+            locale
+                .extensions
+                .unicode
+                .keywords
+                .set(locale_key(key), value);
+        }
+        Ok(())
+    }
+
+    fn locale_object(&mut self, locale: Locale) -> RuntimeResult<Value> {
+        let id = self.object(ObjectKind::IntlLocale(Box::new(locale)))?;
+        self.objects[id.0].prototype = self.locale_prototype;
+        Ok(Value::Object(id))
+    }
+
+    pub(super) fn locale_native(
+        &mut self,
+        method: Method,
+        receiver: Value,
+    ) -> RuntimeResult<Value> {
+        if matches!(method, Method::Constructor) {
+            return Err(Error::new(ErrorKind::Type, "Intl.Locale requires new").into());
+        }
+        let Value::Object(id) = receiver else {
+            return Err(locale_receiver().into());
+        };
+        let ObjectKind::IntlLocale(locale) = &self.objects[id.0].kind else {
+            return Err(locale_receiver().into());
+        };
+        let string = |text: String| Value::String(text.as_str().into());
+        Ok(match method {
+            Method::Constructor => unreachable!(),
+            Method::BaseName => string(locale.id.to_string()),
+            Method::Language => string(locale.id.language.to_string()),
+            Method::Script => locale
+                .id
+                .script
+                .map_or(Value::Undefined, |script| string(script.to_string())),
+            Method::Region => locale
+                .id
+                .region
+                .map_or(Value::Undefined, |region| string(region.to_string())),
+            Method::Variants => {
+                if locale.id.variants.is_empty() {
+                    Value::Undefined
+                } else {
+                    string(
+                        locale
+                            .id
+                            .variants
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("-"),
+                    )
+                }
+            }
+            Method::Keyword(key) => {
+                let value = locale.extensions.unicode.keywords.get(&locale_key(key));
+                if key == "kn" {
+                    Value::Boolean(value.is_some_and(|value| value.get_subtag(0).is_none()))
+                } else {
+                    value.map_or(Value::Undefined, |value| {
+                        if value.get_subtag(0).is_none() {
+                            Value::String("true".into())
+                        } else {
+                            string(value.to_string())
+                        }
+                    })
+                }
+            }
+            Method::ToString => string(locale.to_string()),
+            Method::Maximize | Method::Minimize => {
+                let mut locale = (**locale).clone();
+                if matches!(method, Method::Maximize) {
+                    EXPANDER.maximize(&mut locale.id);
+                } else {
+                    EXPANDER.minimize(&mut locale.id);
+                }
+                return self.locale_object(locale);
+            }
+            Method::TextInfo => {
+                let direction = match DIRECTIONALITY.get(&locale.id) {
+                    Some(Direction::RightToLeft) => "rtl",
+                    _ => "ltr",
+                };
+                let result = self.object(ObjectKind::Ordinary)?;
+                self.create_data_property(
+                    result,
+                    "direction".into(),
+                    Value::String(direction.into()),
+                )?;
+                Value::Object(result)
+            }
+        })
+    }
+
+    pub(super) fn construct_intl_format(
+        &mut self,
+        method: FormatMethod,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let options = args.get(1).cloned().unwrap_or(Value::Undefined);
+        let options = if options.nullish() {
+            None
+        } else {
+            Some(self.to_object(options)?)
+        };
+        let formatter = match method {
+            FormatMethod::NumberConstructor => Formatter::Number {
+                compact: options.is_some_and(|id| {
+                    self.read_property(&Value::Object(id), &"notation".into())
+                        .ok()
+                        .and_then(|v| self.as_string(v).ok())
+                        .is_some_and(|v| v.to_string_lossy() == "compact")
+                }),
+                percent: options.is_some_and(|id| {
+                    self.read_property(&Value::Object(id), &"style".into())
+                        .ok()
+                        .and_then(|v| self.as_string(v).ok())
+                        .is_some_and(|v| v.to_string_lossy() == "percent")
+                }),
+            },
+            FormatMethod::DateConstructor => {
+                let locale = match args.first() {
+                    Some(Value::String(value)) => parse_locale(&value.to_string_lossy())?.to_string(),
+                    Some(Value::Object(_)) => {
+                        let tag = self.as_string(args.first().cloned().unwrap())?;
+                        parse_locale(&tag.to_string_lossy())?.to_string()
+                    }
+                    _ => self.web_preferences.preferred_language(),
+                };
+                let zone = match options {
+                    Some(options) => {
+                        let option =
+                            self.read_property(&Value::Object(options), &"timeZone".into())?;
+                        if option == Value::Undefined {
+                            self.web_time_zone.clone().unwrap_or_else(jiff::tz::TimeZone::system)
+                        } else {
+                            let name = self.as_string(option)?.to_string_lossy();
+                            jiff::tz::TimeZone::get(&name).map_err(|_| {
+                                Error::new(ErrorKind::Range, "Invalid time zone")
+                            })?
+                        }
+                    }
+                    None => self.web_time_zone.clone().unwrap_or_else(jiff::tz::TimeZone::system),
+                };
+                Formatter::Date(Box::new(self.date_options(
+                    locale,
+                    zone,
+                    options,
+                    DateDefaults::Date,
+                )?))
+            }
+            FormatMethod::ListConstructor => Formatter::List { conjunction: true },
+            _ => return Err(Error::new(ErrorKind::Type, "Intl formatter requires new").into()),
+        };
+        let object = self.object(ObjectKind::IntlFormat(formatter))?;
+        let format_method = match method {
+            FormatMethod::NumberConstructor => FormatMethod::NumberFormat,
+            FormatMethod::DateConstructor => FormatMethod::DateFormat,
+            FormatMethod::ListConstructor => FormatMethod::ListFormat,
+            _ => unreachable!(),
+        };
+        let function = self.builtin(ObjectKind::Native(Native::IntlFormat(format_method)));
+        self.set_property(object, "format".into(), Value::Object(function))?;
+        if matches!(method, FormatMethod::DateConstructor) {
+            let resolved = self.function_builtin("resolvedOptions", 0, Native::IntlFormat(FormatMethod::DateResolvedOptions));
+            self.install_builtin_method(object, "resolvedOptions", resolved);
+        }
+        Ok(Value::Object(object))
+    }
+
+    pub(super) fn intl_format_native(
+        &mut self,
+        method: FormatMethod,
+        receiver: Value,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if matches!(method, FormatMethod::DateConstructor) {
+            return self.construct_intl_format(method, args);
+        }
+        if matches!(method, FormatMethod::SupportedLocalesOf) {
+            let requested = args.first().cloned().unwrap_or(Value::Undefined);
+            let locales = self.requested_locales(&requested)?;
+            return self.array_values(
+                locales.into_iter().map(|tag| Value::String(tag.as_str().into())),
+            );
+        }
+        let Value::Object(id) = receiver else {
+            return Err(Error::new(ErrorKind::Type, "Intl formatter receiver required").into());
+        };
+        let ObjectKind::IntlFormat(formatter) = &self.objects[id.0].kind else {
+            return Err(Error::new(ErrorKind::Type, "Intl formatter receiver required").into());
+        };
+        let formatter = formatter.clone();
+        match (method, &formatter) {
+            (FormatMethod::NumberFormat, Formatter::Number { compact, percent }) => {
+                let mut value =
+                    self.as_number(args.first().cloned().unwrap_or(Value::Undefined))?;
+                if *percent {
+                    value *= 100.0;
+                }
+                let suffix = if *compact && value.abs() >= 1000.0 {
+                    let (d, s) = if value.abs() >= 1_000_000.0 {
+                        (1_000_000.0, "M")
+                    } else {
+                        (1_000.0, "K")
+                    };
+                    value /= d;
+                    s
+                } else {
+                    ""
+                };
+                let mut output = format!("{value:.2}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned();
+                output.push_str(suffix);
+                if *percent {
+                    output.push('%');
+                }
+                Ok(Value::String(output.as_str().into()))
+            }
+            (FormatMethod::DateFormat, Formatter::Date(options)) => {
+                let value = match args.first() {
+                    None | Some(Value::Undefined) => super::date::epoch_millis(),
+                    Some(value) => self.as_number(value.clone())?,
+                };
+                let text = datetime::format(options, value)?;
+                Ok(Value::String(text.as_str().into()))
+            }
+            (FormatMethod::DateResolvedOptions, Formatter::Date(options)) => {
+                let object = self.object(ObjectKind::Ordinary)?;
+                let mut fields = vec![
+                    ("locale", Value::String(options.locale.as_str().into())),
+                    ("calendar", Value::String("gregory".into())),
+                    ("numberingSystem", Value::String("latn".into())),
+                    (
+                        "timeZone",
+                        Value::String(
+                            options
+                                .zone
+                                .iana_name()
+                                .unwrap_or("UTC")
+                                .into(),
+                        ),
+                    ),
+                    ("hour12", Value::Boolean(options.hour12.unwrap_or(true))),
+                ];
+                if options.year.is_some() {
+                    fields.push(("year", Value::String("numeric".into())));
+                }
+                if options.month.is_some() {
+                    fields.push(("month", Value::String("numeric".into())));
+                }
+                if options.day.is_some() {
+                    fields.push(("day", Value::String("numeric".into())));
+                }
+                for (name, present) in [
+                    ("hour", options.hour.is_some()),
+                    ("minute", options.minute.is_some()),
+                    ("second", options.second.is_some()),
+                ] {
+                    if present {
+                        fields.push((name, Value::String("numeric".into())));
+                    }
+                }
+                for (name, value) in fields {
+                    self.set_property(object, name.into(), value)?;
+                }
+                Ok(Value::Object(object))
+            }
+            (FormatMethod::DateFormatToParts, Formatter::Date(options)) => {
+                let value = match args.first() {
+                    None | Some(Value::Undefined) => super::date::epoch_millis(),
+                    Some(value) => self.as_number(value.clone())?,
+                };
+                let parts = datetime::format_parts(options, value)?;
+                let mut values = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let object = self.object(ObjectKind::Ordinary)?;
+                    self.set_property(object, "type".into(), Value::String(part.kind.into()))?;
+                    self.set_property(
+                        object,
+                        "value".into(),
+                        Value::String(part.value.as_str().into()),
+                    )?;
+                    values.push(Value::Object(object));
+                }
+                self.array_values(values.into_iter())
+            }
+            (FormatMethod::ListFormat, Formatter::List { conjunction }) => {
+                let object = self.to_object(args.first().cloned().unwrap_or(Value::Undefined))?;
+                let length_value = self.read_property(&Value::Object(object), &"length".into())?;
+                let length = self.as_number(length_value)? as usize;
+                let mut values = Vec::new();
+                for index in 0..length {
+                    let item = self.read_property(
+                        &Value::Object(object),
+                        &index.to_string().as_str().into(),
+                    )?;
+                    values.push(self.as_string(item)?.to_string_lossy());
+                }
+                let output = match values.as_slice() {
+                    [] => String::new(),
+                    [one] => one.clone(),
+                    [one, two] if *conjunction => format!("{one} and {two}"),
+                    [one, two] => format!("{one}, {two}"),
+                    _ if *conjunction => format!(
+                        "{}, and {}",
+                        values[..values.len() - 1].join(", "),
+                        values.last().unwrap()
+                    ),
+                    _ => values.join(", "),
+                };
+                Ok(Value::String(output.as_str().into()))
+            }
+            _ => Err(Error::new(ErrorKind::Type, "Intl formatter method mismatch").into()),
+        }
+    }
+}
+
+fn parse_locale(tag: &str) -> Result<Locale, Error> {
+    if tag.contains('_') || !tag.split('-').next().is_some_and(valid_language) {
+        return Err(invalid_locale());
+    }
+    Locale::try_from_str(tag).map_err(|_| invalid_locale())
+}
+
+fn valid_language(language: &str) -> bool {
+    matches!(language.len(), 2..=3 | 5..=8)
+        && language.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn locale_key(key: &str) -> Key {
+    key.parse().expect("known Unicode locale keyword")
+}
+
+fn invalid_locale() -> Error {
+    Error::new(ErrorKind::Range, "invalid language tag or locale option")
+}
+
+fn locale_receiver() -> Error {
+    Error::new(ErrorKind::Type, "Intl.Locale receiver required")
+}

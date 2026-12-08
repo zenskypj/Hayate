@@ -1,0 +1,886 @@
+//! Native dialogs keep the decrypted vault scoped to one visit to the manager.
+
+use std::{
+    cell::RefCell,
+    ffi::{CStr, c_int, c_void},
+    ptr,
+    time::{Duration, Instant},
+};
+
+use zeroize::{Zeroize, Zeroizing};
+
+use super::password_vault::{Credential, Item, Result, Unlocked, Vault, https_origin, storage_origin};
+use super::{
+    NativeControl, State, Tab, Widget, callback, connect, ctext,
+    gtk::*,
+    profile_directory, read_c_string,
+    session::{Command, CredentialField},
+};
+
+use super::{password_device as device, password_import};
+
+const DEVICE: c_int = 9;
+const MANAGE_DEVICE: c_int = 10;
+const FILL_BOTH: c_int = 11;
+const IMPORT: c_int = 12;
+const IMPORT_FILE: c_int = 13;
+const IMPORT_PASTE: c_int = 14;
+const CLOSE: c_int = -7;
+const OK: c_int = -5;
+const ADD: c_int = 1;
+const EDIT: c_int = 2;
+const DELETE: c_int = 3;
+const SEARCH: c_int = 4;
+const COPY_LOGIN: c_int = 5;
+const COPY_PASSWORD: c_int = 6;
+const FILL: c_int = 7;
+const SAVE_CAPTURE: c_int = 8;
+const DRAFT_LIFETIME: Duration = Duration::from_secs(180);
+
+pub(super) struct Draft {
+    pub credential: Credential,
+    touched: Instant,
+}
+
+pub(super) fn remember(tab: &mut Tab, field: CredentialField, value: &str) {
+    if field == CredentialField::OtherText {
+        return;
+    }
+    let Some(origin) = https_origin(&tab.committed) else {
+        return;
+    };
+    let now = Instant::now();
+    if tab.credential_draft.as_ref().is_none_or(|draft| {
+        draft.credential.origin != origin || draft.touched.elapsed() >= DRAFT_LIFETIME
+    }) {
+        tab.credential_draft = Some(Draft {
+            credential: blank(origin),
+            touched: now,
+        });
+    }
+    if let Some(draft) = tab.credential_draft.as_mut() {
+        draft.touched = now;
+        let part = match field {
+            CredentialField::Login => &mut draft.credential.login,
+            CredentialField::Password => &mut draft.credential.password,
+            CredentialField::OtherText => return,
+        };
+        part.zeroize();
+        part.push_str(value);
+    }
+}
+
+fn blank(origin: String) -> Credential {
+    Credential {
+        origin,
+        name: String::new(),
+        login: String::new(),
+        password: String::new(),
+    }
+}
+
+pub(super) fn update_button(state: &mut State) {
+    for tab in &mut state.tabs {
+        if tab
+            .credential_draft
+            .as_ref()
+            .is_some_and(|draft| draft.touched.elapsed() >= DRAFT_LIFETIME)
+        {
+            tab.credential_draft = None;
+        }
+    }
+    let ready = state.current().is_some_and(|index| {
+        state.tabs[index]
+            .credential_draft
+            .as_ref()
+            .is_some_and(|draft| !draft.credential.password.is_empty())
+    });
+    unsafe {
+        let caption = if ready {
+            c"パスワードを保存できます"
+        } else {
+            c"パスワードマネージャー"
+        };
+        gtk_widget_set_tooltip_text(state.password_button, caption.as_ptr());
+        let context = gtk_widget_get_style_context(state.password_button);
+        if ready {
+            gtk_style_context_add_class(context, c"suggested-action".as_ptr());
+        } else {
+            gtk_style_context_remove_class(context, c"suggested-action".as_ptr());
+        }
+    }
+}
+
+struct Context {
+    tab: u64,
+    version: u64,
+    origin: String,
+    field: Option<CredentialField>,
+    has_login: bool,
+    draft: Option<Credential>,
+}
+
+enum Outcome {
+    Closed,
+    SavedDraft,
+    Fill {
+        value: Zeroizing<String>,
+        field: CredentialField,
+        login: Option<Zeroizing<String>>,
+    },
+}
+
+pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
+    let state = unsafe { &*data.cast::<RefCell<State>>() };
+    let Ok(mut browser) = state.try_borrow_mut() else {
+        return;
+    };
+    if !browser.alive {
+        return;
+    }
+    browser.dismiss_popovers();
+    let window = browser.window;
+    let context = browser.current().and_then(|index| {
+        let tab = &browser.tabs[index];
+        let origin = https_origin(&tab.committed)?;
+        let field = tab.editor.as_ref().and_then(|editor| editor.credential_field);
+        let draft = tab
+            .credential_draft
+            .as_ref()
+            .filter(|draft| {
+                draft.credential.origin == origin
+                    && draft.touched.elapsed() < DRAFT_LIFETIME
+                    && !draft.credential.password.is_empty()
+            })
+            .map(|draft| draft.credential.clone());
+        Some(Context {
+            tab: tab.id,
+            version: tab.version,
+            origin,
+            field,
+            has_login: tab
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.credential_has_login),
+            draft,
+        })
+    });
+    drop(browser);
+    let result = run(window, context.as_ref());
+    let Some(context) = context else {
+        if let Err(error) = result {
+            message(window, &error);
+        }
+        return;
+    };
+    match result {
+        Ok(Outcome::Closed) => {}
+        Ok(Outcome::SavedDraft) => {
+            callback(data, |state| {
+                if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == context.tab)
+                    && tab
+                        .credential_draft
+                        .as_ref()
+                        .map(|draft| &draft.credential.password)
+                        == context.draft.as_ref().map(|draft| &draft.password)
+                {
+                    tab.credential_draft = None;
+                }
+                update_button(state);
+                0
+            });
+        }
+        Ok(Outcome::Fill { value, field, login }) => {
+            let mut sent = false;
+            callback(data, |state| {
+                if let Some(index) = state.current() {
+                    let tab = &mut state.tabs[index];
+                    if tab.id == context.tab
+                        && tab.version == context.version
+                        && https_origin(&tab.committed).as_deref() == Some(&context.origin)
+                        && let Some(editor) = tab.editor.as_ref()
+                        && matches!(editor.kind, NativeControl::Entry)
+                        && editor
+                            .credential_field
+                            .is_some_and(|candidate| candidate.accepts(field))
+                    {
+                        sent = tab
+                            .commands
+                            .send(Command::FillCredential {
+                                id: editor.id,
+                                version: tab.version,
+                                origin: context.origin.clone(),
+                                field,
+                                value: value.to_string(),
+                                login: login.as_deref().cloned(),
+                            })
+                            .is_ok();
+                        if sent {
+                            unsafe { gtk_widget_grab_focus(editor.widget) };
+                        }
+                    }
+                }
+                0
+            });
+            if !sent {
+                message(window, "入力先が変わりました。入力欄を選んでやり直してください。");
+            }
+        }
+        Err(error) => message(window, &error),
+    }
+}
+
+fn run(parent: *mut Widget, context: Option<&Context>) -> Result<Outcome> {
+    let path = profile_directory()
+        .ok_or("プロファイルフォルダーが見つかりません。")?
+        .join("credentials.sqlite3");
+    let vault = Vault::open(&path)?;
+    let unlocked = loop {
+        let initialized = vault.initialized()?;
+        let allow_device =
+            initialized && vault.device(device::PLATFORM)?.is_some() && device::available(parent);
+        let unlock = match prompt_master(parent, initialized, allow_device) {
+            Some(Unlock::Password(password)) if initialized => vault.unlock(&password),
+            Some(Unlock::Password(password)) => vault.initialize(&password),
+            Some(Unlock::Device) => {
+                let Some(pin) = prompt_device(parent, false) else {
+                    continue;
+                };
+                let Some(slot) = vault.device(device::PLATFORM)? else {
+                    continue;
+                };
+                device::unlock(parent, &vault, slot, &pin)
+            }
+            None => return Ok(Outcome::Closed),
+        };
+        match unlock {
+            Ok(unlocked) => break unlocked,
+            Err(error) => message(parent, &error),
+        }
+    };
+    manager(parent, &vault, &unlocked, context)
+}
+
+enum Unlock {
+    Password(Zeroizing<String>),
+    Device,
+}
+
+fn prompt_master(parent: *mut Widget, initialized: bool, allow_device: bool) -> Option<Unlock> {
+    let dialog = Dialog::new(
+        parent,
+        if initialized {
+            c"保管庫のロックを解除"
+        } else {
+            c"マスターパスワードを設定"
+        },
+    );
+    if !initialized {
+        dialog.label("12文字以上で設定してください。復旧にはマスターパスワードが必要です。");
+    }
+    let password = dialog.entry(c"マスターパスワード", "", true);
+    let confirm = (!initialized).then(|| dialog.entry(c"マスターパスワード（確認）", "", true));
+    dialog.button(c"キャンセル", CLOSE);
+    if allow_device {
+        dialog.button(&ctext(&format!("{} で解除", device::LABEL)), DEVICE);
+    }
+    dialog.button(if initialized { c"解除" } else { c"設定" }, OK);
+    dialog.default(OK);
+    loop {
+        match dialog.run() {
+            DEVICE if allow_device => return Some(Unlock::Device),
+            OK => {}
+            _ => return None,
+        }
+        let entered = Zeroizing::new(text(password));
+        if let Some(confirm) = confirm {
+            let again = Zeroizing::new(text(confirm));
+            if *entered != *again {
+                message(dialog.widget, "マスターパスワードが一致しません。");
+                continue;
+            }
+        }
+        return Some(Unlock::Password(entered));
+    }
+}
+
+fn manager(
+    parent: *mut Widget,
+    locked: &Vault,
+    vault: &Unlocked<'_>,
+    context: Option<&Context>,
+) -> Result<Outcome> {
+    let dialog = Dialog::new(parent, c"パスワードマネージャー");
+    unsafe { gtk_window_set_default_size(dialog.widget, 700, 425) };
+    let search = dialog.entry(c"サイト・ID・表示名で検索", "", false);
+    let scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
+    unsafe {
+        gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
+        gtk_box_pack_start(dialog.content, scroll, 1, 1, 0);
+    }
+    let list_holder = unsafe { gtk_box_new(BOX_VERTICAL, 0) };
+    unsafe { gtk_container_add(scroll, list_holder) };
+    let mut list: *mut Widget = ptr::null_mut();
+    dialog.button(c"閉じてロック", CLOSE);
+    if device::available(parent) || locked.device(device::PLATFORM)?.is_some() {
+        dialog.button(c"端末認証", MANAGE_DEVICE);
+    }
+    if context.and_then(|ctx| ctx.draft.as_ref()).is_some() {
+        dialog.button(c"入力したパスワードを保存", SAVE_CAPTURE);
+    }
+    dialog.button(c"インポート", IMPORT);
+    dialog.button(c"新規追加", ADD);
+    let open_item = dialog.button(c"選んだ項目を開く", EDIT);
+    dialog.button(c"検索", SEARCH);
+    dialog.default(SEARCH);
+    loop {
+        let mut items = vault.items()?;
+        if let Some(context) = context {
+            items.sort_by_key(|item| item.credential.origin != context.origin);
+        }
+        let query = text(search).to_lowercase();
+        items.retain(|item| {
+            [
+                &item.credential.origin,
+                &item.credential.login,
+                &item.credential.name,
+            ]
+            .into_iter()
+            .any(|value| value.to_lowercase().contains(&query))
+        });
+        unsafe {
+            if !list.is_null() {
+                gtk_widget_destroy(list);
+            }
+            list = gtk_list_box_new();
+            gtk_box_pack_start(list_holder, list, 1, 1, 0);
+            gtk_widget_set_sensitive(open_item, (!items.is_empty()).into());
+            if items.is_empty() {
+                let message = if query.is_empty() {
+                    c"保存済みのログイン情報はありません。"
+                } else {
+                    c"検索に一致するログイン情報はありません。"
+                };
+                let label = gtk_label_new(message.as_ptr());
+                gtk_widget_set_margin_top(label, 18);
+                let row = gtk_list_box_row_new();
+                gtk_list_box_row_set_selectable(row, 0);
+                gtk_list_box_row_set_activatable(row, 0);
+                gtk_container_add(row, label);
+                gtk_list_box_insert(list, row, -1);
+            }
+            for item in &items {
+                let credential = &item.credential;
+                let name = if credential.name.is_empty() {
+                    &credential.origin
+                } else {
+                    &credential.name
+                };
+                let login = if credential.login.is_empty() {
+                    "ID 未登録"
+                } else {
+                    &credential.login
+                };
+                let line = if name == &credential.origin {
+                    format!("{name}   ·   {login}")
+                } else {
+                    format!("{name}   ·   {}   ·   {login}", credential.origin)
+                };
+                let row = gtk_list_box_row_new();
+                let label = gtk_label_new(ctext(&line).as_ptr());
+                gtk_label_set_xalign(label, 0.0);
+                gtk_label_set_line_wrap(label, 1);
+                gtk_widget_set_margin_start(label, 8);
+                gtk_widget_set_margin_top(label, 6);
+                gtk_container_add(row, label);
+                gtk_list_box_insert(list, row, -1);
+            }
+            let list_data = dialog.widget.cast();
+            connect(list, c"row-activated", activate_row as *const c_void, list_data);
+        }
+        let selected = match dialog.run() {
+            SEARCH => continue,
+            MANAGE_DEVICE => {
+                if let Err(error) = manage_device(dialog.widget, locked) {
+                    message(dialog.widget, &error);
+                }
+                continue;
+            }
+            IMPORT => {
+                if let Err(error) = import_dialog(&dialog, vault) {
+                    message(dialog.widget, &error);
+                }
+                continue;
+            }
+            ADD => {
+                let original = blank(context.map_or_else(String::new, |ctx| ctx.origin.clone()));
+                edit_and_save(&dialog, vault, None, &original);
+                continue;
+            }
+            SAVE_CAPTURE => {
+                if let Some(draft) = context.and_then(|ctx| ctx.draft.as_ref())
+                    && capture(&dialog, vault, draft)?
+                {
+                    return Ok(Outcome::SavedDraft);
+                }
+                continue;
+            }
+            EDIT => unsafe { gtk_list_box_get_selected_row(list) },
+            _ => return Ok(Outcome::Closed),
+        };
+        if !selected.is_null()
+            && let Ok(index) = usize::try_from(unsafe { gtk_list_box_row_get_index(selected) })
+            && let Some(item) = items.get(index)
+            && let Some(outcome) = item_actions(&dialog, vault, item, context)
+        {
+            return Ok(outcome);
+        }
+    }
+}
+
+fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
+    let dialog = Dialog::new(parent.widget, c"ログイン情報をインポート");
+    dialog.label("Chrome・Edge・Firefox・Safari などから書き出した CSV、または TSV を読み込めます。");
+    dialog.label("Bitwarden JSON、1Password 1PUX、KeePass 2 XML にも対応しています。表形式や JSON/XML はクリップボードからも取り込めます。");
+    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(c"クリップボードから", IMPORT_PASTE);
+    dialog.button(c"ファイルを選ぶ", IMPORT_FILE);
+    let imported = match dialog.run() {
+        IMPORT_FILE => {
+            let path = unsafe {
+                let chooser = gtk_file_chooser_native_new(
+                    c"ログインの書き出しファイルを選択".as_ptr(),
+                    dialog.widget,
+                    0,
+                    c"開く".as_ptr(),
+                    c"キャンセル".as_ptr(),
+                );
+                let path = if gtk_native_dialog_run(chooser) == -3 {
+                    super::download_ui::selected_path(chooser)
+                        .map(Some)
+                        .ok_or("ローカルファイルを選んでください。")
+                } else {
+                    Ok(None)
+                };
+                gtk_native_dialog_destroy(chooser);
+                g_object_unref(chooser.cast());
+                path?
+            };
+            let Some(path) = path else { return Ok(()) };
+            password_import::file(&path)?
+        }
+        IMPORT_PASTE => {
+            let clipboard = read_import_clipboard(dialog.widget)?;
+            password_import::parse(&clipboard)?
+        }
+        _ => return Ok(()),
+    };
+    drop(dialog);
+    let report = vault.preview_import(&imported.entries)?;
+    let confirm = Dialog::new(parent.widget, c"取り込むログインを確認");
+    confirm.label(&format!("形式: {}\n新規: {} 件\n同一の重複: {} 件\n同じサイト・IDで異なるパスワード: {} 件\n未対応・不完全: {} 件",
+        imported.format, report.added, report.duplicates, report.conflicts, imported.skipped));
+    let conflicts = if report.conflicts > 0 {
+        let check = unsafe {
+            gtk_check_button_new_with_label(c"異なるパスワードも別の項目として追加".as_ptr())
+        };
+        unsafe {
+            gtk_box_pack_start(confirm.content, check, 0, 0, 4);
+        }
+        Some(check)
+    } else {
+        None
+    };
+    confirm.label("保存済みのログイン情報は上書きされません。");
+    confirm.button(c"キャンセル", CLOSE);
+    if report.added > 0 || conflicts.is_some() {
+        confirm.button(c"暗号化して取り込む", OK);
+    }
+    if confirm.run() == OK {
+        let keep = conflicts.is_some_and(|check| unsafe { gtk_toggle_button_get_active(check) != 0 });
+        let applied = vault.import(&imported.entries, keep)?;
+        message(
+            parent.widget,
+            &format!("{} 件のログイン情報を取り込みました。", applied.added),
+        );
+    }
+    Ok(())
+}
+
+fn read_import_clipboard(window: *mut Widget) -> Result<Zeroizing<String>> {
+    unsafe {
+        let display = gtk_widget_get_display(window);
+        let clipboard =
+            gtk_clipboard_get_for_display(display, gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()));
+        if clipboard.is_null() {
+            return Err("クリップボードを利用できません。".into());
+        }
+        let raw = gtk_clipboard_wait_for_text(clipboard);
+        if raw.is_null() {
+            return Err("クリップボードに読み込めるテキストがありません。".into());
+        }
+        let text = CStr::from_ptr(raw);
+        let len = text.to_bytes().len();
+        let result = if len <= password_import::LIMIT {
+            text.to_str()
+                .map(|value| Zeroizing::new(value.to_owned()))
+                .map_err(|_| "クリップボードの文字コードを読み取れません。")
+        } else {
+            Err("クリップボードのテキストは16 MiB以下にしてください。")
+        };
+        std::slice::from_raw_parts_mut(raw.cast::<u8>(), len).zeroize();
+        g_free(raw.cast());
+        result.map_err(str::to_owned)
+    }
+}
+
+extern "C" fn activate_row(_list: *mut Widget, _row: *mut Widget, dialog: *mut Widget) {
+    unsafe { gtk_dialog_response(dialog, EDIT) };
+}
+
+fn prompt_device(parent: *mut Widget, registering: bool) -> Option<Zeroizing<String>> {
+    let dialog = Dialog::new(parent, &ctext(device::LABEL));
+    if device::NEEDS_PIN {
+        dialog.label(if registering {
+            "FIDO2 キーを1本接続してください。登録と確認で2回、キーへのタッチを求められることがあります。"
+        } else {
+            "登録済みの FIDO2 キーを接続し、認証時にキーにタッチしてください。"
+        });
+    } else {
+        dialog.label(if registering {
+            "Windows Hello で登録し、保管庫の解除に使えることを確認します。"
+        } else {
+            "Windows Hello で本人確認します。"
+        });
+    }
+    let pin = device::NEEDS_PIN.then(|| dialog.entry(c"セキュリティキーの PIN", "", true));
+    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(c"続ける", OK);
+    dialog.default(OK);
+    (dialog.run() == OK).then(|| Zeroizing::new(pin.map_or_else(String::new, text)))
+}
+
+fn manage_device(parent: *mut Widget, vault: &Vault) -> Result<()> {
+    let registered = vault.device(device::PLATFORM)?.is_some();
+    let dialog = Dialog::new(parent, c"端末認証");
+    dialog.label(&format!(
+        "{} {}",
+        device::LABEL,
+        if registered {
+            "は登録済みです。"
+        } else {
+            "を登録します。"
+        }
+    ));
+    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(if registered { c"登録を解除" } else { c"登録" }, OK);
+    if dialog.run() != OK {
+        return Ok(());
+    }
+    let Some(Unlock::Password(password)) = prompt_master(parent, true, false) else {
+        return Ok(());
+    };
+    let unlocked = vault.unlock(&password)?;
+    drop(password);
+    if registered {
+        unlocked.remove_device(device::PLATFORM)?;
+    } else if let Some(pin) = prompt_device(parent, true) {
+        device::register(parent, &unlocked, &pin)?;
+    } else {
+        return Ok(());
+    }
+    message(
+        parent,
+        if registered {
+            "端末認証の登録を解除しました。"
+        } else {
+            "端末認証を登録しました。"
+        },
+    );
+    Ok(())
+}
+
+fn capture(parent: &Dialog, vault: &Unlocked<'_>, draft: &Credential) -> Result<bool> {
+    let existing = vault
+        .items()?
+        .into_iter()
+        .filter(|item| item.credential.origin == draft.origin)
+        .collect::<Vec<_>>();
+    if existing.is_empty() {
+        return Ok(edit_and_save(parent, vault, None, draft));
+    }
+    let dialog = Dialog::new(parent.widget, c"保存先を選ぶ");
+    dialog.label("既存の項目を更新する場合は、アカウントを選んでください。");
+    let list = unsafe { gtk_list_box_new() };
+    unsafe { gtk_box_pack_start(dialog.content, list, 1, 1, 0) };
+    for item in &existing {
+        let login = if item.credential.login.is_empty() {
+            "ID 未登録"
+        } else {
+            &item.credential.login
+        };
+        let label = if item.credential.name.is_empty() {
+            login.into()
+        } else {
+            format!("{}   ·   {login}", item.credential.name)
+        };
+        unsafe { gtk_list_box_insert(list, gtk_label_new(ctext(&label).as_ptr()), -1) };
+    }
+    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(c"新規として保存", ADD);
+    dialog.button(c"選んだ項目を更新", EDIT);
+    match dialog.run() {
+        ADD => Ok(edit_and_save(parent, vault, None, draft)),
+        EDIT => {
+            let row = unsafe { gtk_list_box_get_selected_row(list) };
+            if row.is_null() {
+                return Ok(false);
+            }
+            let index = unsafe { gtk_list_box_row_get_index(row) };
+            let Some(item) = existing.get(index as usize) else {
+                return Ok(false);
+            };
+            let mut updated = item.credential.clone();
+            updated.password.zeroize();
+            updated.password.push_str(&draft.password);
+            if updated.login.is_empty() {
+                updated.login.push_str(&draft.login);
+            }
+            Ok(edit_and_save(parent, vault, Some(item), &updated))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn item_actions(
+    parent: &Dialog,
+    vault: &Unlocked<'_>,
+    item: &Item,
+    context: Option<&Context>,
+) -> Option<Outcome> {
+    let credential = &item.credential;
+    let dialog = Dialog::new(parent.widget, c"保存済みのログイン");
+    dialog.label(&credential.origin);
+    if !credential.name.is_empty() {
+        dialog.label(&credential.name);
+    }
+    dialog.label(if credential.login.is_empty() {
+        "ID 未登録"
+    } else {
+        &credential.login
+    });
+    dialog.button(c"戻る", CLOSE);
+    dialog.button(c"削除", DELETE);
+    dialog.button(c"編集・表示", EDIT);
+    if !credential.login.is_empty() {
+        dialog.button(c"ID をコピー", COPY_LOGIN);
+    }
+    dialog.button(c"パスワードをコピー", COPY_PASSWORD);
+    let fill = context
+        .filter(|ctx| ctx.origin == credential.origin)
+        .and_then(|ctx| match ctx.field {
+            Some(CredentialField::Password) => Some((CredentialField::Password, &credential.password)),
+            Some(CredentialField::Login | CredentialField::OtherText)
+                if !credential.login.is_empty() =>
+            {
+                Some((CredentialField::Login, &credential.login))
+            }
+            _ => None,
+        });
+    if let Some((field, _)) = fill {
+        dialog.button(
+            if field == CredentialField::Password {
+                c"パスワードを入力"
+            } else {
+                c"ID を入力"
+            },
+            FILL,
+        );
+    }
+    let can_fill_both = fill.is_some_and(|(field, _)| field == CredentialField::Password)
+        && context.is_some_and(|context| context.has_login)
+        && !credential.login.is_empty();
+    if can_fill_both {
+        dialog.button(c"ID とパスワードを入力", FILL_BOTH);
+    }
+    match dialog.run() {
+        EDIT => {
+            edit_and_save(parent, vault, Some(item), credential);
+        }
+        DELETE => {
+            let confirm = Dialog::new(parent.widget, c"保存項目を削除");
+            confirm.label("このログイン情報を保管庫から削除します。");
+            confirm.button(c"キャンセル", CLOSE);
+            confirm.button(c"削除", OK);
+            if confirm.run() == OK
+                && let Err(error) = vault.delete(item)
+            {
+                message(parent.widget, &error);
+            }
+        }
+        COPY_LOGIN => copy(parent.widget, &credential.login),
+        COPY_PASSWORD => copy(parent.widget, &credential.password),
+        response @ (FILL | FILL_BOTH) => {
+            if let Some((field, value)) = fill {
+                return Some(Outcome::Fill {
+                    value: Zeroizing::new(value.clone()),
+                    field,
+                    login: (response == FILL_BOTH && can_fill_both)
+                        .then(|| Zeroizing::new(credential.login.clone())),
+                });
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn edit_and_save(
+    parent: &Dialog,
+    vault: &Unlocked<'_>,
+    item: Option<&Item>,
+    credential: &Credential,
+) -> bool {
+    let dialog = Dialog::new(
+        parent.widget,
+        if item.is_some() {
+            c"ログイン情報を編集"
+        } else {
+            c"ログイン情報を保存"
+        },
+    );
+    let site = dialog.entry(c"サイトの URL（HTTP / HTTPS）", &credential.origin, false);
+    let name = dialog.entry(c"表示名（任意）", &credential.name, false);
+    let login = dialog.entry(c"ログイン ID（任意）", &credential.login, false);
+    let password = dialog.entry(c"パスワード", &credential.password, true);
+    let toggle = unsafe { gtk_check_button_new_with_label(c"パスワードを表示".as_ptr()) };
+    unsafe { gtk_box_pack_start(dialog.content, toggle, 0, 0, 0) };
+    unsafe {
+        connect(
+            toggle,
+            c"toggled",
+            toggle_password as *const c_void,
+            password.cast(),
+        )
+    };
+    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(c"保存", OK);
+    while dialog.run() == OK {
+        let Some(origin) = storage_origin(text(site).trim()) else {
+            message(
+                dialog.widget,
+                "サイトの HTTP または HTTPS URL を入力してください。",
+            );
+            continue;
+        };
+        let updated = Credential {
+            origin,
+            name: text(name),
+            login: text(login),
+            password: text(password),
+        };
+        match vault.save(item, &updated) {
+            Ok(()) => return true,
+            Err(error) => message(dialog.widget, &error),
+        }
+    }
+    false
+}
+
+extern "C" fn toggle_password(toggle: *mut Widget, entry: *mut Widget) {
+    unsafe { gtk_entry_set_visibility(entry, gtk_toggle_button_get_active(toggle)) };
+}
+
+fn copy(widget: *mut Widget, value: &str) {
+    unsafe {
+        let display = gtk_widget_get_display(widget);
+        let clipboard =
+            gtk_clipboard_get_for_display(display, gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()));
+        if !clipboard.is_null() {
+            gtk_clipboard_set_text(clipboard, value.as_ptr().cast(), value.len() as c_int);
+        }
+    }
+}
+
+fn text(entry: *mut Widget) -> String {
+    unsafe { read_c_string(gtk_entry_get_text(entry)) }
+}
+
+fn message(parent: *mut Widget, message: &str) {
+    let dialog = Dialog::new(parent, c"パスワードマネージャー");
+    dialog.label(message);
+    dialog.button(c"閉じる", CLOSE);
+    dialog.run();
+}
+
+struct Dialog {
+    widget: *mut Widget,
+    content: *mut Widget,
+}
+
+impl Dialog {
+    fn new(parent: *mut Widget, title: &CStr) -> Self {
+        unsafe {
+            let widget = gtk_dialog_new();
+            gtk_window_set_title(widget, title.as_ptr());
+            gtk_window_set_transient_for(widget, parent);
+            gtk_window_set_modal(widget, 1);
+            gtk_window_set_default_size(widget, 440, -1);
+            let content = gtk_dialog_get_content_area(widget);
+            gtk_widget_set_margin_start(content, 14);
+            gtk_widget_set_margin_end(content, 14);
+            gtk_widget_set_margin_top(content, 12);
+            Self { widget, content }
+        }
+    }
+
+    fn label(&self, value: &str) -> *mut Widget {
+        unsafe {
+            let widget = gtk_label_new(ctext(value).as_ptr());
+            gtk_label_set_xalign(widget, 0.0);
+            gtk_label_set_line_wrap(widget, 1);
+            gtk_box_pack_start(self.content, widget, 0, 0, 4);
+            widget
+        }
+    }
+
+    fn entry(&self, label: &CStr, value: &str, secret: bool) -> *mut Widget {
+        unsafe {
+            let widget = gtk_entry_new();
+            let caption = self.label(label.to_str().unwrap_or_default());
+            gtk_label_set_mnemonic_widget(caption, widget);
+            gtk_entry_set_placeholder_text(widget, label.as_ptr());
+            gtk_entry_set_activates_default(widget, 1);
+            if secret {
+                gtk_entry_set_visibility(widget, 0);
+                gtk_entry_set_input_purpose(widget, 8);
+            }
+            let mut terminated = Zeroizing::new(value.as_bytes().to_vec());
+            terminated.push(0);
+            gtk_entry_set_text(widget, terminated.as_ptr().cast());
+            gtk_box_pack_start(self.content, widget, 0, 0, 3);
+            widget
+        }
+    }
+
+    fn button(&self, label: &CStr, response: c_int) -> *mut Widget {
+        unsafe { gtk_dialog_add_button(self.widget, label.as_ptr(), response) }
+    }
+
+    fn default(&self, response: c_int) {
+        unsafe { gtk_dialog_set_default_response(self.widget, response) };
+    }
+
+    fn run(&self) -> c_int {
+        unsafe {
+            gtk_widget_show_all(self.widget);
+            gtk_dialog_run(self.widget)
+        }
+    }
+}
+
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        unsafe { gtk_widget_destroy(self.widget) };
+    }
+}

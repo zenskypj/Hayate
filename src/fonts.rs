@@ -1,0 +1,108 @@
+//! Registration of the browser's fallback fonts with fontconfig.
+
+use std::{
+    collections::HashSet,
+    ffi::{CString, c_char, c_int, c_void},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+
+const BUNDLED: &[&str] = &["NotoSansJP-Regular.otf", "NotoSansCJK-Chinese-Regular.ttc"];
+
+#[cfg_attr(
+    not(windows),
+    link(name = "libfontconfig.so.1", kind = "dylib", modifiers = "+verbatim")
+)]
+#[cfg_attr(windows, link(name = "libfontconfig-1", kind = "raw-dylib"))]
+unsafe extern "C" {
+    fn FcInit() -> c_int;
+    fn FcConfigAppFontAddFile(config: *const c_void, file: *const c_char) -> c_int;
+    #[cfg(windows)]
+    fn FcConfigAppFontAddDir(config: *const c_void, dir: *const c_char) -> c_int;
+}
+
+static INITIALIZED: OnceLock<()> = OnceLock::new();
+static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// Registers bundled fallback fonts and the system font directories on Windows.
+pub fn initialize() {
+    INITIALIZED.get_or_init(|| {
+        unsafe { FcInit() };
+        for name in BUNDLED {
+            if let Some(path) = bundled_font(name) {
+                register(&path);
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(windows) = std::env::var("WINDIR") {
+                add_dir(&Path::new(&windows).join("Fonts"));
+            }
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                add_dir(
+                    &Path::new(&local)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Fonts"),
+                );
+            }
+        }
+    });
+}
+
+pub(crate) fn register(path: &Path) -> bool {
+    let key = path.to_string_lossy().into_owned();
+    let registered = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));
+    let Ok(mut set) = registered.lock() else {
+        return false;
+    };
+    if set.contains(&key) {
+        return true;
+    }
+    let Ok(file) = CString::new(key.as_bytes()) else {
+        return false;
+    };
+    let success = unsafe { FcConfigAppFontAddFile(std::ptr::null(), file.as_ptr()) != 0 };
+    if success {
+        set.insert(key);
+    }
+    success
+}
+
+#[cfg(windows)]
+fn add_dir(path: &Path) {
+    if !path.is_dir() {
+        return;
+    }
+    let Ok(directory) = CString::new(path.to_string_lossy().as_bytes()) else {
+        return;
+    };
+    unsafe { FcConfigAppFontAddDir(std::ptr::null(), directory.as_ptr()) };
+}
+
+fn bundled_font(name: &str) -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    [
+        directory.join("fonts").join(name),
+        directory.join("../share/kaze/fonts").join(name),
+        directory.join("../../packaging/fonts").join(name),
+        PathBuf::from("packaging/fonts").join(name),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_font_is_present_and_registers() {
+        initialize();
+        for name in BUNDLED {
+            let path = bundled_font(name).unwrap();
+            assert!(register(&path));
+        }
+    }
+}

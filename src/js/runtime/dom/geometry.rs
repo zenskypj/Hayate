@@ -1,0 +1,283 @@
+use std::collections::HashMap;
+
+use super::{Error, ErrorKind, NodeId, ObjectKind, Realm, RuntimeResult, Value};
+use crate::{
+    css::Viewport,
+    layout::{FragmentKind, LayoutPage, Rect},
+    raster::RasterMeasurer,
+};
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::js::runtime) struct BoxGeometry {
+    pub border: Rect,
+    pub content: Rect,
+    /// Scrollable overflow size (`scrollWidth` / `scrollHeight`).
+    pub overflow: [f64; 2],
+    pub client: [f64; 2],
+    pub client_origin: [f64; 2],
+    pub scroll: [f64; 2],
+    pub vertical: bool,
+    pub layout_box: bool,
+}
+
+pub(super) struct Geometry {
+    document_revision: u64,
+    form_revision: u64,
+    viewport: Viewport,
+    boxes: HashMap<NodeId, BoxGeometry>,
+    grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
+}
+
+impl Realm {
+    pub(super) fn remember_layout_geometry(&mut self, layout: &LayoutPage, viewport: Viewport) {
+        let dom = self.dom.as_mut().unwrap();
+        let mut boxes = HashMap::<NodeId, BoxGeometry>::new();
+        let mut inline = HashMap::<NodeId, Rect>::new();
+        for (rect, fragment) in layout.fragments() {
+            let Some(node) = fragment.node else {
+                continue;
+            };
+            match &fragment.kind {
+                FragmentKind::Box(paint) if rect.width > 0.0 || rect.height > 0.0 => {
+                    let [top, right, bottom, left] = paint.border_width;
+                    let [pad_top, pad_right, pad_bottom, pad_left] = paint.padding;
+                    let client = [
+                        (rect.width - left - right).max(0.0),
+                        (rect.height - top - bottom - paint.horizontal_scrollbar).max(0.0),
+                    ];
+                    let content = Rect {
+                        x: pad_left,
+                        y: pad_top,
+                        width: (client[0] - pad_left - pad_right).max(0.0),
+                        height: (client[1] - pad_top - pad_bottom).max(0.0),
+                    };
+                    boxes
+                        .entry(node)
+                        .and_modify(|entry| entry.border = union(entry.border, rect))
+                        .or_insert(BoxGeometry {
+                            border: rect,
+                            content,
+                            overflow: client,
+                            client,
+                            client_origin: [left, top],
+                            scroll: [
+                                client[0] + paint.scroll_max[0],
+                                client[1] + paint.scroll_max[1],
+                            ],
+                            vertical: paint.vertical_writing,
+                            layout_box: true,
+                        });
+                }
+                FragmentKind::Text(_) | FragmentKind::Image(_) => {
+                    let mut parent = dom.document.dom_parent(node);
+                    while let Some(node) = parent {
+                        if boxes.contains_key(&node) || dom.document.node(node).name().is_none() {
+                            break;
+                        }
+                        inline
+                            .entry(node)
+                            .and_modify(|area| *area = union(*area, rect))
+                            .or_insert(rect);
+                        parent = dom.document.dom_parent(node);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (node, border) in inline {
+            boxes.entry(node).or_insert(BoxGeometry {
+                border,
+                ..Default::default()
+            });
+        }
+        // Scrollable overflow for every box: the deepest content that spills
+        // out of the box, relative to its border box. `overflow: visible`
+        // boxes still report it even though they do not scroll themselves.
+        let mut extents: HashMap<NodeId, [f64; 2]> = HashMap::new();
+        for (rect, fragment) in layout.fragments() {
+            let mut parent = fragment.node.and_then(|node| dom.document.dom_parent(node));
+            while let Some(node) = parent {
+                let Some(entry) = boxes.get(&node) else {
+                    parent = dom.document.dom_parent(node);
+                    continue;
+                };
+                let extent = extents.entry(node).or_default();
+                extent[0] = extent[0].max(rect.right() - entry.border.x);
+                extent[1] = extent[1].max(rect.bottom() - entry.border.y);
+                parent = dom.document.dom_parent(node);
+            }
+        }
+        for (node, extent) in extents {
+            if let Some(entry) = boxes.get_mut(&node) {
+                entry.overflow = [
+                    entry.overflow[0].max(extent[0]),
+                    entry.overflow[1].max(extent[1]),
+                ];
+            }
+        }
+        for entry in boxes.values_mut() {
+            entry.overflow[0] = entry.overflow[0].max(entry.client[0]);
+            entry.overflow[1] = entry.overflow[1].max(entry.client[1]);
+        }
+        dom.geometry = Some(Geometry {
+            document_revision: dom.document.revision,
+            form_revision: dom.forms.revision,
+            viewport,
+            boxes,
+            grid_tracks: layout.grid_tracks.clone(),
+        });
+    }
+
+    pub(super) fn layout_geometry_current(&self, viewport: Viewport) -> bool {
+        let dom = self.dom.as_ref().unwrap();
+        dom.geometry.as_ref().is_some_and(|geometry| {
+            geometry.document_revision == dom.document.revision
+                && geometry.form_revision == dom.forms.revision
+                && geometry.viewport.width == viewport.width
+                && geometry.viewport.height == viewport.height
+        })
+    }
+
+    pub(in crate::js::runtime) fn cached_node_geometry(&self, node: NodeId) -> BoxGeometry {
+        self.dom
+            .as_ref()
+            .unwrap()
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.boxes.get(&node))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(in crate::js::runtime) fn node_geometry(
+        &mut self,
+        node: NodeId,
+    ) -> RuntimeResult<BoxGeometry> {
+        let viewport = self.dom.as_ref().unwrap().viewport;
+        if !self.layout_geometry_current(viewport) {
+            if self.trace_enabled {
+                eprintln!("KAZE_LAYOUT geometry revision={}", self.dom.as_ref().unwrap().document.revision);
+            }
+            self.charge(self.dom.as_ref().unwrap().document.node_count().max(1))?;
+            let dom = self.dom.as_ref().unwrap();
+            let mut measure = RasterMeasurer::new()
+                .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
+            let layout = crate::layout::layout_with_forms(
+                &dom.document,
+                &dom.css_resources,
+                &dom.forms,
+                viewport,
+                &mut measure,
+            );
+            self.remember_layout_geometry(&layout, viewport);
+        }
+        Ok(self.cached_node_geometry(node))
+    }
+
+    pub(super) fn offset_parent(&mut self, node: NodeId) -> RuntimeResult<Option<NodeId>> {
+        use crate::{css::Position, html::forms::is_html};
+        let dom = self.dom.as_ref().unwrap();
+        let entry = dom.document.node(node);
+        if is_html(entry, "html") || is_html(entry, "body") {
+            return Ok(None);
+        }
+        let candidates = crate::html::forms::ancestors(&dom.document, node)
+            .filter(|&ancestor| dom.document.node(ancestor).name().is_some())
+            .collect::<Vec<_>>();
+        let Some(style) = self.computed_css(Some((node, None)))? else { return Ok(None) };
+        if matches!(style.position, Position::Fixed) {
+            return Ok(None);
+        }
+        for parent in candidates {
+            let entry = self.dom.as_ref().unwrap().document.node(parent);
+            if is_html(entry, "body")
+                || matches!(entry.name(), Some("td" | "th" | "table")) && style.position == Position::Static
+                || self.computed_css(Some((parent, None)))?.is_some_and(|style| style.position != Position::Static)
+            {
+                return Ok(Some(parent));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(in crate::js::runtime) fn grid_track_sizes(&mut self, node: NodeId, axis: usize) -> RuntimeResult<Vec<f64>> {
+        self.node_geometry(node)?;
+        let dom = self.dom.as_ref().unwrap();
+        Ok(dom.geometry.as_ref().and_then(|geometry| geometry.grid_tracks.get(&node))
+            .map_or_else(Vec::new, |tracks| tracks[axis].clone()))
+    }
+
+    pub(super) fn layout_rect_value(&mut self, rect: Rect, readonly: bool) -> RuntimeResult<Value> {
+        let id = self.object(ObjectKind::Ordinary)?;
+        for (name, value) in [
+            ("x", rect.x),
+            ("y", rect.y),
+            ("width", rect.width),
+            ("height", rect.height),
+            ("top", rect.y),
+            ("right", rect.right()),
+            ("bottom", rect.bottom()),
+            ("left", rect.x),
+        ] {
+            self.objects[id.0]
+                .properties
+                .insert(name.into(), Value::Number(value));
+            self.objects[id.0].descriptors.insert(
+                name.into(),
+                crate::js::runtime::properties::Attributes::data(!readonly, true, true),
+            );
+        }
+        Ok(Value::Object(id))
+    }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    Rect {
+        x,
+        y,
+        width: a.right().max(b.right()) - x,
+        height: a.bottom().max(b.bottom()) - y,
+    }
+}
+
+impl Realm {
+    /// Hit test used by `document.elementFromPoint`.
+    pub(super) fn element_at_point(&mut self, x: f64, y: f64) -> RuntimeResult<Option<NodeId>> {
+        let document = &self.dom.as_ref().unwrap().document;
+        let root = document
+            .node(crate::html::Document::ROOT)
+            .children
+            .iter()
+            .copied()
+            .find(|node| matches!(document.node(*node).kind, crate::html::NodeKind::Element { .. }))
+            .unwrap_or(crate::html::Document::ROOT);
+        self.node_geometry(root)?;
+        let dom = self.dom.as_ref().unwrap();
+        let Some(geometry) = &dom.geometry else {
+            return Ok(None);
+        };
+        let mut best = None;
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let entry = dom.document.node(node);
+            if !matches!(entry.kind, crate::html::NodeKind::Element { .. }) {
+                continue;
+            }
+            let inside = geometry.boxes.get(&node).is_some_and(|box_geometry| {
+                box_geometry.border.width > 0.0
+                    && box_geometry.border.height > 0.0
+                    && box_geometry.border.x <= x
+                    && x <= box_geometry.border.x + box_geometry.border.width
+                    && box_geometry.border.y <= y
+                    && y <= box_geometry.border.y + box_geometry.border.height
+            });
+            if inside {
+                best = Some(node);
+                stack.extend(entry.children.iter().copied());
+            }
+        }
+        Ok(best)
+    }
+}

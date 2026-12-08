@@ -1,0 +1,114 @@
+use std::ffi::{c_int, c_void};
+
+use super::{Icon, callback, connect, ctext, find, gtk::*, style_class};
+
+pub(super) struct Widgets {
+    pub bar: *mut Widget,
+    pub entry: *mut Widget,
+    count: *mut Widget,
+    previous: *mut Widget,
+    next: *mut Widget,
+    close: *mut Widget,
+    shown: Option<(usize, usize, bool)>,
+}
+
+impl Widgets {
+    pub(super) unsafe fn new() -> Self {
+        unsafe {
+            let bar = gtk_box_new(BOX_HORIZONTAL, 6);
+            gtk_widget_set_name(bar, c"kaze-find".as_ptr());
+            let entry = gtk_entry_new();
+            gtk_entry_set_placeholder_text(entry, c"ページ内を検索".as_ptr());
+            gtk_entry_set_max_length(entry, 160);
+            let count = gtk_label_new(c"".as_ptr());
+            gtk_widget_set_size_request(count, 86, -1);
+            let previous = Icon::Previous.button(c"前の一致 (Shift+F3)");
+            let next = Icon::Next.button(c"次の一致 (F3)");
+            let close = Icon::Close.button(c"検索を閉じる (Esc)");
+            gtk_box_pack_start(bar, entry, 1, 1, 0);
+            gtk_box_pack_start(bar, count, 0, 0, 0);
+            for control in [previous, next, close] {
+                style_class(control, c"kaze-tool-button");
+                gtk_box_pack_start(bar, control, 0, 0, 0);
+            }
+            gtk_widget_set_sensitive(previous, 0);
+            gtk_widget_set_sensitive(next, 0);
+            Self {
+                bar,
+                entry,
+                count,
+                previous,
+                next,
+                close,
+                shown: None,
+            }
+        }
+    }
+
+    pub(super) unsafe fn connect(&self, data: *mut c_void) {
+        unsafe {
+            for (widget, signal, handler) in [
+                (self.entry, c"changed", changed as *const c_void),
+                (self.entry, c"activate", next as *const c_void),
+                (self.next, c"clicked", next as *const c_void),
+                (self.previous, c"clicked", previous as *const c_void),
+                (self.close, c"clicked", close as *const c_void),
+            ] {
+                connect(widget, signal, handler, data);
+            }
+        }
+    }
+
+    pub(super) fn update(&mut self, result: Option<&find::Result>) {
+        let shown = result
+            .filter(|item| !item.query.is_empty())
+            .map(|item| (item.selected, item.hits.len(), item.limited));
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let text = shown.map_or_else(String::new, |(selected, total, limited)| {
+            if total == 0 {
+                "0 件".to_string()
+            } else {
+                let suffix = if limited { "+" } else { "" };
+                format!("{} / {total}{suffix}", selected + 1)
+            }
+        });
+        let enabled = shown.is_some_and(|(_, total, _)| total != 0);
+        unsafe {
+            gtk_label_set_text(self.count, ctext(&text).as_ptr());
+            gtk_widget_set_sensitive(self.previous, enabled.into());
+            gtk_widget_set_sensitive(self.next, enabled.into());
+        }
+    }
+}
+
+extern "C" fn changed(_widget: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.find_changed();
+        0
+    });
+}
+
+extern "C" fn next(_widget: *mut Widget, data: *mut c_void) {
+    step(data, find::Direction::Next);
+}
+
+extern "C" fn previous(_widget: *mut Widget, data: *mut c_void) {
+    step(data, find::Direction::Previous);
+}
+
+extern "C" fn close(_widget: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.close_find();
+        0
+    });
+}
+
+fn step(data: *mut c_void, direction: find::Direction) -> c_int {
+    callback(data, |state| {
+        state.step_find(direction);
+        0
+    })
+}

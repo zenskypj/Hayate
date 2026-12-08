@@ -1,0 +1,788 @@
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashSet},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use url::Url;
+
+use super::{
+    Browse, FrameLoad, FrameNavigation, LoadError, Network, Page, document_base, resource_address,
+};
+use crate::{
+    css::Viewport,
+    html::{Document, NodeId, forms},
+    js::PointerClick,
+    layout::{BoxPaint, FragmentKind, LayoutPage, Rect, TextMeasurer},
+};
+
+pub(super) const MAX_INLINE_FRAMES: usize = 128;
+const MAX_DEPTH: usize = 4;
+
+#[derive(Default)]
+pub(super) struct InlineFrames {
+    slots: BTreeMap<NodeId, Slot>,
+    revision: Option<u64>,
+}
+
+struct Slot {
+    source: Source,
+    network: Network,
+    page: Option<Page>,
+    scroll: bool,
+    pending: bool,
+    inert: bool,
+    in_view: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Source {
+    Url(Url),
+    Markup(String),
+    Blank,
+}
+
+pub(super) fn refresh(page: &mut Page, network: &Network) {
+    let revision = page.document().revision;
+    if page.inline_frames.revision == Some(revision) || page.frame_ancestors.len() >= MAX_DEPTH {
+        return;
+    }
+    page.inline_frames.revision = Some(revision);
+    page.document.prune_frame_windows();
+    let base = document_base(page.document(), &page.url);
+    let candidates = page
+        .document()
+        .walk(Document::ROOT)
+        .filter_map(|(id, node)| {
+            if !forms::is_html(node, "iframe") {
+                return None;
+            }
+            let source = if let Some(markup) = node.attribute("srcdoc") {
+                Source::Markup(markup.to_owned())
+            } else {
+                match node.attribute("src").map(str::trim) {
+                    None | Some("" | "about:blank") => Source::Blank,
+                    Some(src) => Source::Url(resource_address(&base, src)?),
+                }
+            };
+            let scroll = !node
+                .attribute("scrolling")
+                .is_some_and(|value| value.eq_ignore_ascii_case("no"));
+            let inert = page.inert_frame
+                || node.attribute("sandbox").is_some()
+                || matches!(&source, Source::Markup(_));
+            Some((id, source, scroll, inert))
+        })
+        .take(MAX_INLINE_FRAMES)
+        .collect::<Vec<_>>();
+    let retained = candidates
+        .iter()
+        .map(|(id, ..)| *id)
+        .collect::<HashSet<_>>();
+    page.inline_frames
+        .slots
+        .retain(|id, _| retained.contains(id));
+    let parent_layout = candidates.iter().any(|(id, source, _, inert)| {
+        page.inline_frames.slots.get(id).is_none_or(|slot| slot.source != *source || slot.inert != *inert)
+    }).then(|| {
+        let mut measure = crate::raster::RasterMeasurer::new().ok()?;
+        Some(page.document.layout_for_paint(
+            page.viewport, &page.resources, &mut measure, !page.frame_ancestors.is_empty(),
+        ))
+    }).flatten();
+    for (id, source, scroll, inert) in candidates {
+        if let Some(slot) = page.inline_frames.slots.get_mut(&id)
+            && slot.source == source
+            && slot.inert == inert
+        {
+            slot.scroll = scroll;
+            continue;
+        }
+        page.inline_frames.slots.remove(&id);
+        if source == Source::Blank {
+            page.document.reset_blank_frame(id);
+            page.document.queue_frame_load(id);
+        }
+        let node = page.document().node(id);
+        let dimensions = |attribute: &str, default: f64| {
+            node.attribute(attribute)
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .map_or(default, |value| f64::from(value.min(8192)))
+        };
+        let fallback = Viewport {
+            width: dimensions("width", 300.0),
+            height: dimensions("height", 150.0),
+        };
+        let viewport = parent_layout.as_ref().and_then(|layout| layout.box_data(id))
+            .map_or(fallback, |(rect, paint)| {
+                let area = content_box(rect, paint);
+                Viewport { width: area.width, height: area.height }
+            });
+        let target = match &source {
+            Source::Url(url) => url,
+            Source::Markup(_) | Source::Blank => &base,
+        };
+        let network = network.inline_frame_network(target, &page.url, viewport, inert);
+        let pending = source != Source::Blank;
+        page.inline_frames.slots.insert(
+            id,
+            Slot {
+                source,
+                network,
+                page: None,
+                scroll,
+                pending,
+                inert,
+                in_view: false,
+            },
+        );
+    }
+}
+
+fn load(
+    parent: &Page,
+    network: &Network,
+    url: Url,
+    source: &Url,
+    deadline: Instant,
+    budget: &Cell<usize>,
+    cancel: &AtomicBool,
+    inert: bool,
+    window: crate::js::windows::FrameWindow,
+) -> Result<Page, LoadError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(LoadError::BlockedFrame);
+    }
+    let Some(remaining) = budget.get().checked_sub(1) else {
+        return Err(LoadError::Budget);
+    };
+    budget.set(remaining);
+    let mut ancestors = parent.frame_ancestors.clone();
+    ancestors.push(parent.url.clone());
+    let secure = ancestors.iter().any(|url| url.scheme() == "https");
+    network
+        .load_document(
+            Browse::Frame(
+                url,
+                FrameLoad {
+                    source,
+                    ancestors,
+                    policy: Some(&parent.frame_sources),
+                    secure,
+                    deadline,
+                    budget: Some(budget),
+                    inert,
+                    window: Some(window),
+                },
+            ),
+            false,
+            None,
+            cancel,
+        )
+        .map(super::BrowseResult::page)
+}
+
+fn content_box(border_box: Rect, paint: &BoxPaint) -> Rect {
+    let [top, right, bottom, left] =
+        [0, 1, 2, 3].map(|side| paint.border_width[side] + paint.padding[side]);
+    Rect {
+        x: left,
+        y: top,
+        width: (border_box.width - left - right).max(0.0),
+        height: (border_box.height - top - bottom).max(0.0),
+    }
+}
+
+fn clipped_scene(
+    layout: &mut LayoutPage,
+    mut child: impl FnMut(NodeId, Viewport) -> Option<(LayoutPage, bool)>,
+) {
+    let mut pending = layout.fragments.iter_mut().collect::<Vec<_>>();
+    while let Some(fragment) = pending.pop() {
+        if let (Some(id), FragmentKind::Box(paint)) = (fragment.node, &mut fragment.kind) {
+            let area = content_box(fragment.rect, paint);
+            let viewport = Viewport {
+                width: area.width,
+                height: area.height,
+            };
+            if let Some((mut embedded, scroll)) = child(id, viewport)
+                && area.width > 0.0
+                && area.height > 0.0
+            {
+                if embedded.background.3 != 0 {
+                    paint.background = embedded.background;
+                }
+                paint.scroll_max[1] = if scroll {
+                    (embedded.container.height - area.height).max(0.0)
+                } else {
+                    0.0
+                };
+                // Node identifiers and hit testing are local to the child document.
+                let mut descendants = embedded.fragments.iter_mut().collect::<Vec<_>>();
+                while let Some(descendant) = descendants.pop() {
+                    descendant.node = None;
+                    descendants.extend(descendant.children.iter_mut());
+                }
+                for root in &mut embedded.fragments {
+                    root.rect = root.rect.offset(area.x, area.y);
+                }
+                fragment.children = embedded.fragments;
+                continue;
+            }
+        }
+        pending.extend(fragment.children.iter_mut());
+    }
+}
+
+impl InlineFrames {
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub(super) fn paint(&self, layout: &mut LayoutPage, measure: &mut impl TextMeasurer) {
+        if !self.slots.is_empty() {
+            clipped_scene(layout, |id, viewport| {
+                if viewport.width <= 0.0 || viewport.height <= 0.0 {
+                    return None;
+                }
+                let slot = self.slots.get(&id)?;
+                Some((slot.page.as_ref()?.layout(viewport, measure), slot.scroll))
+            });
+        }
+    }
+
+    pub(super) fn paint_for_render(
+        &mut self,
+        layout: &mut LayoutPage,
+        measure: &mut impl TextMeasurer,
+        animate: bool,
+    ) -> bool {
+        let mut retry = false;
+        if !self.slots.is_empty() {
+            clipped_scene(layout, |id, viewport| {
+                let slot = self.slots.get_mut(&id)?;
+                slot.network.viewport = viewport;
+                let page = slot.page.as_mut()?;
+                if page.viewport.width != viewport.width || page.viewport.height != viewport.height
+                {
+                    page.set_viewport(viewport);
+                }
+                if animate {
+                    page.enable_css_animations();
+                }
+                let (layout, child_retry) = page.render_layout(viewport, measure, 1.0);
+                retry |= child_retry;
+                Some((layout, slot.scroll))
+            });
+        }
+        retry
+    }
+    pub(super) fn animation_frame_delay(&self) -> Option<Duration> {
+        self.slots.values().filter_map(|slot| slot.page.as_ref())
+            .filter_map(Page::animation_frame_delay)
+            .min()
+    }
+
+}
+
+impl Page {
+    pub(crate) fn prioritize_visible_frames(
+        &mut self,
+        layout: &LayoutPage,
+        size: Viewport,
+        scroll: f64,
+    ) {
+        if !self.inline_frames.slots.values().any(|slot| slot.pending) {
+            return;
+        }
+        let viewport = Rect {
+            y: scroll,
+            width: size.width,
+            height: size.height,
+            ..Rect::default()
+        };
+        for slot in self.inline_frames.slots.values_mut() {
+            slot.in_view = false;
+        }
+        for (rect, fragment) in layout.fragments() {
+            if let Some(id) = fragment.node
+                && let Some(slot) = self.inline_frames.slots.get_mut(&id)
+                && slot.pending
+                && let Some(visible) = rect.intersection(viewport)
+            {
+                let x = visible.x + visible.width / 2.0;
+                let y = visible.y + visible.height / 2.0;
+                slot.in_view = layout.node_at(x, y) == Some(id);
+            }
+        }
+    }
+
+    pub(super) fn load_pending_frames(
+        &mut self,
+        limit: usize,
+        deadline: Instant,
+        budget: &Cell<usize>,
+        cancel: &AtomicBool,
+    ) -> bool {
+        let mut changed = false;
+        for _ in 0..limit {
+            if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline || budget.get() == 0 {
+                break;
+            }
+            let Some((&node, slot)) = self
+                .inline_frames
+                .slots
+                .iter()
+                .filter(|(_, slot)| slot.pending)
+                .min_by_key(|(_, slot)| !slot.in_view)
+            else {
+                break;
+            };
+            let (source, network, inert) = (slot.source.clone(), slot.network.clone(), slot.inert);
+            let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+            let window = self.document.frame_window(node);
+            let child = match source {
+                Source::Url(url) => load(
+                    self, &network, url, &self.url, deadline, budget, cancel, inert, window,
+                )
+                .ok(),
+                Source::Markup(markup) => {
+                    budget.set(budget.get() - 1);
+                    let mut child = network.inline_markup(self, &markup, cancel);
+                    child.document.attach_frame_window(window, &child.url, true);
+                    Some(child)
+                }
+                Source::Blank => unreachable!("blank frames have no pending load"),
+            };
+            let slot = self.inline_frames.slots.get_mut(&node).unwrap();
+            changed |= child.is_some();
+            slot.page = child;
+            slot.pending = false;
+            self.document.queue_frame_load(node);
+        }
+        changed
+    }
+
+    pub fn next_embedded_task_delay(&self) -> Option<Duration> {
+        self.next_frame_delay(self.frame_count() < MAX_INLINE_FRAMES)
+    }
+
+    pub fn has_pending_embedded_loads(&self) -> bool {
+        self.frame_count() < MAX_INLINE_FRAMES && self.pending_in_frame_tree()
+    }
+
+    pub fn has_pending_embedded_work(&self) -> bool {
+        self.document.has_pending_window_tasks()
+            || self.inline_frames.slots.values().filter_map(|slot| slot.page.as_ref())
+                .any(|page| {
+                    page.has_pending_fetch() || page.has_pending_images()
+                        || page.intersection_sample_delay().is_some()
+                        || page.next_timer_delay() == Some(Duration::ZERO)
+                        || page.has_pending_embedded_work()
+                })
+    }
+
+    fn pending_in_frame_tree(&self) -> bool {
+        self.inline_frames.slots.values().any(|slot| {
+            slot.pending || slot.page.as_ref().is_some_and(Page::pending_in_frame_tree)
+        })
+    }
+
+    fn frame_count(&self) -> usize {
+        self.inline_frames
+            .slots
+            .values()
+            .filter_map(|slot| slot.page.as_ref())
+            .map(|page| 1 + page.frame_count())
+            .sum()
+    }
+
+    fn next_frame_delay(&self, can_load: bool) -> Option<Duration> {
+        self.inline_frames
+            .slots
+            .values()
+            .filter_map(|slot| slot.page.as_ref())
+            .flat_map(|page| {
+                [
+                    page.has_pending_fetch()
+                        .then_some(Duration::from_millis(20)),
+                    page.next_timer_delay(),
+                    page.intersection_sample_delay(),
+                    page.has_pending_images().then_some(Duration::from_millis(20)),
+                    page.scripts_have_navigation().then_some(Duration::ZERO),
+                    page.next_frame_delay(can_load),
+                ]
+            })
+            .flatten()
+            .chain(
+                (can_load && self.inline_frames.slots.values().any(|slot| slot.pending))
+                    .then_some(Duration::from_millis(20)),
+            )
+            .min()
+    }
+
+    pub fn poll_embedded_tasks(&mut self, cancel: &AtomicBool) -> bool {
+        let remaining = Cell::new(MAX_INLINE_FRAMES.saturating_sub(self.frame_count()).min(3));
+        self.poll_frame_tasks(cancel, &remaining)
+    }
+
+    fn poll_frame_tasks(&mut self, cancel: &AtomicBool, remaining: &Cell<usize>) -> bool {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut changed = self.load_pending_frames(
+            1,
+            Instant::now() + Duration::from_secs(2),
+            remaining,
+            cancel,
+        );
+        let mut navigations = Vec::new();
+        for (&id, slot) in &mut self.inline_frames.slots {
+            let Some(page) = &mut slot.page else { continue };
+            let (images_changed, images_finished) = page.poll_images();
+            let mut child_changed = page.scripts().poll_fetch();
+            for _ in 0..8 {
+                if !page.scripts().poll_timer() {
+                    break;
+                }
+                child_changed = true;
+            }
+            if child_changed {
+                page.sync_script_url();
+                slot.network.refresh_assets(page, cancel);
+            }
+            let sample_due = page.intersection_sample_delay() == Some(Duration::ZERO);
+            changed |= child_changed | images_changed | images_finished | sample_due
+                | page.poll_frame_tasks(cancel, remaining);
+            if let Some(target) = page.scripts().take_navigation()
+                && let Some(url) = resource_address(&page.url, &target)
+                && url != page.url
+            {
+                navigations.push((
+                    id,
+                    url,
+                    page.url.clone(),
+                    slot.network.with_viewport(page.viewport),
+                    slot.inert,
+                ));
+            }
+        }
+        let budget = Cell::new(MAX_INLINE_FRAMES);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        for (id, url, source, network, inert) in navigations {
+            let window = self.document.frame_window(id);
+            if let Ok(page) = load(
+                self, &network, url, &source, deadline, &budget, cancel, inert, window,
+            ) {
+                self.inline_frames.slots.get_mut(&id).unwrap().page = Some(page);
+                self.document.queue_frame_load(id);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn inline_link_at(
+        &self,
+        layout: &LayoutPage,
+        id: NodeId,
+        point: (f64, f64),
+        measure: &mut impl TextMeasurer,
+    ) -> Option<(Url, Url)> {
+        let slot = self.inline_frames.slots.get(&id)?;
+        if slot.inert {
+            return None;
+        }
+        let child = slot.page.as_ref()?;
+        let (rect, paint) = layout.box_data(id)?;
+        let area = content_box(rect, paint);
+        let (x, y) = point;
+        if !area.contains(x, y) {
+            return None;
+        }
+        let viewport = Viewport { width: area.width, height: area.height };
+        let child_layout = child.layout(viewport, measure);
+        child.link_at(&child_layout, viewport,
+            (x - area.x + paint.scroll_offset[0], y - area.y + paint.scroll_offset[1]), measure)
+    }
+
+    pub(super) fn activate_inline(
+        &mut self,
+        layout: &LayoutPage,
+        point: (f64, f64),
+        input: PointerClick,
+        cancel: &AtomicBool,
+        measure: &mut impl TextMeasurer,
+    ) -> Result<Option<FrameNavigation>, LoadError> {
+        let Some((id, [x, y])) = layout.node_hit_at(point.0, point.1) else {
+            return Ok(None);
+        };
+        let Some(slot) = self.inline_frames.slots.get_mut(&id) else {
+            return Ok(None);
+        };
+        let Some(child) = &mut slot.page else {
+            return Ok(Some(FrameNavigation::Stay));
+        };
+        let Some((rect, paint)) = layout.box_data(id) else {
+            return Ok(Some(FrameNavigation::Stay));
+        };
+        let area = content_box(rect, paint);
+        if !area.contains(x, y) {
+            return Ok(Some(FrameNavigation::Stay));
+        }
+        let viewport = Viewport {
+            width: area.width,
+            height: area.height,
+        };
+        let child_layout = child.layout(viewport, measure);
+        let point = (
+            x - area.x + paint.scroll_offset[0],
+            y - area.y + paint.scroll_offset[1],
+        );
+        if let Some(action) = child.activate_inline(&child_layout, point, input, cancel, measure)? {
+            return Ok(Some(action));
+        }
+        let Some(node) = child_layout.node_at(point.0, point.1) else {
+            return Ok(Some(FrameNavigation::Stay));
+        };
+        let target = std::iter::successors(Some(node), |&id| child.document().node(id).parent)
+            .find(|&id| child.document().node(id).name().is_some())
+            .unwrap_or(node);
+        if !child
+            .scripts()
+            .pointer_click(target, input)
+            .unwrap_or(false)
+        {
+            return Ok(Some(FrameNavigation::Stay));
+        }
+        let scripted = child
+            .scripts()
+            .take_navigation()
+            .and_then(|target| child.url.join(&target).ok());
+        let source = child.url.clone();
+        let url = if let Some(url) = scripted {
+            url
+        } else {
+            let Some(link) = child.link_target(target) else {
+                if !input.middle {
+                    let doc = child.document();
+                    let elements = std::iter::successors(Some(target), |&id| doc.node(id).parent);
+                    let control = elements.clone().find_map(|id| {
+                        let node = doc.node(id);
+                        if forms::is_html(node, "label") {
+                            forms::label_control(doc, id)
+                        } else {
+                            forms::input(node).map(|_| id)
+                        }
+                    });
+                    if let Some(control) = control.filter(|&id| !forms::disabled(doc, id))
+                        && matches!(
+                            forms::input(doc.node(control)),
+                            Some(forms::Input::Checkbox | forms::Input::Radio)
+                        )
+                    {
+                        let _ = child.scripts().toggle_control(control);
+                    } else if let Some(details) = elements
+                        .clone()
+                        .find_map(|id| forms::details_for_summary(doc, id))
+                    {
+                        child.scripts().toggle_details(details);
+                    }
+                }
+                slot.network.refresh_assets(child, cancel);
+                return Ok(Some(FrameNavigation::Stay));
+            };
+            if !matches!(link.url.scheme(), "http" | "https") {
+                return Ok(Some(FrameNavigation::Stay));
+            }
+            let modified = input.middle || input.control || input.meta;
+            if link.new_context || modified {
+                if slot.inert {
+                    return Ok(Some(FrameNavigation::Stay));
+                }
+                return Ok(Some(FrameNavigation::NewTab {
+                    url: link.url,
+                    source,
+                    foreground: !modified || input.shift,
+                }));
+            }
+            if link.target.is_some_and(|target| {
+                target.eq_ignore_ascii_case("_top")
+                    || target.eq_ignore_ascii_case("_parent") && self.frame_ancestors.is_empty()
+            }) && !slot.inert
+                && source.origin() == self.url.origin()
+            {
+                return Ok(Some(FrameNavigation::Top {
+                    url: link.url,
+                    source,
+                }));
+            }
+            link.url
+        };
+        let network = slot.network.with_viewport(viewport);
+        let inert = slot.inert;
+        let budget = Cell::new(MAX_INLINE_FRAMES);
+        let window = self.document.frame_window(id);
+        let child = load(
+            self,
+            &network,
+            url,
+            &source,
+            Instant::now() + Duration::from_secs(12),
+            &budget,
+            cancel,
+            inert,
+            window,
+        )?;
+        self.inline_frames.slots.get_mut(&id).unwrap().page = Some(child);
+        self.document.queue_frame_load(id);
+        Ok(Some(FrameNavigation::Stay))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_in_the_viewport_load_before_offscreen_frames() {
+        let host = Url::parse("https://example.org/").unwrap();
+        let mut parent = Page::internal(
+            host,
+            concat!(
+                "<iframe id=first srcdoc='<p>First</p>'></iframe>",
+                "<div style='height:600px'></div>",
+                "<iframe id=second srcdoc='<p>Second</p>'></iframe>"
+            )
+            .into(),
+        );
+        let network = Network::default();
+        refresh(&mut parent, &network);
+        let viewport = Viewport {
+            width: 500.0,
+            height: 400.0,
+        };
+        let layout = parent.layout(viewport, &mut crate::raster::RasterMeasurer::new().unwrap());
+        parent.prioritize_visible_frames(&layout, viewport, 700.0);
+        assert!(parent.load_pending_frames(
+            1,
+            Instant::now() + Duration::from_secs(1),
+            &Cell::new(1),
+            &AtomicBool::new(false)
+        ));
+        let first = parent.document().element_by_id("first").unwrap();
+        let second = parent.document().element_by_id("second").unwrap();
+        assert!(parent.inline_frames.slots[&first].pending);
+        assert!(parent.inline_frames.slots[&second].page.is_some());
+    }
+
+    #[test]
+    fn checkbox_click_dispatches_events_in_a_cross_origin_frame() {
+        let mut parent = Page::internal(
+            Url::parse("https://example.org/").unwrap(),
+            "<iframe id=frame width=160 height=60 frameborder=0></iframe>".into(),
+        );
+        let node = parent.document().element_by_id("frame").unwrap();
+        let url = Url::parse("https://example.net/widget").unwrap();
+        let child = Page::internal(
+            url.clone(),
+            r#"<input id=check type=checkbox><script>
+                const box = document.getElementById("check");
+                const events = [];
+                for (const type of ["click", "input", "change"]) {
+                    box.addEventListener(type, event => events.push(event.type + ":" + event.isTrusted));
+                }
+            </script>"#.into(),
+        );
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let check = child.document().element_by_id("check").unwrap();
+        let slot = Slot {
+            source: Source::Url(url),
+            page: Some(child),
+            network: Network::default(),
+            inert: false,
+            pending: false,
+            scroll: false,
+            in_view: true,
+        };
+        parent.inline_frames.slots.insert(node, slot);
+        let layout = parent.layout(Viewport { width: 400.0, height: 300.0 }, &mut measure);
+        let (rect, paint) = layout.box_data(node).unwrap();
+        let area = content_box(rect, paint);
+        let child_viewport = Viewport { width: area.width, height: area.height };
+        let child = parent.inline_frames.slots[&node].page.as_ref().unwrap();
+        let child_layout = child.layout(child_viewport, &mut measure);
+        let (check_rect, _) = child_layout.box_data(check).unwrap();
+        let point = (check_rect.x + check_rect.width / 2.0, check_rect.y + check_rect.height / 2.0);
+        assert_eq!(child_layout.node_at(point.0, point.1), Some(check));
+        let action = parent.activate_inline(
+            &layout,
+            (area.x + point.0, area.y + point.1),
+            PointerClick::default(),
+            &AtomicBool::new(false),
+            &mut measure,
+        ).unwrap();
+        assert!(matches!(action, Some(FrameNavigation::Stay)));
+        let child = parent.inline_frames.slots.get_mut(&node).unwrap().page.as_mut().unwrap();
+        assert_eq!(
+            child.scripts().evaluate("box.checked + '/' + events.join(',')").unwrap(),
+            crate::js::Value::String("true/click:true,input:true,change:true".into())
+        );
+    }
+
+    #[test]
+    fn clicks_inside_a_scrolled_frame_use_the_child_document_coordinates() {
+        let host = Url::parse("https://example.org/").unwrap();
+        let mut parent = Page::internal(
+            host.clone(),
+            "<iframe id=frame width=160 height=60 frameborder=0></iframe>".into(),
+        );
+        let node = parent.document().element_by_id("frame").unwrap();
+        let url = host.join("embedded").unwrap();
+        parent.inline_frames.slots.insert(
+            node,
+            Slot {
+                source: Source::Url(url.clone()),
+                page: Some(Page::internal(
+                    url,
+                    r#"<div style="height:100px"></div><a href="/next" target="_blank">Next</a>"#
+                        .into(),
+                )),
+                network: Network::default(),
+                inert: false,
+                pending: false,
+                scroll: true,
+                in_view: false,
+            },
+        );
+        let viewport = Viewport {
+            width: 400.0,
+            height: 300.0,
+        };
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let mut layout = parent.layout(viewport, &mut measure);
+        assert!(
+            layout
+                .scroll_regions()
+                .any(|(id, [_, y])| id == node && y > 60.0)
+        );
+        layout.offset_scroll_contents(|id| (id == node).then_some([0.0, 60.0]));
+        let (text, _) = layout.fragments().find(|(_, fragment)| {
+            matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Next")
+        }).unwrap();
+        let action = parent
+            .activate_inline(
+                &layout,
+                (text.x + 2.0, text.y + 2.0),
+                PointerClick::default(),
+                &AtomicBool::new(false),
+                &mut measure,
+            )
+            .unwrap();
+        assert!(
+            matches!(action, Some(FrameNavigation::NewTab { url, source, .. })
+            if url.path() == "/next" && source.path() == "/embedded")
+        );
+    }
+}

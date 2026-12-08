@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+launcher=$(readlink -f -- "$0")
+appdir=$(CDPATH='' cd -- "$(dirname -- "$launcher")" && pwd)
+export GI_TYPELIB_PATH="$appdir/usr/lib/girepository-1.0"
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GSETTINGS_SCHEMA_DIR="$appdir/usr/share/glib-2.0/schemas"
+export GSETTINGS_BACKEND=memory
+cache_file=$(mktemp)
+trap 'rm -f -- "$cache_file"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export GDK_PIXBUF_MODULE_FILE="$cache_file"
+"$appdir/usr/bin/gdk-pixbuf-query-loaders" "$appdir"/usr/lib/pixbuf-loaders/*.so > "$cache_file"
+"$appdir/usr/bin/python3" -I -B "$appdir/usr/share/kaze/launch.py" "$@"

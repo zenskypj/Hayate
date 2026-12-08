@@ -1,0 +1,826 @@
+use std::{collections::HashMap, sync::Arc};
+
+use crate::{
+    css::{
+        Border, BoxShadow, Color, Font, Length, LinearGradient, ObjectFit, PaintImage, PaintSize,
+        TransformOp,
+    },
+    html::NodeId,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn right(self) -> f64 {
+        self.x + self.width
+    }
+    pub fn bottom(self) -> f64 {
+        self.y + self.height
+    }
+    pub fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub(crate) fn offset(mut self, x: f64, y: f64) -> Self {
+        self.x += x;
+        self.y += y;
+        self
+    }
+
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        (right >= x && bottom >= y).then_some(Self {
+            x, y, width: right - x, height: bottom - y,
+        })
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self { x, y, width: self.right().max(other.right()) - x, height: self.bottom().max(other.bottom()) - y }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextMetrics {
+    pub advance: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
+pub trait TextMeasurer {
+    fn measure(&mut self, font: &Font, text: &str) -> TextMetrics;
+}
+
+#[derive(Clone, Debug)]
+pub struct Fragment {
+    pub node: Option<NodeId>,
+    pub(crate) pointer_events: bool,
+    pub(crate) cursor: crate::css::Cursor,
+    pub rect: Rect,
+    pub kind: FragmentKind,
+    pub children: Vec<Fragment>,
+}
+
+#[derive(Clone, Debug)]
+pub enum FragmentKind {
+    Box(BoxPaint),
+    Text(TextPaint),
+    Image(ImagePaint),
+    TiledBackground(Arc<crate::resources::RasterImage>),
+}
+
+#[derive(Clone, Debug)]
+pub struct ImagePaint {
+    pub image: Arc<crate::resources::RasterImage>,
+    pub fit: ObjectFit,
+    pub position: [crate::css::Length; 2],
+    pub visible: bool,
+    pub(crate) selectable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CssImagePaint {
+    pub style: PaintImage,
+    pub bitmap: Option<Arc<crate::resources::RasterImage>>,
+}
+
+impl CssImagePaint {
+    pub(crate) fn destination(&self, area: Rect, natural: (f64, f64)) -> Rect {
+        let (width, height) = match self.style.size {
+            PaintSize::Contain => {
+                let fit = fit_rect(area, natural, ObjectFit::Contain);
+                (fit.width, fit.height)
+            }
+            PaintSize::Cover => {
+                let fit = fit_rect(area, natural, ObjectFit::Cover);
+                (fit.width, fit.height)
+            }
+            PaintSize::Dimensions([x, y]) => {
+                let (width, height) = (x.resolve(area.width), y.resolve(area.height));
+                let width = width.unwrap_or_else(|| {
+                    height.map_or(natural.0, |height| height * natural.0 / natural.1)
+                });
+                let height = height.unwrap_or_else(|| width * natural.1 / natural.0);
+                (width, height)
+            }
+        };
+        Rect {
+            x: area.x + self.style.position[0].resolve(area.width - width),
+            y: area.y + self.style.position[1].resolve(area.height - height),
+            width,
+            height,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TextAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BoxPaint {
+    pub background: Color,
+    pub gradient: Option<LinearGradient>,
+    pub shadows: Vec<BoxShadow>,
+    pub transform: Vec<TransformOp>,
+    pub transform_origin: [Length; 2],
+    pub opacity: f64,
+    pub radius: [[Length; 2]; 4],
+    pub border_width: [f64; 4],
+    pub(crate) padding: [f64; 4],
+    pub(crate) vertical_writing: bool,
+    pub(crate) text_alignment: TextAlignment,
+    pub border_color: [Color; 4],
+    pub clip: bool,
+    pub(crate) clip_rect: Option<Rect>,
+    pub(crate) scroll_max: [f64; 2],
+    pub(crate) horizontal_scrollbar: f64,
+    #[serde(skip)]
+    pub(crate) scroll_offset: [f64; 2],
+    #[serde(skip)]
+    pub(crate) stack_level: Option<i32>,
+    #[serde(skip)]
+    pub(crate) isolate: bool,
+    #[serde(skip)]
+    pub(crate) background_bitmap: Option<CssImagePaint>,
+    #[serde(skip)]
+    pub(crate) mask_image: Option<CssImagePaint>,
+}
+
+impl BoxPaint {
+    pub(crate) fn new(
+        background: Color,
+        borders: [Border; 4],
+        widths: [f64; 4],
+        ink: Color,
+        clip: bool,
+    ) -> Self {
+        Self {
+            background,
+            gradient: None,
+            shadows: Vec::new(),
+            transform: Vec::new(),
+            transform_origin: [Length::percent(0.5), Length::percent(0.5)],
+            opacity: 1.0,
+            radius: [[Length::ZERO; 2]; 4],
+            border_width: widths,
+            padding: [0.0; 4],
+            vertical_writing: false,
+            text_alignment: TextAlignment::Left,
+            border_color: borders.map(|border| border.color.unwrap_or(ink)),
+            clip,
+            clip_rect: None,
+            scroll_max: [0.0; 2],
+            horizontal_scrollbar: 0.0,
+            scroll_offset: [0.0; 2],
+            stack_level: None,
+            isolate: false,
+            background_bitmap: None,
+            mask_image: None,
+        }
+    }
+
+    pub(crate) fn horizontal_bar(&self, rect: Rect) -> Option<(Rect, Rect)> {
+        let [top, right, bottom, left] = self.border_width;
+        let height = self
+            .horizontal_scrollbar
+            .min((rect.height - top - bottom).max(0.0));
+        let width = (rect.width - left - right).max(0.0);
+        if height <= 0.0 || width <= 0.0 {
+            return None;
+        }
+        let track = Rect {
+            x: rect.x + left,
+            y: rect.bottom() - bottom - height,
+            width,
+            height,
+        };
+        let maximum = self.scroll_max[0];
+        let thumb_width = (width * width / (width + maximum)).max(18.0).min(width);
+        let fraction = if maximum > 0.0 {
+            (self.scroll_offset[0] / maximum).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let thumb = Rect {
+            x: track.x + fraction * (width - thumb_width),
+            width: thumb_width,
+            ..track
+        };
+        Some((track, thumb))
+    }
+}
+
+pub(crate) struct ScrollbarHit {
+    pub(crate) node: NodeId,
+    pub(crate) track: Rect,
+    pub(crate) thumb: Rect,
+    pub(crate) x: f64,
+}
+
+enum Hit<'a> {
+    Content(NodeId, [f64; 2], &'a Fragment),
+    Scrollbar(ScrollbarHit),
+}
+
+// Backgrounds, text and hit-testing use parent-relative fragments. Rebase
+// viewport insets once the origins of the containing flow boxes are known.
+pub(super) fn apply_viewport_positions(
+    fragments: &mut [Fragment],
+    positions: &HashMap<NodeId, [Option<f64>; 2]>,
+) {
+    if positions.is_empty() {
+        return;
+    }
+    let mut pending: Vec<_> = fragments
+        .iter_mut()
+        .map(|fragment| (fragment, [0.0; 2]))
+        .collect();
+    while let Some((fragment, [x, y])) = pending.pop() {
+        if matches!(fragment.kind, FragmentKind::Box(_))
+            && let Some([left, top]) = fragment.node.and_then(|node| positions.get(&node))
+        {
+            if let Some(left) = left {
+                fragment.rect.x = left - x;
+            }
+            if let Some(top) = top {
+                fragment.rect.y = top - y;
+            }
+        }
+        let origin = [x + fragment.rect.x, y + fragment.rect.y];
+        pending.extend(fragment.children.iter_mut().map(|child| (child, origin)));
+    }
+}
+
+// A positioned descendant with an explicit z-index participates in
+// its nearest stacking context, even when intermediate flow boxes are painted
+// before a sibling. Keep paint and hit testing in the same order.
+pub(super) fn order_positioned_layers(fragments: &mut Vec<Fragment>) {
+    let mut layers = Vec::new();
+    collect_positioned_layers(fragments, &mut layers, 0.0, 0.0);
+    append_positioned_layers(fragments, layers);
+}
+
+fn collect_positioned_layers(
+    fragments: &mut Vec<Fragment>,
+    layers: &mut Vec<(i32, Fragment)>,
+    x: f64,
+    y: f64,
+) {
+    let mut normal = Vec::with_capacity(fragments.len());
+    for mut fragment in fragments.drain(..) {
+        let FragmentKind::Box(paint) = &fragment.kind else {
+            normal.push(fragment);
+            continue;
+        };
+        let level = paint.stack_level;
+        if level.is_some()
+            || paint.isolate
+            || paint.opacity < 1.0
+            || !paint.transform.is_empty()
+            || paint.mask_image.is_some()
+            || paint.clip
+            || paint.clip_rect.is_some()
+        {
+            order_positioned_layers(&mut fragment.children);
+        } else {
+            collect_positioned_layers(
+                &mut fragment.children,
+                layers,
+                x + fragment.rect.x,
+                y + fragment.rect.y,
+            );
+        }
+        if let Some(level) = level.filter(|&level| level != 0) {
+            fragment.rect = fragment.rect.offset(x, y);
+            layers.push((level, fragment));
+        } else {
+            normal.push(fragment);
+        }
+    }
+    *fragments = normal;
+}
+
+fn append_positioned_layers(fragments: &mut Vec<Fragment>, mut layers: Vec<(i32, Fragment)>) {
+    layers.sort_by_key(|(level, _)| *level);
+    let boundary = layers.partition_point(|(level, _)| *level < 0);
+    if boundary != 0 {
+        let positive = layers.split_off(boundary);
+        let mut ordered = layers
+            .into_iter()
+            .map(|(_, fragment)| fragment)
+            .collect::<Vec<_>>();
+        ordered.append(fragments);
+        *fragments = ordered;
+        layers = positive;
+    }
+    fragments.extend(layers.into_iter().map(|(_, fragment)| fragment));
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TextPaint {
+    pub text: String,
+    pub font: Font,
+    pub color: Color,
+    pub(crate) gradient: Option<Arc<LinearGradient>>,
+    pub baseline: f64,
+    pub underline: bool,
+    pub(crate) searchable: bool,
+    pub(crate) selectable: bool,
+    pub(crate) search_space_before: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LayoutPage {
+    pub container: Rect,
+    pub background: Color,
+    pub fragments: Vec<Fragment>,
+    pub(crate) grid_tracks: std::collections::HashMap<NodeId, [Vec<f64>; 2]>,
+}
+
+pub(crate) struct IntersectionBox {
+    pub rect: Rect,
+    pub clip: Option<Rect>,
+    pub scrollable: bool,
+    pub opaque: bool,
+}
+
+impl LayoutPage {
+    pub(crate) fn intersection_boxes(
+        &self,
+        document: &crate::html::Document,
+    ) -> std::collections::HashMap<NodeId, IntersectionBox> {
+        let mut boxes = std::collections::HashMap::<NodeId, IntersectionBox>::new();
+        let mut inline = std::collections::HashMap::<NodeId, IntersectionBox>::new();
+        let mut pending = self.fragments.iter().rev()
+            .map(|fragment| (0.0, 0.0, Affine::IDENTITY, true, fragment))
+            .collect::<Vec<_>>();
+        while let Some((x, y, inherited, inherited_opaque, fragment)) = pending.pop() {
+            let rect = fragment.rect.offset(x, y);
+            let mut matrix = inherited;
+            let mut opaque = inherited_opaque;
+            if let FragmentKind::Box(paint) = &fragment.kind {
+                if !paint.transform.is_empty() {
+                    matrix = inherited.multiply(box_matrix(rect, paint));
+                }
+                opaque &= paint.opacity >= 1.0 && paint.transform.is_empty();
+                if let Some(node) = fragment.node {
+                    let [top, right, bottom, left] = paint.border_width;
+                    let clip = paint.clip.then(|| Rect {
+                        x: rect.x + left,
+                        y: rect.y + top,
+                        width: (rect.width - left - right).max(0.0),
+                        height: (rect.height - top - bottom - paint.horizontal_scrollbar).max(0.0),
+                    });
+                    let clip = match (clip, paint.clip_rect.map(|clip| clip.offset(rect.x, rect.y))) {
+                        (Some(first), Some(second)) => Some(first.intersection(second).unwrap_or_default()),
+                        (first, second) => first.or(second),
+                    };
+                    let rect = matrix.bounds(rect);
+                    boxes.entry(node).and_modify(|entry| {
+                        entry.rect = entry.rect.union(rect);
+                    }).or_insert(IntersectionBox {
+                        rect,
+                        clip: clip.map(|clip| matrix.bounds(clip)),
+                        scrollable: paint.scroll_max != [0.0; 2],
+                        opaque,
+                    });
+                }
+            } else if matches!(&fragment.kind, FragmentKind::Text(_) | FragmentKind::Image(_))
+                && let Some(node) = fragment.node
+            {
+                let mut candidate = Some(node);
+                let rect = matrix.bounds(rect);
+                while let Some(node) = candidate.filter(|node| !boxes.contains_key(node)) {
+                    if document.node(node).name().is_some() {
+                        inline.entry(node).and_modify(|entry| {
+                            entry.rect = entry.rect.union(rect);
+                        }).or_insert(IntersectionBox { rect, clip: None, scrollable: false, opaque });
+                    }
+                    candidate = document.dom_parent(node);
+                }
+            }
+            pending.extend(fragment.children.iter().rev()
+                .map(|child| (rect.x, rect.y, matrix, opaque, child)));
+        }
+        for (node, geometry) in inline {
+            boxes.entry(node).or_insert(geometry);
+        }
+        boxes
+    }
+
+    pub(crate) fn resolve_paint_images(
+        &mut self,
+        mut resolve: impl FnMut(&str, bool) -> Option<Arc<crate::resources::RasterImage>>,
+    ) {
+        let mut pending = self.fragments.iter_mut().rev().collect::<Vec<_>>();
+        while let Some(fragment) = pending.pop() {
+            if let FragmentKind::Box(paint) = &mut fragment.kind
+                && paint.opacity > 0.0
+            {
+                if let Some(layer) = &mut paint.background_bitmap
+                    && let Some(source) = &layer.style.source
+                {
+                    layer.bitmap = resolve(source, false);
+                }
+                if let Some(layer) = &mut paint.mask_image
+                    && let Some(source) = &layer.style.source
+                {
+                    layer.bitmap = resolve(source, true);
+                }
+            }
+            pending.extend(fragment.children.iter_mut().rev());
+        }
+    }
+
+    pub fn fragments(&self) -> impl Iterator<Item = (Rect, &Fragment)> {
+        let mut pending = self
+            .fragments
+            .iter()
+            .rev()
+            .map(|fragment| (0.0, 0.0, fragment))
+            .collect::<Vec<_>>();
+        std::iter::from_fn(move || {
+            let (x, y, fragment) = pending.pop()?;
+            let rect = fragment.rect.offset(x, y);
+            pending.extend(
+                fragment
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|child| (rect.x, rect.y, child)),
+            );
+            Some((rect, fragment))
+        })
+    }
+
+    pub fn box_rect(&self, node: NodeId) -> Option<Rect> {
+        self.fragments().find_map(|(rect, fragment)| {
+            (fragment.node == Some(node) && matches!(fragment.kind, FragmentKind::Box(_)))
+                .then_some(rect)
+        })
+    }
+
+    pub(crate) fn box_data(&self, node: NodeId) -> Option<(Rect, &BoxPaint)> {
+        self.fragments().find_map(|(rect, fragment)| {
+            if fragment.node == Some(node)
+                && let FragmentKind::Box(paint) = &fragment.kind
+            {
+                Some((rect, paint))
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn node_at(&self, x: f64, y: f64) -> Option<NodeId> {
+        self.node_hit_at(x, y).map(|(node, _)| node)
+    }
+
+    pub(crate) fn node_hit_at(&self, x: f64, y: f64) -> Option<(NodeId, [f64; 2])> {
+        match hit(&self.fragments, x, y)? {
+            Hit::Content(id, position, _) => Some((id, position)),
+            Hit::Scrollbar(_) => None,
+        }
+    }
+
+    pub(crate) fn content_at(&self, x: f64, y: f64) -> Option<(NodeId, &Fragment)> {
+        match hit(&self.fragments, x, y)? {
+            Hit::Content(id, _, fragment) => Some((id, fragment)),
+            Hit::Scrollbar(_) => None,
+        }
+    }
+
+    pub(crate) fn scrollbar_at(&self, x: f64, y: f64) -> Option<ScrollbarHit> {
+        match hit(&self.fragments, x, y)? {
+            Hit::Scrollbar(hit) => Some(hit),
+            Hit::Content(..) => None,
+        }
+    }
+
+    pub(crate) fn scroll_regions(&self) -> impl Iterator<Item = (NodeId, [f64; 2])> + '_ {
+        self.fragments().filter_map(|(_, fragment)| {
+            let FragmentKind::Box(paint) = &fragment.kind else {
+                return None;
+            };
+            fragment
+                .node
+                .filter(|_| paint.scroll_max != [0.0; 2])
+                .map(|node| (node, paint.scroll_max))
+        })
+    }
+
+    pub(crate) fn offset_scroll_contents(
+        &mut self,
+        offset_for: impl Fn(NodeId) -> Option<[f64; 2]>,
+    ) {
+        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
+        while let Some(fragment) = pending.pop() {
+            if let Some(offset) = fragment.node.and_then(&offset_for)
+                && let FragmentKind::Box(paint) = &mut fragment.kind
+                && paint.scroll_max != [0.0; 2]
+            {
+                paint.scroll_offset[0] += offset[0];
+                paint.scroll_offset[1] += offset[1];
+                for child in &mut fragment.children {
+                    child.rect.x -= offset[0];
+                    child.rect.y -= offset[1];
+                }
+            }
+            pending.extend(fragment.children.iter_mut());
+        }
+    }
+}
+
+fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
+    for fragment in fragments.iter().rev() {
+        let (local_x, local_y, inside) = match &fragment.kind {
+            FragmentKind::Box(paint) if !paint.transform.is_empty() => {
+                let Some(inverse) = box_matrix(fragment.rect, paint).inverse() else {
+                    continue;
+                };
+                let (px, py) = inverse.apply(x, y);
+                let local_x = px - fragment.rect.x;
+                let local_y = py - fragment.rect.y;
+                let inside = local_x >= 0.0
+                    && local_y >= 0.0
+                    && local_x < fragment.rect.width
+                    && local_y < fragment.rect.height;
+                (local_x, local_y, inside)
+            }
+            _ => (
+                x - fragment.rect.x,
+                y - fragment.rect.y,
+                fragment.rect.contains(x, y),
+            ),
+        };
+        if matches!(&fragment.kind, FragmentKind::Box(paint)
+            if paint.clip_rect.is_some_and(|clip| !clip.contains(local_x, local_y)))
+        {
+            continue;
+        }
+        if !inside && matches!(&fragment.kind, FragmentKind::Box(paint) if paint.clip) {
+            continue;
+        }
+        if inside
+            && fragment.pointer_events
+            && let Some(node) = fragment.node
+            && let FragmentKind::Box(paint) = &fragment.kind
+            && paint.opacity > 0.0
+            && let Some((track, thumb)) =
+                paint.horizontal_bar(fragment.rect.offset(-fragment.rect.x, -fragment.rect.y))
+            && track.contains(local_x, local_y)
+        {
+            return Some(Hit::Scrollbar(ScrollbarHit {
+                node,
+                track,
+                thumb,
+                x: local_x,
+            }));
+        }
+        if let Some(node) = hit(&fragment.children, local_x, local_y) {
+            return Some(node);
+        }
+        if inside && fragment.pointer_events && fragment.node.is_some() {
+            return fragment.node.map(|node| Hit::Content(node, [local_x, local_y], fragment));
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Affine {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+}
+
+impl Affine {
+    pub(crate) const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+
+    pub(crate) fn translate(x: f64, y: f64) -> Self {
+        Self {
+            e: x,
+            f: y,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub(crate) fn scale(x: f64, y: f64) -> Self {
+        Self {
+            a: x,
+            d: y,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub(crate) fn rotate(radians: f64) -> Self {
+        let (sine, cosine) = radians.sin_cos();
+        Self {
+            a: cosine,
+            b: sine,
+            c: -sine,
+            d: cosine,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    pub(crate) fn multiply(self, other: Self) -> Self {
+        Self {
+            a: self.a * other.a + self.c * other.b,
+            b: self.b * other.a + self.d * other.b,
+            c: self.a * other.c + self.c * other.d,
+            d: self.b * other.c + self.d * other.d,
+            e: self.a * other.e + self.c * other.f + self.e,
+            f: self.b * other.e + self.d * other.f + self.f,
+        }
+    }
+
+    pub(crate) fn inverse(self) -> Option<Self> {
+        let determinant = self.a * self.d - self.b * self.c;
+        if determinant.abs() < 1e-9 {
+            return None;
+        }
+        let a = self.d / determinant;
+        let b = -self.b / determinant;
+        let c = -self.c / determinant;
+        let d = self.a / determinant;
+        Some(Self {
+            a,
+            b,
+            c,
+            d,
+            e: -(a * self.e + c * self.f),
+            f: -(b * self.e + d * self.f),
+        })
+    }
+
+    pub(crate) fn apply(self, x: f64, y: f64) -> (f64, f64) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    pub(crate) fn bounds(self, rect: Rect) -> Rect {
+        let corners = [
+            self.apply(rect.x, rect.y),
+            self.apply(rect.right(), rect.y),
+            self.apply(rect.x, rect.bottom()),
+            self.apply(rect.right(), rect.bottom()),
+        ];
+        let (mut left, mut top) = corners[0];
+        let (mut right, mut bottom) = corners[0];
+        for (x, y) in corners.into_iter().skip(1) {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        Rect { x: left, y: top, width: right - left, height: bottom - top }
+    }
+}
+
+pub(crate) fn box_matrix(rect: Rect, paint: &BoxPaint) -> Affine {
+    let origin_x = rect.x + paint.transform_origin[0].resolve(rect.width);
+    let origin_y = rect.y + paint.transform_origin[1].resolve(rect.height);
+    let mut matrix = Affine::translate(origin_x, origin_y);
+    for op in &paint.transform {
+        matrix = matrix.multiply(match op {
+            TransformOp::Translate(x, y) => {
+                Affine::translate(x.resolve(rect.width), y.resolve(rect.height))
+            }
+            TransformOp::Scale(x, y) => Affine::scale(*x, *y),
+            TransformOp::Rotate(degrees) => Affine::rotate(degrees.to_radians()),
+        });
+    }
+    matrix.multiply(Affine::translate(-origin_x, -origin_y))
+}
+
+/// Destination rectangle for a replaced image under the given object-fit mode.
+pub(crate) fn fit_rect(rect: Rect, natural: (f64, f64), fit: ObjectFit) -> Rect {
+    let (width, height) = natural;
+    if width <= 0.0 || height <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return rect;
+    }
+    let contain = (rect.width / width).min(rect.height / height);
+    let scale = match fit {
+        ObjectFit::Fill => return rect,
+        ObjectFit::Contain => contain,
+        ObjectFit::Cover => (rect.width / width).max(rect.height / height),
+        ObjectFit::None => 1.0,
+        ObjectFit::ScaleDown => contain.min(1.0),
+    };
+    let fitted_width = width * scale;
+    let fitted_height = height * scale;
+    Rect {
+        x: rect.x + (rect.width - fitted_width) / 2.0,
+        y: rect.y + (rect.height - fitted_height) / 2.0,
+        width: fitted_width,
+        height: fitted_height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_overflow_keeps_hit_testing_in_sync_with_scroll() {
+        let document = crate::html::parse(
+            r#"<style>body { margin: 0 }
+              nav { width: 40px; display: flex; overflow-x: auto }
+              a { display: block; width: 40px; height: 25px; flex-shrink: 0 }</style>
+              <nav id=tabstrip><a id=first href=/first></a><a id=second href=/second></a></nav>"#,
+        );
+        let mut layout = crate::layout::layout(
+            &document,
+            crate::css::Viewport {
+                width: 100.0,
+                height: 100.0,
+            },
+            &mut crate::raster::RasterMeasurer::new().unwrap(),
+        );
+        let strip = document.element_by_id("tabstrip").unwrap();
+        assert_eq!(
+            layout.scroll_regions().collect::<Vec<_>>(),
+            [(strip, [40.0, 0.0])]
+        );
+        assert_eq!(layout.box_rect(strip).unwrap().height, 40.0);
+        let initial = layout.scrollbar_at(2.0, 30.0).unwrap();
+        assert_eq!(
+            (initial.node, initial.track.width, initial.thumb.x),
+            (strip, 40.0, 0.0)
+        );
+        assert!(layout.node_at(2.0, 30.0).is_none());
+        assert_eq!(layout.node_at(2.0, 2.0), document.element_by_id("first"));
+        assert_ne!(layout.node_at(42.0, 2.0), document.element_by_id("second"));
+        layout.offset_scroll_contents(|node| (node == strip).then_some([40.0, 0.0]));
+        assert_eq!(layout.node_at(2.0, 2.0), document.element_by_id("second"));
+        let scrolled = layout.scrollbar_at(38.0, 30.0).unwrap();
+        assert_eq!(scrolled.thumb.right(), scrolled.track.right());
+    }
+
+    #[test]
+    fn object_fit_centers_and_scales_replaced_content() {
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 50.0,
+            height: 50.0,
+        };
+        assert_eq!(fit_rect(rect, (100.0, 50.0), ObjectFit::Fill), rect);
+        assert_eq!(
+            fit_rect(rect, (100.0, 50.0), ObjectFit::Contain),
+            Rect {
+                x: 0.0,
+                y: 12.5,
+                width: 50.0,
+                height: 25.0
+            }
+        );
+        assert_eq!(
+            fit_rect(rect, (100.0, 50.0), ObjectFit::Cover),
+            Rect {
+                x: -25.0,
+                y: 0.0,
+                width: 100.0,
+                height: 50.0
+            }
+        );
+        assert_eq!(
+            fit_rect(rect, (10.0, 10.0), ObjectFit::ScaleDown),
+            Rect {
+                x: 20.0,
+                y: 20.0,
+                width: 10.0,
+                height: 10.0
+            }
+        );
+    }
+}

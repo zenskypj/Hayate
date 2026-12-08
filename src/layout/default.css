@@ -1,0 +1,81 @@
+html, body, address, article, aside, blockquote, dd, details, dialog, div, dl, dt,
+fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header,
+hgroup, hr, main, nav, ol, p, pre, search, section, summary, ul { display: block }
+li { display: list-item }
+ol { list-style-type: decimal }
+ul { list-style-type: disc }
+ul ul, ol ul { list-style-type: circle }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
+head, title, script, style, link, meta, base, template, noscript, [hidden] { display: none }
+dialog:not([open]) { display: none !important }
+dialog:modal { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; z-index: 2147483647 }
+details > summary:first-of-type::before { content: "▸ " }
+details[open] > summary:first-of-type::before { content: "▾ " }
+body { margin: 8px }
+/* Keep the default Latin serif while using a Japanese face for Japanese glyphs. */
+html:lang(ja) {
+    font-family: "Times New Roman", Tinos, "Liberation Serif", "Noto Sans CJK JP", "Noto Sans JP", serif;
+}
+center { display: block; text-align: center }
+p, dl, blockquote, pre, ul, ol { margin: 1em 0 }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+ul, ol { padding-left: 40px }
+h1 { font-size: 2em; margin: .67em 0 }
+h2 { font-size: 1.5em; margin: .83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: .83em; margin: 1.67em 0 }
+h6 { font-size: .67em; margin: 2.33em 0 }
+b, strong, h1, h2, h3, h4, h5, h6, th { font-weight: bold }
+i, em, cite, dfn, address { font-style: italic }
+code, kbd, samp, pre { font-family: monospace }
+pre { white-space: pre }
+a[href] { color: #0000ee; text-decoration: underline }
+u, ins { text-decoration: underline }
+hr { border: 1px solid #888; margin: .5em auto }
+ruby { display: ruby }
+rt { display: ruby-text; font-size: .5em; line-height: normal }
+rp { display: none }
+iframe { display: inline-block; border: 2px solid #aaa }
+
+table { display: table; border-spacing: 2px }
+tbody { display: table-row-group }
+thead { display: table-header-group }
+tfoot { display: table-footer-group }
+tr { display: table-row }
+td, th { display: table-cell; padding: 1px }
+caption { display: table-caption; text-align: center }
+
+input, textarea, button {
+    display: inline-block;
+    box-sizing: border-box;
+    max-width: 100%;
+    border: 1px solid #767676;
+    padding: 2px 4px;
+    background: white;
+    color: #222;
+    font-family: sans-serif;
+    overflow: hidden;
+}
+textarea { width: 13em }
+input:is([type="button" i], [type="reset" i], [type="image" i], [type="file" i],
+         [type="range" i], [type="color" i]) { width: 13em }
+textarea { height: 3.5em }
+input[type="hidden" i] { display: none !important }
+input[type="radio" i], input[type="checkbox" i] { width: 1.25em; padding: 0 2px }
+button, input[type="submit" i] { background: #eee; padding: 2px .6em }
+button { font-size: 13.3333px; padding: 2px 6px; overflow: visible }
+input[type="submit" i] { width: auto }
+input:disabled, textarea:disabled, button:disabled { color: #777; background: #f3f3f3 }
+select {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 13em;
+    max-width: 100%;
+    border: 1px solid #767676;
+    padding: 2px 4px;
+    background: white;
+    color: #222;
+    font-family: sans-serif;
+    overflow: hidden;
+}

@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Build a per-user Windows x64 installer from a Kaze PE and an MSYS2 mingw64 prefix."""
+
+import argparse
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SYSTEM_DLLS = {
+    "advapi32", "bcrypt", "bcryptprimitives", "cfgmgr32", "combase", "comctl32", "comdlg32",
+    "crypt32", "d3d9", "dcomp", "dinput8", "dnsapi", "dwrite", "dwmapi", "dxgi",
+    "gdi32", "gdiplus", "hid", "imm32", "iphlpapi", "kernel32", "msimg32", "msvcrt", "netapi32",
+    "normaliz", "ntdll", "ole32", "oleacc", "oleaut32", "opengl32", "powrprof",
+    "propsys", "psapi", "rpcrt4", "secur32", "setupapi", "shell32", "shlwapi",
+    "user32", "userenv", "usp10", "uxtheme", "version", "winhttp", "winmm",
+    "winspool.drv", "ws2_32", "wtsapi32",
+}
+
+
+def run(*arguments, **kwargs):
+    return subprocess.run(arguments, check=True, text=True, **kwargs)
+
+
+def dependencies(binary, prefix, objdump, helpers):
+    installed = {file.name.lower(): file for file in (prefix / "bin").glob("*.dll")}
+    included = {}
+    pending = [binary, *helpers]
+    while pending:
+        file = pending.pop()
+        imports = run(objdump, "-p", file, capture_output=True).stdout
+        for name in re.findall(r"^\s*DLL Name:\s*(\S+)", imports, re.MULTILINE):
+            name = name.lower()
+            if name in included:
+                continue
+            if name in installed:
+                included[name] = installed[name]
+                pending.append(installed[name])
+            elif name.removesuffix(".dll") not in SYSTEM_DLLS and not name.startswith(
+                ("api-ms-win-", "ext-ms-win-")
+            ):
+                raise ValueError(f"Missing Windows dependency {name} for {file.name}")
+    return included.values()
+
+
+def stage(binary, prefix, payload, objdump, package_manifest):
+    bin_dir = payload / "bin"
+    bin_dir.mkdir(parents=True)
+    shutil.copy2(binary, bin_dir / "kaze.exe")
+    css_worker = binary.with_name("kaze-css-worker.exe")
+    if list(dependencies(css_worker, prefix, objdump, [])):
+        raise ValueError("The CSS sandbox executable must depend only on Windows system DLLs")
+    shutil.copy2(css_worker, bin_dir / css_worker.name)
+    helpers = sorted((prefix / "bin").glob("gspawn-win64-helper*.exe"))
+    runtime_files = [*dependencies(binary, prefix, objdump, helpers), *helpers]
+    for file in runtime_files:
+        shutil.copy2(file, bin_dir / file.name)
+    dlls = sorted(file.name for file in bin_dir.glob("*.dll"))
+    (bin_dir / "sandbox-runtime.txt").write_text("\n".join(dlls) + "\n", encoding="utf-8")
+
+    schemas = payload / "share/glib-2.0/schemas"
+    schemas.mkdir(parents=True)
+    for file in (prefix / "share/glib-2.0/schemas").glob("*.gschema.xml"):
+        shutil.copy2(file, schemas / file.name)
+    run("glib-compile-schemas", "--strict", schemas)
+    for theme in ("hicolor", "Adwaita", "AdwaitaLegacy"):
+        source = prefix / "share/icons" / theme
+        if source.is_dir():
+            shutil.copytree(source, payload / "share/icons" / theme)
+
+    shutil.copytree(prefix / "etc/fonts", payload / "etc/fonts")
+
+    fonts = payload / "share/kaze/fonts"
+    fonts.mkdir(parents=True)
+    for file in (ROOT / "packaging" / "fonts").iterdir():
+        shutil.copy2(file, fonts / file.name)
+
+    docs = payload / "licenses"
+    shutil.copytree(ROOT / "LICENSES", docs / "kaze")
+    shutil.copy2(ROOT / "LICENSE", docs / "kaze/Kaze-MPL-2.0.txt")
+    shutil.copy2(
+        Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+        docs / "kaze/OPEN_SOURCE_LICENSES.html",
+    )
+    shutil.copy2(ROOT / "packaging" / "fonts" / "OFL.txt", docs / "kaze/fonts-OFL.txt")
+    shutil.copytree(prefix / "share/licenses", docs / "msys2")
+    (docs / "native-files.sha256").write_text(
+        "".join(f"{sha256(path.read_bytes()).hexdigest()}  bin/{path.name}\n"
+                for path in sorted(runtime_files)),
+        encoding="utf-8",
+    )
+    if package_manifest:
+        shutil.copy2(package_manifest, docs / "msys2-packages.txt")
+
+
+def package_version():
+    version = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"),
+                        re.MULTILINE).group(1)
+    file_version = ".".join((version.split("-", 1)[0].split(".") + ["0"] * 4)[:4])
+    return version, file_version
+
+
+def installer_script(payload, output):
+    files = sorted(path.relative_to(payload) for path in payload.rglob("*") if path.is_file())
+    directories = sorted({path.parent for path in files}, key=lambda path: (len(path.parts), path))
+    install = []
+    for directory in directories:
+        target = str(directory).replace("/", "\\")
+        install.append(f'  SetOutPath "$INSTDIR\\{target}"')
+        for path in files:
+            if path.parent == directory:
+                install.append(f'  File "{payload / path}"')
+    uninstall = ['  Delete "$INSTDIR\\' + str(path).replace("/", "\\") + '"' for path in files]
+    for directory in sorted({parent for path in files for parent in path.parents if str(parent) != "."},
+                            key=lambda path: (len(path.parts), path), reverse=True):
+        uninstall.append('  RMDir "$INSTDIR\\' + str(directory).replace("/", "\\") + '"')
+    sections = "\n".join(install)
+    cleanup = "\n".join(uninstall)
+
+    version, file_version = package_version()
+
+    return f'''
+Target amd64-unicode
+Unicode true
+SilentInstall silent
+Name "Kaze Browser"
+Caption "Kaze Browser セットアップ"
+BrandingText "Kaze Browser {version}"
+OutFile "{output}"
+InstallDir "$LOCALAPPDATA\\Programs\\Kaze Browser"
+InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation"
+RequestExecutionLevel user
+Icon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
+UninstallIcon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
+VIProductVersion "{file_version}"
+VIAddVersionKey "ProductName" "Kaze Browser"
+VIAddVersionKey "ProductVersion" "{version}"
+VIAddVersionKey "FileDescription" "Kaze Browser セットアップ"
+VIAddVersionKey "FileVersion" "{version}"
+VIAddVersionKey "LegalCopyright" "Kaze Browser"
+SetCompressor /SOLID lzma
+XPStyle on
+SetFont "Yu Gothic UI" 9
+ShowInstDetails hide
+ShowUninstDetails hide
+
+!include "MUI2.nsh"
+
+!define MUI_UNICON "{ROOT / 'packaging' / 'kaze-icon.ico'}"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "{ROOT / 'packaging' / 'kaze-header.bmp'}"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Kaze Browser をこの PC から削除します。$\\r$\\n$\\r$\\nブックマークや閲覧履歴などのユーザーデータは削除されません。"
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "Japanese"
+
+Function .onInit
+  SetShellVarContext current
+FunctionEnd
+
+Function un.onInit
+  SetShellVarContext current
+FunctionEnd
+
+Section "Install"
+  StrCpy $1 0
+  ClearErrors
+{sections}
+  IfErrors install_failed
+  SetOutPath "$INSTDIR\\bin"
+  DetailPrint "CSS サンドボックスを確認しています..."
+  Delete "$INSTDIR\\css-sandbox-install.log"
+  ClearErrors
+  ExecWait '"$INSTDIR\\bin\\kaze.exe" --prepare-installed-worker' $0
+  IfErrors sandbox_launch_failed
+  StrCmp $0 0 sandbox_ready
+  DetailPrint "CSS サンドボックスの確認に失敗しました (終了コード $0)。"
+  Goto sandbox_warning
+sandbox_launch_failed:
+  DetailPrint "セットアップ確認プログラムを起動できませんでした。"
+sandbox_warning:
+  StrCpy $1 10
+sandbox_ready:
+  ClearErrors
+  CreateShortCut "$SMPROGRAMS\\Kaze Browser.lnk" "$INSTDIR\\bin\\kaze.exe"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayIcon" "$INSTDIR\\bin\\kaze.exe,0"
+  WriteUninstaller "$INSTDIR\\Uninstall.exe"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayName" "Kaze Browser"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayVersion" "{version}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "UninstallString" '"$INSTDIR\\Uninstall.exe"'
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation" "$INSTDIR"
+  IfErrors install_failed
+  SetErrorLevel $1
+  Goto install_done
+install_failed:
+  SetErrorLevel 2
+install_done:
+SectionEnd
+
+Section "Uninstall"
+  Delete "$SMPROGRAMS\\Kaze Browser.lnk"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser"
+{cleanup}
+  Delete "$INSTDIR\\css-sandbox-install.log"
+  Delete "$INSTDIR\\Uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd
+'''
+
+
+def build_setup(compiler, windres, directory):
+    source = ROOT / "packaging"
+    resources = directory / "setup.o"
+    setup = directory / "KazeSetup.exe"
+    run(windres, "--codepage=65001", "-I", source, "-i", source / "setup.rc", "-o", resources)
+    run(
+        compiler, "-std=c11", "-Os", "-Wall", "-Wextra", "-municode", "-mwindows",
+        "-static-libgcc", "-s",
+        source / "setup.c", resources, "-o", setup, "-lcomctl32", "-lshlwapi",
+        "-lshell32", "-lgdi32",
+    )
+    return setup
+
+
+def launcher_script(setup, backend, output):
+    version, file_version = package_version()
+    return f'''
+Target amd64-unicode
+Unicode true
+Name "Kaze Browser"
+OutFile "{output}"
+InstallDir "$LOCALAPPDATA\\Programs\\Kaze Browser"
+InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation"
+RequestExecutionLevel user
+Icon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
+VIProductVersion "{file_version}"
+VIAddVersionKey "ProductName" "Kaze Browser"
+VIAddVersionKey "ProductVersion" "{version}"
+VIAddVersionKey "FileDescription" "Kaze Browser セットアップ"
+VIAddVersionKey "FileVersion" "{version}"
+VIAddVersionKey "LegalCopyright" "Kaze Browser"
+SetCompress off
+
+Function .onInit
+  StrCpy $1 0
+  IfSilent 0 interactive
+  StrCpy $1 1
+interactive:
+  SetSilent silent
+FunctionEnd
+
+Section
+  InitPluginsDir
+  ClearErrors
+  SetOutPath "$PLUGINSDIR"
+  File /oname=KazeSetup.exe "{setup}"
+  File /oname=KazePayload.exe "{backend}"
+  IfErrors failed
+  StrCmp $1 1 unattended
+  ExecWait '"$PLUGINSDIR\\KazeSetup.exe" "$INSTDIR\\."' $0
+  IfErrors failed
+  Goto done
+unattended:
+  ExecWait '"$PLUGINSDIR\\KazePayload.exe" /S /D=$INSTDIR' $0
+  IfErrors failed
+  Goto done
+failed:
+  StrCpy $0 2
+done:
+  SetErrorLevel $0
+SectionEnd
+'''
+
+
+def resolve_makensis(argument):
+    if argument:
+        return str(argument), {}
+    bundled = Path(os.environ.get("KAZE_NSIS_ROOT", ROOT / ".build-tools" / "nsis" / "usr"))
+    if (bundled / "bin" / "makensis").is_file():
+        return str(bundled / "bin" / "makensis"), {
+            "NSISDIR": str(bundled / "share" / "nsis"),
+        }
+    system = shutil.which("makensis")
+    if system:
+        return system, {}
+    raise SystemExit(
+        "makensis was not found; run packaging/install-build-tools.sh to install NSIS with amd64 stubs"
+    )
+
+
+def nsis_directory(makensis, environment):
+    output = run(
+        makensis,
+        "-HDRINFO",
+        capture_output=True,
+        env=dict(os.environ, **environment),
+    ).stdout
+    match = re.search(r"NSISDIR=([^,\s]+)", output)
+    if not match:
+        raise SystemExit("could not determine the NSIS data directory")
+    return Path(match.group(1).strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--msys-prefix", type=Path, required=True)
+    parser.add_argument("--package-manifest", type=Path)
+    parser.add_argument("--licenses-output", type=Path, help="copy the bundled notices to this new directory")
+    parser.add_argument("--objdump", default="x86_64-w64-mingw32-objdump")
+    parser.add_argument("--cc", default="x86_64-w64-mingw32-gcc")
+    parser.add_argument("--windres", default="x86_64-w64-mingw32-windres")
+    parser.add_argument("--makensis")
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    makensis, environment = resolve_makensis(args.makensis)
+    nsis = nsis_directory(makensis, environment)
+    if not (nsis / "Stubs" / "zlib-amd64-unicode").is_file():
+        raise SystemExit(
+            "the selected NSIS has no amd64-unicode stub; "
+            "run packaging/install-build-tools.sh or pass a newer --makensis"
+        )
+    with TemporaryDirectory(prefix="kaze-windows-stage-") as temporary:
+        root = Path(temporary)
+        setup = build_setup(args.cc, args.windres, root)
+        if list(dependencies(setup, args.msys_prefix, args.objdump, [])):
+            raise ValueError("The setup window must depend only on Windows system DLLs")
+        payload = root / "payload"
+        stage(args.binary.resolve(), args.msys_prefix.resolve(), payload, args.objdump, args.package_manifest)
+        nsis_notice = nsis.parent / "doc/nsis/copyright"
+        if nsis_notice.is_file():
+            shutil.copyfile(nsis_notice, payload / "licenses/NSIS.txt")
+        elif os.environ.get("KAZE_PUBLIC_RELEASE") == "1":
+            raise ValueError("Missing copyright notice for the NSIS installer runtime")
+        if args.licenses_output:
+            shutil.copytree(payload / "licenses", args.licenses_output)
+        if os.environ.get("KAZE_PUBLIC_RELEASE") == "1":
+            run("gitleaks", "dir", "--no-banner", "--redact=100", payload)
+        script = root / "install.nsi"
+        backend = root / "KazePayload.exe"
+        script.write_text(installer_script(payload, backend), encoding="utf-8-sig")
+        run(makensis, "-V2", script, env=dict(os.environ, **environment))
+        staged = root / "installer.exe"
+        script.write_text(launcher_script(setup, backend, staged), encoding="utf-8-sig")
+        run(makensis, "-V2", script, env=dict(os.environ, **environment))
+        with TemporaryDirectory(prefix=".kaze-windows-", dir=output.parent) as destination:
+            candidate = Path(destination) / output.name
+            shutil.copy2(staged, candidate)
+            os.replace(candidate, output)
+
+
+if __name__ == "__main__":
+    main()

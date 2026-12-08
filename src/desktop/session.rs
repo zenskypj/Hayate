@@ -1,0 +1,2291 @@
+use super::{agent_page, find};
+
+use std::collections::HashMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+use url::Url;
+
+use crate::{
+    browser::{
+        Browse, BrowseResult, FrameNavigation, Network, Page, Submission, address_with_search,
+        download::Download,
+    },
+    css::{Cursor, Viewport},
+    html::{
+        NodeId,
+        forms::{self, Input},
+    },
+    js::{PointerClick, history},
+    layout::{FragmentKind, LayoutPage, Rect, TextAlignment},
+    raster::{Frame, RasterMeasurer},
+};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum Action {
+    Address(String, Option<f64>),
+    Link(Url, Url),
+    DownloadExtension(crate::browser::store::Listing),
+    InstallExtension(crate::browser::store::Listing, std::path::PathBuf),
+    Back,
+    Forward,
+    Reload,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum Command {
+    AgentPage {
+        request: agent_page::Request,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Navigate {
+        action: Action,
+        version: u64,
+        scroll: f64,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Resize {
+        viewport: Viewport,
+        zoom: u16,
+        scroll: f64,
+    },
+    ViewportOffset {
+        scroll: f64,
+        version: u64,
+    },
+    StorageChanged,
+    Stop(u64),
+    DismissEditor { id: NodeId, version: u64 },
+    Edit {
+        id: NodeId,
+        value: String,
+    },
+    FillCredential {
+        id: NodeId,
+        version: u64,
+        origin: String,
+        field: CredentialField,
+        value: String,
+        login: Option<String>,
+    },
+    Choose {
+        select: NodeId,
+        option: NodeId,
+        version: u64,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Commit {
+        id: NodeId,
+        version: u64,
+        scroll: f64,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Click {
+        x: f64,
+        y: f64,
+        input: PointerClick,
+        version: u64,
+        scroll: f64,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Hover(Option<(f64, f64)>),
+    BeginSelection { point: (f64, f64), version: u64 },
+    ExtendSelection { point: (f64, f64), version: u64 },
+    SelectAll(u64),
+    CopySelection(u64),
+    ImageAction { node: NodeId, version: u64, save: bool },
+    ContextMenu { point: (f64, f64), widget_point: (i32, i32), version: u64 },
+    AlignEditor { id: NodeId, alignment: TextAlignment },
+
+    ReleaseScrollbar,
+    Scroll {
+        x: f64,
+        y: f64,
+        delta: [f64; 2],
+        version: u64,
+    },
+    FocusNext {
+        reverse: bool,
+        scroll: f64,
+    },
+    ActivateFocus {
+        version: u64,
+        scroll: f64,
+        #[serde(skip)]
+        cancel: Arc<AtomicBool>,
+    },
+    Find(String, find::Direction),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct View {
+    pub agent: Option<agent_page::Signal>,
+    pub version: u64,
+    pub url: String,
+    pub title: String,
+    pub status: String,
+    pub back: bool,
+    pub forward: bool,
+    #[serde(skip)]
+    pub frame: Option<Frame>,
+    pub page_height: Option<f64>,
+    pub page_background: Option<crate::css::Color>,
+    pub zoom: u16,
+    pub jump: Option<f64>,
+    pub scroll_delta: f64,
+    pub scroll_regions: Option<Vec<(Rect, [bool; 2])>>,
+    pub autoscroll: bool,
+    pub observes_intersections: bool,
+    pub done: bool,
+    pub loading: bool,
+    pub focus_chrome: bool,
+    pub editor: Option<Editor>,
+    pub credential_editor_changed: bool,
+    pub hovered_link: Option<String>,
+    pub cursor: Option<String>,
+    pub visit: bool,
+    pub committed: bool,
+    pub home: bool,
+    pub find: Option<find::Update>,
+    #[serde(skip)]
+    pub download: Option<Download>,
+    pub new_tab: Option<NewTab>,
+    pub selection: Option<find::TextSelection>,
+    pub clipboard: Option<String>,
+    pub clipboard_image: Option<Vec<u8>>,
+    pub context_menu: Option<ContextMenu>,
+    pub drag_target: Option<DragTarget>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct DragTarget {
+    pub point: (f64, f64),
+    pub uri: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct NewTab {
+    pub url: Url,
+    pub source: Url,
+    pub foreground: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ContextMenu {
+    pub point: (i32, i32),
+    pub link: Option<NewTab>,
+    pub editable: bool,
+    pub selection: bool,
+    pub image: Option<ImageContext>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ImageContext {
+    pub node: NodeId,
+    pub address: Option<Url>,
+    pub source: Url,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Editor {
+    pub id: NodeId,
+    pub rect: Rect,
+    pub kind: EditorKind,
+    pub alignment: TextAlignment,
+    pub credential_field: Option<CredentialField>,
+    pub credential_has_login: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum CredentialField {
+    Login,
+    Password,
+    OtherText,
+}
+
+impl CredentialField {
+    fn at(doc: &crate::html::Document, id: NodeId) -> Option<Self> {
+        let node = doc.node(id);
+        if forms::disabled(doc, id) || node.attribute("readonly").is_some() {
+            return None;
+        }
+        let autocomplete = node.attribute("autocomplete").unwrap_or("").to_ascii_lowercase();
+        if autocomplete.split_ascii_whitespace().any(|part| {
+            matches!(part, "one-time-code") || part.starts_with("cc-")
+        }) {
+            return None;
+        }
+        match forms::input(node)? {
+            Input::Password => Some(Self::Password),
+            Input::Text => {
+                let kind = forms::input_type(node.attribute("type"));
+                if !matches!(kind, "text" | "email" | "tel") {
+                    return None;
+                }
+                let named_login = ["id", "name"].into_iter().filter_map(|key| node.attribute(key))
+                    .any(|name| matches!(name.to_ascii_lowercase().as_str(),
+                        "username" | "user_name" | "userid" | "user_id" | "login" | "loginid" | "login_id" | "email"));
+                if autocomplete.split_ascii_whitespace().any(|part| matches!(part, "username" | "email"))
+                    || kind == "email" || named_login {
+                    Some(Self::Login)
+                } else {
+                    Some(Self::OtherText)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn accepts(self, requested: Self) -> bool {
+        self == requested || self == Self::OtherText && requested == Self::Login
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum EditorKind {
+    Entry {
+        value: String,
+        password: bool,
+    },
+    Textarea(String),
+    Dropdown {
+        options: Vec<(NodeId, String)>,
+        active: Option<NodeId>,
+    },
+}
+
+pub(super) fn start(
+    mut network: Network,
+    zoom: u16,
+) -> Result<(Arc<mpsc::Sender<Command>>, mpsc::Receiver<View>), std::io::Error> {
+    let (actions, commands) = mpsc::channel();
+    let actions = Arc::new(actions);
+    let wake = Arc::downgrade(&actions);
+    network.set_storage_wake(Arc::new(move || {
+        if let Some(actions) = wake.upgrade() {
+            let _ = actions.send(Command::StorageChanged);
+        }
+    }));
+    let (snapshots, view) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("kaze-tab".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let mut session = Session::new(snapshots, network, zoom);
+            loop {
+                let command = if let Some(delay) = session.next_script_poll() {
+                    commands.recv_timeout(delay)
+                } else {
+                    commands
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                };
+                match command {
+                    Ok(command) => {
+                        session.handle(command);
+                        // Finish a short burst of queued input before background page work.
+                        for _ in 1..8 {
+                            let Ok(command) = commands.try_recv() else { break };
+                            session.handle(command);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                session.poll_scripts();
+            }
+        })?;
+    Ok((actions, view))
+}
+
+impl Session {
+    fn next_script_poll(&self) -> Option<Duration> {
+        let page = self.page.as_ref()?;
+        [
+            page.has_history_changes().then_some(Duration::ZERO),
+            self.initial_script_navigation.then_some(Duration::ZERO),
+            page.has_pending_fetch()
+                .then_some(Duration::from_millis(20)),
+            page.has_pending_images()
+                .then_some(Duration::from_millis(35)),
+            page.next_timer_delay(),
+            page.next_embedded_task_delay(),
+            page.animation_frame_delay(),
+            self.script_redraw.is_none().then(|| page.intersection_sample_delay()).flatten(),
+            self.script_redraw
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn poll_scripts(&mut self) {
+        const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
+        let Some(page) = &mut self.page else { return };
+        let animation_due = page.animation_frame_delay() == Some(Duration::ZERO);
+        let (images_changed, images_finished) = page.poll_images();
+        let mut changed = page.scripts().poll_fetch();
+        changed |= page.poll_embedded_tasks(&AtomicBool::new(false));
+        if page.intersection_sample_delay() == Some(Duration::ZERO) {
+            changed = true;
+        }
+        for _ in 0..8 {
+            if !page.scripts().poll_timer() {
+                break;
+            }
+            changed = true;
+        }
+        if changed {
+            let earliest = self
+                .last_frame
+                .map_or_else(Instant::now, |last| last + MIN_FRAME_GAP);
+            self.script_redraw.get_or_insert(earliest);
+        }
+        self.poll_history();
+        if images_changed || images_finished {
+            self.render(None, images_finished);
+        }
+        if self
+            .script_redraw
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            if let Some(page) = &mut self.page {
+                self.network.refresh_assets(page, &AtomicBool::new(false));
+                self.render(None, false);
+            }
+        } else if animation_due && !images_changed && !images_finished {
+            self.render(None, false);
+        }
+        self.poll_navigation(0.0, &AtomicBool::new(false));
+    }
+
+    fn poll_navigation(&mut self, scroll: f64, cancel: &AtomicBool) -> bool {
+        let navigation = self.page.as_mut().and_then(|page| page.scripts().take_navigation());
+        let action = if std::mem::take(&mut self.initial_script_navigation) {
+            HistoryAction::Replace
+        } else {
+            HistoryAction::Push(None)
+        };
+        let Some(page) = self.page.as_ref() else { return false };
+        let Some(next) = navigation.and_then(|target| page.url().join(&target).ok()) else {
+            return false;
+        };
+        if page.url() == &next {
+            return false;
+        }
+        self.load_target(next, Navigation::Direct, action, scroll, cancel);
+        true
+    }
+
+    fn commit_history_changes(&mut self) -> Vec<i32> {
+        let Some(page) = &mut self.page else {
+            return Vec::new();
+        };
+        let changes = page.scripts().take_history_changes();
+        let mut traversals = Vec::new();
+        let mut url_changed = false;
+        for change in changes {
+            let (url, state, push) = match change {
+                history::Change::Push { url, state } => (url, state, true),
+                history::Change::Replace { url, state } => (url, state, false),
+                history::Change::Traverse(delta) => {
+                    traversals.push(delta);
+                    continue;
+                }
+            };
+            let entry = &self.history[self.current];
+            let updated = Entry {
+                url: url.clone(),
+                state,
+                ..entry.clone()
+            };
+            if push {
+                self.push_entry(updated);
+            } else {
+                self.history[self.current] = updated;
+            }
+            self.page.as_mut().unwrap().set_history_url(url);
+            url_changed = true;
+        }
+        if url_changed {
+            self.address = self.history[self.current].url.to_string();
+        }
+        traversals
+    }
+
+    fn poll_history(&mut self) {
+        let had_changes = self.page.as_ref().is_some_and(Page::has_history_changes);
+        let traversals = self.commit_history_changes();
+        if had_changes {
+            self.emit(None, None, true);
+        }
+        for delta in traversals {
+            let scroll = self.history[self.current].scroll;
+            let cancel = AtomicBool::new(false);
+            if delta == 0 {
+                self.navigate(Action::Reload, scroll, &cancel);
+            } else if let Some(index) = self.current.checked_add_signed(delta as isize)
+                && index < self.history.len()
+            {
+                self.load_target(
+                    self.history[index].url.clone(),
+                    Navigation::Direct,
+                    HistoryAction::Select(index),
+                    scroll,
+                    &cancel,
+                );
+            }
+        }
+    }
+
+    fn handle(&mut self, command: Command) {
+        let session = self;
+        match command {
+            Command::AgentPage { request, cancel } => {
+                let id = request.id;
+                let outcome = session.agent_page(request, &cancel);
+                session.agent_signal = Some(agent_page::Signal { request: id, outcome });
+                session.emit(None, None, false);
+            }
+            Command::StorageChanged => {
+                if let Some(page) = &mut session.page
+                    && page.scripts().poll_storage()
+                {
+                    session
+                        .network
+                        .refresh_assets(page, &AtomicBool::new(false));
+                    session.render(None, false);
+                }
+            }
+            Command::Navigate {
+                action,
+                version,
+                scroll,
+                cancel,
+            } => {
+                session.version = version;
+                if cancel.load(Ordering::Relaxed) {
+                    session.emit(None, None, true);
+                } else {
+                    session.navigate(action, scroll, &cancel);
+                }
+            }
+            Command::Stop(version) => {
+                session.version = version;
+                if let Some(page) = &mut session.page {
+                    page.cancel_images();
+                }
+                session.restore_displayed_address();
+                session.status = "読み込みを停止しました。".to_string();
+                if session.page.is_some() {
+                    session.render(None, true);
+                } else {
+                    session.emit(None, None, true);
+                }
+            }
+            Command::Edit { id, value } => session.edit(id, value),
+            Command::FillCredential { id, version, origin, field, value, login } => {
+                session.fill_credential(id, version, &origin, field, value, login);
+            }
+            Command::DismissEditor { id, version } => {
+                if version == session.version && session.editing.is_some_and(|(open, _)| open == id) {
+                    session.finish_edit();
+                    session.emit(None, None, false);
+                }
+            }
+            Command::Choose {
+                select,
+                option,
+                version,
+                cancel,
+            } => {
+                session.version = version;
+                session.choose(select, option, &cancel);
+            }
+            Command::Commit {
+                id,
+                version,
+                scroll,
+                cancel,
+            } => {
+                session.version = version;
+                session.commit(id, scroll, &cancel);
+            }
+            Command::Resize {
+                viewport,
+                zoom,
+                scroll,
+            } => {
+                let jump = (session.zoom != zoom && session.pending_jump.is_none())
+                    .then_some(Jump::Offset(scroll));
+                session.viewport = viewport;
+                session.zoom = zoom;
+                session.hovered_link = None;
+                session.cursor = None;
+                if let Some(page) = &mut session.page {
+                    page.set_viewport(viewport);
+                    session
+                        .network
+                        .refresh_assets(page, &AtomicBool::new(false));
+                }
+                session.render(jump, false);
+            }
+            Command::ViewportOffset { scroll, version } => {
+                if version == session.version && session.viewport_offset != scroll {
+                    session.viewport_offset = scroll;
+                    if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
+                        page.prioritize_visible_frames(layout, session.viewport, scroll);
+                        page.scripts().sample_intersections(layout, session.viewport, scroll);
+                    }
+                }
+            }
+            Command::Click {
+                x,
+                y,
+                input,
+                version,
+                scroll,
+                cancel,
+            } => {
+                session.version = version;
+                if session.scrollbar_drag.take().is_some() && !input.middle {
+                    session.emit(None, None, true);
+                } else {
+                    session.click(x, y, input, scroll, &cancel);
+                }
+            }
+            Command::Hover(point) => session.hover(point),
+            Command::BeginSelection { point, version } if version == session.version => {
+                session.begin_selection(point);
+            }
+            Command::ExtendSelection { point, version } if version == session.version => {
+                session.extend_selection(point);
+            }
+            Command::SelectAll(version) if version == session.version => {
+                if let Some(layout) = &session.layout {
+                    session.update_selection(find::TextSelection::all(layout));
+                    session.emit(None, None, false);
+                }
+            }
+            Command::CopySelection(version) if version == session.version => {
+                if !session.selected_text.is_empty() {
+                    session.clipboard = Some(session.selected_text.clone());
+                    session.emit(None, None, false);
+                } else if let Some(node) = session.selected_image {
+                    session.use_image(node, false);
+                }
+            }
+            Command::ImageAction { node, version, save } if version == session.version => {
+                session.use_image(node, save);
+            }
+            Command::ContextMenu { point, widget_point, version } if version == session.version => {
+                session.context_menu(point, widget_point);
+            }
+            Command::AlignEditor { id, alignment } if session.editing.is_some_and(|(open, _)| open == id) => {
+                if let Some(page) = &mut session.page {
+                    page.scripts().align_control(id, alignment);
+                    session.render(None, false);
+                }
+            }
+            Command::BeginSelection { .. } | Command::ExtendSelection { .. }
+                | Command::SelectAll(_) | Command::CopySelection(_) | Command::ContextMenu { .. } | Command::AlignEditor { .. }
+                | Command::ImageAction { .. } => {}
+
+            Command::ReleaseScrollbar => session.scrollbar_drag = None,
+            Command::Scroll {
+                x,
+                y,
+                delta,
+                version,
+            } => {
+                if version == session.version {
+                    session.scroll(x, y, delta);
+                }
+            }
+            Command::FocusNext { reverse, scroll } => session.focus_next(reverse, scroll),
+            Command::ActivateFocus {
+                version,
+                scroll,
+                cancel,
+            } => {
+                session.version = version;
+                let focused = session
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.forms().focused(page.document()));
+                if let Some(id) = focused {
+                    session.activate_node(id, PointerClick::default(), scroll, &cancel);
+                } else {
+                    session.emit(None, None, true);
+                }
+            }
+
+            Command::Find(query, direction) => session.find_text(query, direction),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    url: Url,
+    scroll: f64,
+    posted: bool,
+    document: u64,
+    state: history::HistoryState,
+}
+
+enum HistoryAction {
+    Push(Option<f64>),
+    Select(usize),
+    Replace,
+}
+
+enum Navigation {
+    Direct,
+    Link(Url, Option<String>),
+    Form(Submission),
+}
+
+struct Session {
+    network: Network,
+    sender: mpsc::Sender<View>,
+    page: Option<Page>,
+    layout: Option<Arc<LayoutPage>>,
+    agent_snapshot: Option<(u64, agent_page::Snapshot)>,
+    agent_signal: Option<agent_page::Signal>,
+    scroll_regions: HashMap<NodeId, [f64; 2]>,
+    autoscroll: bool,
+    scroll_offsets: HashMap<NodeId, [f64; 2]>,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    scroll_delta: f64,
+    viewport_offset: f64,
+    viewport: Viewport,
+    zoom: u16,
+    history: Vec<Entry>,
+    current: usize,
+    document: u64,
+    version: u64,
+    address: String,
+    status: String,
+    loading: bool,
+    pending_jump: Option<Jump>,
+    editing: Option<(NodeId, bool)>,
+    credential_editor_changed: bool,
+    script_redraw: Option<Instant>,
+    initial_script_navigation: bool,
+    last_frame: Option<Instant>,
+    hovered_link: Option<String>,
+    cursor: Option<String>,
+    selection_start: Option<find::TextPosition>,
+    selection_update: Option<find::TextSelection>,
+    selected_text: String,
+    clipboard: Option<String>,
+    clipboard_image: Option<Vec<u8>>,
+    selected_image: Option<NodeId>,
+    selection_rects: Vec<Rect>,
+    context_menu: Option<ContextMenu>,
+    drag_target: Option<DragTarget>,
+    visit: bool,
+    committed: bool,
+    find: find::Result,
+    find_clip: Rect,
+    find_update: Option<find::Update>,
+    focus_chrome: bool,
+    download: Option<Download>,
+    new_tab: Option<NewTab>,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbarDrag {
+    node: NodeId,
+    start_x: f64,
+    start_offset: f64,
+    scale: f64,
+}
+
+enum Jump {
+    Focus(NodeId, f64),
+    Top,
+    Fragment(String),
+    Offset(f64),
+}
+
+impl Session {
+    fn new(sender: mpsc::Sender<View>, network: Network, zoom: u16) -> Self {
+        let scale = f64::from(zoom) / 100.0;
+        Self {
+            network,
+            sender,
+            page: None,
+            layout: None,
+            agent_snapshot: None,
+            agent_signal: None,
+            scroll_regions: HashMap::new(),
+            autoscroll: false,
+            scroll_offsets: HashMap::new(),
+            scrollbar_drag: None,
+            scroll_delta: 0.0,
+            viewport_offset: 0.0,
+            viewport: Viewport {
+                width: 1000.0 / scale,
+                height: 700.0 / scale,
+            },
+            zoom,
+            history: Vec::new(),
+            current: 0,
+            document: 0,
+            version: 0,
+            address: String::new(),
+            status: String::new(),
+            loading: false,
+            pending_jump: None,
+            editing: None,
+            credential_editor_changed: false,
+            script_redraw: None,
+            initial_script_navigation: false,
+            last_frame: None,
+            hovered_link: None,
+            cursor: None,
+            selection_start: None,
+            selection_update: None,
+            selected_text: String::new(),
+            clipboard: None,
+            clipboard_image: None,
+            selected_image: None,
+            selection_rects: Vec::new(),
+            context_menu: None,
+            drag_target: None,
+            visit: false,
+            committed: false,
+            find: find::Result::default(),
+            find_clip: Rect::default(),
+            find_update: None,
+            focus_chrome: false,
+            download: None,
+            new_tab: None,
+        }
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        self.history.truncate(self.current + 1);
+        self.history.push(entry);
+        if self.history.len() > history::CAPACITY {
+            self.history.remove(0);
+        }
+        self.current = self.history.len() - 1;
+    }
+
+    fn navigate(&mut self, action: Action, scroll: f64, cancel: &AtomicBool) {
+        self.hovered_link = None;
+        self.cursor = None;
+        let (url, action) = match action {
+            Action::DownloadExtension(listing) => {
+                self.status = "拡張機能を取得中…".into();
+                self.emit(None, None, false);
+                match self.network.prepare_extension(listing, cancel) {
+                    Ok(download) => {
+                        self.download = Some(download);
+                        self.status.clear();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.emit(None, None, true);
+                return;
+            }
+            Action::InstallExtension(listing, profile) => {
+                use crate::extensions::registry::{InstallOutcome, Registry};
+
+                self.status = "拡張機能を検証してインストール中…".into();
+                self.emit(None, None, false);
+                self.status = match Registry::open(&profile).and_then(|mut registry| {
+                    self.network.install_listing(listing, &mut registry, cancel)
+                }) {
+                    Ok(InstallOutcome::Installed(entry)) => {
+                        format!("{} {} をインストールしました。", entry.name, entry.version)
+                    }
+                    Ok(InstallOutcome::Updated(entry)) => {
+                        format!("{} を {} に更新しました。", entry.name, entry.version)
+                    }
+                    Ok(InstallOutcome::Unchanged(entry)) => {
+                        format!("{} {} は登録済みです。", entry.name, entry.version)
+                    }
+                    Err(error) => error.to_string(),
+                };
+                self.emit(None, None, true);
+                return;
+            }
+            Action::Link(url, source) => {
+                self.load_target(
+                    url,
+                    Navigation::Link(source, None),
+                    HistoryAction::Push(None),
+                    scroll,
+                    cancel,
+                );
+                return;
+            }
+            Action::Address(input, offset) => match address_with_search(&input, self.network.preferences().search_engine) {
+                Ok(url) => (url, HistoryAction::Push(offset)),
+                Err(error) => {
+                    self.status = error.to_string();
+                    self.emit(None, None, true);
+                    return;
+                }
+            },
+            Action::Back => {
+                let Some(index) = self.current.checked_sub(1) else {
+                    self.emit(None, None, true);
+                    return;
+                };
+                (
+                    self.history[index].url.clone(),
+                    HistoryAction::Select(index),
+                )
+            }
+            Action::Forward => {
+                let index = self.current + 1;
+                let Some(entry) = self.history.get(index) else {
+                    self.emit(None, None, true);
+                    return;
+                };
+                (entry.url.clone(), HistoryAction::Select(index))
+            }
+            Action::Reload => {
+                let Some(entry) = self.history.get(self.current) else {
+                    self.emit(None, None, true);
+                    return;
+                };
+                (entry.url.clone(), HistoryAction::Replace)
+            }
+        };
+        self.load_target(url, Navigation::Direct, action, scroll, cancel);
+    }
+
+    fn restore_displayed_address(&mut self) {
+        self.address = self.page.as_ref()
+            .filter(|page| page.url().as_str() != "kaze:home")
+            .map_or_else(String::new, |page| page.url().to_string());
+    }
+
+    fn load_target(
+        &mut self,
+        url: Url,
+        navigation: Navigation,
+        action: HistoryAction,
+        scroll: f64,
+        cancel: &AtomicBool,
+    ) {
+        self.hovered_link = None;
+        self.cursor = None;
+        self.scrollbar_drag = None;
+        self.selection_start = None;
+        self.update_selection(find::TextSelection::default());
+        self.finish_edit();
+        if matches!(action, HistoryAction::Push(_)) {
+            if let Some(entry) = self.history.get_mut(self.current) {
+                entry.scroll = scroll.max(0.0);
+            }
+            // Click and submit handlers may rewrite history before their default navigation.
+            self.commit_history_changes();
+        }
+        let stored = match action {
+            HistoryAction::Select(index) => self.history.get(index).cloned(),
+            HistoryAction::Replace => self.history.get(self.current).cloned(),
+            HistoryAction::Push(_) => None,
+        };
+        let same_entry_document = matches!(action, HistoryAction::Select(_))
+            && stored
+                .as_ref()
+                .is_some_and(|entry| entry.document == self.document);
+        if !same_entry_document && stored.as_ref().is_some_and(|entry| entry.posted) {
+            self.status = "フォームの再送信が必要です。送信元のページから送信してください。".into();
+            self.emit(None, None, true);
+            return;
+        }
+        self.address = url.as_str().to_owned();
+        if let Some(entry) = self.history.get_mut(self.current) {
+            entry.scroll = scroll.max(0.0);
+        }
+        let target_scroll = match action {
+            HistoryAction::Select(index) => Some(self.history[index].scroll),
+            HistoryAction::Replace => Some(scroll.max(0.0)),
+            HistoryAction::Push(offset) => offset,
+        };
+        let reuse = !matches!(
+            navigation,
+            Navigation::Form(_) | Navigation::Link(_, Some(_))
+        ) && !matches!(action, HistoryAction::Replace)
+            && self.page.as_ref().is_some_and(|page| {
+                let previous = page.url();
+                same_entry_document
+                    || matches!(action, HistoryAction::Push(_))
+                        && (url.fragment().is_some() || previous.fragment().is_some())
+                        && same_document(previous, &url)
+            });
+        let (index, length) = match action {
+            HistoryAction::Push(_) => {
+                let length = if self.history.is_empty() {
+                    1
+                } else {
+                    (self.current + 2).min(history::CAPACITY)
+                };
+                (length - 1, length)
+            }
+            HistoryAction::Select(index) => (index, self.history.len()),
+            HistoryAction::Replace => (self.current, self.history.len().max(1)),
+        };
+        let mut seed = history::Seed {
+            url: url.clone(),
+            state: stored
+                .as_ref()
+                .map(|entry| entry.state.clone())
+                .unwrap_or_default(),
+            index,
+            length,
+        };
+        if reuse {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let page = self.page.as_mut().unwrap();
+            let hashchange = same_document(page.url(), &url);
+            page.restore_history(&seed, same_entry_document, hashchange);
+        } else {
+            self.loading = matches!(url.scheme(), "http" | "https");
+            if self.loading {
+                self.status = "読み込み中…".to_string();
+                self.emit(None, None, false);
+            }
+            let network = self.network.with_viewport(self.viewport);
+            let initial = Some(history::Seed {
+                url: seed.url.clone(),
+                state: seed.state.clone(),
+                index,
+                length,
+            });
+            let loaded = match navigation {
+                Navigation::Form(request) => network.browse(Browse::Form(request), initial, cancel),
+                Navigation::Link(source, name) => {
+                    network.browse(Browse::Link(url, &source, name), initial, cancel)
+                }
+                Navigation::Direct => network.browse(Browse::Address(url), initial, cancel),
+            };
+            match loaded {
+                Ok(BrowseResult::Page(mut page)) => {
+                    self.document = self
+                        .document
+                        .checked_add(1)
+                        .expect("document sequence exhausted");
+                    if page.url() == &seed.url {
+                        if let Some(entry) = &stored {
+                            for related in &mut self.history {
+                                if related.document == entry.document {
+                                    related.document = self.document;
+                                }
+                            }
+                        }
+                    } else {
+                        seed.state = history::HistoryState::default();
+                    }
+                    self.initial_script_navigation = page.scripts().has_navigation();
+                    self.page = Some(page);
+                    self.scroll_offsets.clear();
+                }
+                Ok(BrowseResult::Download(download)) => {
+                    self.restore_displayed_address();
+                    self.status = self.page.as_ref().map_or_else(String::new, page_status);
+                    self.download = Some(download);
+                    self.emit(None, None, true);
+                    return;
+                }
+                Err(error) => {
+                    if self.page.is_some() {
+                        self.restore_displayed_address();
+                    }
+                    self.status = error.to_string();
+                    self.emit(None, None, true);
+                    return;
+                }
+            }
+        }
+        let page = self.page.as_ref().unwrap();
+        self.address = if page.url().as_str() == "kaze:home" {
+            String::new()
+        } else {
+            page.url().as_str().to_owned()
+        };
+        self.status = page_status(page);
+        let loaded = Entry {
+            url: page.url().clone(),
+            scroll: target_scroll.unwrap_or(0.0),
+            posted: page.was_posted(),
+            document: self.document,
+            state: seed.state,
+        };
+        match action {
+            HistoryAction::Push(_) => self.push_entry(loaded),
+            HistoryAction::Select(index) => {
+                self.current = index;
+                self.history[index] = loaded;
+            }
+            HistoryAction::Replace if self.history.is_empty() => self.push_entry(loaded),
+            HistoryAction::Replace => self.history[self.current] = loaded,
+        }
+        let page = self.page.as_mut().unwrap();
+        if !page.has_history_changes() {
+            page.scripts()
+                .set_history_position(self.current, self.history.len());
+        }
+        self.committed = true;
+        self.visit = !page.was_posted() && matches!(page.url().scheme(), "http" | "https");
+        let jump = if let Some(top) = target_scroll {
+            Jump::Offset(top)
+        } else if let Some(fragment) = page.url().fragment() {
+            Jump::Fragment(decode_fragment(fragment))
+        } else {
+            Jump::Top
+        };
+        self.render(Some(jump), true);
+    }
+
+    fn update_selection(&mut self, selection: find::TextSelection) {
+        self.selected_text.clone_from(&selection.text);
+        self.selected_image = selection.image;
+        self.selection_rects.clone_from(&selection.rects);
+        self.selection_update = Some(selection);
+    }
+
+    fn use_image(&mut self, node: NodeId, save: bool) {
+        let bitmap = self.layout.as_ref().and_then(|layout| layout.fragments().find_map(|(_, fragment)| {
+            if fragment.node == Some(node)
+                && let FragmentKind::Image(paint) = &fragment.kind
+                && paint.visible
+            {
+                return paint.image.clipboard_png();
+            }
+            None
+        }));
+        if let Some(bitmap) = bitmap {
+            if save {
+                self.download = Some(Download::image_png(bitmap));
+            } else {
+                self.clipboard_image = Some(bitmap);
+            }
+        } else {
+            self.status = "画像を取得できませんでした。".into();
+        }
+        self.emit(None, None, false);
+    }
+
+    fn begin_selection(&mut self, point: (f64, f64)) {
+        self.update_selection(find::TextSelection::default());
+        if self.editing.is_some() {
+            self.finish_edit();
+            if let Some(page) = &mut self.page {
+                let _ = page.scripts().focus_element(None);
+            }
+        }
+        self.selection_start = self.layout.as_ref().and_then(|layout| {
+            find::TextPosition::hit(layout, point, true)
+        });
+        let uri = self.page.as_ref().zip(self.layout.as_ref()).and_then(|(page, layout)| {
+            let (node, fragment) = layout.content_at(point.0, point.1)?;
+            let document = page.document();
+            let allowed = std::iter::once(node).chain(forms::ancestors(document, node))
+                .find_map(|id| match document.node(id).attribute("draggable") {
+                    Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
+                    Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
+                    _ => None,
+                }).unwrap_or(true);
+            if !allowed {
+                return None;
+            }
+            page.link(node).or_else(|| {
+                matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible)
+                    .then(|| page.image_url(node)).flatten()
+            })
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.to_string())
+        });
+        self.drag_target = Some(DragTarget { point, uri });
+        if self.layout.as_ref().is_some_and(|layout| layout.scrollbar_at(point.0, point.1).is_some()) {
+            self.click(point.0, point.1, PointerClick::default(), self.viewport_offset, &AtomicBool::new(false));
+        } else {
+            self.emit(None, None, false);
+        }
+    }
+
+    fn extend_selection(&mut self, point: (f64, f64)) {
+        let (Some(start), Some(layout)) = (self.selection_start, &self.layout) else { return };
+        if self.scrollbar_drag.is_none()
+            && let Some(end) = find::TextPosition::hit(layout, point, false)
+        {
+            self.update_selection(find::TextSelection::between(layout, start, end));
+            self.emit(None, None, false);
+        }
+    }
+
+    fn context_menu(&mut self, point: (f64, f64), widget_point: (i32, i32)) {
+        let (Some(page), Some(layout)) = (&self.page, &self.layout) else { return };
+        let link = RasterMeasurer::new().ok().and_then(|mut measure| {
+            page.link_at(layout, self.viewport, point, &mut measure)
+        }).map(|(url, source)| NewTab { url, source, foreground: false });
+        let editable = layout.node_at(point.0, point.1).and_then(|node| {
+            std::iter::once(node).chain(forms::ancestors(page.document(), node))
+                .find(|&id| page.editable_value(id).is_some()
+                    && page.document().node(id).attribute("readonly").is_none()
+                    && !forms::disabled(page.document(), id))
+        });
+        let image = layout.content_at(point.0, point.1).and_then(|(node, fragment)| {
+            matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible).then(|| ImageContext {
+                node,
+                address: page.image_url(node),
+                source: page.url().clone(),
+            })
+        });
+        let selection = self.selection_rects.iter().any(|rect| rect.contains(point.0, point.1));
+        let needs_editor = editable.is_some() && self.editing.map(|(id, _)| id) != editable;
+        if needs_editor {
+            self.selection_start = None;
+            self.update_selection(find::TextSelection::default());
+            self.finish_edit();
+            let page = self.page.as_mut().unwrap();
+            let _ = page.scripts().focus_element(editable);
+            self.editing = editable.map(|id| (id, false));
+        }
+        self.context_menu = Some(ContextMenu { point: widget_point, link, editable: editable.is_some(), selection, image });
+        if needs_editor {
+            self.render(None, false);
+        } else {
+            self.emit(None, None, false);
+        }
+    }
+
+    fn click(&mut self, x: f64, y: f64, input: PointerClick, scroll: f64, cancel: &AtomicBool) {
+        if !input.middle
+            && let Some(bar) = self
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.scrollbar_at(x, y))
+        {
+            let travel = bar.track.width - bar.thumb.width;
+            let maximum = self
+                .scroll_regions
+                .get(&bar.node)
+                .map_or(0.0, |range| range[0]);
+            if travel > 0.0 && maximum > 0.0 {
+                let scale = maximum / travel;
+                let current = self
+                    .scroll_offsets
+                    .get(&bar.node)
+                    .copied()
+                    .unwrap_or_default();
+                let offset = if (bar.thumb.x..=bar.thumb.right()).contains(&bar.x) {
+                    current[0]
+                } else {
+                    ((bar.x - bar.track.x - bar.thumb.width / 2.0) * scale).clamp(0.0, maximum)
+                };
+                self.scrollbar_drag = Some(ScrollbarDrag {
+                    node: bar.node,
+                    start_x: x,
+                    start_offset: offset,
+                    scale,
+                });
+                if self.scroll_region_to(bar.node, [offset, current[1]], (x, y), true) {
+                    return;
+                }
+            }
+            self.emit(None, None, true);
+            return;
+        }
+        if let (Some(page), Some(layout)) = (&mut self.page, &self.layout)
+            && page.has_frames()
+        {
+            let result = RasterMeasurer::new()
+                .map_err(|error| error.to_string())
+                .and_then(|mut measure| {
+                    page.activate_frame(
+                        &self.network,
+                        layout,
+                        self.viewport,
+                        (x, y),
+                        input,
+                        cancel,
+                        &mut measure,
+                    )
+                    .map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(Some(FrameNavigation::Top { url, source })) => {
+                    self.load_target(
+                        url,
+                        Navigation::Link(source, None),
+                        HistoryAction::Push(None),
+                        scroll,
+                        cancel,
+                    );
+                    return;
+                }
+                Ok(Some(FrameNavigation::NewTab {
+                    url,
+                    source,
+                    foreground,
+                })) => {
+                    self.new_tab = Some(NewTab { url, source, foreground });
+                    self.emit(None, None, true);
+                    self.script_redraw = Some(Instant::now());
+                    return;
+                }
+                Err(error) => self.status = error,
+                Ok(None) => {
+                    if let Some(id) = layout.node_at(x, y) {
+                        self.activate_node(id, input, scroll, cancel);
+                    } else {
+                        self.autoscroll = input.middle;
+                        self.emit(None, None, true);
+                    }
+                    return;
+                }
+                Ok(Some(FrameNavigation::Stay)) => self.status.clear(),
+            }
+            self.render(None, true);
+            return;
+        }
+        let Some(id) = self.layout.as_ref().and_then(|layout| layout.node_at(x, y)) else {
+            self.autoscroll = input.middle;
+            self.emit(None, None, true);
+            return;
+        };
+        self.activate_node(id, input, scroll, cancel);
+    }
+
+    fn activate_node(&mut self, id: NodeId, input: PointerClick, scroll: f64, cancel: &AtomicBool) {
+        let Some(page) = &self.page else {
+            self.emit(None, None, true);
+            return;
+        };
+        let document_revision = page.document().revision;
+        let form_revision = page.forms().revision;
+        let focus = page.forms().focus;
+        self.finish_edit();
+        let page = self.page.as_mut().unwrap();
+        let mut target = id;
+        let document = page.document();
+        while document.node(target).name().is_none() {
+            let Some(parent) = document.node(target).parent else {
+                break;
+            };
+            target = parent;
+        }
+        let doc = page.document();
+        if forms::disabled(doc, target)
+            && (forms::input(doc.node(target)).is_some()
+                || forms::is_html(doc.node(target), "button")
+                || forms::is_dropdown(doc.node(target)))
+        {
+            self.render(None, true);
+            return;
+        }
+        if !input.middle {
+            let focused = std::iter::once(target)
+                .chain(forms::ancestors(doc, target))
+                .find(|&id| forms::focusable(doc, id));
+            let _ = page.scripts().focus_element(focused);
+        }
+        let default = match page.scripts().pointer_click(target, input) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                self.status = error.to_string();
+                false
+            }
+        };
+        let link = page.link_target(target)
+            .map(|link| (link.url, link.download.map(str::to_owned), link.new_context));
+        let start_autoscroll = input.middle && default && link.is_none();
+        if default && let Some((url, hint, new_context)) = link {
+            let source = page.script_url().clone();
+            let download = hint.filter(|_| url.origin() == source.origin());
+            let modifier = input.control || input.meta || input.middle;
+            if download.is_none() && (modifier || new_context) {
+                self.new_tab = Some(NewTab {
+                    url,
+                    source,
+                    foreground: !modifier || input.shift,
+                });
+                self.emit(None, None, true);
+                self.script_redraw = Some(Instant::now());
+            } else {
+                self.load_target(
+                    url,
+                    Navigation::Link(source, download),
+                    HistoryAction::Push(None),
+                    scroll,
+                    cancel,
+                );
+            }
+            return;
+        }
+        if !default && self.poll_navigation(scroll, cancel) {
+            return;
+        }
+        let page = self.page.as_mut().unwrap();
+        self.autoscroll = start_autoscroll;
+        if default && !input.middle {
+            let doc = page.document();
+            let mut control = std::iter::once(target)
+                .chain(forms::ancestors(doc, target))
+                .find(|&id| {
+                    let node = doc.node(id);
+                    forms::input(node).is_some()
+                        || forms::is_html(node, "button")
+                        || forms::is_dropdown(node)
+                        || forms::is_html(node, "label")
+                });
+            if let Some(label) = control.filter(|&id| forms::is_html(doc.node(id), "label")) {
+                control = forms::label_control(doc, label);
+                if let Some(id) = control.filter(|&id| !forms::disabled(doc, id))
+                    && !page.scripts().click(id).unwrap_or(false)
+                {
+                    control = None;
+                }
+            }
+            let doc = page.document();
+            let details = control
+                .is_none()
+                .then(|| {
+                    std::iter::once(target)
+                        .chain(forms::ancestors(doc, target))
+                        .find_map(|summary| forms::details_for_summary(doc, summary))
+                })
+                .flatten();
+            if let Some(details) = details {
+                page.scripts().toggle_details(details);
+            }
+            let doc = page.document();
+            if let Some(control) = control.filter(|&id| !forms::disabled(doc, id)) {
+                let node = doc.node(control);
+                if forms::is_submitter(doc, control)
+                    && let Some(form) = forms::owner(doc, control)
+                {
+                    self.submit(form, Some(control), scroll, cancel);
+                    return;
+                }
+                if forms::is_dropdown(node) {
+                    self.editing = Some((control, false));
+                }
+                match forms::input(node) {
+                    Some(Input::Text | Input::Password | Input::Textarea)
+                        if node.attribute("readonly").is_none() =>
+                    {
+                        self.editing = Some((control, false));
+                    }
+                    Some(Input::Checkbox | Input::Radio) => {
+                        let _ = page.scripts().toggle_control(control);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let document_changed = page.document().revision != document_revision;
+        if document_changed {
+            self.network.refresh_assets(page, cancel);
+        }
+        if document_changed || page.forms().revision != form_revision || page.forms().focus != focus
+        {
+            self.render(None, true);
+        } else {
+            self.emit(None, None, true);
+        }
+    }
+
+    fn focus_next(&mut self, reverse: bool, scroll: f64) {
+        self.finish_edit();
+        let (Some(page), Some(layout)) = (&mut self.page, &self.layout) else {
+            return;
+        };
+        let doc = page.document();
+        let mut visible = std::collections::HashSet::new();
+        for (rect, fragment) in layout.fragments() {
+            if rect.width > 0.0
+                && rect.height > 0.0
+                && let Some(node) = fragment.node
+            {
+                for id in std::iter::once(node).chain(forms::ancestors(doc, node)) {
+                    if !visible.insert(id) {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut targets: Vec<_> = doc
+            .walk(crate::html::Document::ROOT)
+            .filter(|(id, _)| visible.contains(id) && forms::focusable(doc, *id))
+            .filter_map(|(id, node)| {
+                let index = node
+                    .attribute("tabindex")
+                    .and_then(|index| index.trim().parse::<i32>().ok())
+                    .unwrap_or(0);
+                (index >= 0).then_some((index == 0, index, id))
+            })
+            .collect();
+        targets.sort_by_key(|&(default_order, index, _)| (default_order, index));
+        if reverse {
+            targets.reverse();
+        }
+        let current = page.forms().focused(doc);
+        let next = targets
+            .iter()
+            .position(|&(_, _, id)| Some(id) == current)
+            .map_or(0, |index| index + 1);
+        let Some(&(_, _, id)) = targets.get(next) else {
+            let _ = page.scripts().focus_element(None);
+            self.focus_chrome = true;
+            self.render(None, false);
+            return;
+        };
+        let _ = page.scripts().focus_element(Some(id));
+        if matches!(
+            forms::input(page.document().node(id)),
+            Some(Input::Text | Input::Password | Input::Textarea)
+        ) && page.document().node(id).attribute("readonly").is_none()
+        {
+            self.editing = Some((id, false));
+        }
+        self.render(Some(Jump::Focus(id, scroll)), false);
+    }
+
+    fn hover(&mut self, point: Option<(f64, f64)>) {
+        if let Some(drag) = self.scrollbar_drag {
+            if let Some((x, y)) = point
+                && x.is_finite()
+                && let Some(range) = self.scroll_regions.get(&drag.node)
+            {
+                let current = self
+                    .scroll_offsets
+                    .get(&drag.node)
+                    .copied()
+                    .unwrap_or_default();
+                let offset =
+                    (drag.start_offset + (x - drag.start_x) * drag.scale).clamp(0.0, range[0]);
+                self.scroll_region_to(drag.node, [offset, current[1]], (x, y), false);
+            }
+            return;
+        }
+        let (link, cursor) = point.zip(self.page.as_ref().zip(self.layout.as_deref()))
+            .map_or((None, None), |(point, (page, layout))| pointer_at(page, layout, point));
+        if link != self.hovered_link || cursor != self.cursor {
+            self.hovered_link = link;
+            self.cursor = cursor;
+            self.emit(None, None, false);
+        }
+    }
+
+    fn scroll(&mut self, x: f64, y: f64, delta: [f64; 2]) {
+        if !delta.iter().all(|delta| delta.is_finite()) || delta == [0.0; 2] {
+            return;
+        }
+        if let (Some(page), Some(layout)) = (&self.page, &self.layout)
+            && let Some(hit) = layout
+                .node_at(x, y)
+                .or_else(|| layout.scrollbar_at(x, y).map(|hit| hit.node))
+        {
+            let doc = page.document();
+            let update = std::iter::once(hit)
+                .chain(forms::ancestors(doc, hit))
+                .find_map(|id| {
+                    let maximum = *self.scroll_regions.get(&id)?;
+                    let current = self.scroll_offsets.get(&id).copied().unwrap_or_default();
+                    let next =
+                        [0, 1].map(|axis| (current[axis] + delta[axis]).clamp(0.0, maximum[axis]));
+                    (next != current).then_some((id, next))
+                });
+            if let Some((id, next)) = update
+                && self.scroll_region_to(id, next, (x, y), false)
+            {
+                return;
+            }
+        }
+        self.scroll_delta = delta[1];
+        self.emit(None, None, false);
+    }
+
+    fn scroll_region_to(
+        &mut self,
+        id: NodeId,
+        next: [f64; 2],
+        point: (f64, f64),
+        done: bool,
+    ) -> bool {
+        let (Some(page), Some(layout)) = (&self.page, &mut self.layout) else {
+            return false;
+        };
+        let current = self.scroll_offsets.get(&id).copied().unwrap_or_default();
+        if current == next {
+            return false;
+        }
+        self.scroll_offsets.insert(id, next);
+        let delta = [0, 1].map(|axis| next[axis] - current[axis]);
+        Arc::make_mut(layout).offset_scroll_contents(|node| (node == id).then_some(delta));
+        (self.hovered_link, self.cursor) = pointer_at(page, layout, point);
+        if !self.find.query.is_empty() {
+            self.find.refresh(layout, self.find_clip, false);
+            self.find_update = Some(find::Update {
+                result: self.find.clone(),
+                reveal: false,
+            });
+        }
+        let frame = Frame::new(Arc::clone(layout));
+        if let Some(page) = &mut self.page {
+            page.prioritize_visible_frames(layout, self.viewport, self.viewport_offset);
+            page.scripts().sample_intersections(layout, self.viewport, self.viewport_offset);
+        }
+        self.emit(Some(frame), None, done);
+        true
+    }
+
+    fn agent_page(&mut self, request: agent_page::Request, cancel: &AtomicBool) -> agent_page::Outcome {
+        let agent_page::Request { id, observation, version, origin, top, operation: action } = request;
+        use agent_page::{Click, Operation, Outcome};
+        if cancel.load(Ordering::Relaxed) {
+            return Outcome::Error("AI の操作は中止されました。".into());
+        }
+        if self.version != version || !top.is_finite() || top < 0.0 {
+            return Outcome::Error("タブの状態が変わりました。".into());
+        }
+        if self.loading {
+            return Outcome::Busy;
+        }
+        let (Some(page), Some(layout)) = (&self.page, &self.layout) else {
+            return Outcome::Error("読み取れるページがありません。".into());
+        };
+        if !agent_page::public_url(page.script_url()) {
+            return Outcome::Error("Web ページで実行してください。".into());
+        }
+        if page.script_url().origin().ascii_serialization() != origin {
+            self.agent_snapshot = None;
+            return Outcome::Handoff("対象ページのサイトが切り替わりました。アドレスを確認してから共有を再開してください。".into());
+        }
+        if let Some(reason) = agent_page::handoff(page) {
+            self.agent_snapshot = None;
+            return Outcome::Handoff(reason);
+        }
+        match action {
+            Operation::Read => {
+                let (result, snapshot) = agent_page::observe(page, layout, self.viewport, top, self.document);
+                self.agent_snapshot = Some((id, snapshot));
+                Outcome::Page(result)
+            }
+            Operation::Capture => {
+                if page.document().walk(crate::html::Document::ROOT).any(|(_, node)| forms::is_html(node, "iframe")) {
+                    return Outcome::Error("埋め込みフレームのあるページでは撮影できません。".into());
+                }
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                match Frame::new(Arc::clone(layout)).agent_png(self.viewport.width, self.viewport.height, top) {
+                    Ok(png) => Outcome::Image(STANDARD.encode(png)),
+                    Err(error) => Outcome::Error(error.to_string()),
+                }
+            }
+            Operation::Click { element, .. } | Operation::Fill { element, .. } => {
+                let Some((node, label)) = self.agent_snapshot.as_ref().and_then(|(read, snapshot)| {
+                    (Some(*read) == observation).then(|| {
+                        snapshot.target(page, layout, self.viewport, top, self.document, element)
+                    }).flatten()
+                }) else {
+                    return Outcome::Error("要素が移動したかページが変わりました。ページを読み直してください。".into());
+                };
+                if let Operation::Click { approved, .. } = action {
+                    match agent_page::click(page, node, label, approved) {
+                        Click::Review(message) => return Outcome::Review(message),
+                        Click::Handoff(message) => return Outcome::Handoff(message),
+                        Click::Activate(node) => self.activate_node(node, PointerClick::default(), top, cancel),
+                        Click::Navigate(url) => {
+                            let source = page.script_url().clone();
+                            self.load_target(url, Navigation::Link(source, None), HistoryAction::Push(None), top, cancel);
+                        }
+                    }
+                } else if let Operation::Fill { value, .. } = action {
+                    if !agent_page::fillable(page.document(), node) {
+                        return Outcome::Handoff("この入力欄はページで操作してください。".into());
+                    }
+                    if self.editing.is_some() {
+                        return Outcome::Handoff("ページ上で編集中の入力を終えてから再開してください。".into());
+                    }
+                    if let Some(page) = self.page.as_mut() {
+                        if page.scripts().edit_control(node, value).is_err() {
+                            return Outcome::Error("入力欄を更新できませんでした。".into());
+                        }
+                    }
+                    self.render(None, true);
+                }
+                self.agent_snapshot = None;
+                Outcome::Done
+            }
+        }
+    }
+
+    fn fill_credential(
+        &mut self,
+        id: NodeId,
+        version: u64,
+        origin: &str,
+        field: CredentialField,
+        mut value: String,
+        login: Option<String>,
+    ) {
+        use zeroize::{Zeroize, Zeroizing};
+
+        let mut login = login.map(Zeroizing::new);
+        let accepted = version == self.version
+            && self.editing.is_some_and(|(open, _)| open == id)
+            && self.page.as_ref().is_some_and(|page| can_fill_credential(page.document(), page.script_url(), id, origin, field));
+        if accepted && let Some(page) = self.page.as_mut() {
+            let login_filled = login.take().is_none_or(|mut value| {
+                let target = paired_login(page.document(), id);
+                target.is_some_and(|target| {
+                    page.scripts().edit_control(target, std::mem::take(&mut *value)).is_ok()
+                        && can_fill_credential(page.document(), page.script_url(), id, origin, field)
+                })
+            });
+            if login_filled {
+                self.credential_editor_changed = true;
+                self.edit(id, value);
+                return;
+            }
+        }
+        value.zeroize();
+        self.status = "入力先を確認できません。対象の欄を選び、1項目ずつ入力してください。".into();
+        self.emit(None, None, false);
+    }
+
+    fn edit(&mut self, id: NodeId, value: String) {
+        if !self.editing.is_some_and(|editing| editing.0 == id) || value.len() > 64 * 1024 {
+            return;
+        }
+        if let Some(page) = self.page.as_mut() {
+            let _ = page.scripts().edit_control(id, value);
+            self.editing = Some((id, true));
+            self.render(None, true);
+        }
+    }
+
+    fn choose(&mut self, select: NodeId, option: NodeId, cancel: &AtomicBool) {
+        if self.editing.map(|(id, _)| id) != Some(select) {
+            self.emit(None, None, true);
+            return;
+        }
+        self.editing = None;
+        if let Some(page) = self.page.as_mut() {
+            if let Err(error) = page.scripts().choose_option(select, option) {
+                self.status = error.to_string();
+            }
+            self.network.refresh_assets(page, cancel);
+            self.render(None, true);
+        }
+    }
+
+    fn finish_edit(&mut self) {
+        if let Some((id, true)) = self.editing.take()
+            && let Some(page) = self.page.as_mut()
+        {
+            let _ = page.scripts().change_control(id);
+        }
+    }
+
+    fn commit(&mut self, id: NodeId, scroll: f64, cancel: &AtomicBool) {
+        if !self.editing.is_some_and(|editing| editing.0 == id) {
+            self.emit(None, None, true);
+            return;
+        }
+        self.finish_edit();
+        if let Some(page) = self.page.as_mut() {
+            let doc = page.document();
+            if let Some(form) = forms::owner(doc, id) {
+                let submitter = doc.walk(crate::html::Document::ROOT).find_map(|(id, _)| {
+                    (forms::is_submitter(doc, id) && forms::owner(doc, id) == Some(form))
+                        .then_some(id)
+                });
+                if !submitter.is_some_and(|id| forms::disabled(doc, id)) {
+                    let enabled = submitter.map_or_else(
+                        || {
+                            doc.walk(crate::html::Document::ROOT)
+                                .filter(|&(id, node)| {
+                                    matches!(
+                                        forms::input(node),
+                                        Some(Input::Text | Input::Password)
+                                    ) && forms::owner(doc, id) == Some(form)
+                                })
+                                .take(2)
+                                .count()
+                                <= 1
+                        },
+                        |_| true,
+                    );
+                    if enabled
+                        && submitter.is_none_or(|id| page.scripts().click(id).unwrap_or(false))
+                    {
+                        self.submit(form, submitter, scroll, cancel);
+                        return;
+                    }
+                }
+            }
+        }
+        self.render(None, true);
+    }
+
+    fn submit(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        scroll: f64,
+        cancel: &AtomicBool,
+    ) {
+        let page = self.page.as_mut().unwrap();
+        let search_engine = self.network.preferences().search_engine;
+        match page.form_submission_with_search(form, submitter, search_engine) {
+            Ok(Some(submission)) => {
+                self.load_target(
+                    submission.url().clone(),
+                    Navigation::Form(submission),
+                    HistoryAction::Push(None),
+                    scroll,
+                    cancel,
+                );
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+        self.network.refresh_assets(page, cancel);
+        self.render(None, true);
+    }
+
+    fn render(&mut self, jump: Option<Jump>, done: bool) {
+        self.script_redraw = None;
+        self.last_frame = Some(Instant::now());
+        if jump.is_some() {
+            self.pending_jump = jump;
+        }
+        let Some(page) = &mut self.page else { return };
+        page.enable_css_animations();
+        let frame = (|| {
+            let mut measure = RasterMeasurer::new()?;
+            let (mut layout, retry) =
+                page.layout_for_render(self.viewport, &mut measure, f64::from(self.zoom) / 100.0);
+            if retry {
+                self.script_redraw = Some(Instant::now() + Duration::from_millis(17));
+            }
+            self.scroll_regions = layout.scroll_regions().collect();
+            self.scroll_offsets.retain(|id, offset| {
+                let Some(&maximum) = self.scroll_regions.get(id) else {
+                    return false;
+                };
+                *offset = [0, 1].map(|axis| offset[axis].min(maximum[axis]));
+                *offset != [0.0; 2]
+            });
+            if !self.scroll_offsets.is_empty() {
+                layout.offset_scroll_contents(|id| self.scroll_offsets.get(&id).copied());
+            }
+            let layout = Arc::new(layout);
+            let frame = Frame::new(Arc::clone(&layout));
+            let offset = self.pending_jump.take().map(|jump| match jump {
+                Jump::Top => 0.0,
+                Jump::Offset(offset) => offset,
+                Jump::Focus(node, scroll) => focus_y(page, &layout, node)
+                    .filter(|rect| rect.y < scroll || rect.bottom() > scroll + self.viewport.height)
+                    .map_or(scroll, |rect| {
+                        (rect.y - self.viewport.height / 4.0).max(0.0)
+                    }),
+                Jump::Fragment(fragment) => anchor_y(page, &layout, &fragment).unwrap_or(0.0),
+            });
+            if let Some(offset) = offset {
+                self.viewport_offset = offset;
+            }
+            page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
+            page.scripts().sample_intersections(&layout, self.viewport, self.viewport_offset);
+            self.find_clip = layout.container;
+            if !self.find.query.is_empty() {
+                self.find.refresh(&layout, self.find_clip, self.committed);
+                self.find_update = Some(find::Update {
+                    result: self.find.clone(),
+                    reveal: false,
+                });
+            }
+            self.layout = Some(layout);
+            Ok::<_, crate::raster::RasterError>((frame, offset))
+        })();
+        match frame {
+            Ok((frame, offset)) => self.emit(Some(frame), offset, done),
+            Err(error) => {
+                self.status = error.to_string();
+                self.emit(None, None, done);
+            }
+        }
+    }
+
+    fn find_text(&mut self, query: String, direction: find::Direction) {
+        if query != self.find.query {
+            self.find = find::Result {
+                query,
+                ..Default::default()
+            };
+            if let Some(layout) = &self.layout {
+                self.find.refresh(layout, self.find_clip, true);
+            }
+        }
+        self.find.select(direction);
+        self.find_update = Some(find::Update {
+            result: self.find.clone(),
+            reveal: true,
+        });
+        self.emit(None, None, false);
+    }
+
+    fn emit(&mut self, frame: Option<Frame>, jump: Option<f64>, done: bool) {
+        self.loading &= !done;
+        let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
+        let _ = self.sender.send(View {
+            agent: self.agent_signal.take(),
+            version: self.version,
+            url: self.address.clone(),
+            title: self
+                .page
+                .as_ref()
+                .map_or_else(|| "Kaze Browser".to_owned(), Page::title),
+            status: self.status.clone(),
+            back: self.current > 0,
+            forward: self.current + 1 < self.history.len(),
+            page_height: frame.as_ref().map(Frame::height),
+            page_background: frame.as_ref().map(Frame::background),
+            frame,
+            zoom: self.zoom,
+            jump,
+            scroll_delta: std::mem::take(&mut self.scroll_delta),
+            scroll_regions,
+            autoscroll: std::mem::take(&mut self.autoscroll),
+            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections),
+            done,
+            loading: self.loading,
+            focus_chrome: std::mem::take(&mut self.focus_chrome),
+            credential_editor_changed: std::mem::take(&mut self.credential_editor_changed),
+            editor: self.editing.and_then(|(id, _)| {
+                let page = self.page.as_ref()?;
+                let (mut rect, paint) = self.layout.as_ref()?.box_data(id)?;
+                let doc = page.document();
+                let kind = if forms::is_dropdown(doc.node(id)) {
+                    let options = forms::select_options(doc, id);
+                    let active = page.forms().selection(doc, id, &options).first().copied();
+                    let options = options
+                        .into_iter()
+                        .filter(|&option| !forms::option_disabled(doc, option, id))
+                        .map(|option| (option, forms::option_label(doc, option)))
+                        .collect::<Vec<_>>();
+                    if options.is_empty() {
+                        return None;
+                    }
+                    EditorKind::Dropdown { options, active }
+                } else {
+                    let (value, kind) = page.editable_value(id)?;
+                    let [top, right, bottom, left] = std::array::from_fn::<_, 4, _>(|side| {
+                        paint.border_width[side] + paint.padding[side]
+                    });
+                    rect.x += left;
+                    rect.y += top;
+                    rect.width = (rect.width - left - right).max(1.0);
+                    rect.height = (rect.height - top - bottom).max(1.0);
+                    if kind == Input::Textarea {
+                        EditorKind::Textarea(value)
+                    } else {
+                        EditorKind::Entry {
+                            value,
+                            password: kind == Input::Password,
+                        }
+                    }
+                };
+                let alignment = paint.text_alignment;
+                let credential_field = CredentialField::at(doc, id);
+                let credential_has_login = credential_field == Some(CredentialField::Password)
+                    && paired_login(doc, id).is_some();
+                Some(Editor { id, rect, kind, alignment, credential_field, credential_has_login })
+            }),
+            hovered_link: self.hovered_link.clone(),
+            cursor: self.cursor.clone(),
+            visit: std::mem::take(&mut self.visit),
+            committed: std::mem::take(&mut self.committed),
+            home: self.page.as_ref().is_some_and(|page| page.url().as_str() == "kaze:home"),
+            find: self.find_update.take(),
+            download: self.download.take(),
+            new_tab: self.new_tab.take(),
+            selection: self.selection_update.take(),
+            clipboard: self.clipboard.take(),
+            clipboard_image: self.clipboard_image.take(),
+            context_menu: self.context_menu.take(),
+            drag_target: self.drag_target.take(),
+        });
+    }
+}
+
+fn paired_login(doc: &crate::html::Document, id: NodeId) -> Option<NodeId> {
+    let form = forms::owner(doc, id)?;
+    let mut fields = doc.walk(crate::html::Document::ROOT).filter(|&(node, _)| {
+        node != id && forms::owner(doc, node) == Some(form)
+            && CredentialField::at(doc, node) == Some(CredentialField::Login)
+    });
+    let (login, _) = fields.next()?;
+    fields.next().is_none().then_some(login)
+}
+
+fn can_fill_credential(
+    doc: &crate::html::Document,
+    source: &Url,
+    id: NodeId,
+    origin: &str,
+    field: CredentialField,
+) -> bool {
+    use super::password_vault::https_origin;
+    use crate::browser::{document_base, resource_address};
+
+    if https_origin(source.as_str()).as_deref() != Some(origin)
+        || !doc.walk(crate::html::Document::ROOT).any(|(node, _)| node == id)
+        || !CredentialField::at(doc, id).is_some_and(|kind| kind.accepts(field))
+    {
+        return false;
+    }
+    let Some(form) = forms::owner(doc, id) else { return true };
+    let base = document_base(doc, source);
+    let same_site = |action: Option<&str>| {
+        action.filter(|value| !value.trim().is_empty()).is_none_or(|action| {
+            resource_address(&base, action).and_then(|url| https_origin(url.as_str())).as_deref()
+                == Some(origin)
+        })
+    };
+    same_site(doc.node(form).attribute("action"))
+        && doc.walk(crate::html::Document::ROOT).all(|(node, element)| {
+            !forms::is_submitter(doc, node) || forms::owner(doc, node) != Some(form)
+                || same_site(element.attribute("formaction"))
+        })
+}
+
+fn frame_scroll_regions(layout: &Option<Arc<LayoutPage>>) -> Vec<(Rect, [bool; 2])> {
+    layout.as_ref().map_or_else(Vec::new, |layout| {
+        layout.fragments().filter_map(|(rect, fragment)| {
+            let FragmentKind::Box(paint) = &fragment.kind else { return None };
+            let axes = paint.scroll_max.map(|maximum| maximum > 0.0);
+            (axes != [false; 2]).then_some((rect, axes))
+        }).collect()
+    })
+}
+
+fn page_status(page: &Page) -> String {
+    page.status()
+        .filter(|status| *status >= 400)
+        .map(|status| format!("HTTP {status}"))
+        .unwrap_or_default()
+}
+
+fn pointer_at(page: &Page, layout: &LayoutPage, point: (f64, f64)) -> (Option<String>, Option<String>) {
+    let Some((node, fragment)) = layout.content_at(point.0, point.1) else {
+        return (None, None);
+    };
+    let document = page.document();
+    let link = page.link(node).map(|url| url.to_string());
+    let cursor = if fragment.cursor != Cursor::Auto {
+        Some(fragment.cursor.as_css())
+    } else if std::iter::once(node).chain(forms::ancestors(document, node))
+        .any(|id| {
+            let element = document.node(id);
+            matches!(forms::input(element), Some(Input::Text | Input::Password | Input::Textarea))
+                && element.attribute("readonly").is_none()
+                && !forms::disabled(document, id)
+        }) {
+        Some("text")
+    } else if link.is_some() || std::iter::once(node).chain(forms::ancestors(document, node)).any(|id| {
+        let element = document.node(id);
+        !forms::disabled(document, id) && element.attribute("aria-disabled") != Some("true")
+            && (element.attribute("onclick").is_some() || page.has_click_handler(id)
+                || element.attribute("role").is_some_and(|role| matches!(role, "button" | "link" | "checkbox" | "radio" | "tab"))
+                || forms::input(element).is_some() || forms::is_html(element, "button") || forms::is_html(element, "summary")
+                || forms::is_html(element, "label") && forms::label_control(document, id).is_some())
+    }) {
+        Some("pointer")
+    } else if matches!(&fragment.kind, FragmentKind::Text(text) if text.selectable) {
+        Some("text")
+    } else {
+        None
+    };
+    (link, cursor.map(str::to_owned))
+}
+
+fn same_document(a: &Url, b: &Url) -> bool {
+    a[..url::Position::AfterQuery] == b[..url::Position::AfterQuery]
+}
+
+#[cfg(test)]
+#[test]
+fn credentials_can_be_filled_into_matching_https_login_controls() {
+    let doc = crate::html::parse(r#"
+        <form action="/login">
+          <input id="login" autocomplete="username">
+          <input id="password" type="password">
+        </form>
+        <form action="/next"><input id="first" type="email"></form>
+        <form action="/verify"><input id="second" type="password"></form>
+        <form action="/safe">
+          <input id="unsafe" type="password">
+          <button formaction="https://other.example/log">Continue</button>
+        </form>
+        <input id="otp" autocomplete="one-time-code">
+    "#);
+    let site = "https://vault.example";
+    let source = Url::parse(site).unwrap();
+    let id = |name| doc.element_by_id(name).unwrap();
+    assert_eq!(paired_login(&doc, id("password")), Some(id("login")));
+    assert_eq!(paired_login(&doc, id("second")), None);
+    assert!(can_fill_credential(&doc, &source, id("first"), site, CredentialField::Login));
+    assert!(can_fill_credential(&doc, &source, id("second"), site, CredentialField::Password));
+    assert!(!can_fill_credential(&doc, &source, id("unsafe"), site, CredentialField::Password));
+    assert!(!can_fill_credential(&doc, &source, id("otp"), site, CredentialField::Login));
+    assert!(!can_fill_credential(&doc, &source, id("password"), "https://other.example", CredentialField::Password));
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::js::Value;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn scrolling_the_contents_panel_reveals_a_clickable_section_link() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+            let html = r##"<!doctype html>
+                <style>
+                  body { margin: 0 }
+                  nav { max-height: 40px; overflow: hidden auto }
+                  nav a { display: block; height: 40px }
+                  #spacer { height: 400px }
+                </style>
+                <nav><a href="#top">ページ先頭</a><a href="#概要">概要</a></nav>
+                <div id="spacer"></div><h2><span id="概要"></span>概要</h2>"##;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).unwrap();
+        });
+        crate::fonts::initialize();
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        session.navigate(Action::Address(origin.clone(), None), 0.0, &cancel);
+        session.hover(Some((4.0, 8.0)));
+        assert_eq!(
+            session.hovered_link.as_deref(),
+            Some(format!("{origin}/#top").as_str())
+        );
+        session.scroll(4.0, 8.0, [0.0, 48.0]);
+        assert_eq!(
+            session.hovered_link.as_deref(),
+            Some(format!("{origin}/#%E6%A6%82%E8%A6%81").as_str())
+        );
+        session.scroll(4.0, 8.0, [0.0, 48.0]);
+        assert_eq!(views.try_iter().last().unwrap().scroll_delta, 48.0);
+        session.click(4.0, 8.0, PointerClick::default(), 0.0, &cancel);
+        assert_eq!(session.address, format!("{origin}/#%E6%A6%82%E8%A6%81"));
+        assert!(views.try_iter().last().unwrap().jump.unwrap() >= 440.0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn script_history_and_browser_traversal_share_entries_and_restore_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                requests.send(path).unwrap();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let html = r#"<!doctype html><title>History fixture</title>
+                    <p id="marker">original document</p>
+                    <script>
+                        const bootState = history.state;
+                        let events = [];
+                        addEventListener('popstate', e => events.push(e.state && e.state.step));
+                        if (location.pathname === '/start') {
+                            const state = {step: 1};
+                            history.pushState(state, '', '/phase#one');
+                            state.step = 99;
+                            history.replaceState({step: history.state.step}, '', '/phase#two');
+                            history.pushState({step: 2}, '', '/final?q=Kaze');
+                            document.querySelector('#marker').textContent = 'preserved';
+                        }
+                    </script>"#;
+                write!(stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()).unwrap();
+            }
+        });
+
+        crate::fonts::initialize();
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        session.navigate(
+            Action::Address(format!("{origin}/start"), None),
+            0.0,
+            &cancel,
+        );
+        session.poll_history();
+        assert_eq!(session.history.len(), 3);
+        assert_eq!(session.address, format!("{origin}/final?q=Kaze"));
+        assert_eq!(received.try_recv().unwrap(), "/start");
+
+        let evaluate = |session: &mut Session, script| {
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate(script)
+                .unwrap()
+        };
+        assert_eq!(
+            evaluate(
+                &mut session,
+                "history.length === 3 && history.state.step === 2"
+            ),
+            Value::Boolean(true)
+        );
+        assert_eq!(
+            evaluate(
+                &mut session,
+                r#"
+            let failures = [];
+            try { history.pushState({step: 9}, '', 'https://example.invalid/'); }
+            catch (error) { failures.push(error.name); }
+            try { history.replaceState(() => {}, '', '/wrong'); }
+            catch (error) { failures.push(error.name); }
+            failures.join(',') === 'SecurityError,DataCloneError' &&
+                history.length === 3 && history.state.step === 2 && location.pathname === '/final'
+        "#
+            ),
+            Value::Boolean(true)
+        );
+        session.navigate(Action::Back, 0.0, &cancel);
+        assert_eq!(session.address, format!("{origin}/phase#two"));
+        assert_eq!(
+            evaluate(
+                &mut session,
+                "history.state.step === 1 && events.join(',') === '1' && document.querySelector('#marker').textContent === 'preserved'"
+            ),
+            Value::Boolean(true)
+        );
+        evaluate(&mut session, "history.forward()");
+        session.poll_history();
+        assert_eq!(session.address, format!("{origin}/final?q=Kaze"));
+        assert_eq!(
+            evaluate(&mut session, "events.join(',')"),
+            Value::String("1,2".into())
+        );
+        assert!(
+            received.try_recv().is_err(),
+            "same-document traversal fetched the page"
+        );
+
+        session.navigate(
+            Action::Address(format!("{origin}/other"), None),
+            0.0,
+            &cancel,
+        );
+        session.navigate(Action::Back, 0.0, &cancel);
+        assert_eq!(received.try_recv().unwrap(), "/other");
+        assert_eq!(received.try_recv().unwrap(), "/final?q=Kaze");
+        assert_eq!(
+            evaluate(&mut session, "bootState.step === 2 && history.length === 4"),
+            Value::Boolean(true)
+        );
+        evaluate(&mut session, "history.pushState({step:3}, '', '/branch')");
+        session.poll_history();
+        assert_eq!(session.address, format!("{origin}/branch"));
+        assert_eq!(session.history.len(), 4);
+        assert_eq!(session.history[3].url.path(), "/branch");
+        server.join().unwrap();
+    }
+}
+
+fn decode_fragment(value: &str) -> String {
+    let mut decoded = Vec::new();
+    let mut bytes = value.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut lookahead = bytes.clone();
+            let digit = |value: u8| char::from(value).to_digit(16);
+            if let (Some(a), Some(b)) = (
+                lookahead.next().and_then(digit),
+                lookahead.next().and_then(digit),
+            ) {
+                decoded.push((a * 16 + b) as u8);
+                bytes = lookahead;
+                continue;
+            }
+        }
+        decoded.push(byte);
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn focus_y(page: &Page, layout: &LayoutPage, node: NodeId) -> Option<Rect> {
+    layout.box_rect(node).or_else(|| {
+        layout.fragments().find_map(|(rect, fragment)| {
+            let target = fragment.node?;
+            (target == node || forms::ancestors(page.document(), target).any(|id| id == node))
+                .then_some(rect)
+        })
+    })
+}
+
+fn anchor_y(page: &Page, layout: &LayoutPage, fragment: &str) -> Option<f64> {
+    if fragment.is_empty() {
+        return Some(0.0);
+    }
+    let document = page.document();
+    let id = document.element_by_id(fragment).or_else(|| {
+        document
+            .walk(crate::html::Document::ROOT)
+            .find_map(|(id, node)| {
+                (node.name() == Some("a") && node.attribute("name") == Some(fragment)).then_some(id)
+            })
+    })?;
+    layout.box_rect(id).map(|rect| rect.y).or_else(|| {
+        layout.fragments().find_map(|(rect, fragment)| {
+            let node = fragment.node?;
+            std::iter::successors(Some(node), |&node| document.node(node).parent)
+                .any(|node| node == id)
+                .then_some(rect.y)
+        })
+    })
+}
