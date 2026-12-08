@@ -11,7 +11,9 @@ use landlock::{
 };
 
 pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::Result<()> {
-    // ABI 3 includes restrictions on truncating files through existing paths.
+    // Request every restriction through ABI 3 (including truncation), but let
+    // older kernels enforce the subset they support: ABI 3 needs Linux 6.2+,
+    // while Debian 12 (6.1) and Ubuntu 22.04 (5.15) still have Landlock.
     let abi = ABI::V3;
     let executable = std::env::current_exe()?;
     let binary_dir = executable
@@ -77,7 +79,7 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
     let writable = AccessFs::from_all(abi) & !landlock::AccessFs::Execute;
     let status = (|| -> Result<_, landlock::RulesetError> {
         Ruleset::default()
-            .set_compatibility(CompatLevel::HardRequirement)
+            .set_compatibility(CompatLevel::BestEffort)
             .handle_access(AccessFs::from_all(abi))?
             .create()?
             .add_rules(path_beneath_rules(runtime, AccessFs::from_read(abi)))?
@@ -96,9 +98,13 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
             .restrict_self()
     })()
     .map_err(io::Error::other)?;
-    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
+    if !matches!(
+        status.ruleset,
+        RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced
+    ) || !status.no_new_privs
+    {
         return Err(io::Error::other(
-            "page engine filesystem sandbox was not enforced",
+            "page engine needs Landlock (Linux 5.13+ with landlock enabled); filesystem sandbox was not enforced",
         ));
     }
 
