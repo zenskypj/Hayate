@@ -77,6 +77,26 @@ pub(super) struct ParamsIterator {
     next: usize,
 }
 
+impl WebUrl {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.params);
+    }
+}
+
+impl SearchParams {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(owner) = self.owner {
+            mark.object(owner);
+        }
+    }
+}
+
+impl ParamsIterator {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.params);
+    }
+}
+
 impl Realm {
     pub(super) fn install_url_api(&mut self) {
         let prototypes = std::array::from_fn(|_| self.builtin(ObjectKind::Ordinary));

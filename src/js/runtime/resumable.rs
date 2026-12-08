@@ -146,6 +146,131 @@ pub(super) struct State {
     complete: bool,
 }
 
+impl State {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(task) = &self.task {
+            task.trace(mark);
+        }
+        for (object, value) in &self.pending {
+            mark.object(*object);
+            mark.value(value);
+        }
+    }
+}
+
+impl Task {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        for list in &self.stack {
+            mark.scope(list.scope);
+        }
+        self.resume.trace(mark);
+        for handler in &self.handlers {
+            handler.trace(mark);
+        }
+        for frame in &self.expressions {
+            frame.trace(mark);
+        }
+        for state in &self.loops {
+            state.trace(mark);
+        }
+        if let Some(iterator) = &self.delegate {
+            mark.object(iterator.object);
+            mark.value(&iterator.next);
+        }
+    }
+}
+
+impl Resume {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Binding(scope, _, _) | Self::Branch(scope, _, _) => mark.scope(*scope),
+            Self::ForOf { outer, .. } => mark.scope(*outer),
+            _ => {}
+        }
+    }
+}
+
+impl LoopState {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.scope(self.outer);
+        mark.scope(self.scope);
+        if let Some((_, iterator)) = &self.iteration {
+            mark.object(iterator.object);
+            mark.value(&iterator.next);
+        }
+        for value in [&self.iteration_result, &self.iteration_pending]
+            .into_iter()
+            .flatten()
+        {
+            mark.value(value);
+        }
+    }
+}
+
+impl ExpressionFrame {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Sequence(scope, _)
+            | Self::AssignmentPattern(scope, _)
+            | Self::Import(scope)
+            | Self::PrivateIn(scope, _)
+            | Self::Callee(scope, _, _)
+            | Self::MemberBase(scope, _, _, _)
+            | Self::Right(scope, _, _)
+            | Self::Branch(scope, _, _) => mark.scope(*scope),
+            Self::Assignment(reference) => reference.trace(mark),
+            Self::MemberKey(_, value, _, _) | Self::Binary(_, value) => mark.value(value),
+            Self::Argument(call, _) => call.trace(mark),
+            Self::Suspend(_) | Self::Unary(_) => {}
+        }
+    }
+}
+
+impl Call {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.scope(self.scope);
+        self.callee.trace(mark);
+        mark.value(&self.function);
+        for value in &self.values {
+            mark.value(value);
+        }
+    }
+}
+
+impl Handler {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.scope(self.scope);
+        if let Some(pending) = &self.pending {
+            match pending {
+                Ok(Some(value)) => mark.value(value),
+                Err(Fault::Throw(value)) => mark.value(value),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Reference {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Binding(scope, _) => mark.scope(*scope),
+            Self::Unresolved(_, scope) => mark.scope(*scope),
+            Self::Property(value, _) | Self::Super(value, _, _) | Self::Private(value, _) => {
+                mark.value(value)
+            }
+        }
+    }
+}
+
+impl Operand {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Reference(reference) => reference.trace(mark),
+            Self::Value(value) => mark.value(value),
+        }
+    }
+}
+
 enum Step {
     Await(Value),
     Yield(Value),

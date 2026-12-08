@@ -80,6 +80,27 @@ impl ObserverOptions {
 }
 
 impl Document {
+    /// Observer objects referenced by registrations, records or pending
+    /// notifications. The script heap treats these as strong references.
+    pub(crate) fn observer_objects(&self) -> Vec<usize> {
+        let Some(state) = self.observers.as_deref() else {
+            return Vec::new();
+        };
+        let mut objects = BTreeSet::new();
+        for entries in state.registrations.values() {
+            for entry in entries {
+                objects.insert(entry.key.object);
+            }
+        }
+        for key in state.records.keys().chain(state.transient_nodes.keys()) {
+            objects.insert(key.object);
+        }
+        for key in &state.pending {
+            objects.insert(key.object);
+        }
+        objects.into_iter().collect()
+    }
+
     pub(crate) fn observe(&mut self, key: ObserverKey, target: NodeId, options: ObserverOptions) {
         let state = self.observers.get_or_insert_with(Box::default);
         if let Some(nodes) = state.transient_nodes.get(&key) {

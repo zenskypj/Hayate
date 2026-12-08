@@ -35,6 +35,13 @@ pub(super) struct History {
     scroll_restoration: &'static str,
 }
 
+impl History {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.object);
+        mark.value(&self.state);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     State,

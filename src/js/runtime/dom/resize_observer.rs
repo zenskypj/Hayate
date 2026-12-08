@@ -38,6 +38,19 @@ pub(in crate::js::runtime) struct Observer {
     observations: IndexMap<NodeId, Observation>,
 }
 
+impl Observer {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.value(&self.callback);
+    }
+}
+
+impl Interfaces {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.object(self.entry);
+        mark.object(self.size);
+    }
+}
+
 pub(super) struct Interfaces {
     entry: ObjectId,
     size: ObjectId,
@@ -257,6 +270,20 @@ impl Realm {
     }
 
     pub(super) fn broadcast_resizes(
+        &mut self,
+        depth: usize,
+        scale: f64,
+    ) -> RuntimeResult<Broadcast> {
+        let root = self.gc_root_mark();
+        for id in self.dom.as_ref().unwrap().resize_observers.clone() {
+            self.gc_protect(Value::Object(id));
+        }
+        let result = self.broadcast_resizes_inner(depth, scale);
+        self.gc_release(root);
+        result
+    }
+
+    fn broadcast_resizes_inner(
         &mut self,
         depth: usize,
         scale: f64,

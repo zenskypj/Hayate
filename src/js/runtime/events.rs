@@ -194,6 +194,29 @@ pub(super) struct Event {
     matches: bool,
 }
 
+impl Event {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for id in self.target.into_iter().chain(self.current) {
+            mark.object(id);
+        }
+        for &id in self.retarget.iter().chain(self.path.iter()) {
+            mark.object(id);
+        }
+        mark.value(&self.detail);
+        mark.value(&self.view);
+        if let Some(values) = self.mouse.as_deref() {
+            for value in values {
+                mark.value(value);
+            }
+        }
+        if let Some(values) = self.error.as_deref() {
+            for value in values {
+                mark.value(value);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Listener {
     id: usize,
@@ -1485,6 +1508,21 @@ impl Realm {
     }
 
     fn dispatch(&mut self, target: ObjectId, event: ObjectId, host: bool) -> RuntimeResult<bool> {
+        // Listener callbacks run microtask checkpoints, so the event object
+        // must survive even when no listener keeps a reference to it.
+        let root = self.gc_root_mark();
+        self.gc_protect(Value::Object(event));
+        let result = self.dispatch_inner(target, event, host);
+        self.gc_release(root);
+        result
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        target: ObjectId,
+        event: ObjectId,
+        host: bool,
+    ) -> RuntimeResult<bool> {
         let state = self.event_state(event);
         let name = state.name.clone();
         let bubbles = state.bubbles;
@@ -1708,6 +1746,60 @@ impl Realm {
 }
 
 impl Events {
+    pub(super) fn trace_roots(&self, mark: &mut super::gc::Mark) {
+        for id in [
+            self.target_prototype,
+            self.event_prototype,
+            self.custom_prototype,
+            self.ui_prototype,
+            self.mouse_prototype,
+            self.error_prototype,
+            self.message_prototype,
+            self.media_prototype,
+            self.close_prototype,
+            self.storage_prototype,
+            self.animation_event_prototype,
+            self.transition_prototype,
+            self.page_transition_prototype,
+            self.touch_prototype,
+            self.keyboard_prototype,
+            self.input_prototype,
+            self.focus_prototype,
+            self.composition_prototype,
+            self.pointer_prototype,
+            self.wheel_prototype,
+            self.drag_prototype,
+            self.hash_prototype,
+            self.pop_state_prototype,
+            self.submit_prototype,
+            self.progress_prototype,
+            self.trusted_getter,
+        ] {
+            mark.object(id);
+        }
+        if let Some(current) = self.current {
+            mark.object(current);
+        }
+    }
+
+    /// Listeners are reachable only through a reachable target. Collected once
+    /// per GC cycle so per-object tracing stays O(1).
+    pub(super) fn collect_listeners(
+        &self,
+    ) -> std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> {
+        let mut collected: std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> =
+            std::collections::HashMap::new();
+        for targets in self.listeners.values() {
+            for (&target, listeners) in targets {
+                let entry = collected.entry(target).or_default();
+                for ((callback, _), listener) in listeners {
+                    entry.push((*callback, listener.signal));
+                }
+            }
+        }
+        collected
+    }
+
     pub(super) fn has_listener(&self, name: &JsString, target: ObjectId) -> bool {
         self.at(name, target).is_some_and(|listeners| !listeners.is_empty())
     }

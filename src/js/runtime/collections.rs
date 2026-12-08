@@ -90,6 +90,26 @@ pub(super) struct Cursor {
     exhausted: bool,
 }
 
+impl Collection {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for key in self.indices.keys() {
+            if let Key::Object(id) = key {
+                mark.object(*id);
+            }
+        }
+        for entry in self.entries.iter().flatten() {
+            mark.value(&entry.0);
+            mark.value(&entry.1);
+        }
+    }
+}
+
+impl Cursor {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.source);
+    }
+}
+
 impl Realm {
     pub(super) fn install_collections(&mut self) {
         use Method::*;

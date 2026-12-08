@@ -71,6 +71,27 @@ pub(super) struct Timers {
 }
 
 impl Timers {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for timer in self.active.values() {
+            match &timer.handler {
+                Handler::Function(callback, arguments) => {
+                    mark.value(callback);
+                    for argument in arguments {
+                        mark.value(argument);
+                    }
+                }
+                Handler::Frame(callback) => mark.value(callback),
+                Handler::Source(_) => {}
+            }
+        }
+        for &signal in self.abort.values() {
+            mark.object(signal);
+        }
+        for entry in &self.marks {
+            mark.object(entry.object);
+        }
+    }
+
     fn next(&self) -> Option<(i32, &Timer)> {
         self.active
             .iter()
@@ -651,6 +672,17 @@ impl Realm {
         if !interval {
             self.timers.active.remove(&id);
         }
+        let root = self.gc_root_mark();
+        match &handler {
+            Handler::Function(callback, arguments) => {
+                self.gc_protect(callback.clone());
+                for argument in arguments {
+                    self.gc_protect(argument.clone());
+                }
+            }
+            Handler::Frame(callback) => self.gc_protect(callback.clone()),
+            Handler::Source(_) => {}
+        }
         self.timers.nesting = nesting;
         self.reset_budget();
         self.cap_task_budget(std::time::Duration::from_secs(2));
@@ -731,6 +763,7 @@ impl Realm {
             self.timers.schedule(id, handler, delay, true, script);
         }
         self.timers.nesting = 0;
+        self.gc_release(root);
         true
     }
 }

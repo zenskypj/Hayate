@@ -101,6 +101,43 @@ pub(super) struct Iterator {
     pub(super) next: Value,
 }
 
+impl HelperState {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match &self.kind {
+            HelperKind::Map(callback)
+            | HelperKind::Filter(callback)
+            | HelperKind::FlatMap(callback) => mark.value(callback),
+            _ => {}
+        }
+        for (object, value) in self.source.iter().chain(self.inner.iter()) {
+            mark.object(*object);
+            mark.value(value);
+        }
+        for value in self.sources.iter().chain(self.buffer.iter()) {
+            mark.value(value);
+        }
+    }
+}
+
+impl Cursor {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::RegexMatches { matcher, .. } => {
+                if let Some(id) = matcher {
+                    mark.object(*id);
+                }
+            }
+            Self::Array { object, .. } => {
+                if let Some(id) = object {
+                    mark.object(*id);
+                }
+            }
+            Self::String { .. } => {}
+            Self::Helper(state) => state.trace(mark),
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_iterators(&mut self, array: ObjectId) {
         let prototype = self.builtin(ObjectKind::Ordinary);

@@ -475,6 +475,97 @@ struct ShadowRoot {
 }
 
 impl DomState {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        self.custom_elements.trace(mark);
+        for object in self.document.observer_objects() {
+            mark.object(ObjectId(object));
+        }
+        mark.object(self.mutation_observers.record_prototype);
+        self.canvas.trace(mark);
+        for &id in self.canvas_contexts.values() {
+            mark.object(id);
+        }
+        for &id in self.webgl_contexts.values() {
+            mark.object(id);
+        }
+        self.resize_interfaces.trace(mark);
+        for &id in &self.resize_observers {
+            mark.object(id);
+        }
+        self.intersection_observers.trace(mark);
+        mark.object(self.computed_style_prototype);
+        mark.object(self.media_prototype);
+        for &id in &self.media_lists {
+            mark.object(id);
+        }
+        for &id in self.wrappers.values() {
+            mark.object(id);
+        }
+        for (_, id) in self.methods.values() {
+            mark.object(*id);
+        }
+        for id in [
+            self.node_prototype,
+            self.document_prototype,
+            self.implementation,
+            self.fragment_prototype,
+            self.shadow_prototype,
+            self.element_prototype,
+            self.html_element_prototype,
+            self.text_prototype,
+            self.comment_prototype,
+            self.svg_element_prototype,
+            self.node_list_prototype,
+            self.html_collection_prototype,
+            self.input_prototype,
+            self.iframe_prototype,
+            self.script_prototype,
+            self.dialog_prototype,
+            self.image_prototype,
+            self.stylesheet_prototype,
+            self.style_rule_prototype,
+        ] {
+            mark.object(id);
+        }
+        for id in self.token_prototypes {
+            mark.object(id);
+        }
+        for &id in self.element_prototypes.values() {
+            mark.object(id);
+        }
+        for &id in self.class_lists.values() {
+            mark.object(id);
+        }
+        for &id in self.style_sheets.values() {
+            mark.object(id);
+        }
+        for id in self.adopted_styles_array.into_iter().chain(self.font_set) {
+            mark.object(id);
+        }
+        for &id in self.style_declarations.values() {
+            mark.object(id);
+        }
+        for &id in self.datasets.values() {
+            mark.object(id);
+        }
+        mark.object(self.location_object);
+        for &id in self.collections.values() {
+            mark.object(id);
+        }
+        for &id in self.image_collections.values() {
+            mark.object(id);
+        }
+        for &id in self.attribute_maps.values() {
+            mark.object(id);
+        }
+        self.events.trace_roots(mark);
+        self.abort.trace(mark);
+        for &id in &self.animations {
+            mark.object(id);
+        }
+        self.history.trace(mark);
+    }
+
     fn tree_parent(&self, node: NodeId, composed: bool) -> Option<NodeId> {
         self.document.dom_parent(node).or_else(|| {
             composed
@@ -1052,6 +1143,20 @@ impl ScriptPage {
         self.realm.take_output()
     }
 
+    /// Runs a collection between tasks; callers must not hold a `Value`
+    /// returned by an earlier evaluation across this call.
+    pub fn collect_garbage(&mut self) {
+        self.realm.collect_garbage();
+    }
+
+    pub fn live_objects(&self) -> usize {
+        self.realm.live_objects()
+    }
+
+    pub fn live_scopes(&self) -> usize {
+        self.realm.live_scopes()
+    }
+
     pub fn evaluate(&mut self, source: &str) -> Result<Value, Error> {
         self.realm.evaluate(source)
     }
@@ -1552,6 +1657,10 @@ impl Realm {
     }
 
     fn install_dom(&mut self, user_agent: &str, preferences: std::sync::Arc<crate::browser::settings::Settings>) {
+        // The DOM is built with `Realm.dom` still empty, so a collection in
+        // the middle would not see the prototypes created here as roots.
+        let installing = self.installing;
+        self.installing = true;
         self.install_navigator(user_agent, preferences);
         let root = self.builtin(ObjectKind::DomNode(Document::ROOT));
         self.define_global("document", root);
@@ -2259,6 +2368,11 @@ impl Realm {
             current_script: None,
             animations: Vec::new(),
         });
+        self.installing = installing;
+        // DOM installation happens after the core library and is part of the
+        // environment, not page allocations.
+        self.allocations = 0;
+        self.gc_baseline = self.heap_cost();
     }
 
     pub(super) fn css_supports(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {

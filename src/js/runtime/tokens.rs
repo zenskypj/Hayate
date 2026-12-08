@@ -40,6 +40,12 @@ pub(super) struct TokenIterator {
     kind: Iteration,
 }
 
+impl TokenIterator {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.list);
+    }
+}
+
 impl Realm {
     pub(super) fn install_tokens(&mut self, element: ObjectId) -> [ObjectId; 2] {
         let prototype = self.builtin(ObjectKind::Ordinary);

@@ -139,6 +139,14 @@ pub(super) struct Interfaces {
     metrics: ObjectId,
 }
 
+impl Interfaces {
+    pub(super) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.object(self.element);
+        mark.object(self.context);
+        mark.object(self.metrics);
+    }
+}
+
 impl Realm {
     pub(super) fn install_canvas(&mut self, element: ObjectId) -> Interfaces {
         let canvas = self.builtin(ObjectKind::Ordinary);

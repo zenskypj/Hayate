@@ -47,6 +47,7 @@ mod wasm;
 mod webgl;
 mod navigator_ext;
 mod form;
+mod gc;
 mod misc;
 mod websocket;
 mod worker;
@@ -417,6 +418,8 @@ enum ObjectKind {
     Function(Closure),
     BoundFunction(Box<functions::Bound>),
     Native(Native),
+    /// A collected slot. Reaching one means the collector root set was wrong.
+    Dead,
 }
 
 #[derive(Debug)]
@@ -536,6 +539,17 @@ pub struct Realm {
     private_elements: classes::PrivateElements,
     method_homes: HashMap<ObjectId, ObjectId>,
     objects: Vec<Object>,
+    /// Collected slots available to the next allocation.
+    free_objects: Vec<ObjectId>,
+    /// Values that must survive a collection at the current safe point.
+    gc_roots: Vec<Value>,
+    /// Allocation count at which the next collection runs.
+    next_gc: usize,
+    /// `KAZE_GC_TRIGGER` test hook: forces a collection at this allocation
+    /// count even when the limit is far away.
+    gc_trigger: Option<usize>,
+    /// Heap cost of the installed standard library, excluded from limits.
+    gc_baseline: usize,
     output: Vec<String>,
     object_prototype: Option<ObjectId>,
     function_prototype: Option<ObjectId>,
@@ -649,6 +663,11 @@ impl Realm {
             private_elements: classes::PrivateElements::default(),
             method_homes: HashMap::new(),
             objects: vec![Object::new(ObjectKind::Global)],
+            free_objects: Vec::new(),
+            gc_roots: Vec::new(),
+            next_gc: (limits.allocations / 8).clamp(256, 200_000),
+            gc_trigger: std::env::var("KAZE_GC_TRIGGER").ok().and_then(|v| v.parse().ok()),
+            gc_baseline: 0,
             output: Vec::new(),
             object_prototype: None,
             function_prototype: None,
@@ -976,11 +995,13 @@ impl Realm {
             .expect("the standard library installs cleanly");
         realm.installing = false;
         realm.allocations = 0;
+        // The limit describes page allocations, so the installed standard
+        // library is not charged against it.
+        realm.gc_baseline = realm.heap_cost();
         realm
     }
 
     fn builtin(&mut self, kind: ObjectKind) -> ObjectId {
-        let id = ObjectId(self.objects.len());
         let prototype = match &kind {
             ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => {
                 self.function_prototype.or(self.object_prototype)
@@ -990,8 +1011,14 @@ impl Realm {
         };
         let mut object = Object::new(kind);
         object.prototype = prototype;
-        self.objects.push(object);
-        id
+        if let Some(id) = self.free_objects.pop() {
+            self.objects[id.0] = object;
+            id
+        } else {
+            let id = ObjectId(self.objects.len());
+            self.objects.push(object);
+            id
+        }
     }
 
     fn install_builtin_method(&mut self, owner: ObjectId, name: &str, method: ObjectId) {
@@ -1119,13 +1146,19 @@ impl Realm {
             self.discard_microtasks();
             return result;
         }
+        let root = self.gc_root_mark();
+        if let Ok(value) = &result {
+            self.gc_protect(value.clone());
+        }
         let mut errors = self.microtask_checkpoint().into_iter();
-        if let Some(dom) = &mut self.dom {
+        let outcome = if let Some(dom) = &mut self.dom {
             dom.errors.extend(errors);
             result
         } else {
             result.and_then(|value| errors.next().map_or(Ok(value), Err))
-        }
+        };
+        self.gc_release(root);
+        outcome
     }
 
     fn public_error(&self, fault: Fault) -> Error {

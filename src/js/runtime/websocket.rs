@@ -380,6 +380,8 @@ impl Realm {
         let mut changed = false;
         let mut errors = Vec::new();
         for id in sockets {
+            let root = self.gc_root_mark();
+            self.gc_protect(Value::Object(id));
             loop {
                 let event = {
                     let ObjectKind::WebSocket(socket) = &mut self.objects[id.0].kind else {
@@ -404,6 +406,7 @@ impl Realm {
                 errors.extend(self.microtask_checkpoint());
                 changed = true;
             }
+            self.gc_release(root);
         }
         (changed, errors)
     }

@@ -94,6 +94,26 @@ pub(super) struct Windows {
     loads: VecDeque<NodeId>,
 }
 
+impl Windows {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for child in self.children.values() {
+            if let Some(document) = child.blank_document {
+                mark.object(document);
+            }
+        }
+        for &proxy in self.proxies.values() {
+            mark.object(proxy);
+        }
+        for &window in self.references.keys() {
+            mark.object(window);
+        }
+        for (&window, &document) in &self.blank_documents {
+            mark.object(window);
+            mark.object(document);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     PostMessage,

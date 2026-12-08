@@ -44,6 +44,27 @@ pub(super) struct Stream {
     signal: Option<ObjectId>,
 }
 
+impl Stream {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Status::Errored(value) = &self.status {
+            mark.value(value);
+        }
+        for value in &self.queue {
+            mark.value(value);
+        }
+        for &id in &self.reads {
+            mark.object(id);
+        }
+        mark.object(self.controller);
+        for value in [&self.source, &self.pull, &self.cancel] {
+            mark.value(value);
+        }
+        for id in self.reader.into_iter().chain(self.signal) {
+            mark.object(id);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_streams(&mut self) {
         let stream = self.builtin(ObjectKind::Ordinary);

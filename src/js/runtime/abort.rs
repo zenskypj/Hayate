@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use indexmap::IndexSet;
 
@@ -35,7 +35,7 @@ pub(super) struct Signal {
     reason: Option<Value>,
     sources: Vec<ObjectId>,
     dependent: bool,
-    dependents: BTreeSet<ObjectId>,
+    dependents: IndexSet<ObjectId>,
     pub(super) subscriptions: IndexSet<Subscription>,
 }
 
@@ -43,6 +43,29 @@ pub(super) struct Interfaces {
     controller: ObjectId,
     signal: ObjectId,
     exception: ObjectId,
+}
+
+impl Signal {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(reason) = &self.reason {
+            mark.value(reason);
+        }
+        for &id in self.sources.iter().chain(self.dependents.iter()) {
+            mark.object(id);
+        }
+        for subscription in &self.subscriptions {
+            mark.object(subscription.target);
+            mark.object(subscription.callback);
+        }
+    }
+}
+
+impl Interfaces {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.controller);
+        mark.object(self.signal);
+        mark.object(self.exception);
+    }
 }
 
 impl Realm {
@@ -365,7 +388,7 @@ impl Realm {
             self.signal_mut(dependent).reason = Some(reason.clone());
             let sources = std::mem::take(&mut self.signal_mut(dependent).sources);
             for source in sources {
-                self.signal_mut(source).dependents.remove(&dependent);
+                self.signal_mut(source).dependents.shift_remove(&dependent);
             }
         }
         for id in std::iter::once(signal).chain(dependents) {

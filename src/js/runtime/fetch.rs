@@ -49,6 +49,17 @@ pub(super) struct Host {
     requests_left: usize,
 }
 
+impl Host {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for (&promise, pending) in &self.pending {
+            mark.object(promise);
+            if let Some(signal) = pending.signal {
+                mark.object(signal);
+            }
+        }
+    }
+}
+
 fn type_error(message: &'static str) -> Error {
     Error::new(ErrorKind::Type, message)
 }

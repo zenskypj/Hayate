@@ -16,6 +16,15 @@ pub(super) struct Constructor {
     private_methods: Rc<[(PrivateName, PrivateElement)]>,
 }
 
+impl Constructor {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.prototype);
+        for (_, element) in self.private_methods.iter() {
+            element.trace(mark);
+        }
+    }
+}
+
 enum Initialization {
     Field(ClassKey, Option<Rc<Expr>>),
     Block(Rc<[super::Stmt]>),
@@ -39,6 +48,19 @@ enum PrivateElement {
     },
 }
 
+impl PrivateElement {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Field(value) | Self::Method(value) => mark.value(value),
+            Self::Accessor { getter, setter } => {
+                for value in [getter, setter].into_iter().flatten() {
+                    mark.value(value);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PrivateElements {
     next: usize,
@@ -46,10 +68,41 @@ pub(super) struct PrivateElements {
     elements: HashMap<ObjectId, HashMap<PrivateName, PrivateElement>>,
 }
 
+impl PrivateElements {
+    pub(super) fn objects(&self) -> impl Iterator<Item = &ObjectId> {
+        self.elements.keys()
+    }
+
+    pub(super) fn trace_object(&self, id: ObjectId, mark: &mut super::gc::Mark) {
+        if let Some(elements) = self.elements.get(&id) {
+            for element in elements.values() {
+                element.trace(mark);
+            }
+        }
+    }
+
+    pub(super) fn retain(&mut self, objects: &[bool], scopes: &[bool]) {
+        self.elements
+            .retain(|id, _| objects.get(id.0).copied().unwrap_or(false));
+        self.names
+            .retain(|id, _| scopes.get(*id).copied().unwrap_or(false));
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MethodScope {
     pub(super) home: ObjectId,
     pub(super) derived: Option<(ObjectId, ObjectId)>,
+}
+
+impl MethodScope {
+    pub(super) fn trace(self, mark: &mut super::gc::Mark) {
+        mark.object(self.home);
+        if let Some((instance, constructor)) = self.derived {
+            mark.object(instance);
+            mark.object(constructor);
+        }
+    }
 }
 
 impl Realm {

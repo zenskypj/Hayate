@@ -46,6 +46,13 @@ pub(in crate::js::runtime) struct Observer {
     records: Vec<Entry>,
 }
 
+impl Observer {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.value(&self.callback);
+        mark.value(&self.threshold_array);
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     target: NodeId,
@@ -63,6 +70,15 @@ pub(super) struct Interfaces {
     pub(super) active: IndexSet<ObjectId>,
     pending: IndexSet<ObjectId>,
     pub(super) next_sample: Option<std::time::Instant>,
+}
+
+impl Interfaces {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.object(self.entry);
+        for &id in self.active.iter().chain(self.pending.iter()) {
+            mark.object(id);
+        }
+    }
 }
 
 impl Realm {
@@ -447,6 +463,10 @@ impl Realm {
         let dom = self.dom.as_mut().unwrap();
         let before = (dom.document.revision, dom.forms.revision);
         let pending = std::mem::take(&mut dom.intersection_observers.pending);
+        let root = self.gc_root_mark();
+        for &id in &pending {
+            self.gc_protect(Value::Object(id));
+        }
         for id in pending {
             let ObjectKind::IntersectionObserver(observer) = &self.objects[id.0].kind else {
                 unreachable!()
@@ -470,7 +490,9 @@ impl Realm {
             self.dom.as_mut().unwrap().errors.extend(errors);
         }
         let dom = self.dom.as_ref().unwrap();
-        before != (dom.document.revision, dom.forms.revision)
+        let changed = before != (dom.document.revision, dom.forms.revision);
+        self.gc_release(root);
+        changed
     }
 
     pub(super) fn sample_intersections(&mut self, layout: &LayoutPage, viewport: Rect) {

@@ -4572,3 +4572,99 @@ fn websocket_handshake_send_receive_and_close() {
         Some("open:1|message:pong|close:1000:true:3")
     );
 }
+
+#[test]
+fn garbage_collection_reclaims_unreachable_objects_and_keeps_globals() {
+    let mut realm = Realm::default();
+    realm
+        .evaluate("var kept = { value: 42 };")
+        .unwrap();
+    let baseline = realm.live_objects();
+    realm
+        .evaluate(
+            "for (let i = 0; i < 800; i++) {
+                 const temp = { i, nested: [i, { deeper: i }] };
+             }",
+        )
+        .unwrap();
+    realm.collect_garbage();
+    let collected = realm.live_objects();
+    assert!(
+        collected <= baseline + 16,
+        "garbage was not reclaimed: baseline {baseline} -> {collected}"
+    );
+    assert_eq!(realm.evaluate("kept.value").unwrap(), Value::Number(42.0));
+}
+
+#[test]
+fn garbage_collection_frees_captured_scopes_of_dropped_closures() {
+    let mut realm = Realm::default();
+    realm
+        .evaluate(
+            "function make(seed) {
+                 let owned = { seed, payload: [seed, seed + 1] };
+                 return () => owned.seed;
+             }
+             var keep = make(7);",
+        )
+        .unwrap();
+    let baseline = realm.live_objects();
+    let baseline_scopes = realm.live_scopes();
+    realm
+        .evaluate("for (let i = 0; i < 1000; i++) { make(i); }")
+        .unwrap();
+    realm.collect_garbage();
+    assert!(
+        realm.live_objects() <= baseline + 16,
+        "objects were not reclaimed: baseline {baseline} -> {}",
+        realm.live_objects()
+    );
+    assert!(
+        realm.live_scopes() <= baseline_scopes + 16,
+        "captured scopes were not reclaimed: baseline {baseline_scopes} -> {}",
+        realm.live_scopes()
+    );
+    assert_eq!(realm.evaluate("keep()").unwrap(), Value::Number(7.0));
+}
+
+#[test]
+fn garbage_collection_keeps_pending_timer_callbacks_alive() {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    page.evaluate(
+        "var hits = 0;
+         const held = { n: 5 };
+         setTimeout(() => { hits += held.n; }, 0);",
+    )
+    .unwrap();
+    page.collect_garbage();
+    assert!(page.poll_timer());
+    assert_eq!(page.evaluate("hits").unwrap(), Value::Number(5.0));
+}
+
+#[test]
+fn garbage_collection_keeps_event_listener_closures_alive() {
+    let mut page = ScriptPage::parse("<button id=b>go</button>", Limits::default());
+    page.evaluate(
+        "var hits = 0;
+         const held = { n: 3 };
+         document.getElementById('b').addEventListener('click', () => { hits += held.n; });",
+    )
+    .unwrap();
+    page.collect_garbage();
+    page.evaluate("document.getElementById('b').click()").unwrap();
+    assert_eq!(page.evaluate("hits").unwrap(), Value::Number(3.0));
+}
+
+#[test]
+fn garbage_collection_prevents_allocation_limit_failures_across_tasks() {
+    let mut realm = Realm::new(Limits {
+        allocations: 20_000,
+        ..Limits::default()
+    });
+    for _ in 0..100 {
+        realm
+            .evaluate("for (let i = 0; i < 400; i++) { const temp = { i }; }")
+            .unwrap();
+    }
+    assert!(realm.live_objects() < 5_000);
+}

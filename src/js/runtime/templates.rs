@@ -10,6 +10,14 @@ pub(super) struct Sites {
     entries: std::collections::HashMap<*const Template, (Rc<Template>, ObjectId)>,
 }
 
+impl Sites {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for (_, object) in self.entries.values() {
+            mark.object(*object);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_string_raw(&mut self, constructor: ObjectId) {
         let raw = self.builtin(ObjectKind::Native(Native::StringRaw));

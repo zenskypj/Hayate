@@ -90,6 +90,115 @@ pub(super) struct Host {
     running: bool,
 }
 
+impl Method {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Settle(id, _)
+            | Self::Capture(id)
+            | Self::FinallyHandler(id, _)
+            | Self::Forward(id)
+            | Self::Collect(id, _) => mark.object(*id),
+            _ => {}
+        }
+    }
+}
+
+impl Capability {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.value(&self.promise);
+        mark.value(&self.resolve);
+        mark.value(&self.reject);
+    }
+}
+
+impl Reaction {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.value(&self.fulfilled);
+        mark.value(&self.rejected);
+        self.next.trace(mark);
+    }
+}
+
+impl State {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Pending(reactions) => {
+                for reaction in reactions {
+                    reaction.trace(mark);
+                }
+            }
+            Self::Settled { value, .. } => mark.value(value),
+        }
+    }
+}
+
+impl Internal {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::Resolution(promise) => {
+                if let Some(id) = promise {
+                    mark.object(*id);
+                }
+            }
+            Self::Capture(values) => {
+                if let Some((a, b)) = values {
+                    mark.value(a);
+                    mark.value(b);
+                }
+            }
+            Self::Forward { value, .. } => mark.value(value),
+            Self::Collection {
+                output, capability, ..
+            } => {
+                mark.object(*output);
+                capability.trace(mark);
+            }
+            Self::Item(entry) => {
+                if let Some((id, _)) = entry {
+                    mark.object(*id);
+                }
+            }
+        }
+    }
+}
+
+impl Job {
+    fn trace(&self, mark: &mut super::gc::Mark) {
+        match self {
+            Self::MutationObservers => {}
+            Self::Callback(callback) => mark.value(callback),
+            Self::Thenable {
+                promise,
+                thenable,
+                then,
+            } => {
+                mark.object(*promise);
+                mark.value(thenable);
+                mark.value(then);
+            }
+            Self::Reaction {
+                reaction,
+                value,
+                ..
+            } => {
+                reaction.trace(mark);
+                mark.value(value);
+            }
+        }
+    }
+}
+
+impl Host {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for id in self.constructor.into_iter().chain(self.prototype) {
+            mark.object(id);
+        }
+        for job in &self.queue {
+            job.trace(mark);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_promises(&mut self) {
         let constructor = self.promise_builtin(Method::Constructor, "Promise", 1);
@@ -437,6 +546,7 @@ impl Realm {
             }
         }
         self.promises.running = false;
+        self.maybe_collect();
         errors
     }
 

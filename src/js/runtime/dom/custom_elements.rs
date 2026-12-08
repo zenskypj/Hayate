@@ -43,6 +43,31 @@ pub(super) struct Registry {
     defining: bool,
 }
 
+impl Registry {
+    pub(super) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        mark.object(self.object);
+        for definition in self.definitions.values() {
+            mark.object(definition.constructor);
+            for value in [
+                &definition.connected,
+                &definition.disconnected,
+                &definition.attribute_changed,
+            ] {
+                mark.value(value);
+            }
+        }
+        for &constructor in self.constructors.keys() {
+            mark.object(constructor);
+        }
+        for &constructor in self.waiting.values() {
+            mark.object(constructor);
+        }
+        for construction in &self.constructing {
+            mark.object(construction.constructor);
+        }
+    }
+}
+
 fn valid_custom_name(name: &str) -> bool {
     if !name.starts_with(|ch: char| ch.is_ascii_lowercase()) || !name.contains('-') {
         return false;

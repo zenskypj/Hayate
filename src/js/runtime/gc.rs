@@ -1,0 +1,588 @@
+//! Mark-and-sweep collection for the JavaScript heap.
+//!
+//! Every JavaScript reference is held by an `Object`, a `Scope`, or one of the
+//! host tables on `Realm`. The collector runs only at task boundaries (the end
+//! of a microtask checkpoint, where `call_depth` is zero), so no interpreter
+//! frame can be holding an `ObjectId` that is not visible from one of those
+//! places. Values the host itself keeps across a checkpoint are pushed onto
+//! `Realm::gc_roots`.
+
+use super::{
+    properties::AttributeKind, Native, Object, ObjectId, ObjectKind, Realm, Reference, ScopeId,
+    Value,
+};
+
+/// Mark state for one collection cycle.
+pub(super) struct Mark {
+    objects: Vec<bool>,
+    scopes: Vec<bool>,
+    pending_objects: Vec<ObjectId>,
+    pending_scopes: Vec<ScopeId>,
+    /// target -> [(listener callback, abort signal)] collected once per cycle.
+    listeners: std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>>,
+}
+
+impl Mark {
+    fn new(objects: usize, scopes: usize) -> Self {
+        Self {
+            objects: vec![false; objects],
+            scopes: vec![false; scopes],
+            pending_objects: Vec::new(),
+            pending_scopes: Vec::new(),
+            listeners: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(super) fn object(&mut self, id: ObjectId) {
+        if let Some(slot) = self.objects.get_mut(id.0)
+            && !*slot
+        {
+            *slot = true;
+            self.pending_objects.push(id);
+        }
+    }
+
+    pub(super) fn value(&mut self, value: &Value) {
+        if let Value::Object(id) = value {
+            self.object(*id);
+        }
+    }
+
+    pub(super) fn scope(&mut self, id: ScopeId) {
+        if let Some(slot) = self.scopes.get_mut(id)
+            && !*slot
+        {
+            *slot = true;
+            self.pending_scopes.push(id);
+        }
+    }
+}
+
+impl Realm {
+    /// Total heap cost of live objects and scopes, in the same units as
+    /// `Realm::allocations`.
+    pub(super) fn heap_cost(&self) -> usize {
+        let mut cost = self.objects.len() - self.free_objects.len();
+        let mut free = vec![false; self.scopes.len()];
+        for &id in &self.free_scopes {
+            free[id] = true;
+        }
+        for (index, scope) in self.scopes.iter().enumerate() {
+            if !free[index] {
+                cost += 1 + scope.bindings.len();
+            }
+        }
+        cost
+    }
+
+    pub(super) fn gc_root_mark(&self) -> usize {
+        self.gc_roots.len()
+    }
+
+    pub(super) fn gc_protect(&mut self, value: Value) {
+        self.gc_roots.push(value);
+    }
+
+    pub(super) fn gc_release(&mut self, mark: usize) {
+        self.gc_roots.truncate(mark);
+    }
+
+    /// Number of object slots currently holding a live object.
+    pub fn live_objects(&self) -> usize {
+        self.objects.len() - self.free_objects.len()
+    }
+
+    /// Number of scopes currently holding a live scope.
+    pub fn live_scopes(&self) -> usize {
+        self.scopes.len() - self.free_scopes.len()
+    }
+
+    /// Collects unreachable objects and scopes. Call only between tasks, when
+    /// no `ObjectId` is held in a Rust local outside the rooted state.
+    pub fn collect_garbage(&mut self) {
+        if self.installing || self.call_depth > 0 {
+            return;
+        }
+        let mut mark = Mark::new(self.objects.len(), self.scopes.len());
+        self.mark_roots(&mut mark);
+        loop {
+            let mut progress = false;
+            while let Some(id) = mark.pending_objects.pop() {
+                self.trace_object(id, &mut mark);
+                progress = true;
+            }
+            while let Some(id) = mark.pending_scopes.pop() {
+                self.trace_scope(id, &mut mark);
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+        if std::env::var_os("KAZE_GC_VERIFY").is_some() {
+            self.verify_mark(&mark);
+        }
+        if std::env::var_os("KAZE_GC_DEBUG").is_some() {
+            eprintln!(
+                "gc: objects {}/{} live, scopes {}/{}, allocations {}",
+                mark.objects.iter().filter(|marked| **marked).count(),
+                self.objects.len(),
+                mark.scopes.iter().filter(|marked| **marked).count(),
+                self.scopes.len(),
+                self.allocations,
+            );
+        }
+        self.sweep(mark);
+    }
+
+    /// Collects when the allocation count has reached the next collection
+    /// threshold. Called at the end of a microtask checkpoint.
+    pub(super) fn maybe_collect(&mut self) {
+        if self.installing || self.call_depth > 0 {
+            return;
+        }
+        let trigger = self.gc_trigger.map_or(self.next_gc, |trigger| trigger.min(self.next_gc));
+        if self.allocations < trigger {
+            return;
+        }
+        self.collect_garbage();
+    }
+
+    fn mark_roots(&self, mark: &mut Mark) {
+        // The global object and the global scope are the roots every page has.
+        mark.object(ObjectId(0));
+        mark.scope(0);
+        for &scope in &self.call_scopes {
+            mark.scope(scope);
+        }
+        for value in &self.gc_roots {
+            mark.value(value);
+        }
+
+        for id in [
+            self.object_prototype,
+            self.function_prototype,
+            self.array_prototype,
+            self.collection_iterator_prototype,
+            self.iterator_prototype,
+            self.generator_prototype,
+            self.cursor_prototype,
+            self.helper_prototype,
+            self.temporal_instant_prototype,
+            self.temporal_duration_prototype,
+            self.temporal_plain_date_prototype,
+            self.temporal_plain_time_prototype,
+            self.temporal_plain_date_time_prototype,
+            self.fetch_headers_prototype,
+            self.fetch_responses_prototype,
+            self.fetch_request_prototype,
+            self.message_port_prototype,
+            self.screen_orientation,
+            self.regexp_prototype,
+            self.locale_prototype,
+            self.segments_prototype,
+            self.clipboard_item_prototype,
+            self.path2d_prototype,
+            self.animation_prototype,
+            self.websocket_prototype,
+            self.xml_serializer_prototype,
+            self.data_view_prototype,
+            self.image_data_prototype,
+            self.image_bitmap_prototype,
+            self.canvas_gradient,
+            self.start_view_transition,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            mark.object(id);
+        }
+        for id in self.primitive_prototypes.into_iter().flatten() {
+            mark.object(id);
+        }
+        for id in self.binary_prototypes.into_iter().flatten() {
+            mark.object(id);
+        }
+        for id in self.point_prototypes {
+            mark.object(id);
+        }
+        for id in self.url_prototypes.into_iter().flatten() {
+            mark.object(id);
+        }
+        for id in self.stream_prototypes.into_iter().flatten() {
+            mark.object(id);
+        }
+        for id in self.wasm_constructors.into_iter().flatten() {
+            mark.object(id);
+        }
+        for &id in self.error_constructors.values() {
+            mark.object(id);
+        }
+        for id in self.storage_wrappers.into_iter().flatten() {
+            mark.object(id);
+        }
+        if let Some(prototypes) = &self.webgl {
+            mark.object(prototypes.webgl);
+            mark.object(prototypes.webgl2);
+        }
+        for &id in self.classes.keys() {
+            mark.object(id);
+        }
+        for &id in self.private_elements.objects() {
+            mark.object(id);
+        }
+        for &id in self.message_ports.keys() {
+            mark.object(id);
+        }
+        for &id in self.message_endpoints.values() {
+            mark.object(id);
+        }
+        for &id in &self.wasm_memories {
+            mark.object(id);
+        }
+        for &id in &self.frames {
+            mark.object(id);
+        }
+        for (id, value) in &self.pending_broadcasts {
+            mark.object(*id);
+            mark.value(value);
+        }
+
+        self.promises.trace(mark);
+        self.modules.trace(mark);
+        self.timers.trace(mark);
+        self.workers.trace(mark);
+        self.windows.trace(mark);
+        self.audio.trace(mark);
+        self.template_sites.trace(mark);
+        if let Some(fetch) = &self.fetch {
+            fetch.trace(mark);
+        }
+        if let Some(dom) = &self.dom {
+            dom.trace(mark);
+            mark.listeners = dom.events.collect_listeners();
+        }
+    }
+
+    fn trace_object(&self, id: ObjectId, mark: &mut Mark) {
+        let Some(object) = self.objects.get(id.0) else {
+            return;
+        };
+        if let Some(prototype) = object.prototype {
+            mark.object(prototype);
+        }
+        for value in object.properties.values() {
+            mark.value(value);
+        }
+        for attributes in object.descriptors.values() {
+            if let AttributeKind::Accessor { get, set } = &attributes.kind {
+                mark.value(get);
+                mark.value(set);
+            }
+        }
+        if let Some(home) = self.method_homes.get(&id) {
+            mark.object(*home);
+        }
+        if let Some(constructor) = self.classes.get(&id) {
+            constructor.trace(mark);
+        }
+        self.private_elements.trace_object(id, mark);
+        let listeners = mark.listeners.get(&id).cloned();
+        if let Some(listeners) = listeners {
+            for (callback, signal) in listeners {
+                mark.object(callback);
+                if let Some(signal) = signal {
+                    mark.object(signal);
+                }
+            }
+        }
+        match &object.kind {
+            ObjectKind::Function(closure) => mark.scope(closure.scope),
+            ObjectKind::BoundFunction(bound) => bound.trace(mark),
+            ObjectKind::Boxed(value) => mark.value(value),
+            ObjectKind::Proxy { target, handler } => {
+                mark.object(*target);
+                mark.value(handler);
+            }
+            ObjectKind::AbortController(id) => mark.object(*id),
+            ObjectKind::AbortSignal(signal) => signal.trace(mark),
+            ObjectKind::DomEvent(event) => event.trace(mark),
+            ObjectKind::MutationObserver(value)
+            | ObjectKind::PerformanceObserver(value) => mark.value(value),
+            ObjectKind::MutationRecord(values) => {
+                for value in values.iter() {
+                    mark.value(value);
+                }
+            }
+            ObjectKind::ResizeObserverEntry(values) => {
+                for value in values.iter() {
+                    mark.value(value);
+                }
+            }
+            ObjectKind::IntersectionEntry(values) => {
+                for value in values.iter() {
+                    mark.value(value);
+                }
+            }
+            ObjectKind::ResizeObserver(observer) => observer.trace(mark),
+            ObjectKind::IntersectionObserver(observer) => observer.trace(mark),
+            ObjectKind::ClipboardItem(items) => {
+                for (_, value) in items {
+                    mark.value(value);
+                }
+            }
+            ObjectKind::Promise(state) => state.trace(mark),
+            ObjectKind::PromiseInternal(internal) => internal.trace(mark),
+            ObjectKind::Resumable(state) => state.trace(mark),
+            ObjectKind::Stream(stream) => stream.trace(mark),
+            ObjectKind::StreamReader(reader) => {
+                if let Some(id) = reader {
+                    mark.object(*id);
+                }
+            }
+            ObjectKind::StreamController(controller) => mark.object(*controller),
+            ObjectKind::Iterator(cursor) => cursor.trace(mark),
+            ObjectKind::CollectionIterator(cursor) => cursor.trace(mark),
+            ObjectKind::Collection(collection) => collection.trace(mark),
+            ObjectKind::WebUrl(url) => url.trace(mark),
+            ObjectKind::SearchParams(params) => params.trace(mark),
+            ObjectKind::ParamsIterator(iterator) => iterator.trace(mark),
+            ObjectKind::TokenIterator(iterator) => iterator.trace(mark),
+            ObjectKind::AudioContext(context) => context.trace(mark),
+            ObjectKind::AudioBuffer(buffer) => buffer.trace(mark),
+            ObjectKind::AudioSource(source) => source.trace(mark),
+            ObjectKind::Animation(animation) => {
+                mark.object(animation.finished);
+                mark.object(animation.ready);
+            }
+            ObjectKind::WasmInstance(instance) => mark.object(*instance),
+            ObjectKind::WasmMemory { buffer, .. } => mark.object(*buffer),
+            ObjectKind::WasmTable { elements, .. } => {
+                for value in elements {
+                    mark.value(value);
+                }
+            }
+            ObjectKind::WasmGlobal { value, .. } => mark.value(value),
+            ObjectKind::DataView(view) | ObjectKind::TypedArray(view) => mark.object(view.buffer),
+            ObjectKind::FetchResponse(response) => {
+                if let Some(body) = response.body {
+                    mark.object(body);
+                }
+            }
+            ObjectKind::Dead => debug_assert!(false, "traced a collected object"),
+            ObjectKind::Native(native) => native.trace(mark),
+            // Kinds whose references live only in properties or host tables.
+            ObjectKind::Temporal(_)
+            | ObjectKind::Global
+            | ObjectKind::WindowProxy
+            | ObjectKind::Math
+            | ObjectKind::DomNode(_)
+            | ObjectKind::CssSheet(_)
+            | ObjectKind::CssRuleList(_)
+            | ObjectKind::Canvas2d(_)
+            | ObjectKind::OffscreenCanvas(_)
+            | ObjectKind::ImageBitmap(_)
+            | ObjectKind::Path2D(_)
+            | ObjectKind::WebSocket(_)
+            | ObjectKind::WebGl(_)
+            | ObjectKind::CanvasTextMetrics(_)
+            | ObjectKind::Segmenter(_)
+            | ObjectKind::Segments(_)
+            | ObjectKind::Blob(_)
+            | ObjectKind::CryptoKey(_)
+            | ObjectKind::Worker
+            | ObjectKind::AudioDestination
+            | ObjectKind::DomImplementation
+            | ObjectKind::DomTokenList(_)
+            | ObjectKind::ComputedStyle(_)
+            | ObjectKind::InlineStyle(_)
+            | ObjectKind::Dataset(_)
+            | ObjectKind::Location
+            | ObjectKind::IntlLocale(_)
+            | ObjectKind::IntlFormat(_)
+            | ObjectKind::IntlCollator(_)
+            | ObjectKind::MediaList(_)
+            | ObjectKind::ResizeObserverSize(_)
+            | ObjectKind::EventTarget
+            | ObjectKind::DomCollection(_)
+            | ObjectKind::DomAttributes(_)
+            | ObjectKind::DomAttribute(_, _, _)
+            | ObjectKind::Ordinary
+            | ObjectKind::RawJson(_)
+            | ObjectKind::RegExp(_)
+            | ObjectKind::Storage(_)
+            | ObjectKind::Performance(_)
+            | ObjectKind::Date(_)
+            | ObjectKind::DomPoint(_, _)
+            | ObjectKind::Error
+            | ObjectKind::FetchHeaders(_)
+            | ObjectKind::Array(_)
+            | ObjectKind::TextEncoder
+            | ObjectKind::TextDecoder(_)
+            | ObjectKind::ArrayBuffer(_)
+            | ObjectKind::WasmModule(_)
+            | ObjectKind::FormData(_)
+            | ObjectKind::FileReader
+            | ObjectKind::Notification
+            | ObjectKind::BroadcastChannel { .. } => {}
+        }
+    }
+
+    fn trace_scope(&self, id: ScopeId, mark: &mut Mark) {
+        let Some(scope) = self.scopes.get(id) else {
+            return;
+        };
+        if let Some(outer) = scope.outer {
+            mark.scope(outer);
+        }
+        mark.scope(scope.variable_scope);
+        for binding in scope.bindings.values() {
+            if let Some(value) = &binding.value {
+                mark.value(value);
+            }
+        }
+        if let Some(value) = &scope.this {
+            mark.value(value);
+        }
+        if let Some(value) = &scope.new_target {
+            mark.value(value);
+        }
+        if let Some(object) = scope.object {
+            mark.object(object);
+        }
+        if let Some(method) = &scope.method {
+            method.trace(mark);
+        }
+        for reference in scope.resolve_cache.values() {
+            self.trace_reference(reference, mark);
+        }
+    }
+
+    fn trace_reference(&self, reference: &Reference, mark: &mut Mark) {
+        match reference {
+            Reference::Binding(scope, _) => mark.scope(*scope),
+            Reference::Unresolved(_, scope) => mark.scope(*scope),
+            Reference::Property(value, _)
+            | Reference::Super(value, _, _)
+            | Reference::Private(value, _) => mark.value(value),
+        }
+    }
+
+    /// `KAZE_GC_VERIFY=1` walks every live reference and rejects a pointer to a
+    /// collected slot, which turns a missed root into a loud failure.
+    fn verify_mark(&self, mark: &Mark) {
+        let mut dangling = Vec::new();
+        for (index, object) in self.objects.iter().enumerate() {
+            if !mark.objects[index] {
+                continue;
+            }
+            let mut check = |id: ObjectId| {
+                if !mark.objects.get(id.0).copied().unwrap_or(false) {
+                    dangling.push((index, id.0));
+                }
+            };
+            if let Some(prototype) = object.prototype {
+                check(prototype);
+            }
+            for value in object.properties.values() {
+                if let Value::Object(id) = value {
+                    check(*id);
+                }
+            }
+            for attributes in object.descriptors.values() {
+                if let AttributeKind::Accessor { get, set } = &attributes.kind {
+                    for value in [get, set] {
+                        if let Value::Object(id) = value {
+                            check(*id);
+                        }
+                    }
+                }
+            }
+        }
+        for (index, scope) in self.scopes.iter().enumerate() {
+            if !mark.scopes[index] {
+                continue;
+            }
+            let mut check = |id: ObjectId| {
+                if !mark.objects.get(id.0).copied().unwrap_or(false) {
+                    dangling.push((usize::MAX, id.0));
+                }
+            };
+            for binding in scope.bindings.values() {
+                if let Some(Value::Object(id)) = &binding.value {
+                    check(*id);
+                }
+            }
+            for value in [&scope.this, &scope.new_target].into_iter().flatten() {
+                if let Value::Object(id) = value {
+                    check(*id);
+                }
+            }
+            if let Some(object) = scope.object {
+                check(object);
+            }
+        }
+        if let Some((object, id)) = dangling.first() {
+            panic!("garbage collector dropped a reachable object: owner {object} -> object {id}");
+        }
+    }
+
+    fn sweep(&mut self, mark: Mark) {
+        let mut free_object = vec![false; self.objects.len()];
+        for &id in &self.free_objects {
+            free_object[id.0] = true;
+        }
+        for (index, object) in self.objects.iter_mut().enumerate() {
+            if index == 0 || mark.objects[index] || free_object[index] {
+                continue;
+            }
+            *object = Object::new(ObjectKind::Dead);
+            self.free_objects.push(ObjectId(index));
+        }
+        let mut dead_scope = vec![false; self.scopes.len()];
+        for &id in &self.free_scopes {
+            dead_scope[id] = true;
+        }
+        for index in 0..self.scopes.len() {
+            if index == 0 || dead_scope[index] || mark.scopes[index] {
+                continue;
+            }
+            let scope = &mut self.scopes[index];
+            scope.bindings.clear();
+            scope.outer = None;
+            scope.variable_scope = index;
+            scope.this = None;
+            scope.new_target = None;
+            scope.method = None;
+            scope.object = None;
+            scope.captured = false;
+            scope.resolve_cache.clear();
+            self.free_scopes.push(index);
+        }
+        self.method_homes.retain(|id, _| mark.objects[id.0]);
+        self.classes.retain(|id, _| mark.objects[id.0]);
+        self.private_elements.retain(&mark.objects, &mark.scopes);
+        // The limit measures live page allocations, not how many objects were
+        // ever created, so recompute it from the surviving heap.
+        self.allocations = self.heap_cost().saturating_sub(self.gc_baseline);
+        self.next_gc = (self.allocations + self.allocations / 2 + 4_096)
+            .min(self.limits.allocations - self.limits.allocations / 4)
+            .max(256);
+        if let Some(trigger) = self.gc_trigger {
+            self.next_gc = self.next_gc.min(trigger);
+        }
+    }
+}
+/// Native functions close over promise/resumable state, so those embedded
+/// ids are real references even though they live outside `properties`.
+impl Native {
+    fn trace(&self, mark: &mut Mark) {
+        match self {
+            Self::Promise(method) => method.trace(mark),
+            Self::Resumable(super::resumable::Method::Resume(id, _)) => mark.object(*id),
+            Self::Resumable(_) => {}
+            Self::DialogCloseEvent(id) | Self::FileReaderDone(id) => mark.object(*id),
+            _ => {}
+        }
+    }
+}

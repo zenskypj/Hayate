@@ -65,6 +65,55 @@ pub(super) struct Modules {
     pending: VecDeque<PendingImport>,
 }
 
+impl Modules {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for unit in &self.units {
+            mark.scope(unit.scope);
+            for binding in unit.exports.values() {
+                self.trace_binding(binding, mark);
+            }
+            if let Some(namespace) = unit.namespace {
+                mark.object(namespace);
+            }
+            if let State::Failed(Fault::Throw(value)) = &unit.state {
+                mark.value(value);
+            }
+        }
+        for (scope, bindings) in &self.aliases {
+            mark.scope(*scope);
+            for binding in bindings.values() {
+                self.trace_binding(binding, mark);
+            }
+        }
+        for binding in &self.getters {
+            self.trace_binding(binding, mark);
+        }
+        for &scope in self.scopes.keys() {
+            mark.scope(scope);
+        }
+        for (&scope, &object) in &self.meta {
+            mark.scope(scope);
+            mark.object(object);
+        }
+        for import in &self.pending {
+            mark.object(import.promise);
+        }
+    }
+
+    fn trace_binding(&self, binding: &Binding, mark: &mut super::gc::Mark) {
+        match binding {
+            Binding::Local(scope, _) => mark.scope(*scope),
+            Binding::Namespace(module) => {
+                if let Some(unit) = self.units.get(*module)
+                    && let Some(namespace) = unit.namespace
+                {
+                    mark.object(namespace);
+                }
+            }
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn module_scope(&self, scope: ScopeId) -> Option<ScopeId> {
         std::iter::successors(Some(scope), |&scope| self.scopes[scope].outer)

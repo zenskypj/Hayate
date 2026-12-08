@@ -85,6 +85,15 @@ pub(super) struct Workers {
 }
 
 impl Workers {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for &id in self.attached.keys() {
+            mark.object(id);
+        }
+        for listener in &self.message_listeners {
+            mark.value(listener);
+        }
+    }
+
     pub(super) fn report_errors(&self, errors: Vec<Error>) {
         if let Some(parent) = &self.parent {
             for error in errors {

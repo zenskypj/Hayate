@@ -10,6 +10,16 @@ pub(super) struct Bound {
     arguments: Vec<Value>,
 }
 
+impl Bound {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.value(&self.target);
+        mark.value(&self.receiver);
+        for argument in &self.arguments {
+            mark.value(argument);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_function_methods(&mut self, prototype: ObjectId) {
         let constructor = self.function_builtin("Function", 1, Native::FunctionConstructor);

@@ -85,6 +85,45 @@ pub(super) struct Audio {
     activated: bool,
 }
 
+impl Audio {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for id in [self.context, self.destination, self.buffer, self.source]
+            .into_iter()
+            .flatten()
+            .chain(self.contexts.iter().copied())
+            .chain(self.playing.iter().copied())
+        {
+            mark.object(id);
+        }
+    }
+}
+
+impl Context {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.destination);
+        for &id in &self.waiting {
+            mark.object(id);
+        }
+    }
+}
+
+impl Buffer {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for &id in &self.channels {
+            mark.object(id);
+        }
+    }
+}
+
+impl Source {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        mark.object(self.context);
+        for id in self.destination.into_iter().chain(self.buffer) {
+            mark.object(id);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn install_audio(&mut self, event_target: ObjectId) {
         let context = self.audio_interface("AudioContext", Method::Context, event_target);
