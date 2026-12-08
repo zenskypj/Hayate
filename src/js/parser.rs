@@ -619,6 +619,11 @@ impl<'a> Parser<'a> {
             self.semicolon()?;
             return Ok(Stmt::Return(expression));
         }
+        if self.word("debugger") {
+            self.bump();
+            self.semicolon()?;
+            return Ok(Stmt::Empty);
+        }
         if self.word("break") || self.word("continue") {
             let is_break = self.eat("break");
             if !is_break {
