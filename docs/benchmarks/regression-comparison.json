@@ -1,0 +1,431 @@
+{
+  "baseline_commit": "e8cedbc93ce2f4737774c491eef130e349e55ebf",
+  "baseline": {
+    "passed": 389,
+    "failed": 14,
+    "ignored": 1
+  },
+  "candidate": {
+    "passed": 428,
+    "failed": 13,
+    "ignored": 1
+  },
+  "baseline_target_count": 28,
+  "candidate_target_count": 33,
+  "baseline_total_test_cases": 404,
+  "candidate_total_test_cases": 442,
+  "passed_difference": 39,
+  "new_test_case_count": 38,
+  "new_test_cases_all_passed": true,
+  "new_test_cases": [
+    {
+      "target": "Running tests/cascade_index.rs",
+      "test": "grouped_rules_preserve_source_order_and_important_layers",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cascade_index.rs",
+      "test": "grouped_selectors_use_the_highest_matching_specificity",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cascade_index.rs",
+      "test": "selector_index_preserves_html_and_quirks_case_rules",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cascade_index.rs",
+      "test": "unindexed_selectors_and_compound_conditions_are_still_matched",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "test": "a_cached_wildcard_does_not_authorize_an_authorization_header",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "test": "actual_response_cors_checks_still_run_and_failures_clear_cached_permissions",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "test": "changing_method_headers_url_or_credentials_requires_a_new_permission",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "test": "five_repeated_requests_need_one_preflight_and_new_documents_get_a_fresh_cache",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "test": "max_age_zero_and_rejected_preflights_are_not_reused",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_gc_roots.rs",
+      "test": "pending_stream_start_handlers_keep_the_stream_alive",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_gc_roots.rs",
+      "test": "reachable_collator_keeps_its_cached_compare_alive",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_gc_roots.rs",
+      "test": "saved_collator_compare_keeps_its_collator_alive",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "group_by_closes_iterators_on_callback_and_key_coercion_errors",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "group_by_consumes_sets_strings_generators_and_custom_iterators",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "group_by_does_not_close_after_iterator_next_throws",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "group_by_observes_mutation_between_iterator_steps",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "group_by_rejects_non_iterables_and_checks_callback_before_iterator",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "map_group_by_preserves_order_identity_nan_and_all_zero_values",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "map_group_by_uses_intrinsics_without_observable_map_set_calls",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "object_group_by_coerces_each_key_once_in_iteration_order",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "object_group_by_has_null_prototype_and_own_data_properties",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "test": "saved_map_group_by_keeps_its_intrinsic_prototype_alive_after_collection",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "test": "beacon_does_not_report_a_request_that_was_never_queued",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "test": "beacon_resolves_relative_urls_against_the_document_base",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "test": "beacon_validates_the_url_before_reporting_no_queue_capacity",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "test": "clipboard_methods_reject_instead_of_fabricating_system_clipboard_results",
+      "status": "ok"
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "test": "persistent_storage_requests_do_not_claim_an_unimplemented_grant",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::fetch::cors::cache::tests::expiry_zero_age_and_capacity_are_enforced_without_sleeping",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::fetch::cors::cache::tests::max_age_uses_fetch_default_and_caps_server_values",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::fetch::cors::cache::tests::permissions_are_partitioned_by_origin_url_credentials_method_and_headers",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::fetch::tests::invalid_configured_user_agent_returns_an_error_instead_of_panicking",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::loading_tests::custom_search_is_used_by_the_address_bar_and_home_form",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::settings::tests::clearing_or_invalid_saved_custom_search_falls_back_to_the_default",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::settings::tests::custom_search_preserves_unicode_and_cannot_inject_url_components",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::settings::tests::custom_search_settings_are_independent_of_form_field_order",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "browser::settings::tests::invalid_custom_search_templates_do_not_replace_a_working_provider",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "css::cascade::tests::grouped_pseudo_selectors_do_not_leak_between_targets",
+      "status": "ok"
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "test": "css::cascade::tests::grouped_selector_work_scales_with_candidates_not_the_entire_list",
+      "status": "ok"
+    }
+  ],
+  "removed_test_cases": [],
+  "existing_test_status_changes": [
+    {
+      "target": "Running tests/isolated_processing.rs",
+      "test": "runs_html_and_extension_background_in_the_isolated_worker",
+      "baseline_status": "FAILED",
+      "candidate_status": "ok"
+    }
+  ],
+  "new_failures": [],
+  "resolved_failures": [
+    "runs_html_and_extension_background_in_the_isolated_worker"
+  ],
+  "failed_test_names_equal": false,
+  "candidate_failures_subset_of_baseline": true,
+  "baseline_failed_tests": [
+    "abe_legacy_frames_render_menu_and_content",
+    "bing_search_renders_real_results",
+    "duckduckgo_html_search_renders_real_results",
+    "duckduckgo_lite_search_renders_real_results",
+    "duckduckgo_search_renders_results",
+    "google_official_custom_search_api_returns_result_data",
+    "google_search_renders_results",
+    "independent_engine_owns_navigation_and_rasterization",
+    "main_content_renders_on_major_public_sites",
+    "rejects_truncated_or_oversized_engine_packets",
+    "runs_html_and_extension_background_in_the_isolated_worker",
+    "sandbox::page_engine::tests::page_engine_cannot_read_or_modify_files_outside_allowed_directories",
+    "wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths",
+    "wikipedia_search_renders_real_results"
+  ],
+  "candidate_failed_tests": [
+    "abe_legacy_frames_render_menu_and_content",
+    "bing_search_renders_real_results",
+    "duckduckgo_html_search_renders_real_results",
+    "duckduckgo_lite_search_renders_real_results",
+    "duckduckgo_search_renders_results",
+    "google_official_custom_search_api_returns_result_data",
+    "google_search_renders_results",
+    "independent_engine_owns_navigation_and_rasterization",
+    "main_content_renders_on_major_public_sites",
+    "rejects_truncated_or_oversized_engine_packets",
+    "sandbox::page_engine::tests::page_engine_cannot_read_or_modify_files_outside_allowed_directories",
+    "wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths",
+    "wikipedia_search_renders_real_results"
+  ],
+  "baseline_ignored_tests": [
+    "extensions::network_rules::ubo_smoke::ublock_background_starts_without_errors"
+  ],
+  "candidate_ignored_tests": [
+    "extensions::network_rules::ubo_smoke::ublock_background_starts_without_errors"
+  ],
+  "ignored_test_names_equal": true,
+  "changed_target_counts": [
+    {
+      "target": "Running tests/cascade_index.rs",
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 4
+    },
+    {
+      "target": "Running tests/cors_preflight_cache.rs",
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 5
+    },
+    {
+      "target": "Running tests/isolated_processing.rs",
+      "baseline": {
+        "passed": 3,
+        "failed": 1,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 1
+    },
+    {
+      "target": "Running tests/javascript_gc_roots.rs",
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 3
+    },
+    {
+      "target": "Running tests/javascript_group_by.rs",
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 10,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 10
+    },
+    {
+      "target": "Running tests/javascript_navigator_contracts.rs",
+      "baseline": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "candidate": {
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      "passed_difference": 5
+    },
+    {
+      "target": "Running unittests src/lib.rs",
+      "baseline": {
+        "passed": 95,
+        "failed": 1,
+        "ignored": 1
+      },
+      "candidate": {
+        "passed": 106,
+        "failed": 1,
+        "ignored": 1
+      },
+      "passed_difference": 11
+    }
+  ],
+  "baseline_exit_code": 101,
+  "candidate_exit_code": 101,
+  "command": "cargo test --locked --offline --no-fail-fast",
+  "environment": {
+    "rustc": "1.92.0 (ded5c06cf 2025-12-08)",
+    "cargo": "1.92.0",
+    "os": "Linux",
+    "CARGO_BUILD_JOBS": "2",
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "package_clean_between_versions": true
+  },
+  "log_sha256": {
+    "resubmit-baseline.log": "840a54666e4b4b99d292346ce8b9ace33559fa9bb3a44f5bd6fab9ad036fbe41",
+    "resubmit-candidate.log": "f06ad02dd9bdb5e84a38e988ce4bc22d1b219d5472d0d9f9b753bafd151653ca"
+  },
+  "failure_categories": {
+    "landlock_unavailable": 3,
+    "external_connection_refused": 9,
+    "google_api_key_not_set": 1
+  },
+  "note": "Only the final harness summary per Cargo Running/Doc-tests block is counted; child-process harness summaries are not additional tests.",
+  "failed_tests": [
+    "abe_legacy_frames_render_menu_and_content",
+    "bing_search_renders_real_results",
+    "duckduckgo_html_search_renders_real_results",
+    "duckduckgo_lite_search_renders_real_results",
+    "duckduckgo_search_renders_results",
+    "google_official_custom_search_api_returns_result_data",
+    "google_search_renders_results",
+    "independent_engine_owns_navigation_and_rasterization",
+    "main_content_renders_on_major_public_sites",
+    "rejects_truncated_or_oversized_engine_packets",
+    "sandbox::page_engine::tests::page_engine_cannot_read_or_modify_files_outside_allowed_directories",
+    "wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths",
+    "wikipedia_search_renders_real_results"
+  ],
+  "existing_passing_tests_preserved": true,
+  "resolved_failure_explanation": "The existing extension CLI test retained the old kaze-extension:// expectation after upstream adopted moz-extension://; the candidate updates the expectation and adds diagnostics.",
+  "candidate_source_sha256": {
+    ".github/workflows/engine-tests.yml": "4ca76889813ba44ef3ec2a1d9a8afe79de034ad160121a87223f5264122e8a30",
+    "examples/bench_cascade.rs": "dd6a023af84d0a0f9610babc98cfa12885c01fc49c8a1f9bdd04b485b7070361",
+    "src/browser/fetch.rs": "77d565ab9b71ba7e41992c5a8e3abc9d95448f371afc8dccf8f0b2f6dfb3c3bc",
+    "src/browser/fetch/cors.rs": "7973304a9b0ac72d54f2da3571f9eec67d305397a6a0fd47e8bf6e1e685fc8aa",
+    "src/browser/fetch/cors/cache.rs": "93cc1875f3efed14839f51c658f9d0c59e07c2b7676806fdee84fa4a3acebc14",
+    "src/browser/internal.rs": "ebc542b88d37e146afd780cd306739eea99fef38f65071a2f995bd9ca7ff6623",
+    "src/browser/mod.rs": "1b232d3eefcb3b316c8f5aae8f5640ce26ce45cc9107714d1a1066d197ef959b",
+    "src/browser/settings.rs": "a1c591a76532963ff1cf7ecc48c07fca3f09d68228fc2810e10840c461d41456",
+    "src/browser/submission.rs": "e27259559b8355faed90d364e6ade632b5d08face8a824048f3934dd2f7d1979",
+    "src/css/cascade.rs": "101661bf3f767f45db281555dd51fa53f260c9cb78f2a97cdf5c1d065c1479d0",
+    "src/desktop/context_menu.rs": "b152f164c6bc9817547862b07417d2511e1922fc31b21a3724755e3f2e61946c",
+    "src/desktop/session.rs": "80d6c68ea798002e34e5e9ed4e2ccf83c66827e682dc27936c42a205a92d0a82",
+    "src/js/runtime/collections.rs": "c89544aa7ea0060e6533428d02d6573c1a7459f232ae37053070f33c9fe4a29d",
+    "src/js/runtime/gc.rs": "e69cde37972b65df9db137bf0ae15821c6b53971d111c5719e14540820dc9022",
+    "src/js/runtime/intl/collator.rs": "b1fb6acd1eaa6881192419828b076535e974bf0bb292b07e11ea4afc40b7d4f2",
+    "src/js/runtime/modern.rs": "5bf505a0b9cdff4346eb4c2edb9bf2ec62b13172cadaa35cf8ce436a92cc2a59",
+    "src/js/runtime/navigator_ext.rs": "f13260723be3c32ad619da73800d04672c9fcbc1a9672d6fe4651f73c5d4c058",
+    "tests/cascade_index.rs": "62ef6fb55047b6157ade7543aff0e8b61a98f46e7977497f3d6f8d80182f9784",
+    "tests/cors_preflight_cache.rs": "08f750bdc93cd0689bc1328f93611cdf54ff16c1eabf2749a436c5af219948a2",
+    "tests/isolated_processing.rs": "e23fdf58e4fcfb8ee311afb799c4a4a83e6cf617d6047d4a0faf3b5e5b75c0f1",
+    "tests/javascript.rs": "55827798eda34a419ec4032ca4d527e3d39b0c68359ee0e804b5a4bd9c449d61",
+    "tests/javascript_gc_roots.rs": "a3eb9c1a359e697484928232542bf969b52066fd4c022561d9bb7ba1088a22ed",
+    "tests/javascript_group_by.rs": "02b55f206556559f348c0cabcc40f466fad32c15566a854fec13e3d780de9a39",
+    "tests/javascript_navigator_contracts.rs": "ae8bd7e2bbac9dc49f1f0c9ea82f60db7f0dae0e25c6100056e02d4b10b8bafe"
+  }
+}
