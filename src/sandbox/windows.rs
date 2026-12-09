@@ -302,6 +302,50 @@ fn grant_runtime(bin: &Path, root: &Path, exe: &Path, profile: &Profile) -> io::
         }
         grant(&bin.join(path), access)?;
     }
+    // The page worker reads the bundled fonts and the fontconfig files. The
+    // AppContainer must be able to traverse the parents as well: without a
+    // traverse ACE on `share`/`etc`, CreateFileW fails with
+    // ERROR_PATH_NOT_FOUND even when the file itself is granted.
+    for directory in ["share", "share/kaze", "etc"] {
+        let path = root.join(directory);
+        if path.is_dir() {
+            grant(&path, FILE_TRAVERSE)?;
+        }
+    }
+    for directory in ["share/kaze/fonts", "etc/fonts"] {
+        let path = root.join(directory);
+        if path.is_dir() {
+            grant_tree(&path, profile, 2)?;
+        }
+    }
+    Ok(())
+}
+
+/// Grants read access to a data tree, walking it so the AppContainer can open
+/// the exact files it needs rather than relying on inherited ACEs.
+fn grant_tree(path: &Path, profile: &Profile, depth: usize) -> io::Result<()> {
+    grant_worker_access(path, profile, FILE_GENERIC_READ | FILE_TRAVERSE)
+        .map_err(|error| io::Error::other(format!("Grant worker access to {path:?}: {error}")))?;
+    if depth == 0 {
+        return Ok(());
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            grant_tree(&entry.path(), profile, depth - 1)?;
+        } else if kind.is_file() {
+            grant_worker_access(&entry.path(), profile, FILE_GENERIC_READ).map_err(|error| {
+                io::Error::other(format!(
+                    "Grant worker access to {:?}: {error}",
+                    entry.path()
+                ))
+            })?;
+        }
+    }
     Ok(())
 }
 

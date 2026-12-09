@@ -399,7 +399,7 @@ pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("missing installation directory"))?
         .join("share/kaze/fonts/fonts.conf");
-    fs::File::open(&fonts)?;
+    fs::File::open(&fonts).map_err(|error| io::Error::other(format!("read {fonts:?}: {error}")))?;
     if !matches!(fs::OpenOptions::new().append(true).open(fonts), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
     {
         return Err(io::Error::other("page worker runtime is not read-only"));
