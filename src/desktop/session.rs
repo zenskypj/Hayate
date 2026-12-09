@@ -197,6 +197,7 @@ pub(super) struct View {
     pub data_cleared: Option<(u64, Option<String>)>,
     pub discard_ready: Option<bool>,
     pub connection_security: String,
+    pub connection_detail: String,
     pub done: bool,
     pub loading: bool,
     pub focus_chrome: bool,
@@ -1296,9 +1297,10 @@ impl Session {
                 Ok(BrowseResult::Download(download)) => {
                     // A store page's own install button links straight to the
                     // package, so install it instead of saving the file.
-                    if let Some(listing) =
-                        crate::browser::store::Listing::from_download_url(&download_url)
-                        && let Some(profile) = self.network.extension_profile()
+                    if let Some(listing) = crate::browser::store::Listing::for_package_download(
+                        &download_url,
+                        self.page.as_ref().map(|page| page.url()),
+                    ) && let Some(profile) = self.network.extension_profile()
                     {
                         let profile = profile.to_path_buf();
                         self.restore_displayed_address();
@@ -2369,6 +2371,17 @@ impl Session {
             data_cleared: self.data_cleared.take(),
             discard_ready: self.discard_ready.take(),
             connection_security: self
+                .page
+                .as_ref()
+                .filter(|page| page.url().as_str() == self.address)
+                .map_or("…", |page| match page.url().scheme() {
+                    "https" if page.status().is_some() => "🔒",
+                    "http" if page.status().is_some() => "⚠",
+                    "kaze" => "⌂",
+                    _ => "…",
+                })
+                .into(),
+            connection_detail: self
                 .page
                 .as_ref()
                 .filter(|page| page.url().as_str() == self.address)

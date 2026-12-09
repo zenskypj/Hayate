@@ -81,6 +81,7 @@ struct Tab {
     discarded: bool,
     discard_pending: Option<Instant>,
     connection_security: String,
+    connection_detail: String,
     surface: *mut Widget,
     adjustment: *mut Adjustment,
     scrollbar: *mut Widget,
@@ -436,6 +437,7 @@ impl Tab {
         }
         self.home = view.home;
         self.connection_security = view.connection_security;
+        self.connection_detail = view.connection_detail;
         if let Some(text) = view.clipboard {
             context_menu::copy_text(self.canvas, &text);
         }
@@ -998,7 +1000,8 @@ impl State {
                 last_active: Instant::now(),
                 discarded: false,
                 discard_pending: None,
-                connection_security: "接続未確認".into(),
+                connection_security: "…".into(),
+                connection_detail: "接続未確認".into(),
                 surface,
                 adjustment,
                 scrollbar,
@@ -1710,7 +1713,7 @@ impl State {
                 self.shown_address = Some(address);
             }
             gtk_label_set_text(self.connection, ctext(&tab.connection_security).as_ptr());
-            gtk_widget_set_tooltip_text(self.connection, ctext(&tab.connection_security).as_ptr());
+            gtk_widget_set_tooltip_text(self.connection, ctext(&tab.connection_detail).as_ptr());
             gtk_window_set_title(
                 self.window,
                 ctext(&format!(
