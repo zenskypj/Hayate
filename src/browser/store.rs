@@ -174,6 +174,26 @@ impl Listing {
         }
     }
 
+    /// A package download linked from a store page: the URL may be a plain
+    /// file link (`file/<id>/name.xpi`, `crx/blobs/...`) that carries no
+    /// listing ID, so fall back to the page that started the download.
+    pub(crate) fn for_package_download(package: &Url, referrer: Option<&Url>) -> Option<Self> {
+        if let Some(listing) = Self::from_download_url(package) {
+            return Some(listing);
+        }
+        let trusted = matches!(
+            package.host_str()?,
+            AMO_HOST
+                | "addons.cdn.mozilla.net"
+                | CHROME_UPDATE_HOST
+                | "clients2.googleusercontent.com"
+        );
+        if !trusted {
+            return None;
+        }
+        referrer.and_then(Self::parse)
+    }
+
     pub(crate) fn canonical_address(&self) -> String {
         match self.store {
             Store::Firefox => format!("https://{AMO_HOST}/firefox/addon/{}/", self.id),
@@ -425,5 +445,33 @@ mod tests {
                 "{rejected}"
             );
         }
+    }
+
+    #[test]
+    fn package_downloads_fall_back_to_the_store_page() {
+        let referrer =
+            Url::parse("https://addons.mozilla.org/firefox/addon/ublock-origin/").unwrap();
+        let file = Url::parse(
+            "https://addons.mozilla.org/firefox/downloads/file/4500000/ublock_origin-1.60.xpi",
+        )
+        .unwrap();
+        assert_eq!(
+            Listing::for_package_download(&file, Some(&referrer))
+                .map(|listing| listing.canonical_address()),
+            Some("https://addons.mozilla.org/firefox/addon/ublock-origin/".into())
+        );
+        let store =
+            Url::parse("https://chromewebstore.google.com/detail/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .unwrap();
+        let blob =
+            Url::parse("https://clients2.googleusercontent.com/crx/blobs/abc/extension_1_2.crx")
+                .unwrap();
+        assert_eq!(
+            Listing::for_package_download(&blob, Some(&store))
+                .map(|listing| listing.canonical_address()),
+            Some(store.as_str().trim_end_matches('/').to_owned())
+        );
+        let other = Url::parse("https://example.com/addon.xpi").unwrap();
+        assert!(Listing::for_package_download(&other, Some(&referrer)).is_none());
     }
 }
