@@ -170,6 +170,18 @@ impl Realm {
                     );
                 }
                 let mailboxes = peer.channel.upgrade();
+                if self.trace_enabled {
+                    let text = self.describe(&data);
+                    let text: String = text.chars().take(100).collect();
+                    let local = peer
+                        .channel
+                        .upgrade()
+                        .is_some_and(|channel| Arc::ptr_eq(&channel, &self.windows.own));
+                    eprintln!(
+                        "KAZE_PORT send endpoint={} local={local} {text}",
+                        peer.endpoint
+                    );
+                }
                 let data = super::structured_clone::Graph::capture_with_ports(
                     self,
                     data,
@@ -387,6 +399,11 @@ impl Realm {
         let result = (|| {
             let ports = self.attach_transferred_ports(&message.ports, &message.source)?;
             let data = self.unpack(message.data)?;
+            if self.trace_enabled {
+                let text = self.describe(&data);
+                let text: String = text.chars().take(120).collect();
+                eprintln!("KAZE_PORT data endpoint={} {text}", message.endpoint);
+            }
             self.fire_event(
                 port,
                 "message",

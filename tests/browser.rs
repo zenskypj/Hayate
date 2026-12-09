@@ -202,6 +202,18 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             "200 OK", "text/javascript",
             b"onmessage = event => postMessage({ answer: event.data.input + 1, dom: typeof document });".to_vec(),
         ),
+        "/worker-import.js" => (
+            "200 OK", "text/javascript",
+            b"self.importedValue = 7;".to_vec(),
+        ),
+        "/port-worker.js" => (
+            "200 OK", "text/javascript",
+            b"importScripts('/worker-import.js');\
+              const channel = new MessageChannel();\
+              postMessage({ ready: importedValue }, [channel.port2]);\
+              channel.port1.onmessage = event => channel.port1.postMessage('pong:' + event.data);"
+                .to_vec(),
+        ),
         "/image-referrer" => (
             "200 OK", "text/html", format!(
                 "<img id=with-origin src='http://localhost:{port}/require-image-origin'>\
@@ -1696,6 +1708,52 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
     assert_eq!(page.scripts().evaluate(
         "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && ticks === 1"
     ).unwrap(), kaze::js::Value::Boolean(true));
+}
+
+#[test]
+fn workers_import_scripts_and_transfer_message_ports_both_ways() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        var ready, reply;
+        const worker = new Worker('/port-worker.js');
+        worker.onmessage = event => {
+          ready = event.data.ready;
+          const port = event.ports[0];
+          port.onmessage = message => reply = message.data;
+          port.postMessage('ping');
+        };
+    "#,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        page.scripts().poll_timer();
+        if page
+            .scripts()
+            .evaluate("ready !== undefined && reply !== undefined")
+            .unwrap()
+            == kaze::js::Value::Boolean(true)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            page.scripts().errors()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        page.scripts()
+            .evaluate("ready === 7 && reply === 'pong:ping'")
+            .unwrap(),
+        kaze::js::Value::Boolean(true)
+    );
 }
 
 #[test]

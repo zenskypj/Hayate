@@ -9,10 +9,14 @@ use std::{
     time::Duration,
 };
 
+use ureq::http::{HeaderMap, HeaderValue, Method as HttpMethod};
+use url::Url;
+
 use super::{
-    Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
-    properties::Attributes, symbols::WellKnown,
+    Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    properties::Attributes, symbols::WellKnown, windows,
 };
+use crate::browser::fetch::{Credentials, FetchContext, FetchRequest, Redirect};
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WORKERS: usize = 8;
@@ -32,6 +36,9 @@ pub(super) enum Method {
     WorkerPost,
     WorkerClose,
     WorkerListen(bool),
+    PortListen(bool),
+    ImportScripts,
+    LocationString,
 }
 
 #[derive(Debug)]
@@ -46,15 +53,24 @@ enum Source {
 }
 pub(super) type Packet = super::structured_clone::Graph;
 
+/// One worker message with the endpoints transferred alongside it.
+pub(super) struct WorkerMessage {
+    pub packet: Packet,
+    pub ports: Vec<windows::TransferredPort>,
+}
+
 enum Event {
-    Message(Packet),
+    Message(WorkerMessage),
     Error(String),
 }
 
 struct Endpoint {
-    input: SyncSender<Packet>,
+    input: SyncSender<WorkerMessage>,
     output: Receiver<Event>,
     stop: Arc<AtomicBool>,
+    /// Mailbox of the worker realm, so ports transferred to it can route
+    /// replies back to this realm.
+    mailbox: std::sync::Weak<std::sync::Mutex<windows::Mailbox>>,
 }
 
 impl Drop for Endpoint {
@@ -71,6 +87,11 @@ pub(super) struct Workers {
     parent: Option<SyncSender<Event>>,
     closed: bool,
     message_listeners: Vec<Value>,
+    /// Mailbox of the realm that spawned this worker, used to route port
+    /// messages back to it from the worker thread.
+    parent_mailbox: Option<std::sync::Weak<std::sync::Mutex<windows::Mailbox>>>,
+    /// `addEventListener("message")` callbacks registered on ports here.
+    port_listeners: HashMap<ObjectId, Vec<Value>>,
     /// The File constructor defaults `endings` to "native" while Blob does not.
     native_endings: bool,
 }
@@ -82,6 +103,11 @@ impl Workers {
         }
         for listener in &self.message_listeners {
             mark.value(listener);
+        }
+        for listeners in self.port_listeners.values() {
+            for listener in listeners {
+                mark.value(listener);
+            }
         }
     }
 
@@ -293,18 +319,22 @@ impl Realm {
             if self.workers.attached.len() >= MAX_WORKERS {
                 return Err(Error::new(ErrorKind::Range, "Too many active workers").into());
             }
-            let source = if let Some((bytes, mime)) = self.workers.urls.get(&url) {
+            let (source, transport) = if let Some((bytes, mime)) = self.workers.urls.get(&url) {
                 if !mime.is_empty() && !javascript_mime(mime) {
                     return Err(
                         Error::new(ErrorKind::Type, "Invalid worker script media type").into(),
                     );
                 }
-                Source::Blob(bytes.clone())
+                let transport = self
+                    .worker_base_url()
+                    .and_then(|base| self.worker_context(&base));
+                (Source::Blob(bytes.clone()), transport)
             } else {
-                Source::Request(
-                    self.fetch_worker_script(&url)
-                        .map_err(|error| Error::new(ErrorKind::Type, error))?,
-                )
+                let (resolved, task) = self
+                    .fetch_worker_script(&url)
+                    .map_err(|error| Error::new(ErrorKind::Type, error))?;
+                let transport = self.worker_context(&resolved);
+                (Source::Request(task), transport)
             };
             let id = self.object(ObjectKind::Worker)?;
             let (input, commands) = mpsc::sync_channel(QUEUE);
@@ -325,6 +355,12 @@ impl Realm {
             let permit = Permit;
             let preferences = self.web_preferences.clone();
             let user_agent = self.web_user_agent.clone();
+            let mailbox = Arc::new(std::sync::Mutex::new(windows::Mailbox::default()));
+            if let Ok(mut guard) = mailbox.lock() {
+                guard.active = true;
+            }
+            let worker_mailbox = mailbox.clone();
+            let parent_mailbox = Arc::downgrade(&self.windows.own);
             thread::Builder::new()
                 .name("kaze-web-worker".into())
                 .spawn(move || {
@@ -336,6 +372,9 @@ impl Realm {
                         &worker_stop,
                         preferences,
                         &user_agent,
+                        transport,
+                        mailbox,
+                        parent_mailbox,
                     );
                 })
                 .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
@@ -345,6 +384,7 @@ impl Realm {
                     input,
                     output,
                     stop,
+                    mailbox: Arc::downgrade(&worker_mailbox),
                 },
             );
             self.set_property(id, "onmessage".into(), Value::Null)?;
@@ -394,6 +434,22 @@ impl Realm {
                 self.workers.urls.remove(&url);
             }
             Method::WorkerClose => self.workers.closed = true,
+            Method::ImportScripts => {
+                let mut addresses = Vec::new();
+                for argument in arguments {
+                    addresses.push(self.as_string(argument)?.to_string_lossy().to_owned());
+                }
+                if addresses.is_empty() {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "importScripts requires at least one URL",
+                    )
+                    .into());
+                }
+                for address in addresses {
+                    self.import_worker_script(&address)?;
+                }
+            }
             Method::WorkerListen(add) => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
                 let callback = arg(1);
@@ -410,14 +466,40 @@ impl Realm {
                     }
                 }
             }
-            Method::WorkerPost => {
-                let transfers = self.worker_buffer_transfers(arg(1))?;
-                let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
-                self.commit_buffer_transfers(&transfers)?;
-                if let Some(parent) = &self.workers.parent {
-                    let _ = parent.try_send(Event::Message(packet));
+            Method::PortListen(add) => {
+                let Value::Object(id) = receiver else {
+                    return Err(Error::new(ErrorKind::Type, "MessagePort receiver required").into());
+                };
+                let callback = arg(1);
+                if self.callable(&callback) {
+                    let listeners = self.workers.port_listeners.entry(id).or_default();
+                    if add && listeners.len() < 128 && !listeners.contains(&callback) {
+                        listeners.push(callback);
+                    } else if !add {
+                        listeners.retain(|value| value != &callback);
+                    }
                 }
             }
+            Method::WorkerPost => {
+                let transfers = self.transfer_sequence(arg(1))?;
+                let prepared = self.prepare_transfers(&transfers)?;
+                let packet = super::structured_clone::Graph::capture_with_ports(
+                    self,
+                    arg(0),
+                    MAX_BYTES.min(32768),
+                    &prepared.ports,
+                )?;
+                let target = self
+                    .workers
+                    .parent_mailbox
+                    .as_ref()
+                    .and_then(|weak| weak.upgrade());
+                let ports = self.commit_transfers(prepared, target.as_ref())?;
+                if let Some(parent) = &self.workers.parent {
+                    let _ = parent.try_send(Event::Message(WorkerMessage { packet, ports }));
+                }
+            }
+            Method::LocationString => return self.read_property(&receiver, &"href".into()),
             Method::Post | Method::Terminate => {
                 let Value::Object(id) = receiver else {
                     return Err(Error::new(ErrorKind::Type, "Worker receiver required").into());
@@ -427,23 +509,144 @@ impl Realm {
                 }
                 if matches!(method, Method::Terminate) {
                     self.workers.attached.remove(&id);
-                } else if self.workers.attached.contains_key(&id) {
-                    let transfers = self.worker_buffer_transfers(arg(1))?;
-                    let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
-                    self.commit_buffer_transfers(&transfers)?;
-                    let _ = self.workers.attached[&id].input.try_send(packet);
+                } else if let Some(endpoint) = self.workers.attached.get(&id) {
+                    let target = endpoint.mailbox.upgrade();
+                    let transfers = self.transfer_sequence(arg(1))?;
+                    let prepared = self.prepare_transfers(&transfers)?;
+                    let packet = super::structured_clone::Graph::capture_with_ports(
+                        self,
+                        arg(0),
+                        MAX_BYTES.min(32768),
+                        &prepared.ports,
+                    )?;
+                    let ports = self.commit_transfers(prepared, target.as_ref())?;
+                    if self.trace_enabled {
+                        eprintln!("KAZE_WORKER_IN page->worker ports={}", ports.len());
+                    }
+                    let _ = self.workers.attached[&id]
+                        .input
+                        .try_send(WorkerMessage { packet, ports });
                 }
             }
         }
         Ok(Value::Undefined)
     }
 
-    fn worker_buffer_transfers(&mut self, options: Value) -> RuntimeResult<Vec<ObjectId>> {
-        let transfer = self.transfer_sequence(options)?;
-        if transfer.nullish() {
-            return Ok(Vec::new());
+    /// `importScripts` is synchronous: block this worker thread until the
+    /// script arrives and run it in the worker's global scope, as the spec
+    /// requires (reCAPTCHA's worker bootstrap is a one-line importScripts).
+    fn import_worker_script(&mut self, address: &str) -> RuntimeResult<()> {
+        let base = self
+            .worker_base_url()
+            .ok_or_else(|| Error::new(ErrorKind::Reference, "importScripts needs a worker URL"))?;
+        let url = base
+            .join(address)
+            .map_err(|_| Error::new(ErrorKind::Type, "Invalid importScripts URL"))?;
+        if std::env::var_os("KAZE_TRACE").is_some() {
+            eprintln!("KAZE_WORKER importScripts {url}");
         }
-        self.validate_buffer_transfers(transfer)
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(Error::new(ErrorKind::Type, "importScripts needs an http(s) URL").into());
+        }
+        let context = self
+            .worker_context(&url)
+            .ok_or_else(|| Error::new(ErrorKind::Reference, "importScripts needs a network"))?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "accept",
+            HeaderValue::from_static("text/javascript, application/javascript, */*;q=0.1"),
+        );
+        let task = context
+            .start(
+                url.clone(),
+                FetchRequest {
+                    method: HttpMethod::GET,
+                    headers,
+                    body: None,
+                    credentials: Credentials::SameOrigin,
+                    same_origin_only: false,
+                    redirect: Redirect::Follow,
+                },
+            )
+            .map_err(|error| Error::new(ErrorKind::Type, error))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let response = loop {
+            match task.receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ok(response)) => break response,
+                Ok(Err(message)) => {
+                    return Err(
+                        Error::new(ErrorKind::Type, format!("importScripts: {message}")).into(),
+                    );
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
+                    continue;
+                }
+                Err(error) => {
+                    if std::env::var_os("KAZE_TRACE").is_some() {
+                        eprintln!("KAZE_WORKER importScripts failed: {error}");
+                    }
+                    return Err(Error::new(ErrorKind::Type, "importScripts timed out").into());
+                }
+            }
+        };
+        if !(200..300).contains(&response.status) {
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("importScripts: HTTP {}", response.status),
+            )
+            .into());
+        }
+        let Some(body) = response.body else {
+            return Ok(());
+        };
+        if body.len() > MAX_BYTES {
+            return Err(Error::new(ErrorKind::Range, "importScripts script is too large").into());
+        }
+        self.evaluate(&String::from_utf8_lossy(&body))
+            .map(|_| ())
+            .map_err(Fault::from)
+    }
+
+    pub(super) fn install_worker_location(&mut self, url: &Url) -> RuntimeResult<()> {
+        let location = self.object(ObjectKind::Ordinary)?;
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            _ => String::new(),
+        };
+        let entries = [
+            ("href", url.as_str().to_owned()),
+            ("origin", url.origin().ascii_serialization()),
+            ("protocol", format!("{}:", url.scheme())),
+            ("host", host),
+            ("hostname", url.host_str().unwrap_or("").to_owned()),
+            (
+                "port",
+                url.port().map(|port| port.to_string()).unwrap_or_default(),
+            ),
+            ("pathname", url.path().to_owned()),
+            (
+                "search",
+                url.query()
+                    .map(|query| format!("?{query}"))
+                    .unwrap_or_default(),
+            ),
+            (
+                "hash",
+                url.fragment()
+                    .map(|hash| format!("#{hash}"))
+                    .unwrap_or_default(),
+            ),
+        ];
+        for (name, value) in entries {
+            self.set_property(location, name.into(), Value::String(value.as_str().into()))?;
+        }
+        let to_string =
+            self.function_builtin("toString", 0, Native::Worker(Method::LocationString));
+        self.set_property(location, "toString".into(), Value::Object(to_string))?;
+        self.define_global("location", location);
+        self.set_property(ObjectId(0), "location".into(), Value::Object(location))?;
+        Ok(())
     }
 
     pub(super) fn packet(
@@ -486,9 +689,37 @@ impl Realm {
             }
             self.reset_budget();
             match event {
-                Event::Message(packet) => {
-                    if let Ok(data) = self.unpack(packet) {
-                        self.dispatch_event_with(id, "message", false, None, &[("data", data)]);
+                Event::Message(message) => {
+                    let source = self
+                        .workers
+                        .attached
+                        .get(&id)
+                        .map(|endpoint| endpoint.mailbox.clone())
+                        .unwrap_or_default();
+                    let result = (|| {
+                        if self.trace_enabled {
+                            eprintln!("KAZE_WORKER_OUT ports={}", message.ports.len());
+                        }
+                        let ports = self.attach_transferred_ports(&message.ports, &source)?;
+                        let data = self.unpack(message.packet)?;
+                        self.dispatch_event_with(
+                            id,
+                            "message",
+                            false,
+                            None,
+                            &[("data", data), ("ports", ports)],
+                        );
+                        Ok(())
+                    })();
+                    if let Err(fault) = result {
+                        let message = self.public_error(fault).message;
+                        self.dispatch_event_with(
+                            id,
+                            "error",
+                            false,
+                            None,
+                            &[("message", Value::String(message.as_str().into()))],
+                        );
                     }
                 }
                 Event::Error(message) => {
@@ -522,12 +753,18 @@ fn javascript_mime(value: &str) -> bool {
 
 fn run_worker(
     source: Source,
-    commands: Receiver<Packet>,
+    commands: Receiver<WorkerMessage>,
     messages: SyncSender<Event>,
     stop: &AtomicBool,
     preferences: Arc<crate::browser::settings::Settings>,
     user_agent: &str,
+    transport: Option<FetchContext>,
+    mailbox: Arc<std::sync::Mutex<windows::Mailbox>>,
+    parent_mailbox: std::sync::Weak<std::sync::Mutex<windows::Mailbox>>,
 ) {
+    if std::env::var_os("KAZE_TRACE").is_some() {
+        eprintln!("KAZE_WORKER start network={}", transport.is_some());
+    }
     let source = match source {
         Source::Blob(bytes) => bytes,
         Source::Request(task) => loop {
@@ -551,6 +788,9 @@ fn run_worker(
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => {
+                    if std::env::var_os("KAZE_TRACE").is_some() {
+                        eprintln!("KAZE_WORKER cannot load script");
+                    }
                     let _ = messages.try_send(Event::Error("Cannot load worker script".into()));
                     return;
                 }
@@ -558,6 +798,11 @@ fn run_worker(
         },
     };
     let mut realm = Realm::new(super::Limits::default());
+    realm.windows.own = mailbox;
+    if let Ok(mut own) = realm.windows.own.lock() {
+        own.active = true;
+    }
+    realm.workers.parent_mailbox = Some(parent_mailbox);
     realm.install_navigator(user_agent, preferences);
     realm.workers.parent = Some(messages);
     realm.install_timers();
@@ -567,15 +812,48 @@ fn run_worker(
     for (name, arity, method) in [
         ("postMessage", 1, Method::WorkerPost),
         ("close", 0, Method::WorkerClose),
+        ("importScripts", 1, Method::ImportScripts),
         ("addEventListener", 2, Method::WorkerListen(true)),
         ("removeEventListener", 2, Method::WorkerListen(false)),
     ] {
         let function = realm.function_builtin(name, arity, Native::Worker(method));
         realm.define_global(name, function);
+        // Workers reach their API through `self`, so the global object needs
+        // the same names as properties, not only scope bindings.
+        let _ = realm.set_property(ObjectId(0), name.into(), Value::Object(function));
+    }
+    if let Some(prototype) = realm.message_port_prototype {
+        for (name, listen) in [("addEventListener", true), ("removeEventListener", false)] {
+            let function =
+                realm.function_builtin(name, 2, Native::Worker(Method::PortListen(listen)));
+            let _ = realm.set_property(prototype, name.into(), Value::Object(function));
+        }
+    }
+    if let Some(context) = transport {
+        let base = context.document_url().clone();
+        realm.install_fetch(context);
+        if let Err(error) = realm.evaluate(include_str!("worker_xhr.js")) {
+            // A worker without a working XHR cannot fetch challenge payloads;
+            // report it rather than leaving the page waiting forever.
+            if std::env::var_os("KAZE_TRACE").is_some() {
+                eprintln!("KAZE_WORKER xhr skipped: {}", error.message);
+            }
+        }
+        if let Err(error) = realm.install_worker_location(&base) {
+            let error = realm.public_error(error);
+            realm.workers.report_errors(vec![error]);
+            return;
+        }
     }
     if let Err(error) = realm.evaluate(&String::from_utf8_lossy(&source)) {
+        if std::env::var_os("KAZE_TRACE").is_some() {
+            eprintln!("KAZE_WORKER script error: {}", error.message);
+        }
         realm.workers.report_errors(vec![error]);
         return;
+    }
+    if std::env::var_os("KAZE_TRACE").is_some() {
+        eprintln!("KAZE_WORKER script evaluated");
     }
     while !realm.workers.closed && !stop.load(Ordering::Acquire) {
         let delay = realm
@@ -583,12 +861,21 @@ fn run_worker(
             .unwrap_or(Duration::from_millis(25))
             .min(Duration::from_millis(25));
         match commands.recv_timeout(delay) {
-            Ok(packet) => {
+            Ok(message) => {
                 realm.reset_budget();
                 let result = (|| {
+                    let source = realm.workers.parent_mailbox.clone().unwrap_or_default();
+                    let ports = realm.attach_transferred_ports(&message.ports, &source)?;
                     let event = realm.object(ObjectKind::Ordinary)?;
-                    let data = realm.unpack(packet)?;
+                    let data = realm.unpack(message.packet)?;
+                    if realm.trace_enabled {
+                        let text = realm.describe(&data);
+                        let text: String = text.chars().take(100).collect();
+                        eprintln!("KAZE_WORKER_IN ports={} {text}", message.ports.len());
+                    }
                     realm.set_property(event, "data".into(), data)?;
+                    realm.set_property(event, "ports".into(), ports)?;
+                    realm.set_property(event, "type".into(), Value::String("message".into()))?;
                     let global = Value::Object(ObjectId(0));
                     let handler = realm.read_property(&global, &"onmessage".into())?;
                     for callback in
@@ -614,5 +901,63 @@ fn run_worker(
                 break;
             }
         }
+        while realm.poll_worker_port() {}
+        let (_, errors) = realm.poll_fetch();
+        realm.workers.report_errors(errors);
+    }
+}
+
+impl Realm {
+    /// Delivers one message posted to a port in this worker. Worker realms
+    /// have no DOM event system, so `onmessage` and the listener list
+    /// registered through `addEventListener` are invoked directly.
+    fn poll_worker_port(&mut self) -> bool {
+        let message = {
+            let Ok(mut own) = self.windows.own.lock() else {
+                return false;
+            };
+            own.port_queue.pop_front()
+        };
+        let Some(message) = message else {
+            return false;
+        };
+        let result = (|| {
+            let Some(port) = self.message_endpoints.get(&message.endpoint).copied() else {
+                return Ok(());
+            };
+            let source = self.workers.parent_mailbox.clone().unwrap_or_default();
+            let ports = self.attach_transferred_ports(&message.ports, &source)?;
+            let data = self.unpack(message.data)?;
+            if self.trace_enabled {
+                let text = self.describe(&data);
+                let text: String = text.chars().take(120).collect();
+                eprintln!("KAZE_PORT data endpoint={} {text}", message.endpoint);
+            }
+            let event = self.object(ObjectKind::Ordinary)?;
+            self.set_property(event, "data".into(), data)?;
+            self.set_property(event, "ports".into(), ports)?;
+            self.set_property(event, "type".into(), Value::String("message".into()))?;
+            let target = Value::Object(port);
+            let handler = self.read_property(&target, &"onmessage".into())?;
+            let listeners = self
+                .workers
+                .port_listeners
+                .get(&port)
+                .cloned()
+                .unwrap_or_default();
+            for callback in std::iter::once(handler).chain(listeners) {
+                if self.callable(&callback) {
+                    self.call(callback, target.clone(), vec![Value::Object(event)])?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(fault) = result {
+            let error = self.public_error(fault);
+            self.workers.report_errors(vec![error]);
+        }
+        let errors = self.microtask_checkpoint();
+        self.workers.report_errors(errors);
+        true
     }
 }

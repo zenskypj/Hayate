@@ -2,6 +2,7 @@ use std::sync::mpsc::TryRecvError;
 
 use indexmap::IndexMap;
 use ureq::http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod};
+use url::Url;
 
 use super::{
     Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
@@ -255,7 +256,10 @@ impl Realm {
                 .is_some_and(|host| !host.pending.is_empty())
     }
 
-    pub(super) fn fetch_worker_script(&self, address: &str) -> Result<FetchTask, &'static str> {
+    pub(super) fn fetch_worker_script(
+        &self,
+        address: &str,
+    ) -> Result<(Url, FetchTask), &'static str> {
         let host = self
             .fetch
             .as_ref()
@@ -271,8 +275,8 @@ impl Realm {
             "accept",
             HeaderValue::from_static("text/javascript, application/javascript, */*;q=0.1"),
         );
-        host.transport.start(
-            url,
+        let task = host.transport.start(
+            url.clone(),
             FetchRequest {
                 method: HttpMethod::GET,
                 headers,
@@ -281,7 +285,24 @@ impl Realm {
                 same_origin_only: true,
                 redirect: Redirect::Follow,
             },
-        )
+        )?;
+        Ok((url, task))
+    }
+
+    /// A fetch context rooted at the worker script, handed to the worker
+    /// thread so `fetch`, `XMLHttpRequest` and `importScripts` can reach the
+    /// network with the script's origin.
+    pub(super) fn worker_context(&self, url: &Url) -> Option<FetchContext> {
+        let host = self.fetch.as_ref()?;
+        let mut context = host.transport.fork();
+        context.set_document_url(url);
+        Some(context)
+    }
+
+    pub(super) fn worker_base_url(&self) -> Option<Url> {
+        self.fetch
+            .as_ref()
+            .map(|host| host.transport.document_url().clone())
     }
 
     pub(super) fn poll_fetch(&mut self) -> (bool, Vec<Error>) {
