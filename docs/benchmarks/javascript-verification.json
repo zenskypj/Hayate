@@ -1,0 +1,325 @@
+{
+  "date_jst": "2026-12-09",
+  "baseline_commit": "30fbe36602b83048ec27e0a379cf9d3f01a5ec0f",
+  "candidate_source_commit": "a23c84e2eb4a3b254f58a671be62abe0b328c49e",
+  "candidate_local_source_commit": "970b324664a4d827d83604f1d8759575cc2fd013",
+  "candidate_source_tree": "937535d66ebc326f1aa6c85437583d0e9886d4a5",
+  "provenance_note": "Rust full-suite and adapter records name the pre-commit HEAD. Their working-tree source inputs match the published source commit; the local and API commits have identical trees. Documentation-only changes were pending during the execution benchmark.",
+  "rust_summary": {
+    "candidate": {
+      "totals": {
+        "passed": 591,
+        "failed": 13,
+        "ignored": 1,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "harnesses": 40,
+      "discarded_child_summaries": 3,
+      "named_count_mismatches": [],
+      "added_targets": [
+        {
+          "name": "tests/javascript_array_copying.rs",
+          "counts": {
+            "passed": 13,
+            "failed": 0,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_execution_performance.rs",
+          "counts": {
+            "passed": 12,
+            "failed": 0,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_promise_contracts.rs",
+          "counts": {
+            "passed": 10,
+            "failed": 0,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_weak_gc.rs",
+          "counts": {
+            "passed": 29,
+            "failed": 0,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        }
+      ],
+      "input_files": 286
+    },
+    "baseline": {
+      "totals": {
+        "passed": 544,
+        "failed": 60,
+        "ignored": 1,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "harnesses": 40,
+      "discarded_child_summaries": 3,
+      "named_count_mismatches": [],
+      "added_targets": [
+        {
+          "name": "tests/javascript_array_copying.rs",
+          "counts": {
+            "passed": 0,
+            "failed": 13,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_execution_performance.rs",
+          "counts": {
+            "passed": 9,
+            "failed": 3,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_promise_contracts.rs",
+          "counts": {
+            "passed": 3,
+            "failed": 7,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        },
+        {
+          "name": "tests/javascript_weak_gc.rs",
+          "counts": {
+            "passed": 5,
+            "failed": 24,
+            "ignored": 0,
+            "measured": 0,
+            "filtered_out": 0
+          }
+        }
+      ],
+      "input_files": 284
+    }
+  },
+  "new_failures": [],
+  "resolved_failure_count": 47,
+  "missing_candidate_cases": [],
+  "new_candidate_cases": [],
+  "runs": {
+    "baseline": {
+      "full": {
+        "label": "baseline",
+        "stage": "full",
+        "root": "/workspace/scratch/c13ea2d71629/Kaze-js-baseline",
+        "command": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "--no-fail-fast"
+        ],
+        "head": "30fbe36602b83048ec27e0a379cf9d3f01a5ec0f",
+        "exit_code": 101,
+        "elapsed_seconds": 91.71739308699989,
+        "input_files": 284,
+        "input_changes": [],
+        "environment": {
+          "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
+          "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_BUILD_JOBS": "2",
+          "CARGO_INCREMENTAL": "0",
+          "CARGO_PROFILE_DEV_DEBUG": "0",
+          "CARGO_PROFILE_TEST_DEBUG": "0"
+        }
+      },
+      "adapter-build": {
+        "label": "baseline",
+        "stage": "adapter-build",
+        "root": "/workspace/scratch/c13ea2d71629/Kaze-js-baseline",
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "--offline",
+          "--example",
+          "test262"
+        ],
+        "head": "30fbe36602b83048ec27e0a379cf9d3f01a5ec0f",
+        "exit_code": 0,
+        "elapsed_seconds": 0.3423798080000324,
+        "input_files": 284,
+        "input_changes": [],
+        "environment": {
+          "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
+          "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_BUILD_JOBS": "2",
+          "CARGO_INCREMENTAL": "0",
+          "CARGO_PROFILE_DEV_DEBUG": "0",
+          "CARGO_PROFILE_TEST_DEBUG": "0"
+        },
+        "binary": "/workspace/scratch/c13ea2d71629/validation/js/bin/test262-baseline",
+        "binary_sha256": "24f3199ed6401f1cc20304d537477928bcc785231bc6795664166b857b7d649f"
+      }
+    },
+    "candidate": {
+      "full": {
+        "label": "candidate",
+        "stage": "full",
+        "root": "/workspace/scratch/c13ea2d71629/Kaze-js",
+        "command": [
+          "cargo",
+          "test",
+          "--locked",
+          "--offline",
+          "--no-fail-fast"
+        ],
+        "head": "30fbe36602b83048ec27e0a379cf9d3f01a5ec0f",
+        "exit_code": 101,
+        "elapsed_seconds": 94.14926141399985,
+        "input_files": 286,
+        "input_changes": [],
+        "environment": {
+          "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
+          "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_BUILD_JOBS": "2",
+          "CARGO_INCREMENTAL": "0",
+          "CARGO_PROFILE_DEV_DEBUG": "0",
+          "CARGO_PROFILE_TEST_DEBUG": "0"
+        }
+      },
+      "adapter-build": {
+        "label": "candidate",
+        "stage": "adapter-build",
+        "root": "/workspace/scratch/c13ea2d71629/Kaze-js",
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "--offline",
+          "--example",
+          "test262"
+        ],
+        "head": "30fbe36602b83048ec27e0a379cf9d3f01a5ec0f",
+        "exit_code": 0,
+        "elapsed_seconds": 0.34349309900017033,
+        "input_files": 286,
+        "input_changes": [],
+        "environment": {
+          "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
+          "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_BUILD_JOBS": "2",
+          "CARGO_INCREMENTAL": "0",
+          "CARGO_PROFILE_DEV_DEBUG": "0",
+          "CARGO_PROFILE_TEST_DEBUG": "0"
+        },
+        "binary": "/workspace/scratch/c13ea2d71629/validation/js/bin/test262-candidate",
+        "binary_sha256": "a03c456128129b7171972e0b861cc61f200e7adf2d502b32067211ddce682384"
+      }
+    }
+  },
+  "input_verification": {
+    "baseline": {
+      "file_count": 284,
+      "unchanged_across_full_suite_and_adapter_build": true,
+      "test_inputs_match_corresponding_benchmark_inputs": true,
+      "benchmark_additional_input_files": [
+        "rust-toolchain.toml"
+      ],
+      "matches_current_files": true,
+      "input_sha256_file": "javascript-baseline-input-sha256.json"
+    },
+    "candidate": {
+      "file_count": 286,
+      "unchanged_across_full_suite_and_adapter_build": true,
+      "test_inputs_match_corresponding_benchmark_inputs": true,
+      "benchmark_additional_input_files": [
+        "rust-toolchain.toml"
+      ],
+      "matches_current_files": false,
+      "input_sha256_file": "javascript-candidate-input-sha256.json",
+      "all_production_inputs_match_current_files": true,
+      "publication_differences": [
+        {
+          "path": "tests/javascript_weak_gc.rs",
+          "measured_sha256": "34f0af4aeb7f0b63d4f5e486556aca16f96b95f0429e5a75c07a421647d1ccc1",
+          "publication_sha256": "0fbd2d4598216977648ab63eb0e93f42cc95608032ff08b176e29b100902c3d6",
+          "change": "rustfmt line wrapping and trailing argument comma for one yes(...) statement; JavaScript test string and Rust behavior unchanged"
+        }
+      ]
+    }
+  },
+  "identical_extra_test_and_example_inputs": {
+    "tests/javascript_array_copying.rs": "cb7c0e92e9d7f5dfce4cf04cecb011f043dc28d9beba275fc0ad1dea6b2d6bca",
+    "tests/javascript_execution_performance.rs": "bb774f6c9402f4b44435ccb6151fe4f8c16300a408549285f763f55036fa6a46",
+    "tests/javascript_promise_contracts.rs": "f00ca6ef4b9d80c4edd7855a2d2994949d513e6e29eabab54e61763ff9bc7488",
+    "tests/javascript_weak_gc.rs": "34f0af4aeb7f0b63d4f5e486556aca16f96b95f0429e5a75c07a421647d1ccc1",
+    "examples/bench_javascript.rs": "2578114861103c6bd8c49e745a041b6c4c961ee5bf62ac3053bf3de34ce59500",
+    "examples/test262.rs": "0249cb685e7ff0d44c81bcecc294d72bea462dc4b972ea9d3c0c0480553cc2a2"
+  },
+  "remaining_failure_groups": [
+    {
+      "cause": "Landlock filesystem sandbox was not enforced; page engine refused startup",
+      "count": 3,
+      "cases": [
+        "tests/engine_process.rs::independent_engine_owns_navigation_and_rasterization",
+        "tests/engine_process.rs::rejects_truncated_or_oversized_engine_packets",
+        "unittests src/lib.rs::sandbox::page_engine::tests::page_engine_cannot_read_or_modify_files_outside_allowed_directories"
+      ],
+      "evidence": "page engine needs Landlock to be fully enforced; engine reply: Disconnected in dependent integration tests"
+    },
+    {
+      "cause": "External connection refused before obtaining live-site responses",
+      "count": 9,
+      "cases": [
+        "tests/live_sites.rs::abe_legacy_frames_render_menu_and_content",
+        "tests/live_sites.rs::bing_search_renders_real_results",
+        "tests/live_sites.rs::duckduckgo_html_search_renders_real_results",
+        "tests/live_sites.rs::duckduckgo_lite_search_renders_real_results",
+        "tests/live_sites.rs::duckduckgo_search_renders_results",
+        "tests/live_sites.rs::google_search_renders_results",
+        "tests/live_sites.rs::main_content_renders_on_major_public_sites",
+        "tests/live_sites.rs::wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths",
+        "tests/live_sites.rs::wikipedia_search_renders_real_results"
+      ],
+      "evidence": "Network / Connection refused"
+    },
+    {
+      "cause": "Google API credential environment variable absent",
+      "count": 1,
+      "cases": [
+        "tests/live_sites.rs::google_official_custom_search_api_returns_result_data"
+      ],
+      "evidence": "GOOGLE_API_KEY: NotPresent; GOOGLE_CSE_ID was not reached"
+    }
+  ],
+  "ignored_cases": [
+    "unittests src/lib.rs::extensions::network_rules::ubo_smoke::ublock_background_starts_without_errors"
+  ],
+  "raw_log_sha256": {
+    "baseline-full.log": "163a5e2bca49284ac361f073a23a19012c7101cae9e51bef2103a239b697d170",
+    "candidate-full.log": "0a0103e82ffa780ecbd5a48bad7f002febb2df848efa2165faafd5fba0b37b4a",
+    "baseline-adapter-build.log": "780932d9904f7fdf7a62017ee24096a1a7132927f85b384b1f1900c3b2f2bdaf",
+    "candidate-adapter-build.log": "9a38f4c3bd114102a71bdc3c762d57bab5deb464a7e6eee0752fc1889d2dd5b1"
+  },
+  "post_measurement_formatting_note": "The final documentation commit also formats one test statement to satisfy cargo fmt. The measured and tested code snapshot is preserved in candidate_source_commit; all production, adapter and benchmark inputs are unchanged."
+}

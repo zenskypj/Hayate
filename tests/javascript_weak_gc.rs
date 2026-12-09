@@ -363,7 +363,10 @@ fn suspended_super_assignments_retain_the_original_base_object() {
     realm.evaluate("var base = { set x(value) { this.result = value + 1; } }; var baseRef = new WeakRef(base); var Holder = class { *task() { super.x = yield 1; } }; Object.setPrototypeOf(Holder.prototype, base); var owner = new Holder(); var iterator = owner.task(); iterator.next(); Object.setPrototypeOf(Holder.prototype, null); base = null;").unwrap();
     realm.collect_garbage();
     yes(&mut realm, "baseRef.deref() !== undefined");
-    yes(&mut realm, "Object.setPrototypeOf(Holder.prototype, baseRef.deref()); iterator.next(41); owner.result === 42");
+    yes(
+        &mut realm,
+        "Object.setPrototypeOf(Holder.prototype, baseRef.deref()); iterator.next(41); owner.result === 42",
+    );
 }
 
 #[test]
