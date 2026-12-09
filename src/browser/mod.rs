@@ -651,6 +651,12 @@ impl Network {
         }
     }
 
+    pub(crate) fn extension_profile(&self) -> Option<&std::path::Path> {
+        self.extension_rules
+            .as_ref()
+            .and_then(|rules| rules.profile_directory())
+    }
+
     pub(crate) fn extension_resource(&self, url: &Url) -> Option<(String, Vec<u8>)> {
         if !matches!(url.scheme(), "moz-extension" | "kaze-extension") {
             return None;

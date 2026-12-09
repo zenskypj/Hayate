@@ -28,7 +28,6 @@ use crate::{
 pub(super) enum Action {
     Address(String, Option<f64>),
     Link(Url, Url),
-    DownloadExtension(crate::browser::store::Listing),
     InstallExtension(crate::browser::store::Listing, std::path::PathBuf),
     Back,
     Forward,
@@ -1080,42 +1079,8 @@ impl Session {
         self.hovered_link = None;
         self.cursor = None;
         let (url, action) = match action {
-            Action::DownloadExtension(listing) => {
-                self.status = "拡張機能を取得中…".into();
-                self.emit(None, None, false);
-                match self.network.prepare_extension(listing, cancel) {
-                    Ok(download) => {
-                        self.download = Some(download);
-                        self.status.clear();
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
-                self.emit(None, None, true);
-                return;
-            }
             Action::InstallExtension(listing, profile) => {
-                use crate::extensions::registry::Registry;
-                self.status = "拡張機能を検証中…".into();
-                self.emit(None, None, false);
-                match Registry::open(&profile).and_then(|mut registry| {
-                    self.network
-                        .prepare_listing_install(listing, &mut registry, cancel)
-                }) {
-                    Ok(prepared) => {
-                        let requires_confirmation = prepared.request.confirmation_required;
-                        if requires_confirmation {
-                            self.extension_permission = Some(prepared.request.clone());
-                            self.status = "拡張機能の権限を確認してください。".into();
-                        }
-                        self.pending_install = Some((profile, prepared));
-                        if !requires_confirmation {
-                            self.confirm_extension(false);
-                            return;
-                        }
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
-                self.emit(None, None, true);
+                self.start_extension_install(listing, profile, cancel);
                 return;
             }
             Action::Link(url, source) => {
@@ -1271,6 +1236,7 @@ impl Session {
                 index,
                 length,
             });
+            let download_url = url.clone();
             let loaded = match navigation {
                 Navigation::Form(request) => network.browse(Browse::Form(request), initial, cancel),
                 Navigation::Link(source, name) => {
@@ -1300,6 +1266,18 @@ impl Session {
                     self.scroll_offsets.clear();
                 }
                 Ok(BrowseResult::Download(download)) => {
+                    // A store page's own install button links straight to the
+                    // package, so install it instead of saving the file.
+                    if let Some(listing) =
+                        crate::browser::store::Listing::from_download_url(&download_url)
+                        && let Some(profile) = self.network.extension_profile()
+                    {
+                        let profile = profile.to_path_buf();
+                        self.restore_displayed_address();
+                        self.status = self.page.as_ref().map_or_else(String::new, page_status);
+                        self.start_extension_install(listing, profile, cancel);
+                        return;
+                    }
                     self.restore_displayed_address();
                     self.status = self.page.as_ref().map_or_else(String::new, page_status);
                     self.download = Some(download);
@@ -1354,6 +1332,38 @@ impl Session {
             Jump::Top
         };
         self.render(Some(jump), true);
+    }
+
+    /// Verifies a store package and hands it to the permission confirmation
+    /// gate. The desktop install button and store download links both use it.
+    fn start_extension_install(
+        &mut self,
+        listing: crate::browser::store::Listing,
+        profile: std::path::PathBuf,
+        cancel: &AtomicBool,
+    ) {
+        use crate::extensions::registry::Registry;
+        self.status = "拡張機能を検証中…".into();
+        self.emit(None, None, false);
+        match Registry::open(&profile).and_then(|mut registry| {
+            self.network
+                .prepare_listing_install(listing, &mut registry, cancel)
+        }) {
+            Ok(prepared) => {
+                let requires_confirmation = prepared.request.confirmation_required;
+                if requires_confirmation {
+                    self.extension_permission = Some(prepared.request.clone());
+                    self.status = "拡張機能の権限を確認してください。".into();
+                }
+                self.pending_install = Some((profile, prepared));
+                if !requires_confirmation {
+                    self.confirm_extension(false);
+                    return;
+                }
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.emit(None, None, true);
     }
 
     fn update_selection(&mut self, selection: find::TextSelection) {

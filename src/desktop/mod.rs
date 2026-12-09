@@ -739,8 +739,6 @@ struct State {
     back: *mut Widget,
     forward: *mut Widget,
     reload: *mut Widget,
-    extension_download: *mut Widget,
-    extension_install: *mut Widget,
     extension_profile: Option<std::path::PathBuf>,
     extension_widgets: extension_ui::Widgets,
     shown_zoom: u16,
@@ -1362,24 +1360,6 @@ impl State {
         tab.navigate(action);
     }
 
-    fn download_extension(&mut self) {
-        let listing = self
-            .current()
-            .and_then(|index| store_listing(&self.tabs[index].address));
-        if let Some(listing) = listing {
-            self.navigate(Action::DownloadExtension(listing));
-        }
-    }
-
-    fn install_extension(&mut self) {
-        let listing = self
-            .current()
-            .and_then(|index| store_listing(&self.tabs[index].address));
-        if let (Some(listing), Some(profile)) = (listing, self.extension_profile.clone()) {
-            self.navigate(Action::InstallExtension(listing, profile));
-        }
-    }
-
     fn go(&mut self) {
         let text = unsafe { gtk_entry_get_text(self.address) };
         if !text.is_null() {
@@ -1753,14 +1733,6 @@ impl State {
             gtk_widget_set_visible(self.status, (!status.is_empty()).into());
             gtk_widget_set_sensitive(self.back, (tab.back || tab.pending_destination).into());
             gtk_widget_set_sensitive(self.forward, tab.forward.into());
-            let is_extension_listing = store_listing(&tab.address).is_some();
-            gtk_widget_set_visible(self.extension_download, is_extension_listing.into());
-            gtk_widget_set_visible(
-                self.extension_install,
-                (is_extension_listing && self.extension_profile.is_some()).into(),
-            );
-            gtk_widget_set_sensitive(self.extension_install, tab.cancel.is_none().into());
-            gtk_widget_set_sensitive(self.extension_download, tab.cancel.is_none().into());
             if self.shown_tab != Some(tab.id) {
                 for item in &self.tabs {
                     let context = gtk_widget_get_style_context(item.header);
@@ -2034,24 +2006,6 @@ fn callback(data: *mut c_void, action: impl FnOnce(&mut State) -> c_int) -> c_in
             0
         }
     }
-}
-
-fn store_listing(address: &str) -> Option<crate::browser::store::Listing> {
-    crate::browser::store::Listing::parse(&url::Url::parse(address).ok()?)
-}
-
-extern "C" fn download_extension(_button: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.download_extension();
-        0
-    });
-}
-
-extern "C" fn install_extension(_button: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.install_extension();
-        0
-    });
 }
 
 extern "C" fn delete_event(
@@ -2872,12 +2826,6 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_container_add(omnibox, entry);
         gtk_box_pack_start(toolbar, omnibox, 1, 1, 0);
         let find_widgets = find_ui::Widgets::new();
-        let extension_download = Icon::Download.button(c"拡張機能を保存");
-        style_class(extension_download, c"kaze-tool-button");
-        gtk_box_pack_start(toolbar, extension_download, 0, 0, 0);
-        let extension_install = Icon::Install.button(c"拡張機能をインストール");
-        style_class(extension_install, c"kaze-tool-button");
-        gtk_box_pack_start(toolbar, extension_install, 0, 0, 0);
         let extension_widgets = extension_ui::Widgets::new(toolbar);
         let downloads = download_ui::Downloads::new(toolbar);
         let password_button =
@@ -2942,8 +2890,6 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             back: back_button,
             forward: forward_button,
             reload: reload_button,
-            extension_download,
-            extension_install,
             extension_profile: page_profile,
             extension_widgets,
             shown_zoom: 100,
@@ -3017,16 +2963,6 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                 c"clicked",
                 password_ui::open as *const c_void,
             ),
-            (
-                extension_download,
-                c"clicked",
-                download_extension as *const c_void,
-            ),
-            (
-                extension_install,
-                c"clicked",
-                install_extension as *const c_void,
-            ),
         ] {
             connect(widget, signal, handler, data);
         }
@@ -3040,8 +2976,6 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             data,
         );
         gtk_widget_show_all(window);
-        gtk_widget_set_visible(extension_download, 0);
-        gtk_widget_set_visible(extension_install, 0);
         gtk_widget_set_visible(state.borrow().find_widgets.bar, 0);
         {
             let mut state = state.borrow_mut();
