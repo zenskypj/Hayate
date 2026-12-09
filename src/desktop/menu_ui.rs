@@ -79,6 +79,20 @@ impl Widgets {
                 "Ctrl+T",
                 menu_new_tab as Handler,
             );
+            add_action(
+                main,
+                Icon::Add,
+                "新しいウィンドウ",
+                "Ctrl+N",
+                menu_new_window as Handler,
+            );
+            add_action(
+                main,
+                Icon::Tab,
+                "新しいプライベートウィンドウ",
+                "Ctrl+Shift+N",
+                menu_private_window as Handler,
+            );
             let tabs = branch(main, Icon::Tab, "タブの管理");
             divider(main);
             add_action(
@@ -115,6 +129,13 @@ impl Widgets {
             gtk_box_pack_start(main, zoom, 0, 0, 0);
             let tools = branch(main, Icon::Find, "ページの操作");
             divider(main);
+            add_action(
+                main,
+                Icon::History,
+                "閲覧データを消去",
+                "Ctrl+Shift+Delete",
+                menu_clear_data as Handler,
+            );
             add_action(main, Icon::Settings, "設定", "", menu_settings as Handler);
             add_action(main, Icon::Logout, "終了", "", menu_quit as Handler);
 
@@ -547,6 +568,26 @@ extern "C" fn menu_quit(_item: *mut Widget, data: *mut c_void) {
         state.dismiss_popovers();
         state.save_session();
         unsafe { gtk_main_quit() };
+        0
+    });
+}
+
+extern "C" fn menu_new_window(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.new_window(false);
+        0
+    });
+}
+extern "C" fn menu_private_window(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.new_window(true);
+        0
+    });
+}
+
+extern "C" fn menu_clear_data(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.show_clear_data();
         0
     });
 }

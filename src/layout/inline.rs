@@ -31,6 +31,15 @@ pub(super) fn overflow_wrap(style: &ComputedStyle) -> OverflowWrap {
     }
 }
 
+struct Line {
+    start: usize,
+    end: usize,
+    offset: f64,
+    used: f64,
+    bottom: f64,
+    width: f64,
+}
+
 struct Piece {
     fragment: Fragment,
     baseline: f64,
@@ -41,6 +50,7 @@ pub(super) struct Inline {
     width: f64,
     origin: f64,
     pub exclusions: super::floats::Exclusions,
+    lines: Vec<Line>,
     parent: Rc<ComputedStyle>,
     line: Vec<Piece>,
     fragments: Vec<Fragment>,
@@ -58,6 +68,7 @@ impl Inline {
             width,
             origin: 0.0,
             exclusions: super::floats::Exclusions::default(),
+            lines: Vec::new(),
             parent,
             line: Vec::new(),
             fragments: Vec::new(),
@@ -447,6 +458,36 @@ impl Inline {
             .map(|piece| piece.outer_height - piece.baseline)
             .fold(natural - strut, f64::max);
         let (left, right) = self.bounds();
+        let line_width = (right - left).max(0.0);
+        if self.parent.text_overflow == crate::css::TextOverflow::Ellipsis
+            && self.parent.overflow_x != crate::css::Overflow::Visible
+            && self.used > line_width + super::LAYOUT_EPSILON
+            && line_width.is_finite()
+        {
+            let mut fragments = self
+                .line
+                .drain(..)
+                .map(|piece| {
+                    let mut fragment = piece.fragment;
+                    fragment.rect.y = ascent - piece.baseline;
+                    fragment
+                })
+                .collect::<Vec<_>>();
+            self.used = ellipsize(&mut fragments, line_width, &self.parent, ascent, measure);
+            self.line = fragments
+                .into_iter()
+                .map(|mut fragment| {
+                    let baseline = ascent - fragment.rect.y;
+                    let outer_height = fragment.rect.height;
+                    fragment.rect.y = 0.0;
+                    Piece {
+                        fragment,
+                        baseline,
+                        outer_height,
+                    }
+                })
+                .collect();
+        }
         let available = if right.is_finite() {
             (right - left).max(0.0) - self.used
         } else {
@@ -462,25 +503,86 @@ impl Inline {
         // left-to-right placement is mirrored inside the line box.
         let content = self.used;
         let right_to_left = self.parent.right_to_left;
+        let start = self.fragments.len();
         for mut piece in self.line.drain(..) {
-            let mut dx = offset;
             if right_to_left {
-                let within = piece.fragment.rect.x - left;
-                dx += content - within - piece.fragment.rect.width - within;
+                piece.fragment.rect.x = content - piece.fragment.rect.x - piece.fragment.rect.width;
             }
             piece.fragment.rect = piece
                 .fragment
                 .rect
-                .offset(dx, self.y + ascent - piece.baseline);
+                .offset(offset, self.y + ascent - piece.baseline);
             self.fragments.push(piece.fragment);
         }
         self.y += ascent + descent;
+        self.lines.push(Line {
+            start,
+            end: self.fragments.len(),
+            offset,
+            used: content,
+            bottom: self.y,
+            width: line_width,
+        });
         self.used = 0.0;
     }
 
     pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {
         self.flush(false, measure);
         self.search_space = false;
+        let limit = self.parent.line_clamp.or_else(|| {
+            (self.parent.legacy_box && self.parent.legacy_box_vertical)
+                .then_some(self.parent.legacy_line_clamp)
+                .flatten()
+        });
+        if let Some(limit) = limit.filter(|limit| self.lines.len() > *limit) {
+            let last = &self.lines[limit - 1];
+            let mut visible = self
+                .fragments
+                .drain(last.start..last.end)
+                .collect::<Vec<_>>();
+            self.fragments.truncate(last.start);
+            let top = if limit > 1 {
+                self.lines[limit - 2].bottom
+            } else {
+                0.0
+            };
+            for fragment in &mut visible {
+                fragment.rect.x -= last.offset;
+                if self.parent.right_to_left {
+                    fragment.rect.x = last.used - fragment.rect.x - fragment.rect.width;
+                }
+                fragment.rect.y -= top;
+            }
+            let baseline = visible
+                .iter()
+                .find_map(|fragment| match &fragment.kind {
+                    FragmentKind::Text(text) => Some(fragment.rect.y + text.baseline),
+                    _ => None,
+                })
+                .unwrap_or(self.parent.font.size);
+            let used = ellipsize(&mut visible, last.width, &self.parent, baseline, measure);
+            let left = last.offset
+                - match self.parent.physical_text_alignment() {
+                    TextAlign::Center => (last.width - last.used) / 2.0,
+                    TextAlign::End | TextAlign::Right => last.width - last.used,
+                    _ => 0.0,
+                };
+            let offset = left
+                + match self.parent.physical_text_alignment() {
+                    TextAlign::Center => (last.width - used) / 2.0,
+                    TextAlign::End | TextAlign::Right => last.width - used,
+                    _ => 0.0,
+                };
+            for fragment in &mut visible {
+                if self.parent.right_to_left {
+                    fragment.rect.x = used - fragment.rect.x - fragment.rect.width;
+                }
+                fragment.rect = fragment.rect.offset(offset, top);
+            }
+            self.fragments.extend(visible);
+            self.y = last.bottom;
+        }
+        self.lines.clear();
         Content {
             fragments: std::mem::take(&mut self.fragments),
             height: std::mem::take(&mut self.y),
@@ -491,9 +593,85 @@ impl Inline {
 pub(super) fn last_baseline(fragment: &Fragment) -> Option<f64> {
     match &fragment.kind {
         FragmentKind::Text(paint) => Some(paint.baseline),
-        FragmentKind::Box(paint) if !paint.clip => fragment.children.iter().rev().find_map(|child| {
-            last_baseline(child).map(|baseline| child.rect.y + baseline)
-        }),
+        FragmentKind::Box(paint) if !paint.clip => fragment
+            .children
+            .iter()
+            .rev()
+            .find_map(|child| last_baseline(child).map(|baseline| child.rect.y + baseline)),
         _ => None,
     }
+}
+
+/// Truncate a logical line at grapheme boundaries. The marker is a paint-only
+/// fragment: it is never included in selection, find-in-page, or hit testing.
+fn ellipsize(
+    fragments: &mut Vec<Fragment>,
+    width: f64,
+    style: &ComputedStyle,
+    baseline: f64,
+    measure: &mut impl TextMeasurer,
+) -> f64 {
+    let metrics = measure.measure(&style.font, "…");
+    let available = (width - metrics.advance).max(0.0);
+    let mut used: f64 = 0.0;
+    let mut count = 0;
+    for fragment in fragments.iter_mut() {
+        if fragment.rect.right() <= available + super::LAYOUT_EPSILON {
+            used = used.max(fragment.rect.right());
+            count += 1;
+            continue;
+        }
+        if let FragmentKind::Text(text) = &mut fragment.kind {
+            let room = (available - fragment.rect.x).max(0.0);
+            let ends = crate::raster::grapheme_ends(&text.text);
+            let mut low = 0;
+            let mut high = ends.len();
+            while low < high {
+                let mid = (low + high + 1) / 2;
+                if measure
+                    .measure(&text.font, &text.text[..ends[mid - 1]])
+                    .advance
+                    <= room
+                {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            if low > 0 {
+                text.text.truncate(ends[low - 1]);
+                fragment.rect.width = measure.measure(&text.font, &text.text).advance;
+                used = used.max(fragment.rect.right());
+                count += 1;
+            }
+        }
+        break;
+    }
+    fragments.truncate(count);
+    let marker_width = metrics.advance.min(width.max(0.0));
+    let (_, height) = line_metrics(style, metrics);
+    fragments.push(Fragment {
+        node: None,
+        pointer_events: false,
+        cursor: style.cursor,
+        rect: Rect {
+            x: used,
+            y: baseline - metrics.ascent,
+            width: marker_width,
+            height,
+        },
+        kind: FragmentKind::Text(TextPaint {
+            text: "…".to_owned(),
+            font: style.font.clone(),
+            color: style.color,
+            gradient: style.text_gradient.clone(),
+            baseline: metrics.ascent,
+            underline: style.underline,
+            searchable: false,
+            selectable: false,
+            search_space_before: false,
+        }),
+        children: Vec::new(),
+    });
+    used + marker_width
 }

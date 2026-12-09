@@ -1125,18 +1125,29 @@ fn builtin_settings_page_is_addressable_and_renders() {
     let link = page
         .document()
         .walk(kaze::html::Document::ROOT)
-        .find_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
+        .filter_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
+        .find(|link| link.query().is_some_and(|query| query.contains("theme=")))
         .expect("a settings option link");
     assert_eq!(link.scheme(), "kaze");
     assert_eq!(link.path(), "settings");
     assert!(link.query().is_some_and(|query| query.contains("theme=")));
+    let clear = network
+        .load(address("kaze:settings?clear_data=1").unwrap(), &cancel)
+        .unwrap();
+    assert_eq!(
+        clear.url().query(),
+        Some("clear_data=1"),
+        "the browser chrome must see the request for its confirmation dialog"
+    );
 }
 
 #[test]
 fn builtin_licenses_page_opens_from_settings() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
-    let settings = network.load(address("kaze:settings").unwrap(), &cancel).unwrap();
+    let settings = network
+        .load(address("kaze:settings").unwrap(), &cancel)
+        .unwrap();
     let link = settings
         .document()
         .walk(kaze::html::Document::ROOT)
@@ -1387,14 +1398,22 @@ fn scripts_obey_document_csp_and_external_integrity() {
         "#).unwrap(),
         kaze::js::Value::Boolean(true),
     );
-    let mut page = network.load(server.url("/strict-dynamic-script-policy"), &cancel).unwrap();
+    let mut page = network
+        .load(server.url("/strict-dynamic-script-policy"), &cancel)
+        .unwrap();
     assert_eq!(
-        page.scripts().evaluate("verified && typeof unexpectedClassic === 'undefined'").unwrap(),
+        page.scripts()
+            .evaluate("verified && typeof unexpectedClassic === 'undefined'")
+            .unwrap(),
         kaze::js::Value::Boolean(true),
     );
-    let mut page = network.load(server.url("/meta-script-policy"), &cancel).unwrap();
+    let mut page = network
+        .load(server.url("/meta-script-policy"), &cancel)
+        .unwrap();
     assert_eq!(
-        page.scripts().evaluate("typeof verified === 'undefined' && typeof unexpectedInline === 'undefined'").unwrap(),
+        page.scripts()
+            .evaluate("typeof verified === 'undefined' && typeof unexpectedInline === 'undefined'")
+            .unwrap(),
         kaze::js::Value::Boolean(true),
     );
 }
@@ -1474,7 +1493,10 @@ fn failed_page_startup_reveals_the_published_main_title_only() {
     let server = Server::start();
     let network = Network::default();
     let cancel = AtomicBool::new(false);
-    let viewport = Viewport { width: 600.0, height: 400.0 };
+    let viewport = Viewport {
+        width: 600.0,
+        height: 400.0,
+    };
     let mut measure = RasterMeasurer::new().unwrap();
     for (path, expected) in [
         ("/heading-starts-hidden", 0.0),
@@ -1487,7 +1509,9 @@ fn failed_page_startup_reveals_the_published_main_title_only() {
         let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);
         let opacity = |node| {
             layout.fragments().find_map(|(_, fragment)| {
-                if fragment.node == Some(node) && let FragmentKind::Box(paint) = &fragment.kind {
+                if fragment.node == Some(node)
+                    && let FragmentKind::Box(paint) = &fragment.kind
+                {
                     Some(paint.opacity)
                 } else {
                     None
@@ -1496,7 +1520,10 @@ fn failed_page_startup_reveals_the_published_main_title_only() {
         };
         assert_eq!(opacity(title), Some(expected), "{path}");
         assert_eq!(opacity(other), Some(0.0), "{path}");
-        assert_eq!(page.document().node(title).attribute("style"), Some("opacity:0"));
+        assert_eq!(
+            page.document().node(title).attribute("style"),
+            Some("opacity:0")
+        );
     }
 }
 
@@ -1531,7 +1558,10 @@ fn cross_origin_iframes_own_their_viewport_and_respect_embedding_policies() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let mut page = network.load(server.url("/inline-frames"), &cancel).unwrap();
-    let viewport = Viewport { width: 900.0, height: 500.0 };
+    let viewport = Viewport {
+        width: 900.0,
+        height: 500.0,
+    };
     let first = page.document().element_by_id("first").unwrap();
     let mut measure = RasterMeasurer::new().unwrap();
     let layout = page.layout(viewport, &mut measure);
@@ -1542,25 +1572,42 @@ fn cross_origin_iframes_own_their_viewport_and_respect_embedding_policies() {
             && matches!(&fragment.kind, FragmentKind::Box(paint) if paint.background.3 == 0)
     }));
     assert!(page.document().element_by_id("inside").is_none());
-    let embedded = layout.fragments().find_map(|(rect, fragment)| {
-        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
-            .then_some((rect, fragment.node))
-    }).unwrap();
+    let embedded = layout
+        .fragments()
+        .find_map(|(rect, fragment)| {
+            matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
+                .then_some((rect, fragment.node))
+        })
+        .unwrap();
     assert_eq!(embedded.1, None);
-    assert_eq!(layout.node_at(embedded.0.x + 2.0, embedded.0.y + 2.0), Some(first));
+    assert_eq!(
+        layout.node_at(embedded.0.x + 2.0, embedded.0.y + 2.0),
+        Some(first)
+    );
     assert!(!layout.fragments().any(|(_, fragment)| {
         matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Blocked")
     }));
     thread::sleep(Duration::from_millis(10));
     assert!(page.poll_embedded_tasks(&cancel));
-    assert!(page.layout(viewport, &mut measure).fragments().any(|(_, fragment)| {
-        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Updated")
-    }));
+    assert!(
+        page.layout(viewport, &mut measure)
+            .fragments()
+            .any(|(_, fragment)| {
+                matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Updated")
+            })
+    );
 
-    let blocked = network.load(server.url("/inline-frames-policy"), &cancel).unwrap();
-    assert!(!blocked.layout(viewport, &mut measure).fragments().any(|(_, fragment)| {
-        matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
-    }));
+    let blocked = network
+        .load(server.url("/inline-frames-policy"), &cancel)
+        .unwrap();
+    assert!(
+        !blocked
+            .layout(viewport, &mut measure)
+            .fragments()
+            .any(|(_, fragment)| {
+                matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
+            })
+    );
 }
 
 #[test]
@@ -1569,10 +1616,15 @@ fn inline_markup_and_sandboxed_frames_render_without_running_scripts() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let mut page = network.load(server.url("/inline-markup"), &cancel).unwrap();
-    let viewport = Viewport { width: 800.0, height: 400.0 };
+    let viewport = Viewport {
+        width: 800.0,
+        height: 400.0,
+    };
     let mut measure = RasterMeasurer::new().unwrap();
     let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);
-    let rect = layout.box_rect(page.document().element_by_id("markup").unwrap()).unwrap();
+    let rect = layout
+        .box_rect(page.document().element_by_id("markup").unwrap())
+        .unwrap();
     assert_eq!((rect.width, rect.height), (224.0, 84.0));
     assert!(layout.fragments().any(|(_, fragment)| {
         matches!(&fragment.kind, FragmentKind::Text(text) if text.text.contains("markup"))
@@ -1598,8 +1650,12 @@ fn cross_origin_images_send_only_the_origin_and_honor_no_referrer() {
 #[test]
 fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated() {
     let server = Server::start();
-    let mut page = Network::default().load(server.url("/page"), &AtomicBool::new(false)).unwrap();
-    page.scripts().evaluate(r#"
+    let mut page = Network::default()
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
         var remoteResult, localResult, ticks = 0;
         const remote = new Worker(new URL('/ordinary-worker.js', location.href).href);
         remote.addEventListener('message', event => remoteResult = event.data);
@@ -1614,14 +1670,25 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
             ++ticks;
             local.terminate();
         };
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         page.scripts().poll_timer();
-        if page.scripts().evaluate("remoteResult !== undefined && localResult !== undefined").unwrap() == kaze::js::Value::Boolean(true) {
+        if page
+            .scripts()
+            .evaluate("remoteResult !== undefined && localResult !== undefined")
+            .unwrap()
+            == kaze::js::Value::Boolean(true)
+        {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "{:?}", page.scripts().errors());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            page.scripts().errors()
+        );
         thread::sleep(Duration::from_millis(10));
     }
     thread::sleep(Duration::from_millis(30));
@@ -1633,8 +1700,10 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
 
 #[test]
 fn audio_context_decodes_wav_and_resumes_after_a_trusted_pointer_click() {
-    let mut page = kaze::js::ScriptPage::parse("<button id=play>Play</button>", kaze::js::Limits::default());
-    page.evaluate(r#"
+    let mut page =
+        kaze::js::ScriptPage::parse("<button id=play>Play</button>", kaze::js::Limits::default());
+    page.evaluate(
+        r#"
         var resumed = false, decoded;
         const context = new AudioContext();
         context.resume().then(() => resumed = true);
@@ -1649,14 +1718,23 @@ fn audio_context_decodes_wav_and_resumes_after_a_trusted_pointer_click() {
         data.setUint16(32,2,true); data.setUint16(34,16,true); tag(36,'data');
         data.setUint32(40,4,true); data.setInt16(44,16384,true); data.setInt16(46,-16384,true);
         context.decodeAudioData(bytes.buffer).then(buffer => decoded = buffer);
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     assert_eq!(page.evaluate(
         "context.state === 'suspended' && !resumed && decoded.length === 2 && decoded.getChannelData(0)[1] === -0.5"
     ).unwrap(), kaze::js::Value::Boolean(true));
     let button = page.document().element_by_id("play").unwrap();
     page.click(button).unwrap();
-    assert_eq!(page.evaluate("context.state === 'running' && resumed").unwrap(), kaze::js::Value::Boolean(true));
-    assert_eq!(page.evaluate("context.close(); context.state").unwrap(), kaze::js::Value::String("closed".into()));
+    assert_eq!(
+        page.evaluate("context.state === 'running' && resumed")
+            .unwrap(),
+        kaze::js::Value::Boolean(true)
+    );
+    assert_eq!(
+        page.evaluate("context.close(); context.state").unwrap(),
+        kaze::js::Value::String("closed".into())
+    );
 }
 
 #[test]
@@ -2166,8 +2244,12 @@ fn url_capture_waits_for_frames_beyond_the_initial_render() {
 #[test]
 fn xhr_reads_response_headers_and_fires_async_events() {
     let server = Server::start();
-    let mut page = Network::default().load(server.url("/"), &AtomicBool::new(false)).unwrap();
-    page.scripts().evaluate(r#"
+    let mut page = Network::default()
+        .load(server.url("/"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
         const xhr = new XMLHttpRequest();
         const states = [];
         const events = [];
@@ -2178,19 +2260,32 @@ fn xhr_reads_response_headers_and_fires_async_events() {
         xhr.open("GET", "/xhr-response");
         xhr.send();
         if (events.length !== 0 || xhr.readyState !== xhr.OPENED) throw "synchronous request";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while page.has_pending_fetch() && std::time::Instant::now() < deadline {
         page.scripts().poll_fetch();
         thread::sleep(Duration::from_millis(5));
     }
-    assert!(page.scripts().errors().is_empty(), "{:?}", page.scripts().errors());
-    assert_eq!(page.scripts().evaluate(r#"
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
         states.join() === "1,2,3,4" && events.join() === "load,end" &&
         xhr.status === 200 && JSON.parse(xhr.responseText).ready &&
         xhr.getResponseHeader("x-kaze-test") === "present" &&
         xhr.getAllResponseHeaders().includes("content-type: application/json")
-    "#).unwrap(), kaze::js::Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        kaze::js::Value::Boolean(true)
+    );
 }
 
 #[test]
@@ -2199,7 +2294,9 @@ fn detached_image_loads_and_notifies_with_intrinsic_dimensions() {
     let cancel = AtomicBool::new(false);
     let network = Network::default();
     let mut page = network.load(server.url("/"), &cancel).unwrap();
-    page.scripts().evaluate(r#"
+    page.scripts()
+        .evaluate(
+            r#"
         const image = new Image();
         let ready = false;
         image.onload = () => {
@@ -2208,11 +2305,16 @@ fn detached_image_loads_and_notifies_with_intrinsic_dimensions() {
         };
         image.src = "/assets/image.png";
         if (image.complete) throw "image completed synchronously";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert!(page.scripts().needs_script_resources());
     network.refresh_assets(&mut page, &cancel);
     assert!(page.scripts().poll_timer());
-    assert_eq!(page.scripts().evaluate("ready").unwrap(), kaze::js::Value::Boolean(true));
+    assert_eq!(
+        page.scripts().evaluate("ready").unwrap(),
+        kaze::js::Value::Boolean(true)
+    );
     assert!(page.scripts().errors().is_empty());
 }
 
@@ -2228,7 +2330,11 @@ fn url_capture_waits_for_an_embedded_observer_and_its_image_callback() {
         .arg(server.url("/embed-observer-parent").as_str())
         .arg(&capture)
         .args(["100", "80"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(image::open(capture).unwrap().to_rgb8().get_pixel(20, 20).0, [0, 120, 95]);
+    assert_eq!(
+        image::open(capture).unwrap().to_rgb8().get_pixel(20, 20).0,
+        [0, 120, 95]
+    );
 }

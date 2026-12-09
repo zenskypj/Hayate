@@ -40,6 +40,10 @@ properties! {
     "mask-repeat" => |s: &ComputedStyle| image_repeat(&s.mask_image),
     "mask-size" => |s: &ComputedStyle| image_size(&s.mask_image),
     "border-radius" => |s: &ComputedStyle| radius(s.radius),
+    "transition-property" => |s: &ComputedStyle| s.transition.properties.join(", "),
+    "transition-duration" => |s: &ComputedStyle| s.transition.durations.iter().map(|v| format!("{}s", number(*v))).collect::<Vec<_>>().join(", "),
+    "transition-delay" => |s: &ComputedStyle| s.transition.delays.iter().map(|v| format!("{}s", number(*v))).collect::<Vec<_>>().join(", "),
+    "transition-timing-function" => |s: &ComputedStyle| s.transition.timings.iter().map(|v| timing(*v)).collect::<Vec<_>>().join(", "),
     "opacity" => |s: &ComputedStyle| number(s.opacity),
     "user-select" => |s: &ComputedStyle| s.user_select.as_css().into(),
     "pointer-events" => |s: &ComputedStyle| if s.pointer_events { "auto".into() } else { "none".into() },
@@ -63,10 +67,17 @@ properties! {
     "box-sizing" => |s: &ComputedStyle| s.box_sizing.as_css().into(),
     "clear" => |s: &ComputedStyle| s.clear.as_css().into(),
     "color" => |s: &ComputedStyle| color(s.color),
+    "color-scheme" => |s: &ComputedStyle| s.color_scheme.as_css().into(),
+    "text-overflow" => |s: &ComputedStyle| s.text_overflow.as_css().into(),
+    "line-clamp" => |s: &ComputedStyle| s.line_clamp.map_or_else(|| "none".into(), |n| n.to_string()),
+    "-webkit-line-clamp" => |s: &ComputedStyle| s.legacy_line_clamp.map_or_else(|| "none".into(), |n| n.to_string()),
+    "-webkit-box-orient" => |s: &ComputedStyle| if s.legacy_box_vertical { "vertical" } else { "horizontal" }.into(),
     "column-gap" => |s: &ComputedStyle| length(s.column_gap),
     "column-count" => |s: &ComputedStyle| s.column_count.map_or_else(|| "auto".into(), |count| count.to_string()),
     "column-width" => |s: &ComputedStyle| s.column_width.map_or_else(|| "auto".into(), length),
-    "display" => |s: &ComputedStyle| s.display.as_css().into(),
+    "display" => |s: &ComputedStyle| if s.legacy_box {
+        if s.display == super::Display::InlineBlock { "-webkit-inline-box" } else { "-webkit-box" }
+    } else { s.display.as_css() }.into(),
     "flex-basis" => |s: &ComputedStyle| size(s.flex_basis),
     "flex-direction" => |s: &ComputedStyle| s.flex_direction.as_css().into(),
     "flex-grow" => |s: &ComputedStyle| number(s.flex_grow),
@@ -245,10 +256,6 @@ properties! {
     "animation-play-state" => |s: &ComputedStyle| {
         if s.animation.paused { "paused" } else { "running" }.into()
     },
-    "transition-property" => |_s: &ComputedStyle| "all".into(),
-    "transition-duration" => |_s: &ComputedStyle| "0s".into(),
-    "transition-delay" => |_s: &ComputedStyle| "0s".into(),
-    "transition-timing-function" => |_s: &ComputedStyle| "ease".into(),
     "transition-behavior" => |_s: &ComputedStyle| "normal".into(),
     "accent-color" => |_s: &ComputedStyle| "auto".into(),
     "all" => |_s: &ComputedStyle| "".into(),
@@ -286,7 +293,6 @@ properties! {
     "break-before" => |_s: &ComputedStyle| "auto".into(),
     "break-inside" => |_s: &ComputedStyle| "auto".into(),
     "caret-color" => |_s: &ComputedStyle| "auto".into(),
-    "color-scheme" => |_s: &ComputedStyle| "normal".into(),
     "column-rule-color" => |s: &ComputedStyle| color(s.color),
     "column-rule-style" => |_s: &ComputedStyle| "none".into(),
     "column-rule-width" => |_s: &ComputedStyle| "0px".into(),
@@ -488,7 +494,6 @@ properties! {
     "text-indent" => |_s: &ComputedStyle| "0px".into(),
     "text-justify" => |_s: &ComputedStyle| "auto".into(),
     "text-orientation" => |_s: &ComputedStyle| "mixed".into(),
-    "text-overflow" => |_s: &ComputedStyle| "clip".into(),
     "text-rendering" => |_s: &ComputedStyle| "auto".into(),
     "text-shadow" => |_s: &ComputedStyle| "none".into(),
     "text-size-adjust" => |_s: &ComputedStyle| "auto".into(),
@@ -519,10 +524,8 @@ properties! {
     "-webkit-box-align" => |_s: &ComputedStyle| "stretch".into(),
     "-webkit-box-direction" => |_s: &ComputedStyle| "normal".into(),
     "-webkit-box-flex" => |_s: &ComputedStyle| "0".into(),
-    "-webkit-box-orient" => |_s: &ComputedStyle| "horizontal".into(),
     "-webkit-box-pack" => |_s: &ComputedStyle| "start".into(),
     "-webkit-font-smoothing" => |_s: &ComputedStyle| "auto".into(),
-    "-webkit-line-clamp" => |_s: &ComputedStyle| "none".into(),
     "-webkit-locale" => |_s: &ComputedStyle| "auto".into(),
     "-webkit-mask-box-image" => |_s: &ComputedStyle| "none".into(),
     "-webkit-print-color-adjust" => |_s: &ComputedStyle| "economy".into(),
@@ -747,8 +750,21 @@ fn radius(values: [[Length; 2]; 4]) -> String {
     let vertical = values.map(|corner| corner[1]);
     let serialize = |axis: [Length; 4]| {
         let [tl, tr, br, bl] = axis;
-        let count = if tr != bl { 4 } else if tl != br { 3 } else if tl != tr { 2 } else { 1 };
-        axis[..count].iter().copied().map(length).collect::<Vec<_>>().join(" ")
+        let count = if tr != bl {
+            4
+        } else if tl != br {
+            3
+        } else if tl != tr {
+            2
+        } else {
+            1
+        };
+        axis[..count]
+            .iter()
+            .copied()
+            .map(length)
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     if horizontal == vertical {
         serialize(horizontal)
@@ -889,4 +905,21 @@ fn box_shadow(shadow: &BoxShadow) -> String {
         css_px(shadow.blur),
         css_px(shadow.spread)
     )
+}
+
+fn timing(value: animation::Timing) -> String {
+    match value {
+        animation::Timing::Bezier([x1, y1, x2, y2]) => format!(
+            "cubic-bezier({}, {}, {}, {})",
+            number(x1),
+            number(y1),
+            number(x2),
+            number(y2)
+        ),
+        animation::Timing::Steps(count, start) => format!(
+            "steps({}, {})",
+            number(count),
+            if start { "start" } else { "end" }
+        ),
+    }
 }

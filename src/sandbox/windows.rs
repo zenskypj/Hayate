@@ -45,7 +45,10 @@ mod helper_broker;
 mod page;
 mod restriction;
 
-pub(crate) use page::{PageProcess, initialize_page_worker, page_directory, set_page_worker_directory, start_page_worker};
+pub(crate) use page::{
+    PageProcess, initialize_page_worker, page_directory, set_page_worker_directory,
+    start_page_worker,
+};
 pub use page::{check_installed_page_worker, run_probe as run_page_probe};
 
 pub(super) fn capture_page_helper(
@@ -389,10 +392,16 @@ fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain([0]).collect()
 }
 
-fn worker_environment(profile: &Profile) -> io::Result<Vec<u16>> {
+fn worker_environment(profile: &Profile, page: bool) -> io::Result<(Vec<u16>, tempfile::TempDir)> {
     let local = profile.local_app_data()?;
     let temp = local.join("Temp");
     std::fs::create_dir_all(&temp)?;
+    // Use only the AppContainer's existing writable area. The desktop owns
+    // this directory so abrupt worker termination also removes downloaded
+    // fonts and other temporary page data, including private windows.
+    let temporary = tempfile::Builder::new()
+        .prefix("kaze-worker-")
+        .tempdir_in(&temp)?;
     let mut windows = vec![0u16; 260];
     let mut len = unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) };
     if len as usize >= windows.len() {
@@ -405,18 +414,41 @@ fn worker_environment(profile: &Profile) -> io::Result<Vec<u16>> {
             io::Error::last_os_error()
         )));
     }
-    Ok(environment_block(
+    let environment = environment_block(
         local.as_os_str(),
         &windows[..len as usize],
-        temp.as_os_str(),
-    ))
+        temporary.path().as_os_str(),
+        page && crate::diagnostics::enabled(),
+        page && crate::diagnostics::full_urls_enabled(),
+        crate::desktop::is_private(),
+    );
+    Ok((environment, temporary))
 }
 
-fn environment_block(local: &OsStr, windows: &[u16], temp: &OsStr) -> Vec<u16> {
+fn environment_block(
+    local: &OsStr,
+    windows: &[u16],
+    temp: &OsStr,
+    diagnostics: bool,
+    full_urls: bool,
+    private: bool,
+) -> Vec<u16> {
     let local = local.encode_wide().collect::<Vec<_>>();
     let temp = temp.encode_wide().collect::<Vec<_>>();
     let mut block = Vec::new();
     // CreateProcessW expects a sorted UTF-16 environment with a double NUL terminator.
+    // Only collection flags reach a page worker. The parent-owned log path and
+    // unrelated host environment are never included in the capability sandbox.
+    for (entry, include) in [
+        ("KAZE_LOG=unsupported", diagnostics && !private),
+        ("KAZE_LOG_URLS=full", diagnostics && full_urls && !private),
+        ("KAZE_PRIVATE=1", private),
+    ] {
+        if include {
+            block.extend(entry.encode_utf16());
+            block.push(0);
+        }
+    }
     for (key, value) in [
         ("LOCALAPPDATA=", local.as_slice()),
         ("SystemRoot=", windows),
@@ -476,6 +508,18 @@ struct WorkerProcess {
     process: OwnedHandle,
     _job: OwnedHandle,
     pid: u32,
+    _temporary: tempfile::TempDir,
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        // Release the child's file handles before TempDir removes its files.
+        // Killing an already-exited job is harmless and keeps error paths safe.
+        unsafe {
+            TerminateJobObject(self._job.as_raw_handle(), 1);
+            WaitForSingleObject(self.process.as_raw_handle(), TIMEOUT_MS);
+        }
+    }
 }
 
 impl WorkerProcess {
@@ -554,7 +598,7 @@ fn spawn(
     startup.StartupInfo.hStdError = handles[2];
     startup.lpAttributeList = attributes.list();
     let mut child = PROCESS_INFORMATION::default();
-    let environment = worker_environment(profile)?;
+    let (environment, temporary) = worker_environment(profile, !capabilities.is_empty())?;
     check(unsafe {
         CreateProcessW(
             application.as_ptr(),
@@ -596,6 +640,7 @@ fn spawn(
             process,
             _job: job,
             pid: child.dwProcessId,
+            _temporary: temporary,
         },
         stdin,
         stdout,
@@ -622,7 +667,10 @@ pub(super) fn launch(
         )
     };
     if page::is_page_worker() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "page decoders require the broker"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "page decoders require the broker",
+        ));
     }
     let profile = Profile::open(PROFILE)?;
     let Spawned {

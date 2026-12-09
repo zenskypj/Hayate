@@ -131,9 +131,13 @@ fn sensitive(node: &Node) -> bool {
     if forms::input(node) == Some(Input::Password) {
         return true;
     }
-    let autocomplete = node.attribute("autocomplete").unwrap_or("").to_ascii_lowercase();
+    let autocomplete = node
+        .attribute("autocomplete")
+        .unwrap_or("")
+        .to_ascii_lowercase();
     autocomplete.split_ascii_whitespace().any(|part| {
-        part.starts_with("cc-") || matches!(part, "current-password" | "new-password" | "one-time-code")
+        part.starts_with("cc-")
+            || matches!(part, "current-password" | "new-password" | "one-time-code")
     }) || (forms::input(node).is_some()
         && ["name", "id", "aria-label"].iter().any(|key| {
             let value = node.attribute(key).unwrap_or("").to_ascii_lowercase();
@@ -174,7 +178,8 @@ pub(super) fn handoff(page: &Page) -> Option<String> {
             || (forms::is_submitter(doc, id)
                 && (words_match(node.attribute("value").unwrap_or(""))
                     || words_match(&doc.text_content(id)))
-                || (forms::is_html(node, "form") && node.attribute("action").is_some_and(words_match)))
+                || (forms::is_html(node, "form")
+                    && node.attribute("action").is_some_and(words_match)))
     }) {
         return Some(
             "認証または決済の入力欄があります。必要な操作をページで行い、完了後に再開してください。"
@@ -239,7 +244,10 @@ pub(super) fn observe(
         let Some(overlap) = rect.intersection(area) else {
             continue;
         };
-        let point = (overlap.x + overlap.width / 2.0, overlap.y + overlap.height / 2.0);
+        let point = (
+            overlap.x + overlap.width / 2.0,
+            overlap.y + overlap.height / 2.0,
+        );
         let Some((hit, hit_fragment)) = layout.content_at(point.0, point.1) else {
             continue;
         };
@@ -270,7 +278,11 @@ pub(super) fn observe(
                 .attribute("aria-label")
                 .or_else(|| node.attribute("placeholder"))
                 .or_else(|| node.attribute("title"))
-                .or_else(|| (kind == "submit").then(|| node.attribute("value")).flatten())
+                .or_else(|| {
+                    (kind == "submit")
+                        .then(|| node.attribute("value"))
+                        .flatten()
+                })
                 .map_or_else(|| doc.text_content(id), str::to_owned);
             let label = bounded(label.trim(), 130);
             let label = if label.is_empty() {

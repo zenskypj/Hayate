@@ -101,7 +101,11 @@ impl Animation {
                 return (None, false);
             }
             let remaining = self.iterations.fract();
-            ((self.iterations.ceil() - 1.0).max(0.0), if remaining > 0.0 { remaining } else { 1.0 }, false)
+            (
+                (self.iterations.ceil() - 1.0).max(0.0),
+                if remaining > 0.0 { remaining } else { 1.0 },
+                false,
+            )
         } else {
             let position = elapsed / self.duration;
             (position.floor(), position.fract(), !self.paused)
@@ -112,7 +116,10 @@ impl Animation {
             Direction::Alternate => iteration % 2.0 == 1.0,
             Direction::AlternateReverse => iteration % 2.0 == 0.0,
         };
-        (Some(if reversed { 1.0 - progress } else { progress }), active)
+        (
+            Some(if reversed { 1.0 - progress } else { progress }),
+            active,
+        )
     }
 }
 
@@ -141,7 +148,7 @@ impl Direction {
 }
 
 impl Timing {
-    const EASE: Self = Self::Bezier([0.25, 0.1, 0.25, 1.0]);
+    pub(super) const EASE: Self = Self::Bezier([0.25, 0.1, 0.25, 1.0]);
     pub(super) fn parse(value: &Component) -> Option<Self> {
         if let Some(name) = ident(value) {
             return Some(match name.to_ascii_lowercase().as_str() {
@@ -155,7 +162,9 @@ impl Timing {
                 _ => return None,
             });
         }
-        let Component::Function { name, arguments } = value else { return None };
+        let Component::Function { name, arguments } = value else {
+            return None;
+        };
         let arguments = non_space(arguments);
         let comma = |value: &&Component| matches!(value, Component::Token(Token::Comma));
         let groups = arguments.split(comma).collect::<Vec<_>>();
@@ -188,6 +197,7 @@ impl Timing {
                 (((steps * position).floor() + f64::from(start)) / steps).min(1.0)
             }
             Self::Bezier(_) if position <= 0.0 || position >= 1.0 => position,
+            Self::Bezier([x1, y1, x2, y2]) if x1 == y1 && x2 == y2 => position,
             Self::Bezier([x1, y1, x2, y2]) => {
                 let cubic = |t: f64, a: f64, b: f64| {
                     3.0 * (1.0 - t).powi(2) * t * a + 3.0 * (1.0 - t) * t * t * b + t.powi(3)
@@ -195,7 +205,11 @@ impl Timing {
                 let (mut lo, mut hi) = (0.0, 1.0);
                 for _ in 0..24 {
                     let middle = (lo + hi) * 0.5;
-                    if cubic(middle, x1, x2) < position { lo = middle } else { hi = middle }
+                    if cubic(middle, x1, x2) < position {
+                        lo = middle
+                    } else {
+                        hi = middle
+                    }
                 }
                 cubic((lo + hi) * 0.5, y1, y2)
             }
@@ -212,7 +226,9 @@ pub(super) fn animation_name(value: &Component) -> Option<Option<String>> {
 }
 
 pub(super) fn seconds(value: &Component) -> Option<f64> {
-    let Component::Token(Token::Dimension(value, unit)) = value else { return None };
+    let Component::Token(Token::Dimension(value, unit)) = value else {
+        return None;
+    };
     value.value.is_finite().then_some(())?;
     match unit.to_ascii_lowercase().as_str() {
         "s" => Some(value.value),
@@ -237,10 +253,22 @@ pub(super) fn play_state(value: &Component) -> Option<bool> {
     }
 }
 
-pub(super) const PROPERTIES: &[&str] = &["opacity", "transform", "width", "height"];
+pub(super) const PROPERTIES: &[&str] = &[
+    "opacity",
+    "transform",
+    "width",
+    "height",
+    "color",
+    "background-color",
+];
 
-pub(super) fn interpolate(target: &mut ComputedStyle, name: &str, start: &ComputedStyle,
-                          end: &ComputedStyle, position: f64) {
+pub(super) fn interpolate(
+    target: &mut ComputedStyle,
+    name: &str,
+    start: &ComputedStyle,
+    end: &ComputedStyle,
+    position: f64,
+) {
     let scalar = |a: f64, b: f64| a + (b - a) * position;
     let length = |a: Length, b: Length| Length {
         pixels: scalar(a.pixels, b.pixels),
@@ -252,6 +280,34 @@ pub(super) fn interpolate(target: &mut ComputedStyle, name: &str, start: &Comput
         _ => b,
     };
     match name {
+        "color" | "background-color" => {
+            let (a, b) = if name == "color" {
+                (start.color, end.color)
+            } else {
+                (start.background, end.background)
+            };
+            let alpha = scalar(a.3 as f64, b.3 as f64).clamp(0.0, 255.0);
+            let channel = |a_channel: u8, b_channel: u8| {
+                if alpha == 0.0 {
+                    0
+                } else {
+                    (scalar(a_channel as f64 * a.3 as f64, b_channel as f64 * b.3 as f64) / alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                }
+            };
+            let color = super::Color(
+                channel(a.0, b.0),
+                channel(a.1, b.1),
+                channel(a.2, b.2),
+                alpha.round() as u8,
+            );
+            if name == "color" {
+                target.color = color;
+            } else {
+                target.background = color;
+            }
+        }
         "opacity" => target.opacity = scalar(start.opacity, end.opacity).clamp(0.0, 1.0),
         "width" => target.width = size(start.width, end.width),
         "height" => target.height = size(start.height, end.height),
@@ -262,18 +318,31 @@ pub(super) fn interpolate(target: &mut ComputedStyle, name: &str, start: &Comput
                 Scale(..) => Scale(1.0, 1.0),
                 Rotate(..) => Rotate(0.0),
             };
-            let transform = (0..start.transform.len().max(end.transform.len())).map(|index| {
-                let a = start.transform.get(index).copied();
-                let b = end.transform.get(index).copied();
-                match (a.or_else(|| b.map(identity))?, b.or_else(|| a.map(identity))?) {
-                    (Translate(x1, y1), Translate(x2, y2)) => Some(Translate(length(x1, x2), length(y1, y2))),
-                    (Scale(x1, y1), Scale(x2, y2)) => Some(Scale(scalar(x1, x2), scalar(y1, y2))),
-                    (Rotate(a), Rotate(b)) => Some(Rotate(scalar(a, b))),
-                    _ => None,
-                }
-            }).collect::<Option<Vec<_>>>();
+            let transform = (0..start.transform.len().max(end.transform.len()))
+                .map(|index| {
+                    let a = start.transform.get(index).copied();
+                    let b = end.transform.get(index).copied();
+                    match (
+                        a.or_else(|| b.map(identity))?,
+                        b.or_else(|| a.map(identity))?,
+                    ) {
+                        (Translate(x1, y1), Translate(x2, y2)) => {
+                            Some(Translate(length(x1, x2), length(y1, y2)))
+                        }
+                        (Scale(x1, y1), Scale(x2, y2)) => {
+                            Some(Scale(scalar(x1, x2), scalar(y1, y2)))
+                        }
+                        (Rotate(a), Rotate(b)) => Some(Rotate(scalar(a, b))),
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>();
             target.transform = transform.unwrap_or_else(|| {
-                if position < 0.5 { start.transform.clone() } else { end.transform.clone() }
+                if position < 0.5 {
+                    start.transform.clone()
+                } else {
+                    end.transform.clone()
+                }
             });
         }
         _ => {}
@@ -289,7 +358,8 @@ mod tests {
 
     #[test]
     fn keyframes_interpolate_at_the_sample_time_and_stop_at_the_fill_value() {
-        let document = parse(r#"
+        let document = parse(
+            r#"
             <style>
             #target { width: 30px; animation: sample 2s linear 500ms both; }
             @keyframes sample {
@@ -299,11 +369,14 @@ mod tests {
             }
             </style>
             <div id=target></div>
-        "#);
+        "#,
+        );
         let node = document.element_by_id("target").unwrap();
         let viewport = Viewport::default();
         let mut cascade = Cascade::for_viewport_with_styles(
-            &document, viewport, &crate::resources::Resources::default(),
+            &document,
+            viewport,
+            &crate::resources::Resources::default(),
         );
         for (time, opacity, width, translate, active) in [
             (0.0, 0.0, 10.0, 0.0, true),
@@ -314,12 +387,21 @@ mod tests {
             cascade.animation_time = Some(time);
             cascade.pending_animation.set(false);
             let style = cascade.computed_with_forms(
-                &document, node, &ComputedStyle::default(), 16.0, viewport, None,
+                &document,
+                node,
+                &ComputedStyle::default(),
+                16.0,
+                viewport,
+                None,
             );
             assert!((style.opacity - opacity).abs() < 0.0001);
-            let Size::Length(width_value) = style.width else { panic!("expected length") };
+            let Size::Length(width_value) = style.width else {
+                panic!("expected length")
+            };
             assert!((width_value.pixels - width).abs() < 0.0001);
-            let [TransformOp::Translate(x, y)] = style.transform.as_slice() else { panic!("expected translation") };
+            let [TransformOp::Translate(x, y)] = style.transform.as_slice() else {
+                panic!("expected translation")
+            };
             assert!((x.pixels - translate).abs() < 0.0001);
             assert_eq!(*y, Length::ZERO);
             assert_eq!(cascade.pending_animation.get(), active);

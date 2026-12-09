@@ -277,22 +277,22 @@ impl Network {
         Err(LoadError::Redirect)
     }
 
-    pub fn install_extension(
+    pub fn prepare_extension_install(
         &self,
         url: &Url,
         registry: &mut crate::extensions::registry::Registry,
         cancel: &AtomicBool,
-    ) -> Result<crate::extensions::registry::InstallOutcome, Box<dyn std::error::Error>> {
+    ) -> Result<crate::extensions::registry::PreparedInstall, Box<dyn std::error::Error>> {
         let listing = Listing::parse(url).ok_or_else(listing_required)?;
-        self.install_listing(listing, registry, cancel)
+        self.prepare_listing_install(listing, registry, cancel)
     }
 
-    pub(crate) fn install_listing(
+    pub(crate) fn prepare_listing_install(
         &self,
         listing: Listing,
         registry: &mut crate::extensions::registry::Registry,
         cancel: &AtomicBool,
-    ) -> Result<crate::extensions::registry::InstallOutcome, Box<dyn std::error::Error>> {
+    ) -> Result<crate::extensions::registry::PreparedInstall, Box<dyn std::error::Error>> {
         let source = listing.canonical_address();
         let download = self.prepare_extension(listing, cancel)?;
         let (package, signature) = download.receive(registry.directory(), cancel, |_| {})?;
@@ -301,7 +301,7 @@ impl Network {
             StoreSignature::Chrome(id) => ("chrome", id),
             StoreSignature::Firefox(id) => ("firefox", id),
         };
-        registry.register_verified(store, &id, &source, package, cancel)
+        registry.prepare_verified(store, &id, &source, package, cancel)
     }
 
     pub fn download_extension(

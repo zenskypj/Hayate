@@ -171,7 +171,6 @@ impl Realm {
             Value::String("Symbol".into()),
             Attributes::data(false, false, true),
         );
-
     }
 
     fn symbol_method(&mut self, name: &str, length: u32, method: Method) -> ObjectId {

@@ -1,6 +1,6 @@
 use wasmi::{
-    Config, EnforcedLimits, Engine, Extern, ExternType, Func, Global, Linker, Module,
-    Mutability, Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
+    Config, EnforcedLimits, Engine, Extern, ExternType, Func, Global, Linker, Module, Mutability,
+    Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
 use super::{Native, ObjectKind, Realm, RuntimeResult};
@@ -115,7 +115,8 @@ impl Realm {
                 let initial = self.member_number(&descriptor, "initial")?.unwrap_or(0.0);
                 let maximum = self.member_number(&descriptor, "maximum")?;
                 let initial = initial.max(0.0).min(65_536.0) as u32;
-                let maximum = maximum.map(|value| value.max(f64::from(initial)).min(65_536.0) as u32);
+                let maximum =
+                    maximum.map(|value| value.max(f64::from(initial)).min(65_536.0) as u32);
                 let (memory, bytes) = {
                     let store = self.wasm_store();
                     let kind = wasmi::MemoryType::new(initial, maximum);
@@ -133,7 +134,8 @@ impl Realm {
                 let initial = self.member_number(&descriptor, "initial")?.unwrap_or(0.0);
                 let maximum = self.member_number(&descriptor, "maximum")?;
                 let initial = initial.max(0.0).min(1_000_000.0) as usize;
-                let maximum = maximum.map(|value| value.max(initial as f64).min(1_000_000.0) as u32);
+                let maximum =
+                    maximum.map(|value| value.max(initial as f64).min(1_000_000.0) as u32);
                 self.charge(1 + initial)?;
                 ObjectKind::WasmTable {
                     elements: vec![Value::Null; initial],
@@ -200,7 +202,8 @@ impl Realm {
                                 )
                                 .into());
                             };
-                            let ObjectKind::WasmGlobal { value, mutable } = &self.objects[id.0].kind
+                            let ObjectKind::WasmGlobal { value, mutable } =
+                                &self.objects[id.0].kind
                             else {
                                 return Err(Error::new(
                                     ErrorKind::WasmLink,
@@ -342,9 +345,7 @@ impl Realm {
             _ => unreachable!(),
         };
         let value = self.wasm_object(constructor, kind)?;
-        if created_memory
-            && let Value::Object(id) = value
-        {
+        if created_memory && let Value::Object(id) = value {
             self.wasm_memories.push(id);
         }
         Ok(value)
@@ -434,18 +435,11 @@ impl Realm {
 
     /// Reads `importObject[module][field]`, following the specified
     /// "undefined property" and "not an object" errors.
-    fn wasm_import(
-        &mut self,
-        object: &Value,
-        module: &str,
-        field: &str,
-    ) -> RuntimeResult<Value> {
+    fn wasm_import(&mut self, object: &Value, module: &str, field: &str) -> RuntimeResult<Value> {
         if !matches!(object, Value::Object(_)) && !object.nullish() {
-            return Err(Error::new(
-                ErrorKind::WasmLink,
-                "WebAssembly imports must be an object",
-            )
-            .into());
+            return Err(
+                Error::new(ErrorKind::WasmLink, "WebAssembly imports must be an object").into(),
+            );
         }
         let namespace = self.read_property(object, &module.into())?;
         if !matches!(namespace, Value::Object(_)) {
@@ -457,11 +451,7 @@ impl Realm {
         }
         let value = self.read_property(&namespace, &field.into())?;
         if value == Value::Undefined {
-            return Err(Error::new(
-                ErrorKind::WasmLink,
-                "WebAssembly import is missing",
-            )
-            .into());
+            return Err(Error::new(ErrorKind::WasmLink, "WebAssembly import is missing").into());
         }
         Ok(value)
     }
@@ -529,7 +519,11 @@ impl Realm {
         match native {
             Native::WasmMemoryBuffer => {
                 let ObjectKind::WasmMemory { buffer, .. } = self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Memory receiver required").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "WebAssembly.Memory receiver required",
+                    )
+                    .into());
                 };
                 // The array buffer is the authoritative copy between calls;
                 // wasm writes are copied out after every invocation.
@@ -538,7 +532,11 @@ impl Realm {
             Native::WasmMemoryGrow => {
                 let delta = u64::from(super::to_u32(self.as_number(argument)?));
                 let ObjectKind::WasmMemory { memory, buffer } = self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Memory receiver required").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "WebAssembly.Memory receiver required",
+                    )
+                    .into());
                 };
                 let (previous, bytes) = {
                     let store = self.wasm_store();
@@ -559,14 +557,18 @@ impl Realm {
             }
             Native::WasmTableLength => {
                 let ObjectKind::WasmTable { elements, .. } = &self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into(),
+                    );
                 };
                 Ok(Value::Number(elements.len() as f64))
             }
             Native::WasmTableGet => {
                 let index = super::to_u32(self.as_number(argument)?) as usize;
                 let ObjectKind::WasmTable { elements, .. } = &self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into(),
+                    );
                 };
                 Ok(elements.get(index).cloned().unwrap_or(Value::Null))
             }
@@ -574,12 +576,16 @@ impl Realm {
                 let index = super::to_u32(self.as_number(argument)?) as usize;
                 let value = arguments.get(1).cloned().unwrap_or(Value::Undefined);
                 let ObjectKind::WasmTable { elements, .. } = &mut self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into(),
+                    );
                 };
                 let Some(slot) = elements.get_mut(index) else {
-                    return Err(
-                        Error::new(ErrorKind::Range, "WebAssembly.Table index is out of range").into()
-                    );
+                    return Err(Error::new(
+                        ErrorKind::Range,
+                        "WebAssembly.Table index is out of range",
+                    )
+                    .into());
                 };
                 *slot = value;
                 Ok(Value::Undefined)
@@ -588,15 +594,20 @@ impl Realm {
                 let delta = super::to_u32(self.as_number(argument)?) as usize;
                 let fill = arguments.get(1).cloned().unwrap_or(Value::Null);
                 self.charge(1 + delta)?;
-                let ObjectKind::WasmTable { elements, maximum } = &mut self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into());
+                let ObjectKind::WasmTable { elements, maximum } = &mut self.objects[id.0].kind
+                else {
+                    return Err(
+                        Error::new(ErrorKind::Type, "WebAssembly.Table receiver required").into(),
+                    );
                 };
                 let previous = elements.len();
                 let grew = previous.saturating_add(delta);
                 if maximum.is_some_and(|maximum| grew > maximum as usize) {
-                    return Err(
-                        Error::new(ErrorKind::Range, "WebAssembly.Table cannot grow that far").into(),
-                    );
+                    return Err(Error::new(
+                        ErrorKind::Range,
+                        "WebAssembly.Table cannot grow that far",
+                    )
+                    .into());
                 }
                 elements.resize(grew, fill);
                 Ok(Value::Number(previous as f64))
@@ -604,29 +615,41 @@ impl Realm {
             Native::WasmGlobalValue(set) => {
                 if set {
                     let value = argument;
-                    let ObjectKind::WasmGlobal { value: stored, mutable } =
-                        &mut self.objects[id.0].kind
+                    let ObjectKind::WasmGlobal {
+                        value: stored,
+                        mutable,
+                    } = &mut self.objects[id.0].kind
                     else {
-                        return Err(Error::new(ErrorKind::Type, "WebAssembly.Global receiver required").into());
-                    };
-                    if !*mutable {
                         return Err(Error::new(
                             ErrorKind::Type,
-                            "WebAssembly.Global is immutable",
+                            "WebAssembly.Global receiver required",
                         )
                         .into());
+                    };
+                    if !*mutable {
+                        return Err(
+                            Error::new(ErrorKind::Type, "WebAssembly.Global is immutable").into(),
+                        );
                     }
                     *stored = value;
                     return Ok(Value::Undefined);
                 }
                 let ObjectKind::WasmGlobal { value, .. } = &self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Global receiver required").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "WebAssembly.Global receiver required",
+                    )
+                    .into());
                 };
                 Ok(value.clone())
             }
             Native::WasmGlobalValueOf => {
                 let ObjectKind::WasmGlobal { value, .. } = &self.objects[id.0].kind else {
-                    return Err(Error::new(ErrorKind::Type, "WebAssembly.Global receiver required").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "WebAssembly.Global receiver required",
+                    )
+                    .into());
                 };
                 Ok(value.clone())
             }

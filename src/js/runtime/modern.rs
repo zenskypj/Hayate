@@ -21,6 +21,26 @@ const WEAK_TARGET: &str = "\u{0}weak-target";
 
 impl Realm {
     pub(super) fn install_modern(&mut self) -> RuntimeResult<()> {
+        // Deserialization uses the receiving realm's intrinsic prototypes,
+        // even when page code replaces globals or changes a source prototype.
+        for name in [
+            "Map",
+            "Set",
+            "Date",
+            "Error",
+            "EvalError",
+            "RangeError",
+            "ReferenceError",
+            "SyntaxError",
+            "TypeError",
+            "URIError",
+            "AggregateError",
+        ] {
+            let constructor = self.property(&Value::Object(ObjectId(0)), &name.into());
+            if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
+                self.clone_prototypes.insert(name, prototype);
+            }
+        }
         let clone = self.function_builtin(
             "structuredClone",
             1,
@@ -36,11 +56,8 @@ impl Realm {
         self.define_global("WeakRef", weak_ref);
 
         let registry_prototype = self.builtin(ObjectKind::Ordinary);
-        let registry = self.function_builtin(
-            "FinalizationRegistry",
-            1,
-            Native::Modern(Method::WeakRef),
-        );
+        let registry =
+            self.function_builtin("FinalizationRegistry", 1, Native::Modern(Method::WeakRef));
         self.link_constructor(registry, registry_prototype);
         for (name, method) in [
             ("register", Method::FinalizationRegister),
@@ -64,11 +81,8 @@ impl Realm {
             };
             // Keep the intrinsic prototype: overwriting globalThis.Map or
             // Map.prototype.set must not affect Map.groupBy's result.
-            let group = self.function_builtin(
-                "groupBy",
-                2,
-                Native::Modern(Method::MapGroupBy(prototype)),
-            );
+            let group =
+                self.function_builtin("groupBy", 2, Native::Modern(Method::MapGroupBy(prototype)));
             self.install_builtin_method(id, "groupBy", group);
         }
         let promise = self.read_property(&global, &"Promise".into())?;
@@ -106,11 +120,10 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let argument = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
-            Method::StructuredClone => {
-                let mut seen = Vec::new();
-                self.structured_clone(argument(0), &mut seen)
+            Method::StructuredClone => self.structured_clone(argument(0), argument(1)),
+            Method::WeakRef if construct => {
+                self.construct_weak_ref(receiver_object(&receiver), arguments)
             }
-            Method::WeakRef if construct => self.construct_weak_ref(receiver_object(&receiver), arguments),
             Method::WeakRef => {
                 let Value::Object(id) = receiver else {
                     return Err(Error::new(ErrorKind::Type, "WeakRef receiver required").into());
@@ -126,8 +139,9 @@ impl Realm {
                 self.group_by(argument(0), argument(1), method)
             }
             Method::WithResolvers => {
-                let promise =
-                    self.object(ObjectKind::Promise(super::promises::State::Pending(Vec::new())))?;
+                let promise = self.object(ObjectKind::Promise(super::promises::State::Pending(
+                    Vec::new(),
+                )))?;
                 self.objects[promise.0].prototype = self.promises.prototype;
                 let (resolve, reject) = self.resolvers(promise)?;
                 let result = self.object(ObjectKind::Ordinary)?;
@@ -142,12 +156,7 @@ impl Realm {
     /// ECMA-262 GroupBy: consume the iterator incrementally, coercing each
     /// Object key exactly once. Insertion-ordered hashing avoids rescanning
     /// every earlier key when a page produces many distinct groups.
-    fn group_by(
-        &mut self,
-        items: Value,
-        callback: Value,
-        method: Method,
-    ) -> RuntimeResult<Value> {
+    fn group_by(&mut self, items: Value, callback: Value, method: Method) -> RuntimeResult<Value> {
         if items.nullish() {
             return Err(Error::new(ErrorKind::Type, "groupBy items are null or undefined").into());
         }
@@ -219,76 +228,6 @@ impl Realm {
             self.create_data_property(result, key, Value::Object(group))?;
         }
         Ok(Value::Object(result))
-    }
-
-    fn structured_clone(
-        &mut self,
-        value: Value,
-        seen: &mut Vec<(ObjectId, ObjectId)>,
-    ) -> RuntimeResult<Value> {
-        self.charge(1)?;
-        let Value::Object(id) = value else {
-            return Ok(value);
-        };
-        if let Some((_, existing)) = seen.iter().find(|(source, _)| *source == id) {
-            return Ok(Value::Object(*existing));
-        }
-        if let ObjectKind::DomPoint(coordinates, mutable) = self.objects[id.0].kind {
-            let Value::Object(copy) = self.new_point(coordinates, mutable)? else { unreachable!() };
-            seen.push((id, copy));
-            return Ok(Value::Object(copy));
-        }
-        enum Shape {
-            Array(u32),
-            Date(f64),
-            RegExp(Box<super::regexp::Pattern>),
-            Buffer(Vec<u8>),
-            Plain,
-            Error,
-            Other,
-        }
-        let shape = match &self.objects[id.0].kind {
-            ObjectKind::Array(length) => Shape::Array(*length),
-            ObjectKind::Date(time) => Shape::Date(*time),
-            ObjectKind::RegExp(pattern) => Shape::RegExp(pattern.clone()),
-            ObjectKind::ArrayBuffer(bytes) => Shape::Buffer(bytes.clone()),
-            ObjectKind::Error => Shape::Error,
-            ObjectKind::Ordinary => Shape::Plain,
-            _ => Shape::Other,
-        };
-        let (kind, clone_properties) = match shape {
-            Shape::Array(length) => (ObjectKind::Array(length), true),
-            Shape::Date(time) => (ObjectKind::Date(time), false),
-            Shape::RegExp(pattern) => (ObjectKind::RegExp(pattern), false),
-            Shape::Buffer(bytes) => (ObjectKind::ArrayBuffer(bytes), false),
-            Shape::Error => (ObjectKind::Error, true),
-            Shape::Plain => (ObjectKind::Ordinary, true),
-            Shape::Other => {
-                return Err(Error::new(ErrorKind::Type, "the value could not be cloned").into());
-            }
-        };
-        let copy = self.object(kind)?;
-        seen.push((id, copy));
-        self.copy_prototype(id, copy);
-        if clone_properties {
-            for key in self.own_keys_of(id, false) {
-                if key
-                    .as_string()
-                    .is_some_and(|name| name.to_string_lossy() == "length")
-                {
-                    continue;
-                }
-                let item = self.read_property(&Value::Object(id), &key)?;
-                let cloned = self.structured_clone(item, seen)?;
-                self.set_property(copy, key, cloned)?;
-            }
-        }
-        Ok(Value::Object(copy))
-    }
-
-    fn copy_prototype(&mut self, from: ObjectId, to: ObjectId) {
-        let prototype = self.objects[from.0].prototype;
-        self.objects[to.0].prototype = prototype;
     }
 }
 

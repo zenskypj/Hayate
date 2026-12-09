@@ -323,7 +323,12 @@ pub fn check_installed_page_worker() -> io::Result<()> {
         stderr,
     } = spawn_page(&executable, &args, &profile)?;
     drop((stdin, stdout));
+    let temporary = child._temporary.path().to_path_buf();
     let status = child.wait(TIMEOUT_MS);
+    let wrote_temporary = fs::read(temporary.join("page-temp-probe.txt"))
+        .ok()
+        .as_deref()
+        == Some(b"temporary");
     drop(child);
     let mut diagnostics = String::new();
     stderr.take(4096).read_to_string(&mut diagnostics)?;
@@ -336,6 +341,8 @@ pub fn check_installed_page_worker() -> io::Result<()> {
     if fs::read(&protected)? != b"parent"
         || fs::read(writable.join("created.txt"))? != b"worker"
         || fs::read(writable.join("nested/existing.txt"))? != b"updated"
+        || !wrote_temporary
+        || temporary.exists()
     {
         return Err(io::Error::other(
             "page worker isolation probe returned unexpected data",
@@ -398,6 +405,10 @@ pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
         return Err(io::Error::other("page worker runtime is not read-only"));
     }
     fs::write(directory.join("created.txt"), b"worker")?;
+    fs::write(
+        std::env::temp_dir().join("page-temp-probe.txt"),
+        b"temporary",
+    )?;
     let nested = directory.join("nested/existing.txt");
     if fs::read(&nested)? != b"before" {
         return Err(io::Error::other(

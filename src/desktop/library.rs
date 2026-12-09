@@ -82,6 +82,17 @@ impl Library {
         if !has_position {
             schema.execute("ALTER TABLE bookmarks ADD COLUMN position INTEGER", [])?;
         }
+        let has_time: bool = schema.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='visited_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_time {
+            schema.execute(
+                "ALTER TABLE history ADD COLUMN visited_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         schema.commit()?;
         Ok(Self(connection))
     }
@@ -91,9 +102,9 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO history(url, title, position)
-             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history))
-             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position",
+            "INSERT INTO history(url, title, position, visited_at)
+             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history), CAST(strftime('%s','now') AS INTEGER))
+             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position, visited_at=excluded.visited_at",
             params![page.url, page.title],
         )?;
         tx.execute(
@@ -122,7 +133,9 @@ impl Library {
     }
 
     pub(super) fn bookmark_pages(&mut self, pages: &[Page]) -> rusqlite::Result<()> {
-        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO bookmarks(url, title, position)
@@ -153,6 +166,15 @@ impl Library {
     pub(super) fn remove_history(&self, url: &str) -> rusqlite::Result<()> {
         self.0.execute("DELETE FROM history WHERE url=?1", [url])?;
         Ok(())
+    }
+
+    pub(super) fn clear_history_since(&mut self, since: i64) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM history WHERE visited_at >= ?1", [since])?;
+        // Legacy closed-tab entries have no timestamp; clear all to avoid
+        // reopening URLs the user has just removed from history.
+        tx.execute("DELETE FROM closed_tabs", [])?;
+        tx.commit()
     }
 
     pub(super) fn clear_history(&mut self) -> rusqlite::Result<()> {
@@ -228,23 +250,38 @@ impl Library {
         Ok(())
     }
 
-    pub(super) fn move_bookmark(&mut self, source: &str, target: &str, after: bool) -> rusqlite::Result<()> {
+    pub(super) fn move_bookmark(
+        &mut self,
+        source: &str,
+        target: &str,
+        after: bool,
+    ) -> rusqlite::Result<()> {
         if source == target {
             return Ok(());
         }
-        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut order = {
-            let mut query = tx.prepare("SELECT url FROM bookmarks ORDER BY COALESCE(position, id), id")?;
-            query.query_map([], |row| row.get::<_, String>(0))?
+            let mut query =
+                tx.prepare("SELECT url FROM bookmarks ORDER BY COALESCE(position, id), id")?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         if let Some(source) = order.iter().position(|url| url == source) {
             let source = order.remove(source);
             if let Some(target) = order.iter().position(|url| url == target) {
                 order.insert(target + usize::from(after), source);
-                let mut update = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE url = ?2")?;
+                let mut update =
+                    tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE url = ?2")?;
                 for (index, url) in order.iter().enumerate() {
-                    update.execute(params![i64::try_from(index + 1).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?, url])?;
+                    update.execute(params![
+                        i64::try_from(index + 1).map_err(|error| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+                        })?,
+                        url
+                    ])?;
                 }
             }
         }
@@ -286,12 +323,28 @@ mod tests {
         drop(old);
         let mut library = Library::open(Some(&path)).unwrap();
         let old_order = library.entries(true).unwrap();
-        assert_eq!(old_order.iter().map(|page| page.title.as_str()).collect::<Vec<_>>(), ["B", "A"]);
-        library.move_bookmark("https://example.test/a", "https://example.test/b", true).unwrap();
-        library.bookmark_pages(&[Page::new("https://example.test/c", "C").unwrap()]).unwrap();
+        assert_eq!(
+            old_order
+                .iter()
+                .map(|page| page.title.as_str())
+                .collect::<Vec<_>>(),
+            ["B", "A"]
+        );
+        library
+            .move_bookmark("https://example.test/a", "https://example.test/b", true)
+            .unwrap();
+        library
+            .bookmark_pages(&[Page::new("https://example.test/c", "C").unwrap()])
+            .unwrap();
         drop(library);
         let restored = Library::open(Some(&path)).unwrap().entries(true).unwrap();
-        assert_eq!(restored.iter().map(|page| page.title.as_str()).collect::<Vec<_>>(), ["C", "A", "B"]);
+        assert_eq!(
+            restored
+                .iter()
+                .map(|page| page.title.as_str())
+                .collect::<Vec<_>>(),
+            ["C", "A", "B"]
+        );
     }
 
     #[test]

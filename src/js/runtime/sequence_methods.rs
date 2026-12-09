@@ -40,7 +40,11 @@ pub(super) enum Method {
 }
 
 fn whole_number(value: f64) -> f64 {
-    if value.is_finite() { value.trunc() } else { 0.0 }
+    if value.is_finite() {
+        value.trunc()
+    } else {
+        0.0
+    }
 }
 
 impl Realm {
@@ -190,7 +194,10 @@ impl Realm {
             return self.string_from_units(units);
         }
         let first = args.first().cloned().unwrap_or(Value::Undefined);
-        if matches!(method, Method::Match | Method::MatchAll | Method::StringSearch) {
+        if matches!(
+            method,
+            Method::Match | Method::MatchAll | Method::StringSearch
+        ) {
             let all = matches!(method, Method::MatchAll);
             let key = self.symbol_key(match method {
                 Method::StringSearch => WellKnown::Search,
@@ -362,10 +369,17 @@ impl Realm {
                 return Ok(Value::String(text));
             }
             if length > self.limits.value_units() {
-                return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
+                return Err(
+                    Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into(),
+                );
             }
             self.charge(length)?;
-            let padding = fill.units().iter().copied().cycle().take(length - text.units().len());
+            let padding = fill
+                .units()
+                .iter()
+                .copied()
+                .cycle()
+                .take(length - text.units().len());
             let text = text.units().iter().copied();
             return self.string_from_units(if matches!(method, Method::PadStart) {
                 padding.chain(text).collect()

@@ -47,8 +47,7 @@ impl Realm {
                 .properties
                 .insert("length".into(), Value::Number(length));
         }
-        let revocable =
-            self.builtin(ObjectKind::Native(Native::Proxy(Method::Revocable)));
+        let revocable = self.builtin(ObjectKind::Native(Native::Proxy(Method::Revocable)));
         self.objects[revocable.0]
             .properties
             .insert("name".into(), Value::String("revocable".into()));
@@ -72,7 +71,11 @@ impl Realm {
             ("isExtensible", ReflectMethod::IsExtensible, 1),
             ("preventExtensions", ReflectMethod::PreventExtensions, 1),
             ("ownKeys", ReflectMethod::OwnKeys, 1),
-            ("getOwnPropertyDescriptor", ReflectMethod::GetOwnPropertyDescriptor, 2),
+            (
+                "getOwnPropertyDescriptor",
+                ReflectMethod::GetOwnPropertyDescriptor,
+                2,
+            ),
             ("defineProperty", ReflectMethod::DefineProperty, 3),
         ] {
             let function = self.builtin(ObjectKind::Native(Native::Reflect(method)));
@@ -80,19 +83,19 @@ impl Realm {
                 ("name", Value::String(name.into())),
                 ("length", Value::Number(f64::from(length))),
             ] {
-                self.objects[function.0]
-                    .properties
-                    .insert(key.into(), Value::String(if key == "name" {
+                self.objects[function.0].properties.insert(
+                    key.into(),
+                    Value::String(if key == "name" {
                         name.into()
                     } else {
                         "".into()
-                    }));
+                    }),
+                );
                 let _ = value;
             }
-            self.objects[function.0].properties.insert(
-                "length".into(),
-                Value::Number(f64::from(length)),
-            );
+            self.objects[function.0]
+                .properties
+                .insert("length".into(), Value::Number(f64::from(length)));
             self.set_property(reflect, name.into(), Value::Object(function))
                 .ok();
         }
@@ -165,9 +168,7 @@ impl Realm {
                 if let Some((inner, handler)) = self.proxy_parts(target) {
                     return self.proxy_has(inner, handler, &key).map(Value::Boolean);
                 }
-                Ok(Value::Boolean(
-                    self.property_owner(target, &key)?.is_some(),
-                ))
+                Ok(Value::Boolean(self.property_owner(target, &key)?.is_some()))
             }
             ReflectMethod::DeleteProperty => {
                 let target = object_argument(arg(0))?;
@@ -194,8 +195,7 @@ impl Realm {
                 if let Some((inner, handler)) = self.proxy_parts(target) {
                     return self.proxy_get_prototype(inner, handler);
                 }
-                Ok(self
-                    .objects[target.0]
+                Ok(self.objects[target.0]
                     .prototype
                     .map_or(Value::Null, Value::Object))
             }
@@ -210,11 +210,9 @@ impl Realm {
                         self.objects[target.0].prototype = None;
                         Ok(Value::Boolean(true))
                     }
-                    _ => Err(Error::new(
-                        ErrorKind::Type,
-                        "prototype must be an object or null",
-                    )
-                    .into()),
+                    _ => Err(
+                        Error::new(ErrorKind::Type, "prototype must be an object or null").into(),
+                    ),
                 }
             }
             ReflectMethod::IsExtensible => {
@@ -253,10 +251,7 @@ impl Realm {
         let length = self.array_like_length(id)?.max(0);
         let mut items = Vec::new();
         for index in 0..length {
-            items.push(self.read_property(
-                &Value::Object(id),
-                &index.to_string().as_str().into(),
-            )?);
+            items.push(self.read_property(&Value::Object(id), &index.to_string().as_str().into())?);
         }
         Ok(items)
     }
@@ -308,10 +303,7 @@ impl Realm {
     }
 
     /// Returns `(target, handler)` for a live proxy.
-    pub(super) fn proxy_parts(
-        &self,
-        id: ObjectId,
-    ) -> Option<(ObjectId, Value)> {
+    pub(super) fn proxy_parts(&self, id: ObjectId) -> Option<(ObjectId, Value)> {
         let ObjectKind::Proxy { target, handler } = &self.objects[id.0].kind else {
             return None;
         };
@@ -322,13 +314,13 @@ impl Realm {
         matches!(self.objects[id.0].kind, ObjectKind::Proxy { .. })
     }
 
-    pub(super) fn proxy_trap(&mut self, handler: &Value, name: &str) -> RuntimeResult<Option<Value>> {
+    pub(super) fn proxy_trap(
+        &mut self,
+        handler: &Value,
+        name: &str,
+    ) -> RuntimeResult<Option<Value>> {
         if handler.nullish() {
-            return Err(Error::new(
-                ErrorKind::Type,
-                "cannot operate on a revoked proxy",
-            )
-            .into());
+            return Err(Error::new(ErrorKind::Type, "cannot operate on a revoked proxy").into());
         }
         let trap = self.read_property(handler, &name.into())?;
         Ok(self.callable(&trap).then_some(trap))
@@ -366,12 +358,7 @@ impl Realm {
             let result = self.call(
                 trap,
                 handler_for_call,
-                vec![
-                    Value::Object(target),
-                    key,
-                    value,
-                    Value::Object(proxy),
-                ],
+                vec![Value::Object(target), key, value, Value::Object(proxy)],
             )?;
             return Ok(result.truthy());
         }
@@ -424,19 +411,15 @@ impl Realm {
         if let Some(trap) = self.proxy_trap(&handler, "ownKeys")? {
             let result = self.call(trap, handler_for_call, vec![Value::Object(target)])?;
             let Value::Object(list) = result else {
-                return Err(Error::new(
-                    ErrorKind::Type,
-                    "ownKeys trap must return an object",
-                )
-                .into());
+                return Err(
+                    Error::new(ErrorKind::Type, "ownKeys trap must return an object").into(),
+                );
             };
             let length = self.array_like_length(list)?;
             let mut output = Vec::new();
             for index in 0..length {
-                let item = self.read_property(
-                    &Value::Object(list),
-                    &index.to_string().as_str().into(),
-                )?;
+                let item =
+                    self.read_property(&Value::Object(list), &index.to_string().as_str().into())?;
                 let key = match item {
                     Value::String(text) => PropertyKey::String(text),
                     Value::Symbol(symbol) => PropertyKey::Symbol(symbol),
@@ -449,11 +432,9 @@ impl Realm {
                     }
                 };
                 if output.contains(&key) {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "ownKeys returned a duplicate key",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "ownKeys returned a duplicate key").into(),
+                    );
                 }
                 output.push(key);
             }
@@ -562,7 +543,8 @@ mod tests {
     #[test]
     fn enumerable_proxy_keys_follow_trap_order_and_descriptors() {
         let mut realm = Realm::default();
-        let result = realm.evaluate(r#"
+        let result = realm.evaluate(
+            r#"
             const parent = { hidden: 4, inherited: 5 };
             const target = Object.create(parent);
             const draft = new Proxy(target, {
@@ -584,7 +566,8 @@ mod tests {
                 Object.hasOwn(p, 'hidden') && !Object.hasOwn(p, 'absent') &&
                 !Object.prototype.propertyIsEnumerable.call(p, 'hidden') && ({ ...p })[2] === 2 &&
                 Object.assign({}, p)[1] === 1
-        "#);
+        "#,
+        );
         assert_eq!(result.unwrap(), Value::Boolean(true));
     }
 }

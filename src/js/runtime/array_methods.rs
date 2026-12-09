@@ -98,13 +98,10 @@ impl Realm {
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
         use Method::{
-            At, Flat, FlatMap, Includes, IndexOf, LastIndexOf, Reduce, ReduceRight, Sort, ToReversed,
-            ToSorted, ToSpliced, With,
+            At, Flat, FlatMap, Includes, IndexOf, LastIndexOf, Reduce, ReduceRight, Sort,
+            ToReversed, ToSorted, ToSpliced, With,
         };
-        if matches!(
-            method,
-            ToSorted | ToReversed | ToSpliced | With
-        ) {
+        if matches!(method, ToSorted | ToReversed | ToSpliced | With) {
             return self.copying_array_method(method, receiver, args);
         }
         if matches!(method, Sort) {
@@ -210,7 +207,9 @@ impl Realm {
             _ if !self.callable(&first) => {
                 Err(Error::new(ErrorKind::Type, "array callback is not callable").into())
             }
-            FlatMap => self.flat_map_array(object, length, first, second.unwrap_or(Value::Undefined)),
+            FlatMap => {
+                self.flat_map_array(object, length, first, second.unwrap_or(Value::Undefined))
+            }
             Reduce | ReduceRight => self.reduce_array(method, object, length, first, second),
             _ => self.visit_array(
                 method,
@@ -586,10 +585,8 @@ impl Realm {
                 self.array_from_values(values)
             }
             With => {
-                let target = self.array_slice_index(
-                    args.first().cloned().unwrap_or(Value::Undefined),
-                    length,
-                )?;
+                let target = self
+                    .array_slice_index(args.first().cloned().unwrap_or(Value::Undefined), length)?;
                 if target < 0 || target >= length {
                     return Err(Error::new(
                         ErrorKind::Range,
@@ -609,11 +606,8 @@ impl Realm {
             _ => {
                 let mut args = args.into_iter();
                 let start = args.next().unwrap_or(Value::Undefined);
-                let start = relative_index(
-                    integer_or_zero(self.as_number(start)?),
-                    length,
-                )
-                .clamp(0.0, length as f64) as usize;
+                let start = relative_index(integer_or_zero(self.as_number(start)?), length)
+                    .clamp(0.0, length as f64) as usize;
                 let delete = match args.next() {
                     None | Some(Value::Undefined) => length as usize - start,
                     Some(value) => {
@@ -776,11 +770,7 @@ impl Realm {
             let mapped = self.call(
                 callback.clone(),
                 this_arg.clone(),
-                vec![
-                    value,
-                    Value::Number(index as f64),
-                    Value::Object(object),
-                ],
+                vec![value, Value::Number(index as f64), Value::Object(object)],
             )?;
             self.flatten_value(mapped, 1.0, &mut values)?;
         }

@@ -128,9 +128,11 @@ impl Writer {
             }
             Value::String(text) => self.quote(realm, &text),
             Value::Number(number) if number.is_finite() => self.ascii(realm, &number_text(number)),
-            Value::BigInt(_) => Err(
-                Error::new(ErrorKind::Type, "BigInt values cannot be serialized to JSON").into(),
-            ),
+            Value::BigInt(_) => Err(Error::new(
+                ErrorKind::Type,
+                "BigInt values cannot be serialized to JSON",
+            )
+            .into()),
             Value::Number(_) | Value::Null | Value::Undefined | Value::Symbol(_) => {
                 self.ascii(realm, "null")
             }

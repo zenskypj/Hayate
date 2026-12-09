@@ -18,6 +18,7 @@ impl Media {
             "" | "text/html"
                 | "text/plain"
                 | "application/xhtml+xml"
+                | "application/pdf"
                 | "image/png"
                 | "image/jpeg"
                 | "image/gif"

@@ -38,6 +38,43 @@ pub(super) struct Response {
     pub(super) body: Option<ObjectId>,
 }
 
+/// A response reservation follows its data into the JS heap. These tables do
+/// not root objects or strings; GC and weak string references release leases.
+/// The reservation measures response bytes, not all derived JS allocations.
+pub(super) type BodyLease = std::sync::Arc<FetchBudgetGuard>;
+
+#[derive(Default)]
+pub(super) struct BodyBytes {
+    pub bytes: Vec<u8>,
+    pub budget: Option<BodyLease>,
+}
+
+#[derive(Default)]
+pub(super) struct RetainedBodies {
+    pub objects: std::collections::HashMap<ObjectId, BodyLease>,
+    strings: Vec<(std::rc::Weak<[u16]>, BodyLease)>,
+}
+
+impl RetainedBodies {
+    pub(super) fn collect(&mut self, marked: &[bool]) {
+        self.objects
+            .retain(|id, _| marked.get(id.0).copied().unwrap_or(false));
+        self.collect_strings();
+    }
+
+    fn collect_strings(&mut self) {
+        self.strings.retain(|(text, _)| text.strong_count() != 0);
+    }
+
+    pub(super) fn for_string(&self, text: &JsString) -> Option<BodyLease> {
+        let target = text.weak_units();
+        self.strings
+            .iter()
+            .find(|(value, _)| value.ptr_eq(&target))
+            .map(|(_, lease)| lease.clone())
+    }
+}
+
 struct Pending {
     task: FetchTask,
     signal: Option<ObjectId>,
@@ -219,15 +256,32 @@ impl Realm {
     }
 
     pub(super) fn fetch_worker_script(&self, address: &str) -> Result<FetchTask, &'static str> {
-        let host = self.fetch.as_ref().ok_or("Worker script requires an HTTP document")?;
-        let document = &self.dom.as_ref().ok_or("Worker script requires a document")?.document;
+        let host = self
+            .fetch
+            .as_ref()
+            .ok_or("Worker script requires an HTTP document")?;
+        let document = &self
+            .dom
+            .as_ref()
+            .ok_or("Worker script requires a document")?
+            .document;
         let url = host.transport.resolve(document, address, true)?;
         let mut headers = HeaderMap::new();
-        headers.insert("accept", HeaderValue::from_static("text/javascript, application/javascript, */*;q=0.1"));
-        host.transport.start(url, FetchRequest {
-            method: HttpMethod::GET, headers, body: None,
-            credentials: Credentials::SameOrigin, same_origin_only: true, redirect: Redirect::Follow,
-        })
+        headers.insert(
+            "accept",
+            HeaderValue::from_static("text/javascript, application/javascript, */*;q=0.1"),
+        );
+        host.transport.start(
+            url,
+            FetchRequest {
+                method: HttpMethod::GET,
+                headers,
+                body: None,
+                credentials: Credentials::SameOrigin,
+                same_origin_only: true,
+                redirect: Redirect::Follow,
+            },
+        )
     }
 
     pub(super) fn poll_fetch(&mut self) -> (bool, Vec<Error>) {
@@ -260,7 +314,10 @@ impl Realm {
             changed = true;
         }
         let (socket_changed, socket_errors) = self.poll_websockets();
-        (changed || socket_changed, errors.into_iter().chain(socket_errors).collect())
+        (
+            changed || socket_changed,
+            errors.into_iter().chain(socket_errors).collect(),
+        )
     }
 
     pub(super) fn abort_fetches(&mut self, signal: ObjectId, reason: &Value) {
@@ -325,16 +382,19 @@ impl Realm {
                 let this = arguments.next().unwrap_or(Value::Undefined);
                 for name in names {
                     let key = Value::String(name.as_str().into());
-                    let value = self.fetch_native(Method::HeaderGet, receiver.clone(), vec![key.clone()])?;
-                    self.call(first.clone(), this.clone(), vec![value, key, receiver.clone()])?;
+                    let value =
+                        self.fetch_native(Method::HeaderGet, receiver.clone(), vec![key.clone()])?;
+                    self.call(
+                        first.clone(),
+                        this.clone(),
+                        vec![value, key, receiver.clone()],
+                    )?;
                 }
                 Ok(Value::Undefined)
             }
             Method::HeadersConstructor
             | Method::ResponseConstructor
-            | Method::RequestConstructor => {
-                Err(type_error("Constructor requires new").into())
-            }
+            | Method::RequestConstructor => Err(type_error("Constructor requires new").into()),
             Method::HeadersAppend | Method::HeadersSet => {
                 let value = arguments.next().unwrap_or(Value::Undefined);
                 let Value::Object(id) = receiver else {
@@ -370,9 +430,7 @@ impl Realm {
                         .get_all("set-cookie")
                         .iter()
                         .map(|value| {
-                            Value::String(
-                                String::from_utf8_lossy(value.as_bytes()).as_ref().into(),
-                            )
+                            Value::String(String::from_utf8_lossy(value.as_bytes()).as_ref().into())
                         })
                         .collect(),
                     _ => return Err(type_error("Invalid Headers receiver").into()),
@@ -387,7 +445,8 @@ impl Realm {
                     let ObjectKind::FetchHeaders(map) = &self.objects[id.0].kind else {
                         return Err(type_error("Invalid Headers receiver").into());
                     };
-                    let mut names: Vec<String> = map.keys().map(|name| name.as_str().to_owned()).collect();
+                    let mut names: Vec<String> =
+                        map.keys().map(|name| name.as_str().to_owned()).collect();
                     names.sort_unstable();
                     names
                         .into_iter()
@@ -395,9 +454,7 @@ impl Realm {
                             let joined = map
                                 .get_all(name.as_str())
                                 .iter()
-                                .map(|value| {
-                                    String::from_utf8_lossy(value.as_bytes()).into_owned()
-                                })
+                                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
                                 .collect::<Vec<_>>()
                                 .join(", ");
                             (name, joined)
@@ -466,6 +523,7 @@ impl Realm {
     }
 
     fn start_fetch(&mut self, promise: ObjectId, url: Value, init: Value) -> RuntimeResult<()> {
+        self.fetch_bodies.collect_strings();
         let mut init = init;
         let url = if let Value::Object(id) = &url {
             if self.objects[id.0].prototype == self.fetch_request_prototype {
@@ -856,10 +914,9 @@ impl Realm {
                     .descriptors
                     .insert(name.into(), Attributes::data(false, true, false));
             }
-            object.properties.insert(
-                "body".into(),
-                stream.map_or(Value::Null, Value::Object),
-            );
+            object
+                .properties
+                .insert("body".into(), stream.map_or(Value::Null, Value::Object));
             object
                 .descriptors
                 .insert("body".into(), Attributes::data(false, true, false));
@@ -943,8 +1000,8 @@ impl Realm {
             if let Some(existing) = existing {
                 map = existing;
             } else {
-                let iterator =
-                    self.read_property(&init, &self.symbol_key(super::symbols::WellKnown::Iterator))?;
+                let iterator = self
+                    .read_property(&init, &self.symbol_key(super::symbols::WellKnown::Iterator))?;
                 if self.callable(&iterator) {
                     let mut source = self.iterate(init.clone())?;
                     while let Some(pair) = source.next(self)? {
@@ -1061,9 +1118,10 @@ impl Realm {
             .ok_or_else(|| type_error("fetch is not installed"))?;
         let headers = self.object(ObjectKind::FetchHeaders(response.headers))?;
         self.objects[headers.0].prototype = Some(headers_prototype);
+        let budget = std::sync::Arc::new(response.budget);
         let body = response
             .body
-            .map(|bytes| self.buffered_stream(bytes, signal))
+            .map(|bytes| self.buffered_stream_with_budget(bytes, signal, Some(budget)))
             .transpose()?;
         let id = self.object(ObjectKind::FetchResponse(Response { body }))?;
         let object = &mut self.objects[id.0];
@@ -1096,36 +1154,93 @@ impl Realm {
         Ok(Value::Object(id))
     }
 
+    /// Attach a shared reservation to every independent piece of a parsed
+    /// body. Keeping only a JSON child/string must not release its source body
+    /// budget when the original Response or root object becomes unreachable.
+    pub(super) fn retain_fetch_value(&mut self, value: &Value, budget: BodyLease) {
+        let mut pending = vec![value.clone()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::String(text) => {
+                    self.fetch_bodies
+                        .strings
+                        .push((text.weak_units(), budget.clone()));
+                }
+                Value::Object(id) if seen.insert(id) => {
+                    let object = &self.objects[id.0];
+                    if let ObjectKind::TypedArray(view) | ObjectKind::DataView(view) = &object.kind
+                    {
+                        pending.push(Value::Object(view.buffer));
+                    }
+                    // JSON has data properties only. Inspect slots without
+                    // invoking getters or following unrelated prototypes.
+                    if matches!(object.kind, ObjectKind::Ordinary | ObjectKind::Array(_)) {
+                        for (key, value) in &object.properties {
+                            if let Some(key) = key.as_string() {
+                                self.fetch_bodies
+                                    .strings
+                                    .push((key.weak_units(), budget.clone()));
+                            }
+                            pending.push(value.clone());
+                        }
+                    }
+                    self.fetch_bodies.objects.insert(id, budget.clone());
+                }
+                _ => (),
+            }
+        }
+    }
+
+    pub(super) fn fetch_value_budget(&self, value: &Value) -> Option<BodyLease> {
+        match value {
+            Value::String(text) => self.fetch_bodies.for_string(text),
+            Value::Object(id) => {
+                let id = match &self.objects[id.0].kind {
+                    ObjectKind::TypedArray(view) | ObjectKind::DataView(view) => view.buffer,
+                    _ => *id,
+                };
+                self.fetch_bodies.objects.get(&id).cloned()
+            }
+            _ => None,
+        }
+    }
+
     fn consume_response(&mut self, receiver: Value, method: Method) -> RuntimeResult<Value> {
-        let bytes = self.consume_response_bytes(receiver)?;
-        match method {
-            Method::ArrayBuffer => self.array_buffer(bytes).map(Value::Object),
-            Method::Bytes => self.byte_array(bytes),
+        let BodyBytes { bytes, budget } = self.consume_response_body(receiver)?;
+        let value = match method {
+            Method::ArrayBuffer => self.array_buffer(bytes).map(Value::Object)?,
+            Method::Bytes => self.byte_array(bytes)?,
             Method::Text | Method::Json => {
                 let text =
                     String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes));
                 if matches!(method, Method::Text) {
-                    return Ok(Value::String(text.as_ref().into()));
+                    Value::String(text.as_ref().into())
+                } else {
+                    self.parse_json(&text.as_ref().into())?
                 }
-                self.parse_json(&text.as_ref().into())
             }
             _ => unreachable!(),
+        };
+        if let Some(budget) = budget {
+            self.retain_fetch_value(&value, budget);
         }
+        Ok(value)
     }
 
-    fn consume_response_bytes(&mut self, receiver: Value) -> RuntimeResult<Vec<u8>> {
+    fn consume_response_body(&mut self, receiver: Value) -> RuntimeResult<BodyBytes> {
         let Value::Object(id) = receiver else {
             return Err(type_error("Invalid Response receiver").into());
         };
         let ObjectKind::FetchResponse(response) = &self.objects[id.0].kind else {
             return Err(type_error("Invalid Response receiver").into());
         };
-        let bytes = match response.body {
-            None => Vec::new(),
+        let body = match response.body {
+            None => BodyBytes::default(),
             Some(stream) => self.take_buffered_body(stream)?,
         };
-        self.charge(1 + bytes.len() / 16_384)?;
-        Ok(bytes)
+        self.charge(1 + body.bytes.len() / 16_384)?;
+        Ok(body)
     }
 
     pub(super) fn wasm_response_bytes(&mut self, receiver: Value) -> RuntimeResult<Vec<u8>> {
@@ -1155,6 +1270,228 @@ impl Realm {
         {
             return Err(invalid().into());
         }
-        self.consume_response_bytes(receiver)
+        self.consume_response_body(receiver).map(|body| body.bytes)
+    }
+}
+
+#[cfg(test)]
+mod retained_body_tests {
+    use std::sync::Arc;
+
+    use super::{FetchResponse, HeaderMap, ObjectId, Realm, Value};
+    use crate::browser::fetch::FetchBudget;
+
+    fn response(bytes: &[u8]) -> (Realm, Arc<FetchBudget>) {
+        let budget = Arc::new(FetchBudget::new(bytes.len()));
+        let mut realm = Realm::default();
+        realm.install_fetch_objects();
+        let value = realm
+            .fetch_response(
+                FetchResponse {
+                    url: "https://example.test/body".into(),
+                    status: 200,
+                    status_text: "OK",
+                    redirected: false,
+                    cors: false,
+                    headers: HeaderMap::new(),
+                    body: Some(bytes.to_vec()),
+                    budget: budget.reserve(bytes.len()).unwrap(),
+                },
+                None,
+            )
+            .unwrap();
+        realm
+            .set_property(ObjectId(0), "response".into(), value)
+            .unwrap();
+        (realm, budget)
+    }
+
+    fn reserved(budget: &Arc<FetchBudget>) {
+        assert!(
+            budget.reserve(1).is_none(),
+            "retained response released its reservation"
+        );
+    }
+
+    fn released(budget: &Arc<FetchBudget>, bytes: usize) {
+        assert!(
+            budget.reserve(bytes).is_some(),
+            "unreachable response kept its reservation"
+        );
+    }
+
+    #[test]
+    fn response_body_is_charged_until_collection() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.collect_garbage();
+        reserved(&budget);
+        realm.evaluate("response = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn consumed_bytes_and_retained_views_keep_the_budget() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("var kept; response.bytes().then(bytes => { kept = bytes.subarray(2); }); response = null;").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        assert_eq!(
+            realm
+                .evaluate("kept.length === 6 && kept[0] === 51")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn reader_chunks_keep_the_budget_after_response_collection() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("var kept; response.body.getReader().read().then(part => { kept = part.value.buffer; }); response = null;").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        assert_eq!(
+            realm.evaluate("kept.byteLength").unwrap(),
+            Value::Number(8.0)
+        );
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn text_results_use_weak_allocation_tracking() {
+        let (mut realm, budget) = response(b"12345678");
+        realm
+            .evaluate("var kept; response.text().then(text => { kept = text; }); response = null;")
+            .unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        assert_eq!(
+            realm.evaluate("kept").unwrap(),
+            Value::String("12345678".into())
+        );
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn json_descendants_retain_the_shared_body_lease() {
+        let bytes = br#"{"child":{"payload":"retained"}}"#;
+        let (mut realm, budget) = response(bytes);
+        realm
+            .evaluate(
+                "var kept; response.json().then(data => { kept = data.child; }); response = null;",
+            )
+            .unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        realm.evaluate("kept = kept.payload").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, bytes.len());
+    }
+
+    #[test]
+    fn parsing_a_retained_text_result_preserves_its_lease() {
+        let bytes = br#"{"payload":"retained"}"#;
+        let (mut realm, budget) = response(bytes);
+        realm.evaluate("var kept; response.text().then(text => { kept = JSON.parse(text).payload; }); response = null;").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, bytes.len());
+    }
+
+    #[test]
+    fn decoding_a_reader_chunk_preserves_its_lease() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("var kept; response.body.getReader().read().then(part => { kept = new TextDecoder().decode(part.value); }); response = null;").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn cancelling_a_body_does_not_root_its_discarded_chunk() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("response.body.cancel();").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn structured_clone_transfer_moves_the_reservation_past_detached_views() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("var kept, detached; response.bytes().then(bytes => { detached = bytes; kept = structuredClone(bytes, {transfer: [bytes.buffer]}); }); response = null;").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        assert_eq!(
+            realm
+                .evaluate("kept[0] === 49 && detached.byteLength === 0")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        realm.evaluate("kept = null").unwrap();
+        realm.collect_garbage();
+        // A detached view is still live, but no longer holds any response data.
+        released(&budget, 8);
+    }
+
+    #[test]
+    fn structured_clone_text_and_json_keys_keep_the_reservation() {
+        let bytes = br#"{"retained-key":1}"#;
+        for script in [
+            "var kept; response.text().then(text => { kept = structuredClone(text); }); response = null;",
+            "var kept; response.json().then(data => { kept = Object.keys(structuredClone(data))[0]; }); response = null;",
+        ] {
+            let (mut realm, budget) = response(bytes);
+            realm.evaluate(script).unwrap();
+            realm.collect_garbage();
+            reserved(&budget);
+            realm.evaluate("kept = null").unwrap();
+            realm.collect_garbage();
+            released(&budget, bytes.len());
+        }
+    }
+
+    #[test]
+    fn serialized_worker_graph_owns_the_reservation_between_realms() {
+        let (mut realm, budget) = response(b"12345678");
+        realm.evaluate("var payload; response.bytes().then(bytes => { payload = bytes; }); response = null;").unwrap();
+        let payload = realm.evaluate("payload").unwrap();
+        let graph =
+            super::super::structured_clone::Graph::capture(&mut realm, payload, 1024).unwrap();
+        realm.evaluate("payload = null").unwrap();
+        realm.collect_garbage();
+        reserved(&budget);
+        drop(realm);
+        let receiver_budget = budget.clone();
+        std::thread::spawn(move || {
+            let mut realm = Realm::default();
+            let value = graph.restore(&mut realm).unwrap();
+            realm
+                .set_property(ObjectId(0), "kept".into(), value)
+                .unwrap();
+            drop(graph);
+            realm.collect_garbage();
+            reserved(&receiver_budget);
+            assert_eq!(realm.evaluate("kept[0]").unwrap(), Value::Number(49.0));
+            realm.evaluate("kept = null").unwrap();
+            realm.collect_garbage();
+            released(&receiver_budget, 8);
+        })
+        .join()
+        .unwrap();
+        released(&budget, 8);
     }
 }

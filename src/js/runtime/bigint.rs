@@ -1,6 +1,6 @@
 use super::{
-    Error, ErrorKind, Native, ObjectKind, Realm, RuntimeResult, Value,
-    properties::Attributes, symbols::WellKnown,
+    Error, ErrorKind, Native, ObjectKind, Realm, RuntimeResult, Value, properties::Attributes,
+    symbols::WellKnown,
 };
 use crate::js::BigInt;
 
@@ -80,7 +80,10 @@ impl Realm {
                 return Ok(Value::BigInt(BigInt::zero()));
             }
             let modulus = BigInt::from_u64(1).shl(u64::from(bits));
-            let mut remainder = value.div_rem(&modulus).map(|pair| pair.1).unwrap_or_default();
+            let mut remainder = value
+                .div_rem(&modulus)
+                .map(|pair| pair.1)
+                .unwrap_or_default();
             if remainder.is_negative() {
                 remainder = remainder.add(&modulus);
             }
@@ -118,9 +121,17 @@ impl Realm {
             Value::BigInt(big) => Ok(big),
             Value::Object(id) => match &self.objects[id.0].kind {
                 ObjectKind::Boxed(Value::BigInt(big)) => Ok(big.clone()),
-                _ => Err(Error::new(ErrorKind::Type, "BigInt method called on incompatible receiver").into()),
+                _ => Err(Error::new(
+                    ErrorKind::Type,
+                    "BigInt method called on incompatible receiver",
+                )
+                .into()),
             },
-            _ => Err(Error::new(ErrorKind::Type, "BigInt method called on incompatible receiver").into()),
+            _ => Err(Error::new(
+                ErrorKind::Type,
+                "BigInt method called on incompatible receiver",
+            )
+            .into()),
         }
     }
 
@@ -129,11 +140,9 @@ impl Realm {
             Value::BigInt(big) => Ok(big),
             Value::Boolean(true) => Ok(BigInt::from_u64(1)),
             Value::Boolean(false) => Ok(BigInt::zero()),
-            Value::Number(_) => Err(Error::new(
-                ErrorKind::Type,
-                "cannot convert a number to a BigInt",
-            )
-            .into()),
+            Value::Number(_) => {
+                Err(Error::new(ErrorKind::Type, "cannot convert a number to a BigInt").into())
+            }
             Value::String(text) => {
                 let text = text.to_string_lossy();
                 self.charge(1 + text.len())?;
@@ -141,9 +150,11 @@ impl Realm {
                     Error::new(ErrorKind::Syntax, "cannot convert the string to a BigInt").into()
                 })
             }
-            Value::Undefined | Value::Null => {
-                Err(Error::new(ErrorKind::Type, "cannot convert undefined or null to a BigInt").into())
-            }
+            Value::Undefined | Value::Null => Err(Error::new(
+                ErrorKind::Type,
+                "cannot convert undefined or null to a BigInt",
+            )
+            .into()),
             Value::Symbol(_) => {
                 Err(Error::new(ErrorKind::Type, "cannot convert a symbol to a BigInt").into())
             }
@@ -178,17 +189,21 @@ impl Realm {
             })));
         }
         let (Value::BigInt(left), Value::BigInt(right)) = (&left, &right) else {
-            return Err(
-                Error::new(ErrorKind::Type, "cannot mix BigInt and other types").into(),
-            );
+            return Err(Error::new(ErrorKind::Type, "cannot mix BigInt and other types").into());
         };
         let division_by_zero = || Error::new(ErrorKind::Range, "BigInt division by zero");
         let result = match op {
             "+" => left.add(right),
             "-" => left.sub(right),
             "*" => left.mul(right),
-            "/" => left.div_rem(right).map(|pair| pair.0).ok_or_else(division_by_zero)?,
-            "%" => left.div_rem(right).map(|pair| pair.1).ok_or_else(division_by_zero)?,
+            "/" => left
+                .div_rem(right)
+                .map(|pair| pair.0)
+                .ok_or_else(division_by_zero)?,
+            "%" => left
+                .div_rem(right)
+                .map(|pair| pair.1)
+                .ok_or_else(division_by_zero)?,
             "**" => left.pow(right).ok_or_else(|| {
                 Error::new(ErrorKind::Range, "BigInt exponent must be non-negative")
             })?,
@@ -202,7 +217,9 @@ impl Realm {
                 let left_shift = if op == "<<" { shift >= 0 } else { shift < 0 };
                 let magnitude = shift.unsigned_abs();
                 if magnitude > 1_000_000 {
-                    return Err(Error::new(ErrorKind::Range, "BigInt shift count is too large").into());
+                    return Err(
+                        Error::new(ErrorKind::Range, "BigInt shift count is too large").into(),
+                    );
                 }
                 if left_shift {
                     left.shl(magnitude)
@@ -223,7 +240,9 @@ impl Realm {
         };
         Ok(match other {
             Value::BigInt(other) => other == big,
-            Value::Number(number) => BigInt::from_f64_integer(number).is_some_and(|other| other == big),
+            Value::Number(number) => {
+                BigInt::from_f64_integer(number).is_some_and(|other| other == big)
+            }
             Value::String(text) => {
                 string_to_bigint(&text.to_string_lossy()).is_some_and(|other| other == big)
             }
@@ -233,11 +252,7 @@ impl Realm {
         })
     }
 
-    fn compare_bigint_value(
-        &mut self,
-        big: &BigInt,
-        other: &Value,
-    ) -> Option<std::cmp::Ordering> {
+    fn compare_bigint_value(&mut self, big: &BigInt, other: &Value) -> Option<std::cmp::Ordering> {
         use std::cmp::Ordering;
         let number = match other {
             Value::Number(number) => *number,
@@ -269,7 +284,11 @@ pub(super) fn string_to_bigint(text: &str) -> Option<BigInt> {
         _ => (false, false, text),
     };
     if body.is_empty() {
-        return if text.is_empty() { Some(BigInt::zero()) } else { None };
+        return if text.is_empty() {
+            Some(BigInt::zero())
+        } else {
+            None
+        };
     }
     let (radix, digits) = match body.as_bytes().get(..2) {
         Some(b"0x" | b"0X") => (16, &body[2..]),

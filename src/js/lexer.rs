@@ -409,10 +409,11 @@ impl<'a> Lexer<'a> {
                 self.number_suffix()?;
                 return Ok(Kind::BigInt(parsed));
             }
-            text.chars().filter_map(|ch| ch.to_digit(radix)).fold(
-                0.0,
-                |value, digit| value * f64::from(radix) + f64::from(digit),
-            )
+            text.chars()
+                .filter_map(|ch| ch.to_digit(radix))
+                .fold(0.0, |value, digit| {
+                    value * f64::from(radix) + f64::from(digit)
+                })
         } else {
             let count = self.digits(10)?;
             if count > 1 && self.source.as_bytes()[start] == b'0' {

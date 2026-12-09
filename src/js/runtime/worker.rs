@@ -10,9 +10,8 @@ use std::{
 };
 
 use super::{
-    properties::Attributes,
-    symbols::WellKnown,
-    Error, ErrorKind, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    properties::Attributes, symbols::WellKnown,
 };
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -45,17 +44,7 @@ enum Source {
     Blob(Arc<[u8]>),
     Request(crate::browser::fetch::FetchTask),
 }
-pub(super) enum Packet {
-    Undefined,
-    Null,
-    Bool(bool),
-    Number(f64),
-    String(Vec<u16>),
-    Buffer(Vec<u8>),
-    Point([f64; 4], bool),
-    Array(Vec<Packet>),
-    Object(Vec<(Vec<u16>, Packet)>),
-}
+pub(super) type Packet = super::structured_clone::Graph;
 
 enum Event {
     Message(Packet),
@@ -392,7 +381,9 @@ impl Realm {
                 }
             }
             Method::WorkerPost => {
+                let transfers = self.worker_buffer_transfers(arg(1))?;
                 let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
+                self.commit_buffer_transfers(&transfers)?;
                 if let Some(parent) = &self.workers.parent {
                     let _ = parent.try_send(Event::Message(packet));
                 }
@@ -407,7 +398,9 @@ impl Realm {
                 if matches!(method, Method::Terminate) {
                     self.workers.attached.remove(&id);
                 } else if self.workers.attached.contains_key(&id) {
+                    let transfers = self.worker_buffer_transfers(arg(1))?;
                     let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
+                    self.commit_buffer_transfers(&transfers)?;
                     let _ = self.workers.attached[&id].input.try_send(packet);
                 }
             }
@@ -415,105 +408,26 @@ impl Realm {
         Ok(Value::Undefined)
     }
 
+    fn worker_buffer_transfers(&mut self, options: Value) -> RuntimeResult<Vec<ObjectId>> {
+        let transfer = self.transfer_sequence(options)?;
+        if transfer.nullish() {
+            return Ok(Vec::new());
+        }
+        self.validate_buffer_transfers(transfer)
+    }
+
     pub(super) fn packet(
         &mut self,
         value: Value,
-        visiting: &mut HashSet<ObjectId>,
+        _visiting: &mut HashSet<ObjectId>,
         budget: &mut usize,
-        depth: usize,
+        _depth: usize,
     ) -> RuntimeResult<Packet> {
-        let cost = match &value {
-            Value::String(text) => 1 + text.units().len(),
-            _ => 1,
-        };
-        *budget = budget
-            .checked_sub(cost)
-            .filter(|_| depth <= 32)
-            .ok_or_else(|| Error::new(ErrorKind::Range, "Worker message exceeds the size limit"))?;
-        Ok(match value {
-            Value::Undefined => Packet::Undefined,
-            Value::Null => Packet::Null,
-            Value::Boolean(value) => Packet::Bool(value),
-            Value::Number(value) => Packet::Number(value),
-            Value::String(value) => Packet::String(value.units().to_vec()),
-            Value::Object(id) if visiting.insert(id) => {
-                let packet = match &self.objects[id.0].kind {
-                    ObjectKind::Array(length) if *length as usize <= *budget => {
-                        let mut array = Vec::new();
-                        for index in 0..*length {
-                            let value = self.read_property(
-                                &Value::Object(id),
-                                &index.to_string().as_str().into(),
-                            )?;
-                            array.push(self.packet(value, visiting, budget, depth + 1)?);
-                        }
-                        Packet::Array(array)
-                    }
-                    ObjectKind::Ordinary => {
-                        let mut properties = Vec::new();
-                        for key in self.own_keys(id, true)? {
-                            let Some(name) = key.as_string() else {
-                                continue;
-                            };
-                            *budget = budget.checked_sub(name.units().len()).ok_or_else(|| {
-                                Error::new(
-                                    ErrorKind::Range,
-                                    "Worker message exceeds the size limit",
-                                )
-                            })?;
-                            let value = self.read_property(&Value::Object(id), &key)?;
-                            properties.push((
-                                name.units().to_vec(),
-                                self.packet(value, visiting, budget, depth + 1)?,
-                            ));
-                        }
-                        Packet::Object(properties)
-                    }
-                    ObjectKind::ArrayBuffer(bytes) if bytes.len() <= *budget => {
-                        *budget -= bytes.len();
-                        Packet::Buffer(bytes.clone())
-                    }
-                    ObjectKind::DomPoint(coordinates, mutable) => Packet::Point(*coordinates, *mutable),
-                    _ => {
-                        return Err(Error::new(
-                            ErrorKind::Type,
-                            "Unsupported worker message value",
-                        )
-                        .into());
-                    }
-                };
-                visiting.remove(&id);
-                packet
-            }
-            _ => return Err(Error::new(ErrorKind::Type, "Worker message cannot be cloned").into()),
-        })
+        super::structured_clone::Graph::capture(self, value, *budget)
     }
 
     pub(super) fn unpack(&mut self, value: Packet) -> RuntimeResult<Value> {
-        Ok(match value {
-            Packet::Undefined => Value::Undefined,
-            Packet::Null => Value::Null,
-            Packet::Bool(value) => Value::Boolean(value),
-            Packet::Number(value) => Value::Number(value),
-            Packet::String(value) => Value::String(JsString::from_units(value)),
-            Packet::Buffer(bytes) => Value::Object(self.array_buffer(bytes)?),
-            Packet::Point(coordinates, mutable) => self.new_point(coordinates, mutable)?,
-            Packet::Array(values) => {
-                let values = values
-                    .into_iter()
-                    .map(|value| self.unpack(value))
-                    .collect::<RuntimeResult<Vec<_>>>()?;
-                self.array_values(values.into_iter())?
-            }
-            Packet::Object(values) => {
-                let object = self.object(ObjectKind::Ordinary)?;
-                for (key, value) in values {
-                    let value = self.unpack(value)?;
-                    self.create_data_property(object, JsString::from_units(key).into(), value)?;
-                }
-                Value::Object(object)
-            }
-        })
+        value.restore(self)
     }
 
     pub(super) fn worker_delay(&self) -> Option<Duration> {

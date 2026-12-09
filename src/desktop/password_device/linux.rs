@@ -210,7 +210,11 @@ pub(super) fn secret(_: *mut Widget, id: &[u8], salt: &[u8; 32], pin: &str) -> R
                 challenge.len(),
             ))?;
             check((api.fido_assert_set_rp)(assertion.ptr, RP.as_ptr()))?;
-            check((api.fido_assert_allow_cred)(assertion.ptr, id.as_ptr(), id.len()))?;
+            check((api.fido_assert_allow_cred)(
+                assertion.ptr,
+                id.as_ptr(),
+                id.len(),
+            ))?;
             check((api.fido_assert_set_extensions)(assertion.ptr, HMAC_SECRET))?;
             check((api.fido_assert_set_hmac_secret)(
                 assertion.ptr,

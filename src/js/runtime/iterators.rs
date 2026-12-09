@@ -295,7 +295,9 @@ impl Realm {
             Method::From => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 if value.nullish() {
-                    return Err(Error::new(ErrorKind::Type, "Iterator.from requires an object").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Iterator.from requires an object").into(),
+                    );
                 }
                 let iterable = self.read_property(&value, &self.symbol_key(WellKnown::Iterator))?;
                 let source = if self.callable(&iterable) {
@@ -399,11 +401,9 @@ impl Realm {
                 if self.callable(&return_method) {
                     let result = self.call(return_method, receiver, Vec::new())?;
                     if !matches!(result, Value::Object(_)) {
-                        return Err(Error::new(
-                            ErrorKind::Type,
-                            "return must return an object",
-                        )
-                        .into());
+                        return Err(
+                            Error::new(ErrorKind::Type, "return must return an object").into()
+                        );
                     }
                 }
                 return Ok(Value::Undefined);
@@ -435,7 +435,9 @@ impl Realm {
                     index: 0.0,
                 };
                 let value = self.new_cursor(Cursor::Helper(Box::new(state)))?;
-                if let Value::Object(id) = value && let Some(prototype) = self.helper_prototype {
+                if let Value::Object(id) = value
+                    && let Some(prototype) = self.helper_prototype
+                {
                     self.objects[id.0].prototype = Some(prototype);
                 }
                 return Ok(value);
@@ -502,7 +504,7 @@ impl Realm {
                     Some(Value::Number(_)) => {
                         self.close_masked(object);
                         return Err(
-                            Error::new(ErrorKind::Range, "size must be in 1..2^32-1").into(),
+                            Error::new(ErrorKind::Range, "size must be in 1..2^32-1").into()
                         );
                     }
                     _ => {
@@ -560,7 +562,11 @@ impl Realm {
                 let mut iterator = self.iterator_direct(receiver)?;
                 let mut index = 0.0;
                 while let Some(value) = iterator.next(self)? {
-                    self.call(callback.clone(), Value::Undefined, vec![value, Value::Number(index)])?;
+                    self.call(
+                        callback.clone(),
+                        Value::Undefined,
+                        vec![value, Value::Number(index)],
+                    )?;
                     index += 1.0;
                 }
                 return Ok(Value::Undefined);
@@ -656,7 +662,9 @@ impl Realm {
             source.object,
             source.next,
         ))))?;
-        if let Value::Object(id) = value && let Some(prototype) = self.helper_prototype {
+        if let Value::Object(id) = value
+            && let Some(prototype) = self.helper_prototype
+        {
             self.objects[id.0].prototype = Some(prototype);
         }
         Ok(value)
@@ -787,14 +795,15 @@ impl Realm {
                     };
                     let index = Value::Number(state.index);
                     state.index += 1.0;
-                    let keeps = match self.call(callback, Value::Undefined, vec![value.clone(), index]) {
-                        Ok(kept) => kept.truthy(),
-                        Err(fault) => {
-                            state.kind = HelperKind::Done;
-                            let _ = iterator.close(self);
-                            return Err(fault);
-                        }
-                    };
+                    let keeps =
+                        match self.call(callback, Value::Undefined, vec![value.clone(), index]) {
+                            Ok(kept) => kept.truthy(),
+                            Err(fault) => {
+                                state.kind = HelperKind::Done;
+                                let _ = iterator.close(self);
+                                return Err(fault);
+                            }
+                        };
                     if keeps {
                         return Ok(Some(value));
                     }

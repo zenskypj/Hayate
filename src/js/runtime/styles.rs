@@ -248,8 +248,10 @@ impl Realm {
         declarations.retain(|declaration| !declaration.name.eq_ignore_ascii_case(&property));
         let value = value.trim();
         if !value.is_empty() {
-            if matches!(property.as_str(), "grid-template-columns" | "grid-template-rows")
-                && !crate::css::supports_property(&property, value)
+            if matches!(
+                property.as_str(),
+                "grid-template-columns" | "grid-template-rows"
+            ) && !crate::css::supports_property(&property, value)
             {
                 return Ok(());
             }
@@ -418,7 +420,10 @@ impl Realm {
         // what the platform reports for properties without a computed value.
         // Declaration API members must fall through to the prototype.
         if !STYLE_API_NAMES.contains(&name.as_str())
-            && property.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic())
+            && property
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
         {
             return Ok(Some(Value::String("".into())));
         }
@@ -466,14 +471,27 @@ impl Realm {
             let (names, subgrid, explicit) = if row {
                 (&style.grid_row_lines, style.subgrid_rows, &style.grid_rows)
             } else {
-                (&style.grid_column_lines, style.subgrid_columns, &style.grid_columns)
+                (
+                    &style.grid_column_lines,
+                    style.subgrid_columns,
+                    &style.grid_columns,
+                )
             };
             if subgrid {
                 return Ok("subgrid".into());
             }
             let sizes = self.grid_track_sizes(node, usize::from(row))?;
-            if sizes.is_empty() || explicit.is_empty() && sizes == [0.0]
-                && self.dom.as_ref().unwrap().document.node(node).children.is_empty()
+            if sizes.is_empty()
+                || explicit.is_empty()
+                    && sizes == [0.0]
+                    && self
+                        .dom
+                        .as_ref()
+                        .unwrap()
+                        .document
+                        .node(node)
+                        .children
+                        .is_empty()
             {
                 return Ok("none".into());
             }
@@ -559,7 +577,12 @@ impl Realm {
                     (snapshot.revision == revision
                         && snapshot.forms == forms_revision
                         && snapshot.viewport == viewport)
-                        .then(|| snapshot.styles.get(&(node, pseudo)).map(|style| (**style).clone()))
+                        .then(|| {
+                            snapshot
+                                .styles
+                                .get(&(node, pseudo))
+                                .map(|style| (**style).clone())
+                        })
                         .flatten()
                 })
             };
@@ -583,14 +606,11 @@ impl Realm {
         if cacheable {
             let stale = {
                 let dom = self.dom.as_ref().unwrap();
-                dom.style_snapshot
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|snapshot| {
-                        snapshot.revision != revision
-                            || snapshot.forms != forms_revision
-                            || snapshot.viewport != viewport
-                    })
+                dom.style_snapshot.borrow().as_ref().is_none_or(|snapshot| {
+                    snapshot.revision != revision
+                        || snapshot.forms != forms_revision
+                        || snapshot.viewport != viewport
+                })
             };
             if stale {
                 self.charge(
@@ -618,9 +638,8 @@ impl Realm {
                     {
                         cascade.containers.clone_from(containers);
                     } else {
-                        let mut measure = RasterMeasurer::new().map_err(|error| {
-                            Error::new(ErrorKind::Type, error.to_string())
-                        })?;
+                        let mut measure = RasterMeasurer::new()
+                            .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
                         crate::layout::layout_with_cascade(
                             &dom.document,
                             &dom.css_resources,
@@ -677,22 +696,31 @@ impl Realm {
         let dom = self.dom.as_ref().unwrap();
         let mut cascade =
             Cascade::for_viewport_with_styles(&dom.document, dom.viewport, &dom.css_resources);
-        cascade.animation_time = dom.animation_start.map(|start| start.elapsed().as_secs_f64());
+        cascade.animation_time = dom
+            .animation_start
+            .map(|start| start.elapsed().as_secs_f64());
+        cascade.transitions = Some(std::rc::Rc::clone(&dom.css_transitions));
         cascade.add_user_agent_css(USER_AGENT_CSS);
         if cascade.has_container_queries {
             let key = (dom.document.revision, dom.forms.revision, dom.viewport);
             let mut cached = dom.query_containers.borrow_mut();
-            if let Some((_, containers)) = cached.as_ref().filter(|(stamp, _)| {
-                *stamp == key && dom.animation_start.is_none()
-            }) {
+            if let Some((_, containers)) = cached
+                .as_ref()
+                .filter(|(stamp, _)| *stamp == key && dom.animation_start.is_none())
+            {
                 cascade.containers.clone_from(containers);
             } else {
-                let mut measure = RasterMeasurer::new().map_err(|error| {
-                    Error::new(ErrorKind::Type, error.to_string())
-                })?;
+                let mut measure = RasterMeasurer::new()
+                    .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
                 crate::layout::layout_with_cascade(
-                    &dom.document, &dom.css_resources, &dom.forms, dom.viewport,
-                    &mut measure, &mut cascade, false, false,
+                    &dom.document,
+                    &dom.css_resources,
+                    &dom.forms,
+                    dom.viewport,
+                    &mut measure,
+                    &mut cascade,
+                    false,
+                    false,
                 );
                 if dom.animation_start.is_none() {
                     *cached = Some((key, cascade.containers.clone()));
@@ -734,14 +762,8 @@ fn style_for_chain(
     let mut result = ComputedStyle::default();
     let mut root_size = result.font.size;
     for &step in chain.iter().rev() {
-        result = cascade.computed_with_forms(
-            document,
-            step,
-            &result,
-            root_size,
-            viewport,
-            Some(forms),
-        );
+        result =
+            cascade.computed_with_forms(document, step, &result, root_size, viewport, Some(forms));
         if document.node(step).parent == Some(Document::ROOT)
             && document.node(step).name() == Some("html")
         {
@@ -750,20 +772,11 @@ fn style_for_chain(
     }
     if let Some(pseudo) = pseudo {
         result = cascade
-            .computed_pseudo(
-                document,
-                node,
-                &result,
-                root_size,
-                viewport,
-                forms,
-                pseudo,
-            )
+            .computed_pseudo(document, node, &result, root_size, viewport, forms, pseudo)
             .unwrap_or_else(|| ComputedStyle::anonymous(&result));
     }
     result
 }
-
 
 fn type_error(message: &'static str) -> Error {
     Error::new(ErrorKind::Type, message)
@@ -790,8 +803,7 @@ fn inline_property_name_supported(name: &str) -> bool {
     let Some(first) = characters.next() else {
         return false;
     };
-    first.is_ascii_alphabetic()
-        && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    first.is_ascii_alphabetic() && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
 }
 
 fn inline_property_value(declarations: &[Declaration], property: &str) -> Option<String> {

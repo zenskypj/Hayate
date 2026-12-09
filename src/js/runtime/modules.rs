@@ -3,8 +3,8 @@ use std::{
     rc::Rc,
 };
 
-use url::Url;
 use crate::browser::script_policy::{ScriptAttributes, ScriptDigests};
+use url::Url;
 
 use super::{
     BindingKind, Completion, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm,
@@ -296,14 +296,23 @@ impl Realm {
         };
         let attributes = attributes.unwrap_or(&defaults);
         if !loader.module_allowed(&url, &self.script_policy, attributes) {
-            return Err(Error::new(ErrorKind::Type, "module blocked by Content Security Policy").into());
+            return Err(
+                Error::new(ErrorKind::Type, "module blocked by Content Security Policy").into(),
+            );
         }
         if let Some(&id) = self.modules.urls.get(&url) {
             let (final_url, digests) = self.modules.units[id].resource.as_ref().unwrap();
             if !loader.module_allowed(final_url, &self.script_policy, attributes)
-                || attributes.integrity.as_deref().is_some_and(|metadata| !digests.matches(metadata))
+                || attributes
+                    .integrity
+                    .as_deref()
+                    .is_some_and(|metadata| !digests.matches(metadata))
             {
-                return Err(Error::new(ErrorKind::Type, "cached module failed security validation").into());
+                return Err(Error::new(
+                    ErrorKind::Type,
+                    "cached module failed security validation",
+                )
+                .into());
             }
             if let State::Failed(fault) = &self.modules.units[id].state {
                 return Err(fault.clone());
@@ -318,7 +327,11 @@ impl Realm {
             .map_err(|error| Error::new(ErrorKind::Type, format!("module {url}: {error}")))?;
         let digests = if let Some(&id) = self.modules.urls.get(&final_url) {
             let (_, cached) = self.modules.units[id].resource.as_ref().unwrap();
-            if attributes.integrity.as_deref().is_some_and(|metadata| !cached.matches(metadata)) {
+            if attributes
+                .integrity
+                .as_deref()
+                .is_some_and(|metadata| !cached.matches(metadata))
+            {
                 return Err(Error::new(ErrorKind::Type, "cached module integrity mismatch").into());
             }
             self.modules.urls.insert(url, id);
@@ -329,10 +342,22 @@ impl Realm {
         } else {
             digests
         };
-        if attributes.integrity.as_deref().is_some_and(|metadata| !digests.matches(metadata)) {
+        if attributes
+            .integrity
+            .as_deref()
+            .is_some_and(|metadata| !digests.matches(metadata))
+        {
             return Err(Error::new(ErrorKind::Type, "module integrity mismatch").into());
         }
-        self.prepare_script_module(final_url, Some(url), &source, Some(digests), loader, loaded, depth)
+        self.prepare_script_module(
+            final_url,
+            Some(url),
+            &source,
+            Some(digests),
+            loader,
+            loaded,
+            depth,
+        )
     }
 
     fn prepare_script_module(
@@ -594,12 +619,13 @@ impl Realm {
                         }
                         binding = alias.clone();
                     } else {
-                        let index = self.scopes[scope]
-                            .bindings
-                            .get_index_of(&name)
-                            .ok_or_else(|| {
-                                Error::new(ErrorKind::Reference, "invalid module binding")
-                            })?;
+                        let index =
+                            self.scopes[scope]
+                                .bindings
+                                .get_index_of(&name)
+                                .ok_or_else(|| {
+                                    Error::new(ErrorKind::Reference, "invalid module binding")
+                                })?;
                         return self.get(&Reference::Binding(scope, index));
                     }
                 }

@@ -1,7 +1,7 @@
 use std::{cell::RefCell, mem, rc::Rc, sync::Arc, time::Duration};
 
 use super::{
-    ContentScripts, DomState, Document, Limits, NodeId, ObjectId, ParserResources, Realm, RunAt,
+    ContentScripts, Document, DomState, Limits, NodeId, ObjectId, ParserResources, Realm, RunAt,
     Value,
 };
 use crate::browser::script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
@@ -40,7 +40,9 @@ impl ExtensionRequestFilter {
         request_type: &str,
         method: &str,
     ) -> Option<RequestDecision> {
-        self.0.borrow_mut().filter_request(url, request_type, method)
+        self.0
+            .borrow_mut()
+            .filter_request(url, request_type, method)
     }
 }
 
@@ -218,9 +220,7 @@ impl Worlds {
     }
 
     pub(super) fn has_pending_fetch(&self) -> bool {
-        self.0
-            .iter()
-            .any(|world| world.realm.has_pending_fetch())
+        self.0.iter().any(|world| world.realm.has_pending_fetch())
     }
 
     pub(super) fn poll_fetch(&mut self, page: &mut DomState) -> bool {
@@ -320,10 +320,7 @@ impl Worlds {
             if world.kind != WorldKind::Background {
                 continue;
             }
-            match world
-                .realm
-                .web_request_decision(url, request_type, method)
-            {
+            match world.realm.web_request_decision(url, request_type, method) {
                 Ok(Some(super::super::extensions_api::WebRequestDecision::Cancel)) => {
                     return Some(RequestDecision::Cancel);
                 }
@@ -368,7 +365,11 @@ impl ParserResources for ExtensionModuleLoader {
             .files
             .get(path)
             .ok_or_else(|| format!("extension module {path} is missing"))?;
-        Ok((url.clone(), source.to_string(), ScriptDigests::new(source.as_bytes())))
+        Ok((
+            url.clone(),
+            source.to_string(),
+            ScriptDigests::new(source.as_bytes()),
+        ))
     }
 
     fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
@@ -477,9 +478,7 @@ mod tests {
         let value = realm.evaluate_with_budget("result").unwrap();
         assert_eq!(
             value,
-            Value::String(
-                "function,function,function,function,function".into()
-            )
+            Value::String("function,function,function,function,function".into())
         );
     }
 }

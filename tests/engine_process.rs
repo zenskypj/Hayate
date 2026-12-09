@@ -124,7 +124,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
 #[cfg(not(windows))]
 #[test]
 fn rejects_truncated_or_oversized_engine_packets() {
-    for header in [0u32, 2_000_000, 25] {
+    for header in [0u32, 24 * 1024 * 1024 + 1, 25] {
         let mut child = Worker(
             Command::new(env!("CARGO_BIN_EXE_kaze"))
                 .arg("--engine-worker")

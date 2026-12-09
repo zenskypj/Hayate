@@ -502,22 +502,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let svg_base = match &subject {
                     Subject::Element(node) if svg::is_root(self.document.node(*node)) => {
                         let natural = self.svg_intrinsic_size(self.document.node(*node), &style);
-                        natural.ratio.filter(|_| natural.ratio_only()).and_then(|ratio| {
-                            let cross_frame = edges.vertical();
-                            box_dimension(
-                                style.height,
-                                space.height,
-                                cross_frame,
-                                style.box_sizing,
-                            )
-                            .map(|height| {
-                                (height - cross_frame) * style.aspect_ratio.unwrap_or(ratio) + frame
+                        natural
+                            .ratio
+                            .filter(|_| natural.ratio_only())
+                            .and_then(|ratio| {
+                                let cross_frame = edges.vertical();
+                                box_dimension(
+                                    style.height,
+                                    space.height,
+                                    cross_frame,
+                                    style.box_sizing,
+                                )
+                                .map(|height| {
+                                    (height - cross_frame) * style.aspect_ratio.unwrap_or(ratio)
+                                        + frame
+                                })
+                                .or_else(|| {
+                                    definite_main.map(|width| {
+                                        (width - edges.margin(3) - edges.margin(1)).max(frame)
+                                    })
+                                })
                             })
-                            .or_else(|| {
-                                definite_main
-                                    .map(|width| (width - edges.margin(3) - edges.margin(1)).max(frame))
-                            })
-                        })
                     }
                     _ => None,
                 };

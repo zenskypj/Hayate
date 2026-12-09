@@ -32,7 +32,9 @@ impl Import {
             || password.len() > 65_536
             || login.len() > 4096
             || name.len() > 4096
-            || [name, login, password].iter().any(|value| value.contains('\0'))
+            || [name, login, password]
+                .iter()
+                .any(|value| value.contains('\0'))
         {
             self.skipped += 1;
             return Ok(());
@@ -51,12 +53,13 @@ impl Import {
         if origins.is_empty() {
             self.skipped += 1;
         }
-        self.entries.extend(origins.into_iter().map(|origin| Credential {
-            origin,
-            name: name.to_owned(),
-            login: login.to_owned(),
-            password: password.to_owned(),
-        }));
+        self.entries
+            .extend(origins.into_iter().map(|origin| Credential {
+                origin,
+                name: name.to_owned(),
+                login: login.to_owned(),
+                password: password.to_owned(),
+            }));
         Ok(())
     }
 }
@@ -184,12 +187,18 @@ fn table(input: &str) -> Result<Import> {
             chars: input.chars().peekable(),
             separator,
         };
-        let Ok(Some(header)) = reader.row() else { continue };
+        let Ok(Some(header)) = reader.row() else {
+            continue;
+        };
         let headers: Vec<_> = header
             .iter()
             .map(|value| value.trim().to_lowercase().replace([' ', '-', '_'], ""))
             .collect();
-        let find = |labels: &[&str]| headers.iter().position(|value| labels.contains(&value.as_str()));
+        let find = |labels: &[&str]| {
+            headers
+                .iter()
+                .position(|value| labels.contains(&value.as_str()))
+        };
         let url = find(&[
             "url",
             "website",
@@ -203,7 +212,13 @@ fn table(input: &str) -> Result<Import> {
             "ウェブサイト",
             "サイト",
         ]);
-        let password = find(&["password", "loginpassword", "pass", "loginpass", "パスワード"]);
+        let password = find(&[
+            "password",
+            "loginpassword",
+            "pass",
+            "loginpass",
+            "パスワード",
+        ]);
         if let (Some(url), Some(password)) = (url, password) {
             let name = find(&["name", "title", "label", "displayname", "名前", "タイトル"]);
             let login = find(&[
@@ -291,12 +306,17 @@ fn string<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 fn values<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    value.get(key).and_then(Value::as_array).into_iter().flatten()
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 fn json(input: &str) -> Result<Import> {
-    let parsed =
-        SecretJson(serde_json::from_str(input).map_err(|_| "JSON ファイルの形式が正しくありません。")?);
+    let parsed = SecretJson(
+        serde_json::from_str(input).map_err(|_| "JSON ファイルの形式が正しくありません。")?,
+    );
     let root = &parsed.0;
     if root.get("encrypted").and_then(Value::as_bool) == Some(true) {
         return Err("暗号化されたエクスポートです。元のアプリから暗号化されていない書き出しファイルを作成してください。".into());
@@ -335,7 +355,10 @@ fn json(input: &str) -> Result<Import> {
     } else if root.get("items").is_some_and(Value::is_array) {
         out.format = "Bitwarden";
         for item in values(root, "items") {
-            if item.get("deletedDate").is_some_and(|value| !value.is_null()) {
+            if item
+                .get("deletedDate")
+                .is_some_and(|value| !value.is_null())
+            {
                 out.skipped += 1;
                 continue;
             }
@@ -354,7 +377,11 @@ fn json(input: &str) -> Result<Import> {
         let Some(rows) = root.as_array().or_else(|| root.get("logins")?.as_array()) else {
             return Err("対応しているパスワード書き出し JSON 形式ではありません。".into());
         };
-        if !rows.is_empty() && rows.iter().all(|entry| entry.get("encryptedPassword").is_some()) {
+        if !rows.is_empty()
+            && rows
+                .iter()
+                .all(|entry| entry.get("encryptedPassword").is_some())
+        {
             return Err("ブラウザ内部の暗号化ファイルです。ブラウザのパスワード管理画面から CSV に書き出してください。".into());
         }
         if !rows.is_empty() && !rows.iter().any(|entry| entry.get("password").is_some()) {
@@ -453,8 +480,8 @@ mod tests {
             assert_eq!(parsed.entries[0].login, "user");
             assert_eq!(parsed.entries[0].password, "pass,\"quote\"\nend");
         }
-        let tsv =
-            parse("\u{feff}サイト\tユーザー名\tパスワード\nhttp://old.example\t\t pass \n").unwrap();
+        let tsv = parse("\u{feff}サイト\tユーザー名\tパスワード\nhttp://old.example\t\t pass \n")
+            .unwrap();
         assert_eq!(tsv.entries[0].origin, "http://old.example");
         assert_eq!(tsv.entries[0].password, " pass ");
         assert!(tsv.entries[0].login.is_empty());

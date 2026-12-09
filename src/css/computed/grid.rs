@@ -215,8 +215,13 @@ pub(super) fn line_names(values: &[&Component]) -> Vec<Vec<String>> {
     fn collect(values: &[&Component], lines: &mut Vec<Vec<String>>) {
         for value in values {
             match value {
-                Component::Block { open: '[', values, .. } => {
-                    lines.last_mut().unwrap().extend(values.iter().filter_map(ident).map(str::to_owned));
+                Component::Block {
+                    open: '[', values, ..
+                } => {
+                    lines
+                        .last_mut()
+                        .unwrap()
+                        .extend(values.iter().filter_map(ident).map(str::to_owned));
                 }
                 Component::Function { name, arguments } if name.eq_ignore_ascii_case("repeat") => {
                     let args = non_space(arguments);
@@ -236,16 +241,25 @@ pub(super) fn line_names(values: &[&Component]) -> Vec<Vec<String>> {
     lines
 }
 
-pub(super) fn track_list(values: &[&Component], units: Units) -> Option<(Vec<Track>, Option<GridRepeat>)> {
+pub(super) fn track_list(
+    values: &[&Component],
+    units: Units,
+) -> Option<(Vec<Track>, Option<GridRepeat>)> {
     let auto = values.iter().enumerate().find_map(|(index, value)| {
-        let Component::Function { name, arguments } = value else { return None };
+        let Component::Function { name, arguments } = value else {
+            return None;
+        };
         if !name.eq_ignore_ascii_case("repeat") {
             return None;
         }
         let args = non_space(arguments);
-        let [count, Component::Token(Token::Comma), inner @ ..] = args.as_slice() else { return None };
+        let [count, Component::Token(Token::Comma), inner @ ..] = args.as_slice() else {
+            return None;
+        };
         let name = ident(count)?;
-        ["auto-fill", "auto-fit"].iter().any(|keyword| name.eq_ignore_ascii_case(keyword))
+        ["auto-fill", "auto-fit"]
+            .iter()
+            .any(|keyword| name.eq_ignore_ascii_case(keyword))
             .then(|| (index, name.eq_ignore_ascii_case("auto-fit"), inner.to_vec()))
     });
     let Some((index, collapse_empty, inner)) = auto else {
@@ -257,12 +271,23 @@ pub(super) fn track_list(values: &[&Component], units: Units) -> Option<(Vec<Tra
     push_tracks(&inner, units, &mut all, true)?;
     let tracks = all[start..].to_vec();
     push_tracks(&values[index + 1..], units, &mut all, false)?;
-    if tracks.is_empty() || all.iter().any(|track| {
-        !matches!(track.min, TrackBreadth::Length(_)) && !matches!(track.max, TrackBreadth::Length(_))
-    }) {
+    if tracks.is_empty()
+        || all.iter().any(|track| {
+            !matches!(track.min, TrackBreadth::Length(_))
+                && !matches!(track.max, TrackBreadth::Length(_))
+        })
+    {
         return None;
     }
-    Some((all, Some(GridRepeat { start, tracks, lines: line_names(&inner), collapse_empty })))
+    Some((
+        all,
+        Some(GridRepeat {
+            start,
+            tracks,
+            lines: line_names(&inner),
+            collapse_empty,
+        }),
+    ))
 }
 
 fn push_tracks(
@@ -316,7 +341,9 @@ fn track(value: &Component, units: Units) -> Option<Track> {
         && name.eq_ignore_ascii_case("fit-content")
     {
         let args = non_space(arguments);
-        let [value] = args.as_slice() else { return None };
+        let [value] = args.as_slice() else {
+            return None;
+        };
         let limit = length(value, units)?;
         return (limit.pixels >= 0.0 && limit.percent >= 0.0).then_some(Track {
             min: TrackBreadth::Auto,
@@ -424,13 +451,20 @@ pub(super) fn line(values: &[&Component]) -> Option<GridLine> {
         }
         [a, b, c] => {
             let values = [*a, *b, *c];
-            let count = values.iter().find_map(|value| integer(value)).filter(|&count| count > 0)?;
+            let count = values
+                .iter()
+                .find_map(|value| integer(value))
+                .filter(|&count| count > 0)?;
             let mut words = values.iter().filter_map(|value| ident(value));
             let first = words.next()?;
             let second = words.next()?;
-            let name = if first.eq_ignore_ascii_case("span") { second }
-                else if second.eq_ignore_ascii_case("span") { first }
-                else { return None };
+            let name = if first.eq_ignore_ascii_case("span") {
+                second
+            } else if second.eq_ignore_ascii_case("span") {
+                first
+            } else {
+                return None;
+            };
             Some(GridLine::NamedSpan(count as usize, name.to_owned()))
         }
         _ => None,

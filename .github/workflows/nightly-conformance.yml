@@ -1,0 +1,119 @@
+name: Nightly conformance sample
+
+on:
+  schedule:
+    - cron: '23 16 * * *'
+  workflow_dispatch:
+    inputs:
+      reset_baseline:
+        description: 'Establish a new reviewed baseline after a corpus or manifest change'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read corpus pins
+        id: pins
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          pins = json.loads(Path('tools/ci/corpora.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for name in ('wpt', 'test262'):
+                  assert re.fullmatch('[0-9a-f]{40}', pins[name])
+                  print(f'{name}={pins[name]}', file=output)
+          PY
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: web-platform-tests/wpt
+          ref: ${{ steps.pins.outputs.wpt }}
+          path: .ci-corpora/wpt
+          persist-credentials: false
+          sparse-checkout: |
+            html/syntax/parsing/resources
+            css/selectors
+            css/css-flexbox
+            css/css-grid
+            css/CSS2
+            css/css-conditional
+            css/support
+            resources
+            common
+            fonts
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: tc39/test262
+          ref: ${{ steps.pins.outputs.test262 }}
+          path: .ci-corpora/test262
+          persist-credentials: false
+          sparse-checkout: |
+            harness
+            test/built-ins/Object/groupBy
+            test/built-ins/Map/groupBy
+            test/built-ins/Promise/allSettled
+            test/language/expressions/addition
+      - name: Install rendering and corpus tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libgtk-3-0t64 libpulse0 fonts-noto-cjk python3-yaml python3-pil
+      - name: Build the locked engine
+        run: cargo build --locked --bins
+      - name: Retrieve previous successful results
+        if: ${{ !inputs.reset_baseline }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 tools/fetch_conformance_baseline.py --repository "$GITHUB_REPOSITORY" \
+            --branch "$BASELINE_BRANCH" --output "$RUNNER_TEMP/conformance-baseline"
+      - name: Check baseline reset scope
+        if: ${{ inputs.reset_baseline }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" || {
+            echo 'Reset the shared baseline only on the default branch.' >&2
+            exit 1
+          }
+      - name: Run pinned samples and compare case outcomes
+        shell: bash
+        run: |
+          previous=()
+          if [[ -f "$RUNNER_TEMP/conformance-baseline/results.json" ]]; then
+            previous=(--previous "$RUNNER_TEMP/conformance-baseline/results.json")
+          fi
+          /usr/bin/python3 tools/nightly_conformance.py --wpt .ci-corpora/wpt \
+            --test262 .ci-corpora/test262 --output conformance-results "${previous[@]}"
+      - name: Add result summary
+        if: always()
+        run: |
+          if test -f conformance-results/summary.md; then
+            cat conformance-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve case results, failures and skip reasons
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: conformance-results
+          path: conformance-results/
+          retention-days: 90
+          if-no-files-found: warn

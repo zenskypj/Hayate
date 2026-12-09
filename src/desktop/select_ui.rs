@@ -12,13 +12,15 @@ pub(super) struct Picker {
     pub list: *mut Widget,
     selected: *mut Widget,
     choices: Vec<NodeId>,
+    multiple: bool,
 }
 
 impl Picker {
     pub(super) unsafe fn new(
         anchor: *mut Widget,
         options: Vec<(NodeId, String)>,
-        active: Option<NodeId>,
+        active: Vec<NodeId>,
+        multiple: bool,
         callbacks: *mut c_void,
     ) -> Self {
         unsafe {
@@ -29,11 +31,12 @@ impl Picker {
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
             let list = gtk_list_box_new();
+            gtk_list_box_set_selection_mode(list, if multiple { 3 } else { 1 });
             gtk_container_add(scroll, list);
             gtk_list_box_set_adjustment(list, gtk_scrolled_window_get_vadjustment(scroll));
             gtk_container_add(popover, scroll);
 
-            let mut selected = ptr::null_mut();
+            let mut selected: *mut Widget = ptr::null_mut();
             let mut choices = Vec::with_capacity(options.len());
             for (id, label) in options {
                 let row = gtk_list_box_row_new();
@@ -42,20 +45,32 @@ impl Picker {
                 gtk_label_set_ellipsize(label, 3);
                 gtk_container_add(row, label);
                 gtk_list_box_insert(list, row, -1);
-                if Some(id) == active {
-                    selected = row;
+                if active.contains(&id) {
+                    if selected.is_null() {
+                        selected = row;
+                    }
+                    gtk_list_box_select_row(list, row);
                 }
                 choices.push(id);
             }
-            connect(list, c"row-activated", activate as *const c_void, callbacks);
+            if multiple {
+                connect(
+                    list,
+                    c"selected-rows-changed",
+                    selection_changed as *const c_void,
+                    callbacks,
+                );
+            } else {
+                connect(list, c"row-activated", activate as *const c_void, callbacks);
+            }
             connect(popover, c"closed", close as *const c_void, callbacks);
-            gtk_list_box_select_row(list, selected);
             Self {
                 popover,
                 scroll,
                 list,
                 selected,
                 choices,
+                multiple,
             }
         }
     }
@@ -97,6 +112,9 @@ pub(super) fn key(tab: &mut Tab, key: u32) -> bool {
     };
     unsafe {
         if gtk_widget_get_visible(picker.popover) == 0 {
+            return false;
+        }
+        if picker.multiple && key != 0xff1b {
             return false;
         }
         let selected = gtk_list_box_get_selected_row(picker.list);
@@ -190,4 +208,84 @@ extern "C" fn close(popover: *mut Widget, callbacks: *mut c_void) {
         }
         0
     });
+}
+
+extern "C" fn selection_changed(list: *mut Widget, callbacks: *mut c_void) {
+    callback(callbacks, |state| {
+        let Some(tab) = state.tabs.iter_mut().find(|tab| {
+            tab.editor
+                .as_ref()
+                .is_some_and(|editor| editor.source == list)
+        }) else {
+            return 0;
+        };
+        let Some(editor) = &tab.editor else { return 0 };
+        let NativeControl::Dropdown(picker) = &editor.kind else {
+            return 0;
+        };
+        let mut options = Vec::new();
+        unsafe {
+            let rows = gtk_list_box_get_selected_rows(list);
+            let mut row = rows;
+            while !row.is_null() {
+                let index = gtk_list_box_row_get_index((*row).data.cast());
+                if let Some(&id) = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| picker.choices.get(index))
+                {
+                    options.push(id);
+                }
+                row = (*row).next;
+            }
+            g_list_free(rows);
+        }
+        let _ = tab.commands.send(Command::ChooseOptions {
+            select: editor.id,
+            options,
+            version: tab.version,
+        });
+        0
+    });
+}
+
+pub(super) fn show_validation(tab: &Tab, rect: crate::layout::Rect, message: &str) {
+    unsafe {
+        let anchor = tab
+            .editor
+            .as_ref()
+            .map_or(tab.canvas, |editor| editor.widget);
+        let popover = gtk_popover_new(anchor);
+        gtk_popover_set_position(popover, 3);
+        if anchor == tab.canvas {
+            let scale = tab.scale();
+            gtk_popover_set_pointing_to(
+                popover,
+                &GdkRectangle {
+                    x: (rect.x * scale).round() as i32,
+                    y: (rect.y * scale - tab.scroll_pixels()).round() as i32,
+                    width: (rect.width * scale).round().max(1.0) as i32,
+                    height: (rect.height * scale).round().max(1.0) as i32,
+                },
+            );
+        }
+        let label = gtk_label_new(ctext(message).as_ptr());
+        gtk_label_set_line_wrap(label, 1);
+        gtk_widget_set_margin_start(label, 10);
+        gtk_widget_set_margin_end(label, 10);
+        gtk_widget_set_margin_top(label, 8);
+        gtk_widget_set_margin_bottom(label, 8);
+        gtk_container_add(popover, label);
+        connect(
+            popover,
+            c"closed",
+            validation_closed as *const c_void,
+            ptr::null_mut(),
+        );
+        gtk_widget_show_all(popover);
+        gtk_popover_popup(popover);
+    }
+}
+
+extern "C" fn validation_closed(widget: *mut Widget, _: *mut c_void) {
+    unsafe { gtk_widget_destroy(widget) }
 }

@@ -73,7 +73,11 @@ impl Duration {
     }
 
     fn sign(&self) -> i32 {
-        let non_zero: Vec<i64> = self.fields().into_iter().filter(|value| *value != 0).collect();
+        let non_zero: Vec<i64> = self
+            .fields()
+            .into_iter()
+            .filter(|value| *value != 0)
+            .collect();
         if non_zero.is_empty() {
             return 0;
         }
@@ -246,8 +250,16 @@ impl Realm {
             "Instant",
             &[
                 ("from", 1, Method::InstantFrom),
-                ("fromEpochMilliseconds", 1, Method::InstantFromEpochMilliseconds),
-                ("fromEpochNanoseconds", 1, Method::InstantFromEpochNanoseconds),
+                (
+                    "fromEpochMilliseconds",
+                    1,
+                    Method::InstantFromEpochMilliseconds,
+                ),
+                (
+                    "fromEpochNanoseconds",
+                    1,
+                    Method::InstantFromEpochNanoseconds,
+                ),
                 ("compare", 2, Method::InstantCompare),
             ],
             &[
@@ -288,9 +300,18 @@ impl Realm {
                 ("hours", Method::DurationField(DurationField::Hours)),
                 ("minutes", Method::DurationField(DurationField::Minutes)),
                 ("seconds", Method::DurationField(DurationField::Seconds)),
-                ("milliseconds", Method::DurationField(DurationField::Milliseconds)),
-                ("microseconds", Method::DurationField(DurationField::Microseconds)),
-                ("nanoseconds", Method::DurationField(DurationField::Nanoseconds)),
+                (
+                    "milliseconds",
+                    Method::DurationField(DurationField::Milliseconds),
+                ),
+                (
+                    "microseconds",
+                    Method::DurationField(DurationField::Microseconds),
+                ),
+                (
+                    "nanoseconds",
+                    Method::DurationField(DurationField::Nanoseconds),
+                ),
                 ("sign", Method::DurationSign),
                 ("blank", Method::DurationBlank),
             ],
@@ -320,7 +341,10 @@ impl Realm {
                 ("day", Method::PlainDateField(DateField::Day)),
                 ("dayOfWeek", Method::PlainDateField(DateField::DayOfWeek)),
                 ("dayOfYear", Method::PlainDateField(DateField::DayOfYear)),
-                ("daysInMonth", Method::PlainDateField(DateField::DaysInMonth)),
+                (
+                    "daysInMonth",
+                    Method::PlainDateField(DateField::DaysInMonth),
+                ),
                 ("daysInYear", Method::PlainDateField(DateField::DaysInYear)),
                 ("calendarId", Method::PlainDateField(DateField::CalendarId)),
             ],
@@ -347,8 +371,14 @@ impl Realm {
                 ("hour", Method::PlainTimeField(TimeField::Hour)),
                 ("minute", Method::PlainTimeField(TimeField::Minute)),
                 ("second", Method::PlainTimeField(TimeField::Second)),
-                ("millisecond", Method::PlainTimeField(TimeField::Millisecond)),
-                ("microsecond", Method::PlainTimeField(TimeField::Microsecond)),
+                (
+                    "millisecond",
+                    Method::PlainTimeField(TimeField::Millisecond),
+                ),
+                (
+                    "microsecond",
+                    Method::PlainTimeField(TimeField::Microsecond),
+                ),
                 ("nanosecond", Method::PlainTimeField(TimeField::Nanosecond)),
             ],
         )?;
@@ -374,19 +404,46 @@ impl Realm {
             &[
                 ("year", Method::PlainDateTimeField(DateTimeField::Year)),
                 ("month", Method::PlainDateTimeField(DateTimeField::Month)),
-                ("monthCode", Method::PlainDateTimeField(DateTimeField::MonthCode)),
+                (
+                    "monthCode",
+                    Method::PlainDateTimeField(DateTimeField::MonthCode),
+                ),
                 ("day", Method::PlainDateTimeField(DateTimeField::Day)),
-                ("dayOfWeek", Method::PlainDateTimeField(DateTimeField::DayOfWeek)),
-                ("dayOfYear", Method::PlainDateTimeField(DateTimeField::DayOfYear)),
-                ("daysInMonth", Method::PlainDateTimeField(DateTimeField::DaysInMonth)),
-                ("daysInYear", Method::PlainDateTimeField(DateTimeField::DaysInYear)),
-                ("calendarId", Method::PlainDateTimeField(DateTimeField::CalendarId)),
+                (
+                    "dayOfWeek",
+                    Method::PlainDateTimeField(DateTimeField::DayOfWeek),
+                ),
+                (
+                    "dayOfYear",
+                    Method::PlainDateTimeField(DateTimeField::DayOfYear),
+                ),
+                (
+                    "daysInMonth",
+                    Method::PlainDateTimeField(DateTimeField::DaysInMonth),
+                ),
+                (
+                    "daysInYear",
+                    Method::PlainDateTimeField(DateTimeField::DaysInYear),
+                ),
+                (
+                    "calendarId",
+                    Method::PlainDateTimeField(DateTimeField::CalendarId),
+                ),
                 ("hour", Method::PlainDateTimeField(DateTimeField::Hour)),
                 ("minute", Method::PlainDateTimeField(DateTimeField::Minute)),
                 ("second", Method::PlainDateTimeField(DateTimeField::Second)),
-                ("millisecond", Method::PlainDateTimeField(DateTimeField::Millisecond)),
-                ("microsecond", Method::PlainDateTimeField(DateTimeField::Microsecond)),
-                ("nanosecond", Method::PlainDateTimeField(DateTimeField::Nanosecond)),
+                (
+                    "millisecond",
+                    Method::PlainDateTimeField(DateTimeField::Millisecond),
+                ),
+                (
+                    "microsecond",
+                    Method::PlainDateTimeField(DateTimeField::Microsecond),
+                ),
+                (
+                    "nanosecond",
+                    Method::PlainDateTimeField(DateTimeField::Nanosecond),
+                ),
             ],
         )?;
 
@@ -453,9 +510,9 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         match method {
             Method::NowInstant => self.temporal_instant(now_nanoseconds()),
-            Method::NowEpochMilliseconds => Ok(Value::Number(
-                (now_nanoseconds() / 1_000_000) as f64,
-            )),
+            Method::NowEpochMilliseconds => {
+                Ok(Value::Number((now_nanoseconds() / 1_000_000) as f64))
+            }
             Method::NowTimeZoneId => Ok(Value::String(system_time_zone().as_str().into())),
             Method::NowPlainDateIso => {
                 let (year, month, day) = self.local_date(now_nanoseconds());
@@ -483,9 +540,10 @@ impl Realm {
             Method::InstantFromEpochNanoseconds => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 let big = self.to_bigint(value)?;
-                let nanos = big.to_i64().map(i128::from).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "invalid epoch nanoseconds")
-                })?;
+                let nanos = big
+                    .to_i64()
+                    .map(i128::from)
+                    .ok_or_else(|| Error::new(ErrorKind::Range, "invalid epoch nanoseconds"))?;
                 self.check_instant_range(nanos)?;
                 self.temporal_instant(nanos)
             }
@@ -501,9 +559,8 @@ impl Realm {
                 let nanos = self.instant_receiver(receiver)?;
                 let negative = nanos < 0;
                 let digits = nanos.unsigned_abs().to_string();
-                let mut big = BigInt::parse_digits(&digits, 10).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "instant out of range")
-                })?;
+                let mut big = BigInt::parse_digits(&digits, 10)
+                    .ok_or_else(|| Error::new(ErrorKind::Range, "instant out of range"))?;
                 if negative {
                     big = big.neg();
                 }
@@ -514,9 +571,11 @@ impl Realm {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 Ok(Value::Boolean(self.to_instant(value)? == nanos))
             }
-            Method::InstantValueOf => {
-                Err(Error::new(ErrorKind::Type, "cannot convert an Instant to a primitive value").into())
-            }
+            Method::InstantValueOf => Err(Error::new(
+                ErrorKind::Type,
+                "cannot convert an Instant to a primitive value",
+            )
+            .into()),
             Method::InstantCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
@@ -532,7 +591,11 @@ impl Realm {
                 let nanos = self.instant_receiver(receiver)?;
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 let duration = self.to_duration(value)?;
-                if duration.years != 0 || duration.months != 0 || duration.weeks != 0 || duration.days != 0 {
+                if duration.years != 0
+                    || duration.months != 0
+                    || duration.weeks != 0
+                    || duration.days != 0
+                {
                     return Err(Error::new(
                         ErrorKind::Range,
                         "calendar units cannot be added to an Instant",
@@ -540,7 +603,11 @@ impl Realm {
                     .into());
                 }
                 let delta = duration.total_nanoseconds();
-                let delta = if matches!(method, Method::InstantSubtract) { -delta } else { delta };
+                let delta = if matches!(method, Method::InstantSubtract) {
+                    -delta
+                } else {
+                    delta
+                };
                 let result = nanos + delta;
                 self.check_instant_range(result)?;
                 self.temporal_instant(result)
@@ -554,16 +621,22 @@ impl Realm {
                 let duration = self.duration_receiver(receiver)?;
                 Ok(Value::String(duration_to_string(&duration).as_str().into()))
             }
-            Method::DurationValueOf => {
-                Err(Error::new(ErrorKind::Type, "cannot convert a Duration to a primitive value").into())
-            }
+            Method::DurationValueOf => Err(Error::new(
+                ErrorKind::Type,
+                "cannot convert a Duration to a primitive value",
+            )
+            .into()),
             Method::DurationNegated => {
                 let duration = self.duration_receiver(receiver)?;
                 self.temporal_duration(duration.negated())
             }
             Method::DurationAbs => {
                 let duration = self.duration_receiver(receiver)?;
-                let duration = if duration.sign() < 0 { duration.negated() } else { duration };
+                let duration = if duration.sign() < 0 {
+                    duration.negated()
+                } else {
+                    duration
+                };
                 self.temporal_duration(duration)
             }
             Method::DurationCompare => {
@@ -602,9 +675,11 @@ impl Realm {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 Ok(Value::Boolean(self.to_plain_date(value)? == date))
             }
-            Method::PlainDateValueOf => {
-                Err(Error::new(ErrorKind::Type, "cannot convert a PlainDate to a primitive value").into())
-            }
+            Method::PlainDateValueOf => Err(Error::new(
+                ErrorKind::Type,
+                "cannot convert a PlainDate to a primitive value",
+            )
+            .into()),
             Method::PlainDateCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
@@ -621,7 +696,9 @@ impl Realm {
                 Ok(match field {
                     DateField::Year => Value::Number(f64::from(date.0)),
                     DateField::Month => Value::Number(f64::from(date.1)),
-                    DateField::MonthCode => Value::String(format!("M{:02}", date.1).as_str().into()),
+                    DateField::MonthCode => {
+                        Value::String(format!("M{:02}", date.1).as_str().into())
+                    }
                     DateField::Day => Value::Number(f64::from(date.2)),
                     DateField::DayOfWeek => {
                         let days = days_from_civil(date.0, date.1, date.2);
@@ -631,7 +708,9 @@ impl Realm {
                         let start = days_from_civil(date.0, 1, 1);
                         Value::Number((days_from_civil(date.0, date.1, date.2) - start + 1) as f64)
                     }
-                    DateField::DaysInMonth => Value::Number(f64::from(days_in_month(date.0, date.1))),
+                    DateField::DaysInMonth => {
+                        Value::Number(f64::from(days_in_month(date.0, date.1)))
+                    }
                     DateField::DaysInYear => {
                         Value::Number(if is_leap_year(date.0) { 366.0 } else { 365.0 })
                     }
@@ -653,9 +732,11 @@ impl Realm {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 Ok(Value::Boolean(self.to_plain_time(value)? == time))
             }
-            Method::PlainTimeValueOf => {
-                Err(Error::new(ErrorKind::Type, "cannot convert a PlainTime to a primitive value").into())
-            }
+            Method::PlainTimeValueOf => Err(Error::new(
+                ErrorKind::Type,
+                "cannot convert a PlainTime to a primitive value",
+            )
+            .into()),
             Method::PlainTimeCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
@@ -677,7 +758,11 @@ impl Realm {
                 let date = self.plain_date_receiver(receiver)?;
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 let duration = self.to_duration(value)?;
-                let sign = if matches!(method, Method::PlainDateSubtract) { -1 } else { 1 };
+                let sign = if matches!(method, Method::PlainDateSubtract) {
+                    -1
+                } else {
+                    1
+                };
                 let result = apply_date_duration(date, &duration, sign)?;
                 self.temporal_plain_date(result.0, result.1, result.2)
             }
@@ -706,11 +791,13 @@ impl Realm {
                     )
                     .into());
                 }
-                let sign = if matches!(method, Method::PlainTimeSubtract) { -1 } else { 1 };
+                let sign = if matches!(method, Method::PlainTimeSubtract) {
+                    -1
+                } else {
+                    1
+                };
                 let (result, _) = apply_time_duration(time, &duration, sign)?;
-                self.temporal_plain_time(
-                    result.0, result.1, result.2, result.3, result.4, result.5,
-                )
+                self.temporal_plain_time(result.0, result.1, result.2, result.3, result.4, result.5)
             }
             Method::PlainTimeToPlainDateTime => {
                 let time = self.plain_time_receiver(receiver)?;
@@ -789,9 +876,7 @@ impl Realm {
                     }
                     DateTimeField::DayOfYear => {
                         let start = days_from_civil(date.0, 1, 1);
-                        Value::Number(
-                            (days_from_civil(date.0, date.1, date.2) - start + 1) as f64,
-                        )
+                        Value::Number((days_from_civil(date.0, date.1, date.2) - start + 1) as f64)
                     }
                     DateTimeField::DaysInMonth => {
                         Value::Number(f64::from(days_in_month(date.0, date.1)))
@@ -936,7 +1021,9 @@ impl Realm {
                     *nanosecond,
                 ),
             )),
-            _ => Err(Error::new(ErrorKind::Type, "receiver is not a Temporal.PlainDateTime").into()),
+            _ => {
+                Err(Error::new(ErrorKind::Type, "receiver is not a Temporal.PlainDateTime").into())
+            }
         }
     }
 
@@ -983,8 +1070,9 @@ impl Realm {
         };
         if let Some(text) = text {
             let (date_part, time_part) = text.split_once('T').unwrap_or((&text, ""));
-            let date = parse_date(date_part)
-                .ok_or_else(|| Error::new(ErrorKind::Range, "invalid Temporal.PlainDateTime string"))?;
+            let date = parse_date(date_part).ok_or_else(|| {
+                Error::new(ErrorKind::Range, "invalid Temporal.PlainDateTime string")
+            })?;
             let time = if time_part.is_empty() {
                 (0, 0, 0, 0, 0, 0)
             } else {
@@ -1019,9 +1107,8 @@ impl Realm {
                         time[index] = self.as_number(field)?;
                     }
                 }
-                let date = check_date(year, month, day).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "invalid date fields")
-                })?;
+                let date = check_date(year, month, day)
+                    .ok_or_else(|| Error::new(ErrorKind::Range, "invalid date fields"))?;
                 return Ok((
                     date,
                     (
@@ -1035,7 +1122,11 @@ impl Realm {
                 ));
             }
         }
-        Err(Error::new(ErrorKind::Type, "cannot convert the value to a Temporal.PlainDateTime").into())
+        Err(Error::new(
+            ErrorKind::Type,
+            "cannot convert the value to a Temporal.PlainDateTime",
+        )
+        .into())
     }
 
     fn temporal_plain_date_time(
@@ -1065,7 +1156,14 @@ impl Realm {
                 millisecond,
                 microsecond,
                 nanosecond,
-            } => Ok((*hour, *minute, *second, *millisecond, *microsecond, *nanosecond)),
+            } => Ok((
+                *hour,
+                *minute,
+                *second,
+                *millisecond,
+                *microsecond,
+                *nanosecond,
+            )),
             _ => Err(Error::new(ErrorKind::Type, "receiver is not a Temporal.PlainTime").into()),
         }
     }
@@ -1084,7 +1182,9 @@ impl Realm {
         if !(-8_640_000_000_000_000_000_000i128..=8_640_000_000_000_000_000_000i128)
             .contains(&nanos)
         {
-            return Err(Error::new(ErrorKind::Range, "instant is outside the supported range").into());
+            return Err(
+                Error::new(ErrorKind::Range, "instant is outside the supported range").into(),
+            );
         }
         Ok(())
     }
@@ -1111,7 +1211,11 @@ impl Realm {
             }
             _ => {}
         }
-        Err(Error::new(ErrorKind::Type, "cannot convert the value to a Temporal.Instant").into())
+        Err(Error::new(
+            ErrorKind::Type,
+            "cannot convert the value to a Temporal.Instant",
+        )
+        .into())
     }
 
     fn to_duration(&mut self, value: Value) -> RuntimeResult<Duration> {
@@ -1182,7 +1286,11 @@ impl Realm {
             }
             _ => {}
         }
-        Err(Error::new(ErrorKind::Type, "cannot convert the value to a Temporal.Duration").into())
+        Err(Error::new(
+            ErrorKind::Type,
+            "cannot convert the value to a Temporal.Duration",
+        )
+        .into())
     }
 
     fn to_plain_date(&mut self, value: Value) -> RuntimeResult<(i32, u8, u8)> {
@@ -1219,7 +1327,11 @@ impl Realm {
             }
             _ => {}
         }
-        Err(Error::new(ErrorKind::Type, "cannot convert the value to a Temporal.PlainDate").into())
+        Err(Error::new(
+            ErrorKind::Type,
+            "cannot convert the value to a Temporal.PlainDate",
+        )
+        .into())
     }
 
     fn to_plain_time(&mut self, value: Value) -> RuntimeResult<(u8, u8, u8, u16, u16, u16)> {
@@ -1289,7 +1401,11 @@ impl Realm {
             }
             _ => {}
         }
-        Err(Error::new(ErrorKind::Type, "cannot convert the value to a Temporal.PlainTime").into())
+        Err(Error::new(
+            ErrorKind::Type,
+            "cannot convert the value to a Temporal.PlainTime",
+        )
+        .into())
     }
 
     fn local_date(&mut self, nanos: i128) -> (i32, u8, u8) {
@@ -1324,11 +1440,9 @@ fn apply_date_duration(
         || duration.microseconds != 0
         || duration.nanoseconds != 0
     {
-        return Err(Error::new(
-            ErrorKind::Range,
-            "calendar units cannot include time units",
-        )
-        .into());
+        return Err(
+            Error::new(ErrorKind::Range, "calendar units cannot include time units").into(),
+        );
     }
     Ok(add_calendar_units(date, duration, sign))
 }
@@ -1491,9 +1605,8 @@ fn plain_date_to_string(date: (i32, u8, u8)) -> String {
 
 fn plain_time_to_string(time: (u8, u8, u8, u16, u16, u16)) -> String {
     let (hour, minute, second, millisecond, microsecond, nanosecond) = time;
-    let nanos = i64::from(millisecond) * 1_000_000
-        + i64::from(microsecond) * 1_000
-        + i64::from(nanosecond);
+    let nanos =
+        i64::from(millisecond) * 1_000_000 + i64::from(microsecond) * 1_000 + i64::from(nanosecond);
     format!(
         "{hour:02}:{minute:02}:{second:02}{}",
         trimmed_fraction(nanos)

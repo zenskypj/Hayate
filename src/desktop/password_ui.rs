@@ -9,7 +9,9 @@ use std::{
 
 use zeroize::{Zeroize, Zeroizing};
 
-use super::password_vault::{Credential, Item, Result, Unlocked, Vault, https_origin, storage_origin};
+use super::password_vault::{
+    Credential, Item, Result, Unlocked, Vault, https_origin, storage_origin,
+};
 use super::{
     NativeControl, State, Tab, Widget, callback, connect, ctext,
     gtk::*,
@@ -143,7 +145,10 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
     let context = browser.current().and_then(|index| {
         let tab = &browser.tabs[index];
         let origin = https_origin(&tab.committed)?;
-        let field = tab.editor.as_ref().and_then(|editor| editor.credential_field);
+        let field = tab
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.credential_field);
         let draft = tab
             .credential_draft
             .as_ref()
@@ -190,7 +195,11 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
                 0
             });
         }
-        Ok(Outcome::Fill { value, field, login }) => {
+        Ok(Outcome::Fill {
+            value,
+            field,
+            login,
+        }) => {
             let mut sent = false;
             callback(data, |state| {
                 if let Some(index) = state.current() {
@@ -223,7 +232,10 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
                 0
             });
             if !sent {
-                message(window, "入力先が変わりました。入力欄を選んでやり直してください。");
+                message(
+                    window,
+                    "入力先が変わりました。入力欄を選んでやり直してください。",
+                );
             }
         }
         Err(error) => message(window, &error),
@@ -396,7 +408,12 @@ fn manager(
                 gtk_list_box_insert(list, row, -1);
             }
             let list_data = dialog.widget.cast();
-            connect(list, c"row-activated", activate_row as *const c_void, list_data);
+            connect(
+                list,
+                c"row-activated",
+                activate_row as *const c_void,
+                list_data,
+            );
         }
         let selected = match dialog.run() {
             SEARCH => continue,
@@ -440,7 +457,8 @@ fn manager(
 
 fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
     let dialog = Dialog::new(parent.widget, c"ログイン情報をインポート");
-    dialog.label("Chrome・Edge・Firefox・Safari などから書き出した CSV、または TSV を読み込めます。");
+    dialog
+        .label("Chrome・Edge・Firefox・Safari などから書き出した CSV、または TSV を読み込めます。");
     dialog.label("Bitwarden JSON、1Password 1PUX、KeePass 2 XML にも対応しています。表形式や JSON/XML はクリップボードからも取り込めます。");
     dialog.button(c"キャンセル", CLOSE);
     dialog.button(c"クリップボードから", IMPORT_PASTE);
@@ -497,7 +515,8 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
         confirm.button(c"暗号化して取り込む", OK);
     }
     if confirm.run() == OK {
-        let keep = conflicts.is_some_and(|check| unsafe { gtk_toggle_button_get_active(check) != 0 });
+        let keep =
+            conflicts.is_some_and(|check| unsafe { gtk_toggle_button_get_active(check) != 0 });
         let applied = vault.import(&imported.entries, keep)?;
         message(
             parent.widget,
@@ -510,8 +529,10 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
 fn read_import_clipboard(window: *mut Widget) -> Result<Zeroizing<String>> {
     unsafe {
         let display = gtk_widget_get_display(window);
-        let clipboard =
-            gtk_clipboard_get_for_display(display, gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()));
+        let clipboard = gtk_clipboard_get_for_display(
+            display,
+            gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
+        );
         if clipboard.is_null() {
             return Err("クリップボードを利用できません。".into());
         }
@@ -573,7 +594,14 @@ fn manage_device(parent: *mut Widget, vault: &Vault) -> Result<()> {
         }
     ));
     dialog.button(c"キャンセル", CLOSE);
-    dialog.button(if registered { c"登録を解除" } else { c"登録" }, OK);
+    dialog.button(
+        if registered {
+            c"登録を解除"
+        } else {
+            c"登録"
+        },
+        OK,
+    );
     if dialog.run() != OK {
         return Ok(());
     }
@@ -679,7 +707,9 @@ fn item_actions(
     let fill = context
         .filter(|ctx| ctx.origin == credential.origin)
         .and_then(|ctx| match ctx.field {
-            Some(CredentialField::Password) => Some((CredentialField::Password, &credential.password)),
+            Some(CredentialField::Password) => {
+                Some((CredentialField::Password, &credential.password))
+            }
             Some(CredentialField::Login | CredentialField::OtherText)
                 if !credential.login.is_empty() =>
             {
@@ -794,8 +824,10 @@ extern "C" fn toggle_password(toggle: *mut Widget, entry: *mut Widget) {
 fn copy(widget: *mut Widget, value: &str) {
     unsafe {
         let display = gtk_widget_get_display(widget);
-        let clipboard =
-            gtk_clipboard_get_for_display(display, gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()));
+        let clipboard = gtk_clipboard_get_for_display(
+            display,
+            gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
+        );
         if !clipboard.is_null() {
             gtk_clipboard_set_text(clipboard, value.as_ptr().cast(), value.len() as c_int);
         }

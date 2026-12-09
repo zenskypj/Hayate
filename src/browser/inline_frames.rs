@@ -83,14 +83,24 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
     page.inline_frames
         .slots
         .retain(|id, _| retained.contains(id));
-    let parent_layout = candidates.iter().any(|(id, source, _, inert)| {
-        page.inline_frames.slots.get(id).is_none_or(|slot| slot.source != *source || slot.inert != *inert)
-    }).then(|| {
-        let mut measure = crate::raster::RasterMeasurer::new().ok()?;
-        Some(page.document.layout_for_paint(
-            page.viewport, &page.resources, &mut measure, !page.frame_ancestors.is_empty(),
-        ))
-    }).flatten();
+    let parent_layout = candidates
+        .iter()
+        .any(|(id, source, _, inert)| {
+            page.inline_frames
+                .slots
+                .get(id)
+                .is_none_or(|slot| slot.source != *source || slot.inert != *inert)
+        })
+        .then(|| {
+            let mut measure = crate::raster::RasterMeasurer::new().ok()?;
+            Some(page.document.layout_for_paint(
+                page.viewport,
+                &page.resources,
+                &mut measure,
+                !page.frame_ancestors.is_empty(),
+            ))
+        })
+        .flatten();
     for (id, source, scroll, inert) in candidates {
         if let Some(slot) = page.inline_frames.slots.get_mut(&id)
             && slot.source == source
@@ -114,10 +124,15 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
             width: dimensions("width", 300.0),
             height: dimensions("height", 150.0),
         };
-        let viewport = parent_layout.as_ref().and_then(|layout| layout.box_data(id))
+        let viewport = parent_layout
+            .as_ref()
+            .and_then(|layout| layout.box_data(id))
             .map_or(fallback, |(rect, paint)| {
                 let area = content_box(rect, paint);
-                Viewport { width: area.width, height: area.height }
+                Viewport {
+                    width: area.width,
+                    height: area.height,
+                }
             });
         let target = match &source {
             Source::Url(url) => url,
@@ -279,11 +294,12 @@ impl InlineFrames {
         retry
     }
     pub(super) fn animation_frame_delay(&self) -> Option<Duration> {
-        self.slots.values().filter_map(|slot| slot.page.as_ref())
+        self.slots
+            .values()
+            .filter_map(|slot| slot.page.as_ref())
             .filter_map(Page::animation_frame_delay)
             .min()
     }
-
 }
 
 impl Page {
@@ -374,9 +390,14 @@ impl Page {
 
     pub fn has_pending_embedded_work(&self) -> bool {
         self.document.has_pending_window_tasks()
-            || self.inline_frames.slots.values().filter_map(|slot| slot.page.as_ref())
+            || self
+                .inline_frames
+                .slots
+                .values()
+                .filter_map(|slot| slot.page.as_ref())
                 .any(|page| {
-                    page.has_pending_fetch() || page.has_pending_images()
+                    page.has_pending_fetch()
+                        || page.has_pending_images()
                         || page.intersection_sample_delay().is_some()
                         || page.next_timer_delay() == Some(Duration::ZERO)
                         || page.has_pending_embedded_work()
@@ -384,9 +405,10 @@ impl Page {
     }
 
     fn pending_in_frame_tree(&self) -> bool {
-        self.inline_frames.slots.values().any(|slot| {
-            slot.pending || slot.page.as_ref().is_some_and(Page::pending_in_frame_tree)
-        })
+        self.inline_frames
+            .slots
+            .values()
+            .any(|slot| slot.pending || slot.page.as_ref().is_some_and(Page::pending_in_frame_tree))
     }
 
     fn frame_count(&self) -> usize {
@@ -409,7 +431,8 @@ impl Page {
                         .then_some(Duration::from_millis(20)),
                     page.next_timer_delay(),
                     page.intersection_sample_delay(),
-                    page.has_pending_images().then_some(Duration::from_millis(20)),
+                    page.has_pending_images()
+                        .then_some(Duration::from_millis(20)),
                     page.scripts_have_navigation().then_some(Duration::ZERO),
                     page.next_frame_delay(can_load),
                 ]
@@ -453,7 +476,10 @@ impl Page {
                 slot.network.refresh_assets(page, cancel);
             }
             let sample_due = page.intersection_sample_delay() == Some(Duration::ZERO);
-            changed |= child_changed | images_changed | images_finished | sample_due
+            changed |= child_changed
+                | images_changed
+                | images_finished
+                | sample_due
                 | page.poll_frame_tasks(cancel, remaining);
             if let Some(target) = page.scripts().take_navigation()
                 && let Some(url) = resource_address(&page.url, &target)
@@ -501,10 +527,20 @@ impl Page {
         if !area.contains(x, y) {
             return None;
         }
-        let viewport = Viewport { width: area.width, height: area.height };
+        let viewport = Viewport {
+            width: area.width,
+            height: area.height,
+        };
         let child_layout = child.layout(viewport, measure);
-        child.link_at(&child_layout, viewport,
-            (x - area.x + paint.scroll_offset[0], y - area.y + paint.scroll_offset[1]), measure)
+        child.link_at(
+            &child_layout,
+            viewport,
+            (
+                x - area.x + paint.scroll_offset[0],
+                y - area.y + paint.scroll_offset[1],
+            ),
+            measure,
+        )
     }
 
     pub(super) fn activate_inline(
@@ -707,26 +743,50 @@ mod tests {
             in_view: true,
         };
         parent.inline_frames.slots.insert(node, slot);
-        let layout = parent.layout(Viewport { width: 400.0, height: 300.0 }, &mut measure);
+        let layout = parent.layout(
+            Viewport {
+                width: 400.0,
+                height: 300.0,
+            },
+            &mut measure,
+        );
         let (rect, paint) = layout.box_data(node).unwrap();
         let area = content_box(rect, paint);
-        let child_viewport = Viewport { width: area.width, height: area.height };
+        let child_viewport = Viewport {
+            width: area.width,
+            height: area.height,
+        };
         let child = parent.inline_frames.slots[&node].page.as_ref().unwrap();
         let child_layout = child.layout(child_viewport, &mut measure);
         let (check_rect, _) = child_layout.box_data(check).unwrap();
-        let point = (check_rect.x + check_rect.width / 2.0, check_rect.y + check_rect.height / 2.0);
+        let point = (
+            check_rect.x + check_rect.width / 2.0,
+            check_rect.y + check_rect.height / 2.0,
+        );
         assert_eq!(child_layout.node_at(point.0, point.1), Some(check));
-        let action = parent.activate_inline(
-            &layout,
-            (area.x + point.0, area.y + point.1),
-            PointerClick::default(),
-            &AtomicBool::new(false),
-            &mut measure,
-        ).unwrap();
+        let action = parent
+            .activate_inline(
+                &layout,
+                (area.x + point.0, area.y + point.1),
+                PointerClick::default(),
+                &AtomicBool::new(false),
+                &mut measure,
+            )
+            .unwrap();
         assert!(matches!(action, Some(FrameNavigation::Stay)));
-        let child = parent.inline_frames.slots.get_mut(&node).unwrap().page.as_mut().unwrap();
+        let child = parent
+            .inline_frames
+            .slots
+            .get_mut(&node)
+            .unwrap()
+            .page
+            .as_mut()
+            .unwrap();
         assert_eq!(
-            child.scripts().evaluate("box.checked + '/' + events.join(',')").unwrap(),
+            child
+                .scripts()
+                .evaluate("box.checked + '/' + events.join(',')")
+                .unwrap(),
             crate::js::Value::String("true/click:true,input:true,change:true".into())
         );
     }

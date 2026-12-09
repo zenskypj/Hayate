@@ -1,0 +1,7 @@
+# Small tree-construction regression sample from the pinned WPT checkout.
+html/syntax/parsing/resources/adoption01.dat
+html/syntax/parsing/resources/comments01.dat
+html/syntax/parsing/resources/doctype01.dat
+html/syntax/parsing/resources/entities01.dat
+html/syntax/parsing/resources/tables01.dat
+html/syntax/parsing/resources/template.dat

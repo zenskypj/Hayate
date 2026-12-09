@@ -68,6 +68,7 @@ enum Simple {
     Modal,
     Disabled(bool),
     Required(bool),
+    Valid(bool),
     Focus,
     FocusWithin,
     PlaceholderShown,
@@ -167,8 +168,9 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         pseudo = match name.to_ascii_lowercase().as_str() {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
-            "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
-                Some(PseudoElement::Placeholder),
+            "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
+                Some(PseudoElement::Placeholder)
+            }
             _ => None,
         };
         if pseudo.is_some() {
@@ -309,6 +311,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "enabled" => Some(Simple::Disabled(false)),
             "required" => Some(Simple::Required(true)),
             "optional" => Some(Simple::Required(false)),
+            "valid" => Some(Simple::Valid(true)),
+            "invalid" => Some(Simple::Valid(false)),
             "focus" => Some(Simple::Focus),
             "focus-within" => Some(Simple::FocusWithin),
             "placeholder-shown" => Some(Simple::PlaceholderShown),
@@ -864,6 +868,16 @@ impl Simple {
                 };
                 disabled == *expected
             }
+            Self::Valid(expected) => {
+                let default_state = FormState::default();
+                let state = forms.unwrap_or(&default_state);
+                if forms::is_html(node, "form") {
+                    state.invalid_controls(document, id).is_empty() == *expected
+                } else {
+                    forms::will_validate(document, id)
+                        && state.validity(document, id).valid() == *expected
+                }
+            }
             Self::Required(expected) => {
                 if node.namespace() != Some(Namespace::Html) {
                     return false;
@@ -893,13 +907,19 @@ impl Simple {
                 active == id || ancestors(document, active).any(|parent| parent == id)
             }),
             Self::PlaceholderShown => {
-                matches!(forms::input(node), Some(forms::Input::Text | forms::Input::Password | forms::Input::Textarea))
-                    && node.attribute("placeholder").is_some_and(|text| !text.is_empty())
+                matches!(
+                    forms::input(node),
+                    Some(forms::Input::Text | forms::Input::Password | forms::Input::Textarea)
+                ) && node
+                    .attribute("placeholder")
+                    .is_some_and(|text| !text.is_empty())
                     && forms.map_or_else(
-                        || if node.name() == Some("textarea") {
-                            document.text_content(id).is_empty()
-                        } else {
-                            node.attribute("value").is_none_or(str::is_empty)
+                        || {
+                            if node.name() == Some("textarea") {
+                                document.text_content(id).is_empty()
+                            } else {
+                                node.attribute("value").is_none_or(str::is_empty)
+                            }
                         },
                         |state| state.value(document, id).is_empty(),
                     )

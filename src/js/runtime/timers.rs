@@ -243,10 +243,9 @@ impl Realm {
         self.objects[performance.0]
             .properties
             .insert("navigation".into(), Value::Object(navigation));
-        self.objects[performance.0].descriptors.insert(
-            "navigation".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[performance.0]
+            .descriptors
+            .insert("navigation".into(), Attributes::data(false, true, true));
         let memory = self.builtin(ObjectKind::Ordinary);
         for (name, value) in [
             ("jsHeapSizeLimit", Value::Number(2_174_000_000.0)),
@@ -258,7 +257,8 @@ impl Realm {
         self.objects[performance.0]
             .properties
             .insert("memory".into(), Value::Object(memory));
-        let to_json = self.function_builtin("toJSON", 0, Native::Performance(PerformanceMethod::ToJson));
+        let to_json =
+            self.function_builtin("toJSON", 0, Native::Performance(PerformanceMethod::ToJson));
         self.install_builtin_method(performance, "toJSON", to_json);
         self.define_global("performance", performance);
     }
@@ -277,9 +277,7 @@ impl Realm {
             .marks
             .iter()
             .rev()
-            .find(|entry| {
-                matches!(entry.entry_type, "mark" | "navigation") && &entry.name == name
-            })
+            .find(|entry| matches!(entry.entry_type, "mark" | "navigation") && &entry.name == name)
             .map(|entry| entry.start)
     }
 
@@ -368,12 +366,10 @@ impl Realm {
                 let mut duration = None;
                 let legacy_start = argument(1);
                 let legacy_end = argument(2);
-                if matches!(legacy_start, Value::String(_)) && matches!(legacy_end, Value::String(_))
+                if matches!(legacy_start, Value::String(_))
+                    && matches!(legacy_end, Value::String(_))
                 {
-                    for (value, slot) in [
-                        (legacy_start, &mut start),
-                        (legacy_end, &mut end),
-                    ] {
+                    for (value, slot) in [(legacy_start, &mut start), (legacy_end, &mut end)] {
                         let Value::String(mark) = value else {
                             unreachable!()
                         };
@@ -393,9 +389,11 @@ impl Realm {
                     })?);
                 } else if !options.nullish() {
                     if !matches!(options, Value::Object(_)) {
-                        return Err(
-                            Error::new(ErrorKind::Type, "measure options must be an object").into(),
-                        );
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "measure options must be an object",
+                        )
+                        .into());
                     }
                     let read = self.read_property(&options, &"detail".into())?;
                     if !undefined(&read) {
@@ -444,9 +442,7 @@ impl Realm {
                     )
                     .into());
                 }
-                let start = start
-                    .or_else(|| self.last_mark_time(&name))
-                    .unwrap_or(0.0);
+                let start = start.or_else(|| self.last_mark_time(&name)).unwrap_or(0.0);
                 let end = end.unwrap_or(now);
                 let duration = duration.unwrap_or_else(|| (end - start).max(0.0));
                 let object = self.object(ObjectKind::Ordinary)?;
@@ -599,8 +595,13 @@ impl Realm {
             }
         };
         let script = self.dom.as_ref().and_then(|dom| dom.current_script);
-        self.timers
-            .schedule(id, handler, delay, matches!(method, Method::Interval), script);
+        self.timers.schedule(
+            id,
+            handler,
+            delay,
+            matches!(method, Method::Interval),
+            script,
+        );
         Ok(Value::Number(f64::from(id)))
     }
 
@@ -704,7 +705,8 @@ impl Realm {
                 errors.extend(self.microtask_checkpoint());
             }
             Handler::Source(source) => {
-                if let Err(error) = self.check_string_compilation()
+                if let Err(error) = self
+                    .check_string_compilation()
                     .map_err(|fault| self.public_error(fault))
                     .and_then(|()| self.evaluate_with_budget(&source.to_string_lossy()))
                 {
@@ -725,10 +727,9 @@ impl Realm {
                             })
                             .unwrap_or_default();
                         match self.objects[id.0].kind {
-                            ObjectKind::Function(ref closure) => format!(
-                                "function name={name:?} offset={}",
-                                closure.function.offset
-                            ),
+                            ObjectKind::Function(ref closure) => {
+                                format!("function name={name:?} offset={}", closure.function.offset)
+                            }
                             _ => format!("function name={name:?}"),
                         }
                     }

@@ -48,6 +48,12 @@ struct Transfer {
 }
 
 impl Downloads {
+    pub(super) fn active(&self) -> bool {
+        !self.pending.is_empty()
+            || self.choosing.is_some()
+            || self.items.iter().any(|item| item.transfer.is_some())
+    }
+
     pub unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::Download.button(c"ダウンロード (Ctrl+J)");
@@ -127,7 +133,12 @@ impl Downloads {
         };
         unsafe {
             let dialog = gtk_file_chooser_native_new(
-                c"ファイルを保存".as_ptr(),
+                if super::is_private() {
+                    c"ファイルを保存 — プライベートウィンドウを閉じても保存したファイルは残ります"
+                        .as_ptr()
+                } else {
+                    c"ファイルを保存".as_ptr()
+                },
                 parent,
                 SAVE,
                 c"保存".as_ptr(),

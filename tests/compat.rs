@@ -41,7 +41,8 @@ fn rounded_gradient_and_opacity_are_painted() {
 
 #[test]
 fn canvas_paths_rectangles_and_dimension_resets_are_rendered() {
-    let image = render(r##"
+    let image = render(
+        r##"
         <!doctype html><style>body { margin: 0 } canvas { width: 80px; aspect-ratio: 1 }</style>
         <canvas id="canvas" width="40" height="20"></canvas>
         <script>
@@ -62,7 +63,10 @@ fn canvas_paths_rectangles_and_dimension_resets_are_rendered() {
           g.lineTo(33, 35);
           g.stroke();
         </script>
-        "##, 100, 100);
+        "##,
+        100,
+        100,
+    );
     assert_eq!(image.get_pixel(10, 10), &image::Rgb([255, 255, 255]));
     assert_eq!(image.get_pixel(40, 25), &image::Rgb([0, 0, 255]));
     assert_eq!(image.get_pixel(40, 40), &image::Rgb([255, 255, 255]));

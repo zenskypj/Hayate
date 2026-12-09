@@ -1,0 +1,189 @@
+name: Build draft release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-runtime:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gtk3 mingw-w64-x86_64-adwaita-icon-theme
+      - name: Preserve the signed-package runtime and exact package versions
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mkdir runtime
+          pacman -Q | LC_ALL=C sort > runtime/msys2-packages.txt
+          tar -czf runtime/mingw64-runtime.tar.gz -C / mingw64/bin mingw64/etc/fonts \
+            mingw64/share/glib-2.0/schemas mingw64/share/icons mingw64/share/licenses
+          cd runtime
+          sha256sum mingw64-runtime.tar.gz msys2-packages.txt > SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-runtime
+          path: runtime/
+          compression-level: 0
+          retention-days: 14
+
+  build:
+    needs: windows-runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the tag matches the package version
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          with open('Cargo.toml', 'rb') as source:
+              version = tomllib.load(source)['package']['version']
+          assert os.environ['GITHUB_REF_NAME'] == 'v' + version, 'tag differs from Cargo.toml'
+          PY
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: windows-runtime
+          path: .ci-runtime
+      - name: Verify and extract the Windows runtime
+        run: |
+          cd .ci-runtime
+          sha256sum --check SHA256SUMS
+          tar -xzf mingw64-runtime.tar.gz
+      - name: Install distribution build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential mingw-w64 dpkg-dev libgtk-3-0t64 \
+            libpulse0 libglib2.0-bin fonts-noto-cjk xvfb xauth
+          rustup target add x86_64-pc-windows-gnu
+      - name: Install checksum-pinned packaging and audit tools
+        run: |
+          packaging/install-build-tools.sh
+          asset=cargo-about-0.9.3-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$asset.tar.gz" \
+            --output "$RUNNER_TEMP/$asset.tar.gz"
+          echo "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  $RUNNER_TEMP/$asset.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$asset.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.0/gitleaks_8.30.0_linux_x64.tar.gz \
+            --output "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+      - name: Scan the tracked source before building
+        run: |
+          mkdir "$RUNNER_TEMP/release-source"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/release-source"
+          gitleaks dir --no-banner --redact=100 "$RUNNER_TEMP/release-source"
+      - name: Build AppImage, deb, Windows installer and checksums
+        env:
+          KAZE_PUBLIC_RELEASE: '1'
+        run: |
+          export KAZE_MSYS_PREFIX="$GITHUB_WORKSPACE/.ci-runtime/mingw64"
+          export KAZE_MSYS_PACKAGE_MANIFEST="$GITHUB_WORKSPACE/.ci-runtime/msys2-packages.txt"
+          packaging/release.sh
+          gitleaks dir --no-banner --redact=100 --max-archive-depth 2 "dist/releases/$GITHUB_REF_NAME"
+          cd "dist/releases/$GITHUB_REF_NAME"
+          sha256sum --check SHA256SUMS
+      - name: Smoke-test the packaged Linux applications
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          appimage=(dist/releases/"$GITHUB_REF_NAME"/*.AppImage)
+          xvfb-run -a python3 tools/smoke_packaged_browser.py "${appimage[0]}" --output package-smoke/appimage
+          sudo apt-get install --yes ./dist/releases/"$GITHUB_REF_NAME"/*.deb
+          xvfb-run -a python3 tools/smoke_packaged_browser.py /usr/bin/KazeBrowser --output package-smoke/deb
+      - name: Preserve packaged installers and license evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-assets
+          path: dist/releases/${{ github.ref_name }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve Linux startup and rendering evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: linux-package-smoke
+          path: package-smoke/
+          retention-days: 30
+
+  windows-smoke:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Install and test the packaged Windows executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem release-assets/*-Windows-x64.exe
+          if (@($installer).Count -ne 1) { throw 'Expected one Windows installer' }
+          $install = Join-Path $env:RUNNER_TEMP 'KazeSmoke'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$install") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          python tools/smoke_packaged_browser.py "$install/bin/kaze.exe" --output package-smoke/windows
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package smoke test failed' }
+      - name: Preserve Windows startup, sandbox and rendering evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-package-smoke
+          path: package-smoke/
+          retention-days: 30
+
+  draft:
+    needs: [build, windows-smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verify checksums and prepare a draft for human review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-assets
+          sha256sum --check SHA256SUMS
+          cat >> RELEASE_NOTES.md <<'EOF'
+
+          ### Release review
+
+          This draft was built from its version tag. Linux AppImage/deb and the Windows
+          installer passed local rendering and desktop startup smoke tests. These tests
+          do not replace manual browsing, Wayland, accessibility or live-site validation.
+          Review the bundled native package manifests and prepare the exact corresponding
+          native-source links before publishing. Code signing is not configured.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --title "Kaze Browser $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
+            ./*.AppImage ./*.deb ./*.exe ./SHA256SUMS ./OPEN_SOURCE_LICENSES.html ./NATIVE_LICENSE_NOTICES.tar.gz

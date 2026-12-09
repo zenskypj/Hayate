@@ -10,6 +10,10 @@ pub(super) struct View {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
+    Buffer,
+    ByteLength,
+    ByteOffset,
+    Length,
     IndexOf,
     Set,
     Subarray,
@@ -124,15 +128,30 @@ impl Realm {
         self.objects[buffer.0]
             .properties
             .insert(tag.clone(), Value::String("ArrayBuffer".into()));
-        self.objects[buffer.0]
-            .descriptors
-            .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+        self.objects[buffer.0].descriptors.insert(
+            tag,
+            crate::js::runtime::properties::Attributes::data(false, false, true),
+        );
         self.binary_prototypes[0] = Some(buffer);
         let is_view = self.function_builtin("isView", 1, Native::IsBufferView);
         self.install_builtin_method(constructor, "isView", is_view);
         self.install_data_view();
 
         let prototype = self.builtin(ObjectKind::Ordinary);
+        for (name, method) in [
+            ("buffer", Method::Buffer),
+            ("byteLength", Method::ByteLength),
+            ("byteOffset", Method::ByteOffset),
+            ("length", Method::Length),
+        ] {
+            let getter =
+                self.function_builtin(&format!("get {name}"), 0, Native::TypedArray(method));
+            let mut attributes = super::properties::Attributes::getter(Value::Object(getter));
+            attributes.enumerable = false;
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), attributes);
+        }
         for (name, element) in Element::TYPES {
             let specific = self.builtin(ObjectKind::Ordinary);
             self.objects[specific.0].prototype = Some(prototype);
@@ -144,9 +163,10 @@ impl Realm {
             self.objects[specific.0]
                 .properties
                 .insert(tag.clone(), Value::String(name.into()));
-            self.objects[specific.0]
-                .descriptors
-                .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+            self.objects[specific.0].descriptors.insert(
+                tag,
+                crate::js::runtime::properties::Attributes::data(false, false, true),
+            );
             self.binary_prototypes[1 + element as usize] = Some(specific);
             let from = self.function_builtin("from", 1, Native::TypedArray(Method::From(element)));
             let of = self.function_builtin("of", 0, Native::TypedArray(Method::Of(element)));
@@ -175,7 +195,7 @@ impl Realm {
             };
             if matches!(
                 name.to_string_lossy().as_str(),
-                "values" | "constructor" | "toString" | "toLocaleString"
+                "values" | "constructor" | "toString" | "toLocaleString" | "indexOf" | "fill"
             ) {
                 continue;
             }
@@ -198,9 +218,9 @@ impl Realm {
             ObjectKind::ArrayBuffer(bytes) => Some(bytes),
             ObjectKind::TypedArray(view) | ObjectKind::DataView(view) => {
                 let ObjectKind::ArrayBuffer(bytes) = &self.objects[view.buffer.0].kind else {
-                    unreachable!("typed array backing object is a buffer");
+                    return None;
                 };
-                Some(&bytes[view.offset..view.offset + view.byte_length()])
+                bytes.get(view.offset..view.offset.checked_add(view.byte_length())?)
             }
             _ => None,
         }
@@ -208,9 +228,23 @@ impl Realm {
 
     pub(super) fn byte_view_mut(&mut self, view: View) -> &mut [u8] {
         let ObjectKind::ArrayBuffer(bytes) = &mut self.objects[view.buffer.0].kind else {
-            unreachable!("typed array backing object is a buffer");
+            return &mut [];
         };
-        &mut bytes[view.offset..view.offset + view.byte_length()]
+        bytes
+            .get_mut(view.offset..view.offset + view.byte_length())
+            .unwrap_or(&mut [])
+    }
+
+    pub(super) fn buffer_attached(&self, buffer: ObjectId) -> bool {
+        matches!(self.objects[buffer.0].kind, ObjectKind::ArrayBuffer(_))
+    }
+
+    pub(super) fn require_attached_buffer(&self, buffer: ObjectId) -> RuntimeResult<()> {
+        if self.buffer_attached(buffer) {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorKind::Type, "The ArrayBuffer is detached").into())
+        }
     }
 
     pub(super) fn array_buffer(&mut self, bytes: Vec<u8>) -> RuntimeResult<ObjectId> {
@@ -307,6 +341,9 @@ impl Realm {
         let ObjectKind::DataView(view) = self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "DataView receiver required").into());
         };
+        if !matches!(method, DataViewMethod::Buffer) {
+            self.require_attached_buffer(view.buffer)?;
+        }
         let (element, write) = match method {
             DataViewMethod::Buffer => return Ok(Value::Object(view.buffer)),
             DataViewMethod::ByteLength => return Ok(Value::Number(view.length as f64)),
@@ -323,6 +360,7 @@ impl Realm {
         let little_endian = arg(if write { 2 } else { 1 }).truthy();
         let reverse = little_endian != cfg!(target_endian = "little");
         let size = element.size();
+        self.require_attached_buffer(view.buffer)?;
         if offset > view.length || view.length - offset < size {
             return Err(Error::new(ErrorKind::Range, "DataView access is out of bounds").into());
         }
@@ -354,7 +392,7 @@ impl Realm {
     }
 
     pub(super) fn write_typed_element(&mut self, view: View, index: usize, number: f64) {
-        if index < view.length {
+        if index < view.length && self.buffer_attached(view.buffer) {
             let size = view.element.size();
             view.element.write(
                 number,
@@ -400,6 +438,7 @@ impl Realm {
             } else {
                 self.buffer_index(arg(2), limit - offset)?
             };
+            self.require_attached_buffer(buffer)?;
             let id = self.object(ObjectKind::DataView(View {
                 buffer,
                 offset,
@@ -416,6 +455,14 @@ impl Realm {
         let element = typed.unwrap_or(Element::U8);
         let size = element.size();
         let bytes = if let Value::Object(id) = arg(0) {
+            if matches!(self.objects[id.0].kind, ObjectKind::DetachedArrayBuffer) {
+                self.require_attached_buffer(id)?;
+            }
+            if let ObjectKind::TypedArray(view) | ObjectKind::DataView(view) =
+                self.objects[id.0].kind
+            {
+                self.require_attached_buffer(view.buffer)?;
+            }
             if typed.is_some()
                 && let ObjectKind::ArrayBuffer(bytes) = &self.objects[id.0].kind
             {
@@ -432,6 +479,7 @@ impl Realm {
                 } else {
                     self.buffer_index(arg(2), remaining)?
                 };
+                self.require_attached_buffer(id)?;
                 return self.byte_view(View {
                     buffer: id,
                     offset,
@@ -480,7 +528,9 @@ impl Realm {
             } else {
                 let source = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let array = match source {
-                    Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Array(_)) => {
+                    Value::Object(id)
+                        if matches!(self.objects[id.0].kind, ObjectKind::Array(_)) =>
+                    {
                         Some(id)
                     }
                     Value::Object(id) => {
@@ -512,7 +562,7 @@ impl Realm {
                 {
                     if !self.callable(&map) {
                         return Err(
-                            Error::new(ErrorKind::Type, "map callback is not callable").into(),
+                            Error::new(ErrorKind::Type, "map callback is not callable").into()
                         );
                     }
                     let this = arguments.get(2).cloned().unwrap_or(Value::Undefined);
@@ -548,10 +598,38 @@ impl Realm {
         let ObjectKind::TypedArray(view) = self.objects[array.0].kind else {
             return Err(Error::new(ErrorKind::Type, "typed array receiver required").into());
         };
+        let attached = self.buffer_attached(view.buffer);
+        let metadata = match method {
+            Method::Buffer => Some(Value::Object(view.buffer)),
+            Method::ByteLength => Some(Value::Number(if attached {
+                view.byte_length() as f64
+            } else {
+                0.0
+            })),
+            Method::ByteOffset => Some(Value::Number(if attached {
+                view.offset as f64
+            } else {
+                0.0
+            })),
+            Method::Length => Some(Value::Number(if attached {
+                view.length as f64
+            } else {
+                0.0
+            })),
+            _ => None,
+        };
+        if let Some(value) = metadata {
+            return Ok(value);
+        }
+        self.require_attached_buffer(view.buffer)?;
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
+            Method::Buffer | Method::ByteLength | Method::ByteOffset | Method::Length => {
+                unreachable!("metadata getters are handled before the detached-buffer check")
+            }
             Method::IndexOf => {
                 let start = relative(self.as_number(arg(1))?, view.length);
+                self.require_attached_buffer(view.buffer)?;
                 let Value::Number(search) = arg(0) else {
                     return Ok(Value::Number(-1.0));
                 };
@@ -574,6 +652,7 @@ impl Realm {
                     relative(self.as_number(arg(2))?, view.length)
                 };
                 self.charge(1 + end.saturating_sub(start) / 8)?;
+                self.require_attached_buffer(view.buffer)?;
                 let size = view.element.size();
                 let bytes = &mut self.byte_view_mut(view)[start * size..end.max(start) * size];
                 for bytes in bytes.chunks_exact_mut(size) {
@@ -588,6 +667,7 @@ impl Realm {
                 } else {
                     relative(self.as_number(arg(1))?, view.length)
                 };
+                self.require_attached_buffer(view.buffer)?;
                 self.byte_view(View {
                     buffer: view.buffer,
                     offset: view.offset + start * view.element.size(),
@@ -598,6 +678,9 @@ impl Realm {
             Method::Set => {
                 let offset = self.buffer_index(arg(1), view.length)?;
                 let source = self.to_object(arg(0))?;
+                if let ObjectKind::TypedArray(source_view) = self.objects[source.0].kind {
+                    self.require_attached_buffer(source_view.buffer)?;
+                }
                 let length = self.array_like_length(source)? as usize;
                 if length > view.length - offset {
                     return Err(
@@ -605,6 +688,7 @@ impl Realm {
                     );
                 }
                 let bytes = self.array_like_bytes(source, length, view.element)?;
+                self.require_attached_buffer(view.buffer)?;
                 let size = view.element.size();
                 self.byte_view_mut(view)[offset * size..(offset + length) * size]
                     .copy_from_slice(&bytes);
@@ -634,4 +718,56 @@ fn source_has_length(kind: &ObjectKind) -> bool {
             | ObjectKind::Function(_)
             | ObjectKind::BoundFunction(_)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::Limits;
+
+    #[test]
+    fn typed_array_metadata_uses_branded_intrinsic_accessors() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(realm.evaluate(r#"
+            const prototype = Object.getPrototypeOf(Uint8Array.prototype);
+            const buffer = new ArrayBuffer(16);
+            const view = new Uint16Array(buffer, 4, 3);
+            const values = {buffer, byteLength:6, byteOffset:4, length:3};
+            let passed = Object.getPrototypeOf(Uint16Array.prototype) === prototype;
+            for (const name of ["buffer", "byteLength", "byteOffset", "length"]) {
+                const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+                passed = passed && descriptor.get.name === "get " + name && descriptor.get.length === 0 &&
+                    descriptor.set === undefined && descriptor.configurable && !descriptor.enumerable &&
+                    !Object.hasOwn(view, name) && view[name] === values[name] &&
+                    descriptor.get.call(view) === values[name];
+                for (const invalid of [undefined, null, {}, prototype, new DataView(buffer), new Proxy(view,{})]) {
+                    let rejected = false;
+                    try { descriptor.get.call(invalid); } catch (error) { rejected = error.name === "TypeError"; }
+                    passed = passed && rejected;
+                }
+            }
+            view.length = 9;
+            const unchanged = view.length === 3 && !Object.hasOwn(view, "length");
+            const getter = Object.getOwnPropertyDescriptor(prototype, "length").get;
+            Object.defineProperty(view, "length", {value:99, configurable:true});
+            passed && unchanged && view.length === 99 && getter.call(view) === 3;
+        "#).unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn typed_array_metadata_accessors_handle_detachment_without_losing_the_buffer() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(realm.evaluate(r#"
+            const buffer = new ArrayBuffer(16);
+            const view = new Uint16Array(buffer, 4, 3);
+            const prototype = Object.getPrototypeOf(Uint16Array.prototype);
+            const copy = structuredClone(view, {transfer:[buffer]});
+            let passed = view.buffer === buffer && copy.length === 3 && copy.byteLength === 6 && copy.byteOffset === 4;
+            for (const name of ["length", "byteLength", "byteOffset"]) {
+                const getter = Object.getOwnPropertyDescriptor(prototype, name).get;
+                passed = passed && view[name] === 0 && getter.call(view) === 0;
+            }
+            passed && Object.getOwnPropertyDescriptor(prototype, "buffer").get.call(view) === buffer;
+        "#).unwrap(), Value::Boolean(true));
+    }
 }

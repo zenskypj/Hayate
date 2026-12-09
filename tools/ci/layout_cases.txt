@@ -1,0 +1,11 @@
+# Bounded nightly sample. tools/layout_wpt_cases.txt remains the larger manual set.
+css/selectors/has-style-sharing-001.html
+css/selectors/has-style-sharing-007.html
+css/css-flexbox/flex-grow-002.html
+css/css-flexbox/flex-shrink-001.html
+css/css-flexbox/flexbox-column-row-gap-001.html
+css/css-grid/grid-definition/grid-layout-basic.html
+css/css-grid/grid-definition/grid-layout-repeat-notation.html
+css/css-grid/grid-model/grid-box-sizing-001.html
+css/CSS2/cascade/at-import-002.xht
+css/css-conditional/at-supports-001.html

@@ -1,43 +1,48 @@
 mod abort;
-mod audio;
 mod array_methods;
-mod binary;
+mod audio;
 mod bigint;
-mod messaging;
-mod temporal;
+mod binary;
 mod classes;
 mod collections;
 mod crypto;
 mod date;
 pub(crate) mod dom;
-mod point;
 mod events;
 mod extensions_api;
 mod fetch;
 mod for_in;
+mod form;
 mod functions;
+mod gc;
 pub(crate) mod history;
 mod intl;
 mod iterators;
 mod json;
 mod math;
 mod media;
+mod messaging;
+mod misc;
 mod modern;
 mod modules;
+mod navigator_ext;
 mod numbers;
+mod point;
 mod promises;
-mod proxy;
 mod properties;
+mod proxy;
 pub(super) mod regexp;
 mod resumable;
 mod screen;
 mod sequence_methods;
 mod storage;
 mod streams;
+mod structured_clone;
 mod styles;
 mod stylesheet;
 mod symbols;
 mod templates;
+mod temporal;
 mod text_encoding;
 mod timers;
 mod tokens;
@@ -45,13 +50,9 @@ mod uri;
 mod url_api;
 mod wasm;
 mod webgl;
-mod navigator_ext;
-mod form;
-mod gc;
-mod misc;
 mod websocket;
-mod worker;
 pub(crate) mod windows;
+mod worker;
 
 use crate::html::NodeId;
 pub use dom::ScriptPage;
@@ -396,6 +397,7 @@ enum ObjectKind {
     TextEncoder,
     TextDecoder(text_encoding::Decoder),
     ArrayBuffer(Vec<u8>),
+    DetachedArrayBuffer,
     DataView(binary::View),
     TypedArray(binary::View),
     WasmModule(wasmi::Module),
@@ -404,7 +406,9 @@ enum ObjectKind {
     FileReader,
     PerformanceObserver(Value),
     Notification,
-    BroadcastChannel { name: String },
+    BroadcastChannel {
+        name: String,
+    },
     WasmMemory {
         memory: wasmi::Memory,
         buffer: ObjectId,
@@ -593,6 +597,7 @@ pub struct Realm {
     promises: promises::Host,
     modules: modules::Modules,
     fetch: Option<fetch::Host>,
+    fetch_bodies: fetch::RetainedBodies,
     storage_wrappers: Option<[ObjectId; 2]>,
     timers: timers::Timers,
     workers: worker::Workers,
@@ -605,13 +610,12 @@ pub struct Realm {
     wasm: Option<wasmi::Store<wasmi::StoreLimits>>,
     wasm_constructors: Option<[ObjectId; 5]>,
     binary_prototypes: [Option<ObjectId>; 10],
+    clone_prototypes: HashMap<&'static str, ObjectId>,
     data_view_prototype: Option<ObjectId>,
     extension: Option<(JsString, JsString)>,
     extension_storage: Option<crate::extensions::storage::Local>,
-    extension_events: std::collections::HashMap<
-        extensions_api::EventKind,
-        Vec<extensions_api::Listener>,
-    >,
+    extension_events:
+        std::collections::HashMap<extensions_api::EventKind, Vec<extensions_api::Listener>>,
     extension_messages: Option<std::sync::Arc<str>>,
     extension_action: std::collections::HashMap<String, String>,
 }
@@ -674,7 +678,9 @@ impl Realm {
             free_objects: Vec::new(),
             gc_roots: Vec::new(),
             next_gc: (limits.allocations / 8).clamp(256, 200_000),
-            gc_trigger: std::env::var("KAZE_GC_TRIGGER").ok().and_then(|v| v.parse().ok()),
+            gc_trigger: std::env::var("KAZE_GC_TRIGGER")
+                .ok()
+                .and_then(|v| v.parse().ok()),
             gc_baseline: 0,
             output: Vec::new(),
             object_prototype: None,
@@ -717,6 +723,7 @@ impl Realm {
             promises: promises::Host::default(),
             modules: modules::Modules::default(),
             fetch: None,
+            fetch_bodies: Default::default(),
             storage_wrappers: None,
             timers: timers::Timers::default(),
             workers: Default::default(),
@@ -729,6 +736,7 @@ impl Realm {
             wasm: None,
             wasm_constructors: None,
             binary_prototypes: [None; 10],
+            clone_prototypes: HashMap::new(),
             data_view_prototype: None,
             extension: None,
             extension_storage: None,
@@ -772,7 +780,7 @@ impl Realm {
                     value: Some(value),
                     kind: BindingKind::Const,
                     deletable: false,
-                enumerable: true,
+                    enumerable: true,
                 },
             );
         }
@@ -957,22 +965,27 @@ impl Realm {
         let table_prototype = wasm_constructors[3].1;
         let global_prototype = wasm_constructors[4].1;
         for (owner, name, native, write) in [
-            (
-                memory_prototype,
-                "buffer",
-                Native::WasmMemoryBuffer,
-                false,
-            ),
+            (memory_prototype, "buffer", Native::WasmMemoryBuffer, false),
             (table_prototype, "length", Native::WasmTableLength, false),
-            (global_prototype, "value", Native::WasmGlobalValue(false), true),
+            (
+                global_prototype,
+                "value",
+                Native::WasmGlobalValue(false),
+                true,
+            ),
         ] {
             let get = realm.builtin(ObjectKind::Native(native));
-            let setter = write.then(|| realm.builtin(ObjectKind::Native(Native::WasmGlobalValue(true))));
+            let setter =
+                write.then(|| realm.builtin(ObjectKind::Native(Native::WasmGlobalValue(true))));
             let attributes = match setter {
-                Some(set) => properties::Attributes::accessor(Value::Object(get), Value::Object(set)),
+                Some(set) => {
+                    properties::Attributes::accessor(Value::Object(get), Value::Object(set))
+                }
                 None => properties::Attributes::getter(Value::Object(get)),
             };
-            realm.objects[owner.0].descriptors.insert(name.into(), attributes);
+            realm.objects[owner.0]
+                .descriptors
+                .insert(name.into(), attributes);
         }
         for (owner, name, native) in [
             (memory_prototype, "grow", Native::WasmMemoryGrow),
@@ -1094,12 +1107,18 @@ impl Realm {
         Ok(Value::Object(id))
     }
 
-    fn install_arguments_callee(&mut self, arguments: &Value, callee: ObjectId) -> RuntimeResult<()> {
+    fn install_arguments_callee(
+        &mut self,
+        arguments: &Value,
+        callee: ObjectId,
+    ) -> RuntimeResult<()> {
         let Value::Object(id) = arguments else {
             return Ok(());
         };
         let id = *id;
-        self.objects[id.0].properties.insert("callee".into(), Value::Object(callee));
+        self.objects[id.0]
+            .properties
+            .insert("callee".into(), Value::Object(callee));
         self.objects[id.0].descriptors.insert(
             "callee".into(),
             properties::Attributes::data(true, false, true),
@@ -1120,6 +1139,11 @@ impl Realm {
     }
 
     pub fn evaluate(&mut self, source: &str) -> Result<Value, Error> {
+        if crate::diagnostics::enabled()
+            && let Some(dom) = &self.dom
+        {
+            crate::diagnostics::set_page_url(&dom.location);
+        }
         self.reset_budget();
         self.evaluate_with_budget(source)
     }
@@ -1216,7 +1240,10 @@ impl Realm {
     /// later script fails before it runs.
     pub(super) fn reset_budget(&mut self) {
         self.steps = self.limits.steps;
-        self.deadline = self.limits.wall_clock.map(|limit| std::time::Instant::now() + limit);
+        self.deadline = self
+            .limits
+            .wall_clock
+            .map(|limit| std::time::Instant::now() + limit);
     }
 
     /// Shortens the wall-clock window for a single non-loading task (timer,
@@ -1251,7 +1278,12 @@ impl Realm {
                         (name.clone().unwrap_or_else(|| "<anon>".into()), *offset)
                     })
                     .unwrap_or_else(|| ("<top>".into(), 0));
-                *self.profile.as_mut().unwrap().entry((name, offset)).or_insert(0) += 1;
+                *self
+                    .profile
+                    .as_mut()
+                    .unwrap()
+                    .entry((name, offset))
+                    .or_insert(0) += 1;
             }
         }
         if self.charge_ticks % 4096 == 0
@@ -1677,9 +1709,7 @@ impl Realm {
                 let object = match self.eval(scope, object)? {
                     Value::Object(id) => id,
                     Value::Undefined | Value::Null => {
-                        return Err(
-                            Error::new(ErrorKind::Type, "with requires an object").into()
-                        );
+                        return Err(Error::new(ErrorKind::Type, "with requires an object").into());
                     }
                     value => self.to_object(value)?,
                 };
@@ -2116,9 +2146,7 @@ impl Realm {
                     .bindings
                     .get_index_mut(index)
                     .map(|(_, binding)| binding)
-                    .ok_or_else(|| {
-                        Error::new(ErrorKind::Reference, "invalid binding")
-                    })?;
+                    .ok_or_else(|| Error::new(ErrorKind::Reference, "invalid binding"))?;
                 if binding.value.is_none() {
                     return Err(Error::new(
                         ErrorKind::Reference,
@@ -2252,19 +2280,10 @@ impl Realm {
             ObjectKind::ArrayBuffer(bytes) if is_ascii(property, "byteLength") => {
                 return Some(Value::Number(bytes.len() as f64));
             }
+            ObjectKind::DetachedArrayBuffer if is_ascii(property, "byteLength") => {
+                return Some(Value::Number(0.0));
+            }
             ObjectKind::TypedArray(view) => {
-                if is_ascii(property, "length") {
-                    return Some(Value::Number(view.length as f64));
-                }
-                if is_ascii(property, "byteLength") {
-                    return Some(Value::Number(view.byte_length() as f64));
-                }
-                if is_ascii(property, "byteOffset") {
-                    return Some(Value::Number(view.offset as f64));
-                }
-                if is_ascii(property, "buffer") {
-                    return Some(Value::Object(view.buffer));
-                }
                 if let Some(index) = array_index(property) {
                     return self
                         .typed_element(id, *view, index as usize)
@@ -2480,7 +2499,8 @@ impl Realm {
                 return false;
             }
             ObjectKind::TypedArray(view)
-                if array_index(name.units()).is_some_and(|index| (index as usize) < view.length) =>
+                if array_index(name.units())
+                    .is_some_and(|index| (index as usize) < view.length) =>
             {
                 return false;
             }
@@ -2569,20 +2589,21 @@ impl Realm {
             Expr::Construct(constructor, arguments, offset) => {
                 let function = self.eval(scope, constructor)?;
                 let arguments = self.arguments(scope, arguments)?;
-                self.construct(function, arguments).map_err(|fault| match fault {
-                    Fault::Error(mut error) => {
-                        if self.trace_enabled && error.message == "value is not a constructor" {
-                            let text = format!("{constructor:?}");
-                            let text = text.chars().take(240).collect::<String>();
-                            eprintln!("KAZE_CONSTRUCT_EXPR offset={offset} {text}");
+                self.construct(function, arguments)
+                    .map_err(|fault| match fault {
+                        Fault::Error(mut error) => {
+                            if self.trace_enabled && error.message == "value is not a constructor" {
+                                let text = format!("{constructor:?}");
+                                let text = text.chars().take(240).collect::<String>();
+                                eprintln!("KAZE_CONSTRUCT_EXPR offset={offset} {text}");
+                            }
+                            if error.offset.is_none() {
+                                error.offset = Some(*offset);
+                            }
+                            Fault::Error(error)
                         }
-                        if error.offset.is_none() {
-                            error.offset = Some(*offset);
-                        }
-                        Fault::Error(error)
-                    }
-                    other => other,
-                })
+                        other => other,
+                    })
             }
             Expr::Unary(op, inner) => self.unary(scope, op, inner),
             Expr::Suspend(..) => Err(Error::new(
@@ -2638,7 +2659,11 @@ impl Realm {
                 match before {
                     Value::BigInt(big) => {
                         let one = BigInt::from_i64(1);
-                        let after = if *op == "++" { big.add(&one) } else { big.sub(&one) };
+                        let after = if *op == "++" {
+                            big.add(&one)
+                        } else {
+                            big.sub(&one)
+                        };
                         self.set(reference, Value::BigInt(after.clone()))?;
                         Ok(Value::BigInt(if *prefix { after } else { big }))
                     }
@@ -2746,7 +2771,7 @@ impl Realm {
                     let closure = Closure {
                         scope,
                         function: Rc::new(Function {
-            offset: 0,
+                            offset: 0,
                             name: Some(name),
                             parameters: function.parameters.clone(),
                             rest: function.rest.clone(),
@@ -3246,10 +3271,7 @@ impl Realm {
                 Some(value) if self.callable(value) => format!("{name} is callable"),
                 Some(value) => format!("{name} holds {:?}", self.describe(value)),
             };
-            message.push_str(&format!(
-                "\n  #{} #{:?} {label}",
-                depth, current
-            ));
+            message.push_str(&format!("\n  #{} #{:?} {label}", depth, current));
             node = object.prototype;
             depth += 1;
             if depth > 8 {
@@ -3308,8 +3330,11 @@ impl Realm {
                 };
                 let reactions = if matches!(
                     function,
-                    Native::Dom(_) | Native::Tokens(_) | Native::CssStyle(_)
-                        | Native::ScriptProperty(_, true) | Native::InputSizeSet
+                    Native::Dom(_)
+                        | Native::Tokens(_)
+                        | Native::CssStyle(_)
+                        | Native::ScriptProperty(_, true)
+                        | Native::InputSizeSet
                         | Native::InputProperty(_, true)
                         | Native::Window(windows::Method::FrameBorder(true))
                         | Native::Image(dom::image::Method::Write(_))
@@ -3347,7 +3372,11 @@ impl Realm {
         if self.script_policy.allows_eval() {
             Ok(())
         } else {
-            Err(Error::new(ErrorKind::Type, "string compilation blocked by Content Security Policy").into())
+            Err(Error::new(
+                ErrorKind::Type,
+                "string compilation blocked by Content Security Policy",
+            )
+            .into())
         }
     }
 
@@ -3529,7 +3558,10 @@ impl Realm {
             return self.construct_class(id, new_target.unwrap_or(id), arguments);
         }
         if let Some(target) = new_target
-            && matches!(self.objects[id.0].kind, ObjectKind::Native(Native::Dom(dom::DomMethod::HtmlElement)))
+            && matches!(
+                self.objects[id.0].kind,
+                ObjectKind::Native(Native::Dom(dom::DomMethod::HtmlElement))
+            )
         {
             return self.construct_custom_html_element(id, target);
         }
@@ -3553,7 +3585,8 @@ impl Realm {
                 return self.dynamic_function(arguments);
             }
             ObjectKind::Native(Native::CssSheet(stylesheet::Method::Constructor)) => {
-                return self.construct_stylesheet(arguments.first().cloned().unwrap_or(Value::Undefined));
+                return self
+                    .construct_stylesheet(arguments.first().cloned().unwrap_or(Value::Undefined));
             }
             ObjectKind::Native(Native::Date(date::Method::Constructor)) => {
                 return self.construct_date(id, arguments);
@@ -3661,9 +3694,7 @@ impl Realm {
             ))) => {
                 return self.construct_collator(*prototype, arguments);
             }
-            ObjectKind::Native(Native::IntlSegmenter(
-                intl::segmenter::Method::Constructor,
-            )) => {
+            ObjectKind::Native(Native::IntlSegmenter(intl::segmenter::Method::Constructor)) => {
                 return self.construct_segmenter(Value::Object(id), arguments);
             }
             ObjectKind::Native(Native::IntlFormat(method)) => {
@@ -3855,7 +3886,9 @@ impl Realm {
                 Ok(Value::Object(promise))
             })
         } else {
-            self.execute_closure(closure, callee, receiver, arguments, method, new_target, None)
+            self.execute_closure(
+                closure, callee, receiver, arguments, method, new_target, None,
+            )
         };
         self.scope_frame_depth -= 1;
         self.release_call_scopes(checkpoint);
@@ -4240,25 +4273,18 @@ impl Realm {
             Native::Abort(method) => self.abort_native(method, receiver, arguments),
             Native::Event(method) => self.event_native(method, receiver, arguments),
             Native::Dom(method) => self.dom_call(method, receiver, arguments),
-            Native::CustomElements(method) => self.custom_elements_native(method, receiver, arguments),
+            Native::CustomElements(method) => {
+                self.custom_elements_native(method, receiver, arguments)
+            }
             Native::Canvas(method) => self.canvas_native(method, receiver, arguments),
             Native::WebGl(method) => self.webgl_native(method, receiver, arguments),
-            Native::Navigator(method) => {
-                self.navigator_native(method, receiver, arguments)
-            }
+            Native::Navigator(method) => self.navigator_native(method, receiver, arguments),
             Native::Form(method) => self.form_native(method, receiver, arguments),
             Native::Misc(method) => self.misc_native(method, receiver, arguments),
             Native::MiscDeliver(index) => {
                 let pending = self.pending_broadcasts.get(index).cloned();
                 if let Some((channel, data)) = pending {
-                    self.fire_event(
-                        channel,
-                        "message",
-                        false,
-                        None,
-                        &[("data", data)],
-                        true,
-                    );
+                    self.fire_event(channel, "message", false, None, &[("data", data)], true);
                 }
                 Ok(Value::Undefined)
             }
@@ -4489,7 +4515,9 @@ impl Realm {
                             ObjectKind::Math => "[object Math]",
                             ObjectKind::Date(_) => "[object Date]",
                             ObjectKind::RegExp(_) => "[object RegExp]",
-                            ObjectKind::ArrayBuffer(_) => "[object ArrayBuffer]",
+                            ObjectKind::ArrayBuffer(_) | ObjectKind::DetachedArrayBuffer => {
+                                "[object ArrayBuffer]"
+                            }
                             ObjectKind::DataView(_) => "[object DataView]",
                             ObjectKind::TypedArray(view) => view.element.tag(),
                             ObjectKind::Boxed(Value::Number(_)) => "[object Number]",
@@ -4587,9 +4615,7 @@ impl Realm {
             Native::DomParser(method) => self.dom_parser_native(method, arguments),
             Native::Proxy(method) => self.proxy_native(method, arguments),
             Native::Reflect(method) => self.reflect_native(method, arguments),
-            Native::Modern(method) => {
-                self.modern_native(method, receiver, arguments, false)
-            }
+            Native::Modern(method) => self.modern_native(method, receiver, arguments, false),
             Native::Collection(kind, method) => {
                 self.collection_native(kind, method, receiver, arguments)
             }

@@ -101,8 +101,8 @@ impl Options {
         if let Some(style) = time_style {
             self.hour = Some(Num::Numeric);
             self.minute = Some(Num::TwoDigit);
-            self.second = matches!(style, Style::Full | Style::Long | Style::Medium)
-                .then_some(Num::TwoDigit);
+            self.second =
+                matches!(style, Style::Full | Style::Long | Style::Medium).then_some(Num::TwoDigit);
             if matches!(style, Style::Full) {
                 self.time_zone_name = Some(Width::Long);
             } else if matches!(style, Style::Long) {
@@ -148,33 +148,74 @@ pub(crate) struct LocaleData {
 }
 
 const ENGLISH_MONTHS: [&'static str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const ENGLISH_SHORT: [&'static str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const ENGLISH_WEEKDAYS: [&'static str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
-const ENGLISH_WEEKDAYS_SHORT: [&'static str; 7] =
-    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const ENGLISH_WEEKDAYS_SHORT: [&'static str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const GERMAN_MONTHS: [&'static str; 12] = [
-    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
-    "Oktober", "November", "Dezember",
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
 ];
 const GERMAN_SHORT: [&'static str; 12] = [
-    "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.",
-    "Dez.",
+    "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez.",
 ];
-const GERMAN_WEEKDAYS: [&'static str; 7] =
-    ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
+const GERMAN_WEEKDAYS: [&'static str; 7] = [
+    "Sonntag",
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+];
 const GERMAN_WEEKDAYS_SHORT: [&'static str; 7] = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 
 const FRENCH_MONTHS: [&'static str; 12] = [
-    "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
-    "octobre", "novembre", "décembre",
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
 ];
 const FRENCH_SHORT: [&'static str; 12] = [
     "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
@@ -183,78 +224,185 @@ const FRENCH_SHORT: [&'static str; 12] = [
 const FRENCH_WEEKDAYS: [&'static str; 7] = [
     "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
 ];
-const FRENCH_WEEKDAYS_SHORT: [&'static str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+const FRENCH_WEEKDAYS_SHORT: [&'static str; 7] =
+    ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
 
 const SPANISH_MONTHS: [&'static str; 12] = [
-    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
-    "octubre", "noviembre", "diciembre",
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
 ];
 const SPANISH_SHORT: [&'static str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
 ];
 const SPANISH_WEEKDAYS: [&'static str; 7] = [
-    "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado",
+    "domingo",
+    "lunes",
+    "martes",
+    "miércoles",
+    "jueves",
+    "viernes",
+    "sábado",
 ];
 const SPANISH_WEEKDAYS_SHORT: [&'static str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
 
 const ITALIAN_MONTHS: [&'static str; 12] = [
-    "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
-    "settembre", "ottobre", "novembre", "dicembre",
+    "gennaio",
+    "febbraio",
+    "marzo",
+    "aprile",
+    "maggio",
+    "giugno",
+    "luglio",
+    "agosto",
+    "settembre",
+    "ottobre",
+    "novembre",
+    "dicembre",
 ];
 const ITALIAN_SHORT: [&'static str; 12] = [
     "gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic",
 ];
 const ITALIAN_WEEKDAYS: [&'static str; 7] = [
-    "domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato",
+    "domenica",
+    "lunedì",
+    "martedì",
+    "mercoledì",
+    "giovedì",
+    "venerdì",
+    "sabato",
 ];
 const ITALIAN_WEEKDAYS_SHORT: [&'static str; 7] = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
 
 const PORTUGUESE_MONTHS: [&'static str; 12] = [
-    "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro",
-    "outubro", "novembro", "dezembro",
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
 ];
 const PORTUGUESE_SHORT: [&'static str; 12] = [
-    "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.",
-    "dez.",
+    "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez.",
 ];
 const PORTUGUESE_WEEKDAYS: [&'static str; 7] = [
-    "domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira",
+    "domingo",
+    "segunda-feira",
+    "terça-feira",
+    "quarta-feira",
+    "quinta-feira",
+    "sexta-feira",
     "sábado",
 ];
-const PORTUGUESE_WEEKDAYS_SHORT: [&'static str; 7] = ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."];
+const PORTUGUESE_WEEKDAYS_SHORT: [&'static str; 7] =
+    ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."];
 
 const RUSSIAN_MONTHS: [&'static str; 12] = [
-    "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
-    "октября", "ноября", "декабря",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
 ];
 const RUSSIAN_SHORT: [&'static str; 12] = [
-    "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.",
+    "янв.",
+    "февр.",
+    "мар.",
+    "апр.",
+    "мая",
+    "июн.",
+    "июл.",
+    "авг.",
+    "сент.",
+    "окт.",
+    "нояб.",
     "дек.",
 ];
 const RUSSIAN_WEEKDAYS: [&'static str; 7] = [
-    "воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота",
+    "воскресенье",
+    "понедельник",
+    "вторник",
+    "среда",
+    "четверг",
+    "пятница",
+    "суббота",
 ];
 const RUSSIAN_WEEKDAYS_SHORT: [&'static str; 7] = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 
 const JAPANESE_MONTHS: [&'static str; 12] = [
     "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
 ];
-const JAPANESE_WEEKDAYS: [&'static str; 7] =
-    ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"];
+const JAPANESE_WEEKDAYS: [&'static str; 7] = [
+    "日曜日",
+    "月曜日",
+    "火曜日",
+    "水曜日",
+    "木曜日",
+    "金曜日",
+    "土曜日",
+];
 const JAPANESE_WEEKDAYS_SHORT: [&'static str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
 
 const CHINESE_MONTHS: [&'static str; 12] = [
-    "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月",
+    "一月",
+    "二月",
+    "三月",
+    "四月",
+    "五月",
+    "六月",
+    "七月",
+    "八月",
+    "九月",
+    "十月",
+    "十一月",
+    "十二月",
 ];
-const CHINESE_WEEKDAYS: [&'static str; 7] =
-    ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
-const CHINESE_WEEKDAYS_SHORT: [&'static str; 7] = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const CHINESE_WEEKDAYS: [&'static str; 7] = [
+    "星期日",
+    "星期一",
+    "星期二",
+    "星期三",
+    "星期四",
+    "星期五",
+    "星期六",
+];
+const CHINESE_WEEKDAYS_SHORT: [&'static str; 7] =
+    ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 const KOREAN_MONTHS: [&'static str; 12] = [
     "1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월",
 ];
-const KOREAN_WEEKDAYS: [&'static str; 7] =
-    ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"];
+const KOREAN_WEEKDAYS: [&'static str; 7] = [
+    "일요일",
+    "월요일",
+    "화요일",
+    "수요일",
+    "목요일",
+    "금요일",
+    "토요일",
+];
 const KOREAN_WEEKDAYS_SHORT: [&'static str; 7] = ["일", "월", "화", "수", "목", "금", "토"];
 
 fn english() -> LocaleData {
@@ -431,8 +579,9 @@ pub(crate) fn parts_for(
         ));
     }
     let seconds = (epoch_millis / 1000.0).floor() as i64;
-    let date = time::OffsetDateTime::from_unix_timestamp(seconds)
-        .map_err(|_| super::super::Error::new(super::super::super::ErrorKind::Range, "invalid time value"))?;
+    let date = time::OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| {
+        super::super::Error::new(super::super::super::ErrorKind::Range, "invalid time value")
+    })?;
     let offset = super::super::date::local_offset(date, Some(&options.zone));
     let local = date.to_offset(offset);
     let weekday = match local.weekday() {
@@ -494,11 +643,7 @@ fn weekday_name(data: &LocaleData, weekday: usize, width: Width) -> &'static str
     }
 }
 
-fn time_parts(
-    options: &Options,
-    data: &LocaleData,
-    parts: &DateParts,
-) -> Vec<Part> {
+fn time_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Part> {
     let mut output = Vec::new();
     let hour12 = options.hour12(data);
     let (hour, period) = if hour12 {
@@ -515,29 +660,53 @@ fn time_parts(
         } else {
             hour.to_string()
         };
-        output.push(Part { kind: "hour", value: text });
+        output.push(Part {
+            kind: "hour",
+            value: text,
+        });
     }
     if options.minute.is_some() {
         if !output.is_empty() {
-            output.push(Part { kind: "literal", value: ":".into() });
+            output.push(Part {
+                kind: "literal",
+                value: ":".into(),
+            });
         }
-        output.push(Part { kind: "minute", value: pad2(parts.minute) });
+        output.push(Part {
+            kind: "minute",
+            value: pad2(parts.minute),
+        });
     }
     if options.second.is_some() {
         if !output.is_empty() {
-            output.push(Part { kind: "literal", value: ":".into() });
+            output.push(Part {
+                kind: "literal",
+                value: ":".into(),
+            });
         }
-        output.push(Part { kind: "second", value: pad2(parts.second) });
+        output.push(Part {
+            kind: "second",
+            value: pad2(parts.second),
+        });
     }
     if let Some(digits) = options.fractional {
         let digits = digits.min(9);
         let text = format!("{:09}", parts.nanosecond % 1_000_000_000);
-        output.push(Part { kind: "fractionalSecond", value: format!(".{}", &text[..digits as usize]) });
+        output.push(Part {
+            kind: "fractionalSecond",
+            value: format!(".{}", &text[..digits as usize]),
+        });
     }
     if let Some(period) = period {
         let space = if output.is_empty() { "" } else { " " };
-        output.push(Part { kind: "literal", value: space.into() });
-        output.push(Part { kind: "dayPeriod", value: period.to_owned() });
+        output.push(Part {
+            kind: "literal",
+            value: space.into(),
+        });
+        output.push(Part {
+            kind: "dayPeriod",
+            value: period.to_owned(),
+        });
     }
     if let Some(width) = options.time_zone_name {
         let seconds = parts.offset_seconds;
@@ -547,8 +716,14 @@ fn time_parts(
             Width::Long => format!("GMT{sign}{:02}:{:02}", minutes / 60, minutes % 60),
             _ => format!("GMT{sign}{:02}:{:02}", minutes / 60, minutes % 60),
         };
-        output.push(Part { kind: "literal", value: " ".into() });
-        output.push(Part { kind: "timeZoneName", value: text });
+        output.push(Part {
+            kind: "literal",
+            value: " ".into(),
+        });
+        output.push(Part {
+            kind: "timeZoneName",
+            value: text,
+        });
     }
     output
 }
@@ -557,12 +732,22 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
     let mut output: Vec<Part> = Vec::new();
     let month = options.month.unwrap_or(Month::Numeric);
     let month_text = match month {
-        Month::Long | Month::Narrow => {
-            Part { kind: "month", value: month_name(data, parts.month).to_owned() }
-        }
-        Month::Short => Part { kind: "month", value: month_short(data, parts.month).to_owned() },
-        Month::TwoDigit => Part { kind: "month", value: pad2(parts.month) },
-        Month::Numeric => Part { kind: "month", value: parts.month.to_string() },
+        Month::Long | Month::Narrow => Part {
+            kind: "month",
+            value: month_name(data, parts.month).to_owned(),
+        },
+        Month::Short => Part {
+            kind: "month",
+            value: month_short(data, parts.month).to_owned(),
+        },
+        Month::TwoDigit => Part {
+            kind: "month",
+            value: pad2(parts.month),
+        },
+        Month::Numeric => Part {
+            kind: "month",
+            value: parts.month.to_string(),
+        },
     };
     let day = Part {
         kind: "day",
@@ -601,10 +786,18 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
                         }
                     }
                     Words::Germanic | Words::Romance | Words::Italian => {
-                        if text_month && index == 1 { " ".to_owned() } else { separator.clone() }
+                        if text_month && index == 1 {
+                            " ".to_owned()
+                        } else {
+                            separator.clone()
+                        }
                     }
                     Words::Iberian => {
-                        if text_month { " de ".to_owned() } else { separator.clone() }
+                        if text_month {
+                            " de ".to_owned()
+                        } else {
+                            separator.clone()
+                        }
                     }
                     Words::Cjk | Words::Korean => {
                         if text_month {
@@ -614,7 +807,10 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
                         }
                     }
                 };
-                output.push(Part { kind: "literal", value: literal });
+                output.push(Part {
+                    kind: "literal",
+                    value: literal,
+                });
             }
             output.push(item);
         }
@@ -623,9 +819,21 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
     let mut body = joined(ordered);
     // CJK unit suffixes and the trailing dot of German-style day numbers.
     if matches!(data.words, Words::Cjk | Words::Korean) && text_month {
-        let unit_year = if matches!(data.words, Words::Korean) { "년 " } else { "年" };
-        let unit_month = if matches!(data.words, Words::Korean) { "월 " } else { "月" };
-        let unit_day = if matches!(data.words, Words::Korean) { "일" } else { "日" };
+        let unit_year = if matches!(data.words, Words::Korean) {
+            "년 "
+        } else {
+            "年"
+        };
+        let unit_month = if matches!(data.words, Words::Korean) {
+            "월 "
+        } else {
+            "月"
+        };
+        let unit_day = if matches!(data.words, Words::Korean) {
+            "일"
+        } else {
+            "日"
+        };
         let mut rebuilt = Vec::new();
         for part in body {
             let suffix = match part.kind {
@@ -634,9 +842,15 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
                 "day" => unit_day,
                 _ => "",
             };
-            rebuilt.push(Part { kind: part.kind, value: part.value });
+            rebuilt.push(Part {
+                kind: part.kind,
+                value: part.value,
+            });
             if !suffix.is_empty() {
-                rebuilt.push(Part { kind: "literal", value: suffix.to_owned() });
+                rebuilt.push(Part {
+                    kind: "literal",
+                    value: suffix.to_owned(),
+                });
             }
         }
         body = rebuilt;
@@ -647,7 +861,10 @@ fn date_parts(options: &Options, data: &LocaleData, parts: &DateParts) -> Vec<Pa
     }
     if let Some(weekday) = weekday {
         let mut with_weekday = vec![weekday];
-        with_weekday.push(Part { kind: "literal", value: ", ".into() });
+        with_weekday.push(Part {
+            kind: "literal",
+            value: ", ".into(),
+        });
         with_weekday.extend(body);
         output.extend(with_weekday);
     } else {
@@ -663,7 +880,11 @@ pub(crate) fn format_parts(
     let parts = parts_for(options, epoch_millis)?;
     let data = data(&options.locale);
     let mut output = Vec::new();
-    if options.year.is_some() || options.month.is_some() || options.day.is_some() || options.weekday.is_some() {
+    if options.year.is_some()
+        || options.month.is_some()
+        || options.day.is_some()
+        || options.weekday.is_some()
+    {
         output.extend(date_parts(options, &data, &parts));
     }
     if options.hour.is_some()

@@ -14,6 +14,10 @@ impl JsString {
         Self(units.into())
     }
 
+    pub(crate) fn weak_units(&self) -> std::rc::Weak<[u16]> {
+        Rc::downgrade(&self.0)
+    }
+
     pub fn units(&self) -> &[u16] {
         &self.0
     }

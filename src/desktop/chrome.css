@@ -203,3 +203,5 @@ textview.kaze-page-control text selection {
   padding: 10px;
   border-left: 1px solid alpha(currentColor, 0.18);
 }
+
+.kaze-tab.discarded { opacity: 0.55; }

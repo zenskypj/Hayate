@@ -29,6 +29,19 @@ pub(super) struct TreeIter {
     data: [*mut c_void; 3],
 }
 
+#[repr(C)]
+pub(super) struct GList {
+    pub data: *mut c_void,
+    pub next: *mut GList,
+    pub prev: *mut GList,
+}
+
+#[repr(C)]
+pub(super) struct SList {
+    pub data: *mut c_void,
+    pub next: *mut SList,
+}
+
 pub(super) const BOX_HORIZONTAL: c_int = 0;
 pub(super) const BOX_VERTICAL: c_int = 1;
 pub(super) const ALIGN_START: c_int = 1;
@@ -106,7 +119,11 @@ unsafe extern "C" {
     pub(super) fn gtk_check_button_new_with_label(label: *const c_char) -> *mut Widget;
     pub(super) fn gtk_toggle_button_get_active(button: *mut Widget) -> c_int;
     pub(super) fn gtk_dialog_new() -> *mut Widget;
-    pub(super) fn gtk_dialog_add_button(dialog: *mut Widget, label: *const c_char, response: c_int) -> *mut Widget;
+    pub(super) fn gtk_dialog_add_button(
+        dialog: *mut Widget,
+        label: *const c_char,
+        response: c_int,
+    ) -> *mut Widget;
     pub(super) fn gtk_dialog_get_content_area(dialog: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_dialog_set_default_response(dialog: *mut Widget, response: c_int);
     pub(super) fn gtk_dialog_response(dialog: *mut Widget, response: c_int);
@@ -114,6 +131,7 @@ unsafe extern "C" {
     pub(super) fn gtk_dialog_run(dialog: *mut Widget) -> c_int;
     pub(super) fn gtk_window_set_modal(window: *mut Widget, modal: c_int);
     pub(super) fn gtk_window_set_transient_for(window: *mut Widget, parent: *mut Widget);
+    pub(super) fn gtk_window_get_transient_for(window: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_entry_set_activates_default(entry: *mut Widget, setting: c_int);
     pub(super) fn gtk_entry_set_input_purpose(entry: *mut Widget, purpose: c_int);
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
@@ -121,7 +139,11 @@ unsafe extern "C" {
     pub(super) fn gtk_box_reorder_child(parent: *mut Widget, child: *mut Widget, position: c_int);
     pub(super) fn gtk_label_set_max_width_chars(label: *mut Widget, width: c_int);
     pub(super) fn gtk_notebook_set_show_tabs(notebook: *mut Widget, show: c_int);
-    pub(super) fn gtk_notebook_reorder_child(notebook: *mut Widget, child: *mut Widget, position: c_int);
+    pub(super) fn gtk_notebook_reorder_child(
+        notebook: *mut Widget,
+        child: *mut Widget,
+        position: c_int,
+    );
     pub(super) fn gtk_notebook_set_show_border(notebook: *mut Widget, show: c_int);
     pub(super) fn gtk_overlay_set_overlay_pass_through(
         overlay: *mut Widget,
@@ -155,7 +177,10 @@ unsafe extern "C" {
     pub(super) fn gtk_gesture_multi_press_new(widget: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_gesture_single_set_button(gesture: *mut Widget, button: c_uint);
     pub(super) fn gtk_gesture_single_get_current_sequence(gesture: *mut Widget) -> *mut c_void;
-    pub(super) fn gtk_gesture_get_last_event(gesture: *mut Widget, sequence: *mut c_void) -> *const GdkEvent;
+    pub(super) fn gtk_gesture_get_last_event(
+        gesture: *mut Widget,
+        sequence: *mut c_void,
+    ) -> *const GdkEvent;
     pub(super) fn gtk_event_controller_set_propagation_phase(gesture: *mut Widget, phase: c_int);
     pub(super) fn gtk_get_event_widget(event: *const GdkEvent) -> *mut Widget;
     pub(super) fn gtk_popover_new(relative_to: *mut Widget) -> *mut Widget;
@@ -172,6 +197,14 @@ unsafe extern "C" {
         confirm: c_int,
     );
     pub(super) fn gtk_file_chooser_get_file(chooser: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_file_chooser_get_files(chooser: *mut Widget) -> *mut SList;
+    pub(super) fn gtk_file_chooser_set_select_multiple(chooser: *mut Widget, multiple: c_int);
+    pub(super) fn gtk_file_chooser_set_local_only(chooser: *mut Widget, local: c_int);
+    pub(super) fn gtk_file_chooser_add_filter(chooser: *mut Widget, filter: *mut Widget);
+    pub(super) fn gtk_file_filter_new() -> *mut Widget;
+    pub(super) fn gtk_file_filter_set_name(filter: *mut Widget, name: *const c_char);
+    pub(super) fn gtk_file_filter_add_pattern(filter: *mut Widget, pattern: *const c_char);
+    pub(super) fn gtk_file_filter_add_mime_type(filter: *mut Widget, mime: *const c_char);
     pub(super) fn gtk_file_chooser_set_current_folder_file(
         chooser: *mut Widget,
         file: *mut Widget,
@@ -191,32 +224,73 @@ unsafe extern "C" {
     pub(super) fn gtk_list_box_insert(list: *mut Widget, child: *mut Widget, position: c_int);
     pub(super) fn gtk_list_box_select_row(list: *mut Widget, row: *mut Widget);
     pub(super) fn gtk_list_box_get_selected_row(list: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_list_box_get_selected_rows(list: *mut Widget) -> *mut GList;
+    pub(super) fn gtk_list_box_set_selection_mode(list: *mut Widget, mode: c_int);
     pub(super) fn gtk_popover_popdown(popover: *mut Widget);
     pub(super) fn gtk_popover_set_pointing_to(popover: *mut Widget, rect: *const GdkRectangle);
-    pub(super) fn gtk_clipboard_get_for_display(display: *mut Widget, selection: *mut c_void) -> *mut Widget;
+    pub(super) fn gtk_clipboard_get_for_display(
+        display: *mut Widget,
+        selection: *mut c_void,
+    ) -> *mut Widget;
     pub(super) fn gtk_clipboard_wait_for_text(clipboard: *mut Widget) -> *mut c_char;
     pub(super) fn gtk_clipboard_set_text(clipboard: *mut Widget, text: *const c_char, len: c_int);
     pub(super) fn gtk_clipboard_set_image(clipboard: *mut Widget, pixbuf: *mut c_void);
-    pub(super) fn gtk_drag_source_set(widget: *mut Widget, button_mask: c_uint, targets: *const c_void, count: c_int, actions: c_uint);
+    pub(super) fn gtk_drag_source_set(
+        widget: *mut Widget,
+        button_mask: c_uint,
+        targets: *const c_void,
+        count: c_int,
+        actions: c_uint,
+    );
     pub(super) fn gtk_drag_source_add_uri_targets(widget: *mut Widget);
-    pub(super) fn gtk_drag_dest_set(widget: *mut Widget, flags: c_uint, targets: *const c_void, count: c_int, actions: c_uint);
+    pub(super) fn gtk_drag_dest_set(
+        widget: *mut Widget,
+        flags: c_uint,
+        targets: *const c_void,
+        count: c_int,
+        actions: c_uint,
+    );
     pub(super) fn gtk_drag_dest_add_uri_targets(widget: *mut Widget);
     pub(super) fn gtk_target_list_new(targets: *const c_void, count: c_uint) -> *mut c_void;
     pub(super) fn gtk_target_list_add_uri_targets(targets: *mut c_void, info: c_uint);
     pub(super) fn gtk_target_list_unref(targets: *mut c_void);
-    pub(super) fn gtk_drag_begin_with_coordinates(widget: *mut Widget, targets: *mut c_void, actions: c_uint, button: c_int, event: *const GdkEvent, x: c_int, y: c_int) -> *mut c_void;
-    pub(super) fn gtk_drag_finish(context: *mut c_void, success: c_int, delete: c_int, time: c_uint);
+    pub(super) fn gtk_drag_begin_with_coordinates(
+        widget: *mut Widget,
+        targets: *mut c_void,
+        actions: c_uint,
+        button: c_int,
+        event: *const GdkEvent,
+        x: c_int,
+        y: c_int,
+    ) -> *mut c_void;
+    pub(super) fn gtk_drag_finish(
+        context: *mut c_void,
+        success: c_int,
+        delete: c_int,
+        time: c_uint,
+    );
     pub(super) fn gtk_drag_get_source_widget(context: *mut c_void) -> *mut Widget;
     pub(super) fn gtk_selection_data_get_uris(selection: *mut c_void) -> *mut *mut c_char;
-    pub(super) fn gtk_selection_data_set_uris(selection: *mut c_void, uris: *mut *mut c_char) -> c_int;
+    pub(super) fn gtk_selection_data_set_uris(
+        selection: *mut c_void,
+        uris: *mut *mut c_char,
+    ) -> c_int;
     pub(super) fn gtk_clipboard_store(clipboard: *mut Widget);
     pub(super) fn gtk_editable_copy_clipboard(editable: *mut Widget);
     pub(super) fn gtk_editable_paste_clipboard(editable: *mut Widget);
     pub(super) fn gtk_editable_cut_clipboard(editable: *mut Widget);
     pub(super) fn gtk_text_buffer_copy_clipboard(buffer: *mut Widget, clipboard: *mut Widget);
-    pub(super) fn gtk_text_buffer_paste_clipboard(buffer: *mut Widget, clipboard: *mut Widget,
-                                                   location: *mut c_void, editable: c_int);
-    pub(super) fn gtk_text_buffer_cut_clipboard(buffer: *mut Widget, clipboard: *mut Widget, editable: c_int);
+    pub(super) fn gtk_text_buffer_paste_clipboard(
+        buffer: *mut Widget,
+        clipboard: *mut Widget,
+        location: *mut c_void,
+        editable: c_int,
+    );
+    pub(super) fn gtk_text_buffer_cut_clipboard(
+        buffer: *mut Widget,
+        clipboard: *mut Widget,
+        editable: c_int,
+    );
     pub(super) fn gtk_entry_set_alignment(entry: *mut Widget, align: f32);
     pub(super) fn gtk_text_view_set_justification(view: *mut Widget, justification: c_int);
     pub(super) fn gtk_menu_item_new_with_label(label: *const c_char) -> *mut Widget;
@@ -226,7 +300,10 @@ unsafe extern "C" {
     pub(super) fn gtk_popover_set_position(popover: *mut Widget, position: c_int);
     pub(super) fn gtk_scrolled_window_set_min_content_height(window: *mut Widget, height: c_int);
     pub(super) fn gtk_scrolled_window_set_max_content_height(window: *mut Widget, height: c_int);
-    pub(super) fn gtk_scrolled_window_set_propagate_natural_height(window: *mut Widget, propagate: c_int);
+    pub(super) fn gtk_scrolled_window_set_propagate_natural_height(
+        window: *mut Widget,
+        propagate: c_int,
+    );
     pub(super) fn gtk_scrolled_window_get_vadjustment(window: *mut Widget) -> *mut Adjustment;
     pub(super) fn gtk_separator_new(orientation: c_int) -> *mut Widget;
     pub(super) fn gtk_stack_new() -> *mut Widget;
@@ -236,6 +313,7 @@ unsafe extern "C" {
     pub(super) fn gtk_main();
     pub(super) fn gtk_main_quit();
     pub(super) fn gtk_window_new(kind: c_int) -> *mut Widget;
+    pub(super) fn gtk_window_present(window: *mut Widget);
     pub(super) fn gtk_window_set_titlebar(window: *mut Widget, titlebar: *mut Widget);
     pub(super) fn gtk_header_bar_new() -> *mut Widget;
     pub(super) fn gtk_header_bar_set_custom_title(header: *mut Widget, title: *mut Widget);
@@ -270,8 +348,12 @@ unsafe extern "C" {
     pub(super) fn gtk_list_box_row_get_index(row: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_get_toplevel(widget: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_widget_translate_coordinates(
-        widget: *mut Widget, dest: *mut Widget, x: c_int, y: c_int,
-        dest_x: *mut c_int, dest_y: *mut c_int,
+        widget: *mut Widget,
+        dest: *mut Widget,
+        x: c_int,
+        y: c_int,
+        dest_x: *mut c_int,
+        dest_y: *mut c_int,
     ) -> c_int;
     pub(super) fn gtk_entry_set_width_chars(entry: *mut Widget, width: c_int);
     pub(super) fn gtk_entry_set_max_length(entry: *mut Widget, length: c_int);
@@ -350,6 +432,7 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_set_margin_start(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_set_margin_end(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_set_margin_top(widget: *mut Widget, margin: c_int);
+    pub(super) fn gtk_widget_set_margin_bottom(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_get_allocated_width(widget: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_get_allocated_height(widget: *mut Widget) -> c_int;
 }
@@ -372,7 +455,9 @@ unsafe extern "C" {
     pub(super) fn gdk_screen_get_default() -> *mut Widget;
     pub(super) fn gdk_event_get_button(event: *const GdkEvent, button: *mut c_uint) -> c_int;
     #[cfg(windows)]
-    pub(super) fn gdk_win32_window_get_handle(window: *mut GdkWindow) -> windows_sys::Win32::Foundation::HWND;
+    pub(super) fn gdk_win32_window_get_handle(
+        window: *mut GdkWindow,
+    ) -> windows_sys::Win32::Foundation::HWND;
     pub(super) fn gdk_atom_intern_static_string(name: *const c_char) -> *mut c_void;
     pub(super) fn gdk_event_get_scroll_direction(
         event: *const GdkEvent,
@@ -424,6 +509,8 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libglib-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub(super) fn g_free(data: *mut c_void);
+    pub(super) fn g_slist_free(list: *mut SList);
+    pub(super) fn g_list_free(list: *mut GList);
     pub(super) fn g_strfreev(strings: *mut *mut c_char);
     pub(super) fn g_get_user_special_dir(directory: c_int) -> *const c_char;
     pub(super) fn g_timeout_add(

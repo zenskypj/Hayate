@@ -74,8 +74,18 @@ impl Realm {
             (prototype, "toString", 0, Method::ToString),
             (prototype, "toUTCString", 0, Method::UtcString),
             (prototype, "toLocaleString", 0, Method::ToLocaleString),
-            (prototype, "toLocaleDateString", 0, Method::ToLocaleDateString),
-            (prototype, "toLocaleTimeString", 0, Method::ToLocaleTimeString),
+            (
+                prototype,
+                "toLocaleDateString",
+                0,
+                Method::ToLocaleDateString,
+            ),
+            (
+                prototype,
+                "toLocaleTimeString",
+                0,
+                Method::ToLocaleTimeString,
+            ),
             (prototype, "toDateString", 0, Method::ToDateString),
             (prototype, "toTimeString", 0, Method::ToTimeString),
             (prototype, "toGMTString", 0, Method::UtcString),
@@ -255,7 +265,11 @@ impl Realm {
             Method::ToLocaleString | Method::ToLocaleDateString | Method::ToLocaleTimeString => {
                 let args: Vec<Value> = arguments.collect();
                 let Some(millis) = self.date_value(&receiver) else {
-                    return Err(Error::new(ErrorKind::Type, "Date method called on incompatible receiver").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "Date method called on incompatible receiver",
+                    )
+                    .into());
                 };
                 if !millis.is_finite() {
                     return Ok(Value::String("Invalid Date".into()));
@@ -284,7 +298,11 @@ impl Realm {
             }
             Method::ToDateString | Method::ToTimeString => {
                 let Some(millis) = self.date_value(&receiver) else {
-                    return Err(Error::new(ErrorKind::Type, "Date method called on incompatible receiver").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "Date method called on incompatible receiver",
+                    )
+                    .into());
                 };
                 if !millis.is_finite() {
                     return Ok(Value::String("Invalid Date".into()));
@@ -344,13 +362,23 @@ impl Realm {
                     } else {
                         value + f64::from(local_offset(date, zone).whole_seconds()) * 1000.0
                     };
-                    let date = if utc { date } else { date.to_offset(local_offset(date, zone)) };
+                    let date = if utc {
+                        date
+                    } else {
+                        date.to_offset(local_offset(date, zone))
+                    };
                     let adjusted = wall + (day.trunc() - f64::from(date.day())) * DAY_MS;
-                    time_clip(if utc { adjusted } else { wall_to_utc(adjusted, zone) })
+                    time_clip(if utc {
+                        adjusted
+                    } else {
+                        wall_to_utc(adjusted, zone)
+                    })
                 } else {
                     f64::NAN
                 };
-                let Value::Object(id) = receiver else { unreachable!() };
+                let Value::Object(id) = receiver else {
+                    unreachable!()
+                };
                 self.objects[id.0].kind = ObjectKind::Date(value);
                 Ok(Value::Number(value))
             }
@@ -362,7 +390,8 @@ impl Realm {
                     ClockField::Milliseconds => 3,
                 };
                 let mut supplied = [None; 4];
-                supplied[first] = Some(self.as_number(arguments.next().unwrap_or(Value::Undefined))?);
+                supplied[first] =
+                    Some(self.as_number(arguments.next().unwrap_or(Value::Undefined))?);
                 for (slot, argument) in supplied[first + 1..].iter_mut().zip(arguments) {
                     *slot = Some(self.as_number(argument)?);
                 }
@@ -370,7 +399,11 @@ impl Realm {
                     return Ok(Value::Number(f64::NAN));
                 };
                 let zone = self.web_time_zone.as_ref();
-                let date = if utc { date } else { date.to_offset(local_offset(date, zone)) };
+                let date = if utc {
+                    date
+                } else {
+                    date.to_offset(local_offset(date, zone))
+                };
                 let defaults = [
                     f64::from(date.hour()),
                     f64::from(date.minute()),
@@ -382,7 +415,9 @@ impl Realm {
                 let time = hour * 3_600_000.0 + minute * 60_000.0 + second * 1000.0 + millisecond;
                 let wall = millis(date.date().midnight().assume_utc()) + time;
                 let clipped = time_clip(if utc { wall } else { wall_to_utc(wall, zone) });
-                let Value::Object(id) = receiver else { unreachable!() };
+                let Value::Object(id) = receiver else {
+                    unreachable!()
+                };
                 self.objects[id.0].kind = ObjectKind::Date(clipped);
                 Ok(Value::Number(clipped))
             }

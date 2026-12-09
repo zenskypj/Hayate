@@ -249,7 +249,10 @@ fn render_url(
         }
         let stop = std::time::Instant::now() + std::time::Duration::from_millis(350);
         while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
-            let Some(delay) = page.next_embedded_task_delay().filter(|delay| *delay <= remaining) else {
+            let Some(delay) = page
+                .next_embedded_task_delay()
+                .filter(|delay| *delay <= remaining)
+            else {
                 break;
             };
             std::thread::sleep(delay);
@@ -270,7 +273,9 @@ fn render_url(
         if retry {
             network.refresh_assets(&mut page, &cancel);
         }
-        if !retry && !work_started && !page.has_pending_fetch()
+        if !retry
+            && !work_started
+            && !page.has_pending_fetch()
             && page.next_timer_delay() != Some(std::time::Duration::ZERO)
         {
             settled = Some(layout);
@@ -289,8 +294,10 @@ fn render_url(
         settled = None;
         let stop = std::time::Instant::now() + std::time::Duration::from_secs(4);
         while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
-            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_millis(300)))
-            {
+            if run_page_tasks(
+                page.scripts(),
+                remaining.min(std::time::Duration::from_millis(300)),
+            ) {
                 page.sync_script_url();
                 network.refresh_assets(&mut page, &cancel);
             }
@@ -312,14 +319,18 @@ fn render_url(
         if page.scripts().has_pending_window_tasks()
             && let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
         {
-            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_secs(5))) {
+            if run_page_tasks(
+                page.scripts(),
+                remaining.min(std::time::Duration::from_secs(5)),
+            ) {
                 page.sync_script_url();
                 network.refresh_assets(&mut page, &cancel);
                 settled = None;
             }
             continue;
         }
-        let Some(delay) = page.next_embedded_task_delay()
+        let Some(delay) = page
+            .next_embedded_task_delay()
             .filter(|delay| std::time::Instant::now() + *delay < deadline)
         else {
             eprintln!("Capture reached the time limit while loading embedded documents.");
@@ -398,8 +409,56 @@ fn render_html(
     Ok(())
 }
 
+// This runs before main creates any worker threads. Children inherit the
+// opt-in configuration; sandboxed children never open the diagnostic file.
+fn configure_diagnostic_options(arguments: &mut Vec<std::ffi::OsString>) -> Result<(), String> {
+    let mut index = 0;
+    while index < arguments.len() {
+        if arguments[index] == "--log-unsupported" {
+            if index + 1 == arguments.len() {
+                return Err("--log-unsupported requires a JSONL output path".into());
+            }
+            let path = arguments.remove(index + 1);
+            arguments.remove(index);
+            let mut modes = env::var("KAZE_LOG").unwrap_or_default();
+            if !modes.split(',').any(|mode| mode.trim() == "unsupported") {
+                if !modes.is_empty() {
+                    modes.push(',');
+                }
+                modes.push_str("unsupported");
+            }
+            // SAFETY: main has not started threads or called host libraries.
+            unsafe {
+                env::set_var("KAZE_LOG", modes);
+                env::set_var("KAZE_UNSUPPORTED_LOG", path);
+            }
+        } else if arguments[index] == "--log-unsupported-full-urls" {
+            arguments.remove(index);
+            // SAFETY: same single-threaded initialization as above.
+            unsafe {
+                env::set_var("KAZE_LOG_URLS", "full");
+            }
+        } else {
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
-    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    let mut arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    if let Err(error) = configure_diagnostic_options(&mut arguments) {
+        eprintln!("Kaze: {error}");
+        return ExitCode::FAILURE;
+    }
+    let worker = arguments
+        .first()
+        .is_some_and(|arg| arg == "--engine-worker" || arg == "--sandbox-worker");
+    let private =
+        arguments.iter().any(|arg| arg == "--private") || env::var_os("KAZE_PRIVATE").is_some();
+    kaze::diagnostics::initialize(worker, private);
+    kaze::diagnostics::set_page_url(&url::Url::parse("about:blank").unwrap());
+    let _diagnostic_flush = kaze::diagnostics::FlushOnExit;
     #[cfg(windows)]
     if arguments == ["--prepare-installed-worker"] {
         let result = sandbox::prepare_installed_worker();
@@ -428,7 +487,9 @@ fn main() -> ExitCode {
     if let Some((flag, args)) = arguments.split_first() {
         let result = match flag.to_str() {
             Some("--page-sandbox-probe") => Some(sandbox::run_page_probe(args)),
-            Some("--check-page-sandbox") if args.is_empty() => Some(sandbox::check_installed_page_worker()),
+            Some("--check-page-sandbox") if args.is_empty() => {
+                Some(sandbox::check_installed_page_worker())
+            }
             _ => None,
         };
         if let Some(result) = result {
@@ -472,6 +533,15 @@ fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
             return report(error.to_string());
         }
         return match kaze::resources::run_image_worker(io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if worker && arguments == ["--render-pdf", "-"] {
+        if let Err(error) = sandbox::restrict() {
+            return report(error.to_string());
+        }
+        return match kaze::pdf::run_pdf_worker(io::stdin().lock(), io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };
@@ -578,14 +648,42 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
     use serde_json::json;
 
     match arguments {
-        [flag, listing] if flag == "--install-extension" => {
+        [flag, listing] | [flag, listing, _] if flag == "--install-extension" => {
+            use std::io::{IsTerminal, Write};
+            let yes = arguments.get(2).is_some_and(|flag| flag == "--yes");
+            if arguments.len() == 3 && !yes {
+                return Err("確認を省略するには --yes を指定してください。".into());
+            }
             let listing = url::Url::parse(&listing.to_string_lossy())?;
             let mut registry = Registry::open_default()?;
-            let outcome = kaze::browser::Network::default().install_extension(
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let prepared = kaze::browser::Network::default().prepare_extension_install(
                 &listing,
                 &mut registry,
-                &std::sync::atomic::AtomicBool::new(false),
+                &cancel,
             )?;
+            eprintln!("{}", prepared.request.disclosure());
+            let mut approved = yes;
+            if prepared.request.confirmation_required && !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(
+                        "権限の許可が必要です。対話端末で確認するか --yes を明示してください。"
+                            .into(),
+                    );
+                }
+                let confirm = |question: &str| -> std::io::Result<bool> {
+                    eprint!("{question} [yes/no]: ");
+                    std::io::stderr().flush()?;
+                    let mut answer = String::new();
+                    std::io::stdin().read_line(&mut answer)?;
+                    Ok(answer.trim().eq_ignore_ascii_case("yes"))
+                };
+                approved = confirm("これらの権限を許可してインストールしますか？")?;
+                if approved && prepared.request.permissions.powerful() {
+                    approved = confirm("強い権限を要求しています。本当にインストールしますか？")?;
+                }
+            }
+            let outcome = registry.confirm_install(prepared, approved, &cancel)?;
             let (status, entry) = match outcome {
                 InstallOutcome::Installed(entry) => ("installed", entry),
                 InstallOutcome::Updated(entry) => ("updated", entry),
@@ -629,6 +727,21 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
 }
 
 fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
+    if arguments.first().is_some_and(|flag| flag == "--private") {
+        let rest = &arguments[1..];
+        let skip = usize::from(rest.first().is_some_and(|flag| flag == "--browse"));
+        let addresses = rest[skip..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        return match kaze::desktop::run_private(addresses) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if arguments.first().is_some_and(|flag| {
         flag == "--install-extension"
             || flag == "--list-extensions"
@@ -716,10 +829,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             }
         };
     }
-    if arguments
-        .first()
-        .is_some_and(|flag| flag == "--probe-url")
-    {
+    if arguments.first().is_some_and(|flag| flag == "--probe-url") {
         let mut url = None;
         let mut seconds = 5;
         let mut script = None;
@@ -872,7 +982,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         }
     } else {
         println!(
-            "Kaze engine {}\nUsage: kaze [--browse] [address ...]\n       kaze [--script-off] (--parse-html <path|-> | --parse-fragment <context> <path|->)\n       kaze [--sandbox] (--run-js | --check-js | --run-html) <path|->\n       kaze --render-html <path|-> <output.png> [width [height]]\n       kaze --render-url <url> <output.png> [width [height]]\n       kaze (--inspect-extension | --run-extension) <directory|xpi|crx>\n       kaze --download-extension <store-listing-url> <output-file>\n       kaze --install-extension <store-listing-url>\n       kaze --list-extensions\n       kaze (--enable-extension | --disable-extension | --remove-extension) <chrome|firefox> <id>",
+            "Kaze engine {}\nGlobal options: --log-unsupported <output.jsonl> [--log-unsupported-full-urls]\nUsage: kaze [--private] [--browse] [address ...]\n       kaze [--script-off] (--parse-html <path|-> | --parse-fragment <context> <path|->)\n       kaze [--sandbox] (--run-js | --check-js | --run-html) <path|->\n       kaze --render-html <path|-> <output.png> [width [height]]\n       kaze --render-url <url> <output.png> [width [height]]\n       kaze (--inspect-extension | --run-extension) <directory|xpi|crx>\n       kaze --download-extension <store-listing-url> <output-file>\n       kaze --install-extension <store-listing-url> [--yes]\n       kaze --list-extensions\n       kaze (--enable-extension | --disable-extension | --remove-extension) <chrome|firefox> <id>",
             env!("CARGO_PKG_VERSION")
         );
         if arguments.is_empty() || arguments == ["--help"] {

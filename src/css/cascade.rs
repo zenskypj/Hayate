@@ -48,17 +48,18 @@ pub struct Cascade {
     pub(crate) has_container_queries: bool,
     pub(crate) containers: HashMap<NodeId, QueryContainer>,
     viewport: Option<Viewport>,
+    pub(super) web_font_context: Option<u64>,
     layers: [Layers; 2],
     pub(crate) has_generated_rules: bool,
     pub(crate) has_placeholder_rules: bool,
     pub(super) keyframes: HashMap<String, Vec<(f64, Declaration)>>,
     pub(crate) animation_time: Option<f64>,
+    pub(crate) transitions: Option<Rc<RefCell<super::TransitionState>>>,
     pub(crate) pending_animation: Cell<bool>,
     /// Custom-property maps shared between siblings that declare the same
     /// values on top of the same parent style.
-    pub(super) custom_cache: RefCell<
-        HashMap<(usize, String), Rc<HashMap<String, Vec<super::syntax::Component>>>>,
-    >,
+    pub(super) custom_cache:
+        RefCell<HashMap<(usize, String), Rc<HashMap<String, Vec<super::syntax::Component>>>>>,
     /// Computed styles shared between elements with identical style inputs.
     pub(super) style_cache: RefCell<HashMap<(usize, u64, u64), Rc<crate::css::ComputedStyle>>>,
     /// Diagnostic switch that disables style sharing for comparisons.
@@ -94,19 +95,32 @@ const CONTAINER_UNITS: &[&str] = &["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
 fn uses_container_units(values: &[Component]) -> bool {
     values.iter().any(|value| match value {
         Component::Token(Token::Dimension(_, unit)) => CONTAINER_UNITS
-            .iter().any(|name| unit.eq_ignore_ascii_case(name)),
-        Component::Function { arguments: values, .. } | Component::Block { values, .. } => {
-            uses_container_units(values)
+            .iter()
+            .any(|name| unit.eq_ignore_ascii_case(name)),
+        Component::Function {
+            arguments: values, ..
         }
+        | Component::Block { values, .. } => uses_container_units(values),
         _ => false,
     })
 }
 
 impl ContainerQuery {
-    fn matches(&self, document: &Document, node: NodeId, containers: &HashMap<NodeId, QueryContainer>) -> bool {
+    fn matches(
+        &self,
+        document: &Document,
+        node: NodeId,
+        containers: &HashMap<NodeId, QueryContainer>,
+    ) -> bool {
         for ancestor in crate::html::forms::ancestors(document, node) {
-            let Some(container) = containers.get(&ancestor) else { continue };
-            if self.name.as_ref().is_some_and(|name| !container.names.contains(name)) {
+            let Some(container) = containers.get(&ancestor) else {
+                continue;
+            };
+            if self
+                .name
+                .as_ref()
+                .is_some_and(|name| !container.names.contains(name))
+            {
                 continue;
             }
             let mut condition = self.prelude.clone();
@@ -122,14 +136,31 @@ impl ContainerQuery {
 }
 
 impl Cascade {
-    pub(super) fn container_units(&self, document: &Document, node: NodeId, viewport: Viewport,
-                                   pseudo: bool, vertical: bool) -> Option<[f64; 4]> {
+    pub(super) fn container_units(
+        &self,
+        document: &Document,
+        node: NodeId,
+        viewport: Viewport,
+        pseudo: bool,
+        vertical: bool,
+    ) -> Option<[f64; 4]> {
         if self.containers.is_empty() {
-            return vertical.then_some([viewport.width, viewport.height, viewport.height, viewport.width]);
+            return vertical.then_some([
+                viewport.width,
+                viewport.height,
+                viewport.height,
+                viewport.width,
+            ]);
         }
         let mut physical = [None, None];
-        for ancestor in pseudo.then_some(node).into_iter().chain(crate::html::forms::ancestors(document, node)) {
-            let Some(container) = self.containers.get(&ancestor) else { continue };
+        for ancestor in pseudo
+            .then_some(node)
+            .into_iter()
+            .chain(crate::html::forms::ancestors(document, node))
+        {
+            let Some(container) = self.containers.get(&ancestor) else {
+                continue;
+            };
             let both = container.kind == super::ContainerType::Size;
             if both || !container.vertical {
                 physical[0].get_or_insert(container.size.width);
@@ -143,7 +174,11 @@ impl Cascade {
         }
         let width = physical[0].unwrap_or(viewport.width);
         let height = physical[1].unwrap_or(viewport.height);
-        Some(if vertical { [width, height, height, width] } else { [width, height, width, height] })
+        Some(if vertical {
+            [width, height, height, width]
+        } else {
+            [width, height, width, height]
+        })
     }
 }
 
@@ -153,7 +188,9 @@ fn map_container_axes(parts: &mut [Component], vertical: bool, needs_block: &mut
             Component::Block { values, .. } => map_container_axes(values, vertical, needs_block),
             Component::Token(Token::Ident(word)) => {
                 let lower = word.to_ascii_lowercase();
-                let (prefix, feature) = lower.strip_prefix("min-").map(|x| ("min-", x))
+                let (prefix, feature) = lower
+                    .strip_prefix("min-")
+                    .map(|x| ("min-", x))
                     .or_else(|| lower.strip_prefix("max-").map(|x| ("max-", x)))
                     .unwrap_or(("", lower.as_str()));
                 let axis = match feature {
@@ -371,6 +408,7 @@ impl Cascade {
     ) -> Self {
         let mut cascade = Self {
             viewport: Some(viewport),
+            web_font_context: resources.web_fonts.as_ref().map(|fonts| fonts.id),
             share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
             trace: std::env::var_os("KAZE_TRACE").is_some(),
             ..Self::default()
@@ -383,7 +421,8 @@ impl Cascade {
                 && let Some(style) = node.attribute("style")
             {
                 let style = style.to_ascii_lowercase();
-                cascade.has_container_queries = CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
+                cascade.has_container_queries =
+                    CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
             }
             if node.namespace() != Some(Namespace::Html)
                 || !node
@@ -480,13 +519,16 @@ impl Cascade {
                     if let Some(selectors) = parse_selector_list(prelude) {
                         for selector in &selectors {
                             match selector.pseudo {
-                                Some(super::PseudoElement::Placeholder) => self.has_placeholder_rules = true,
+                                Some(super::PseudoElement::Placeholder) => {
+                                    self.has_placeholder_rules = true
+                                }
                                 Some(_) => self.has_generated_rules = true,
                                 None => {}
                             }
                         }
                         let declarations = parse_declarations(block);
-                        self.has_container_queries |= declarations.iter()
+                        self.has_container_queries |= declarations
+                            .iter()
                             .any(|item| uses_container_units(&item.value));
                         self.subjects.add(&selectors, self.rules.len());
                         self.rules.push(StyleRule {
@@ -515,20 +557,34 @@ impl Cascade {
                         }
                     }
                 }
-                Rule::At { name, prelude, block: Some(block) } if name.eq_ignore_ascii_case("container") => {
-                    let first = prelude.iter().position(|part| !matches!(part, Component::Token(Token::Whitespace)));
+                Rule::At {
+                    name,
+                    prelude,
+                    block: Some(block),
+                } if name.eq_ignore_ascii_case("container") => {
+                    let first = prelude
+                        .iter()
+                        .position(|part| !matches!(part, Component::Token(Token::Whitespace)));
                     if let Some(first) = first {
                         let (name, start) = match &prelude[first] {
-                            Component::Token(Token::Ident(name)) if !name.eq_ignore_ascii_case("not") => {
+                            Component::Token(Token::Ident(name))
+                                if !name.eq_ignore_ascii_case("not") =>
+                            {
                                 (Some(name.clone()), first + 1)
                             }
                             _ => (None, first),
                         };
-                        if !prelude[start..].iter().any(|part| matches!(part, Component::Block { .. })) {
+                        if !prelude[start..]
+                            .iter()
+                            .any(|part| matches!(part, Component::Block { .. }))
+                        {
                             continue;
                         }
                         self.has_container_queries = true;
-                        self.building_queries.push(ContainerQuery { name, prelude: prelude[start..].to_vec() });
+                        self.building_queries.push(ContainerQuery {
+                            name,
+                            prelude: prelude[start..].to_vec(),
+                        });
                         self.collect(&rules_from_components(block.clone()), origin, parent);
                         self.building_queries.pop();
                     }
@@ -545,19 +601,40 @@ impl Cascade {
                     {
                         let mut frames = Vec::new();
                         for rule in rules_from_components(block.clone()).rules {
-                            let Rule::Qualified { prelude, block } = rule else { continue };
+                            let Rule::Qualified { prelude, block } = rule else {
+                                continue;
+                            };
                             let declarations = parse_declarations(&block);
-                            for part in prelude.split(|part| matches!(part, Component::Token(Token::Comma))) {
-                                let mut selector = part.iter().filter(|part| !matches!(part, Component::Token(Token::Whitespace)));
+                            for part in
+                                prelude.split(|part| matches!(part, Component::Token(Token::Comma)))
+                            {
+                                let mut selector = part.iter().filter(|part| {
+                                    !matches!(part, Component::Token(Token::Whitespace))
+                                });
                                 let offset = match (selector.next(), selector.next()) {
-                                    (Some(Component::Token(Token::Ident(word))), None) if word.eq_ignore_ascii_case("from") => 0.0,
-                                    (Some(Component::Token(Token::Ident(word))), None) if word.eq_ignore_ascii_case("to") => 1.0,
+                                    (Some(Component::Token(Token::Ident(word))), None)
+                                        if word.eq_ignore_ascii_case("from") =>
+                                    {
+                                        0.0
+                                    }
+                                    (Some(Component::Token(Token::Ident(word))), None)
+                                        if word.eq_ignore_ascii_case("to") =>
+                                    {
+                                        1.0
+                                    }
                                     (Some(Component::Token(Token::Percentage(number))), None)
-                                        if (0.0..=100.0).contains(&number.value) => number.value * 0.01,
+                                        if (0.0..=100.0).contains(&number.value) =>
+                                    {
+                                        number.value * 0.01
+                                    }
                                     _ => continue,
                                 };
-                                frames.extend(declarations.iter().filter(|value| !value.important)
-                                    .map(|value| (offset, value.clone())));
+                                frames.extend(
+                                    declarations
+                                        .iter()
+                                        .filter(|value| !value.important)
+                                        .map(|value| (offset, value.clone())),
+                                );
                             }
                         }
                         frames.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -576,6 +653,22 @@ impl Cascade {
                         && super::supports::matches(prelude)) =>
                 {
                     self.collect(&rules_from_components(block.clone()), origin, parent);
+                }
+                Rule::At { name, .. }
+                    if ![
+                        "media",
+                        "supports",
+                        "container",
+                        "layer",
+                        "keyframes",
+                        "font-face",
+                        "import",
+                        "charset",
+                    ]
+                    .iter()
+                    .any(|known| name.eq_ignore_ascii_case(known)) =>
+                {
+                    crate::diagnostics::record("css-at-rule", name);
                 }
                 _ => {}
             }
@@ -604,7 +697,8 @@ impl Cascade {
         }
         let mut candidates = Vec::new();
         let element = document.node(node);
-        let svg_viewport = element.namespace() == Some(Namespace::Svg) && element.name() == Some("svg");
+        let svg_viewport =
+            element.namespace() == Some(Namespace::Svg) && element.name() == Some("svg");
         if pseudo.is_none() && (element.namespace() == Some(Namespace::Html) || svg_viewport) {
             let tag = element.name().unwrap_or_default();
             let mut hint = |name: &str, value: &str| {
@@ -679,7 +773,9 @@ impl Cascade {
                     hint("float", &align);
                 }
             }
-            if tag == "iframe" && let Some(value) = element.attribute("frameborder") {
+            if tag == "iframe"
+                && let Some(value) = element.attribute("frameborder")
+            {
                 let value = value.trim_ascii_start();
                 let digits = value
                     .strip_prefix(['+', '-'])
@@ -728,7 +824,11 @@ impl Cascade {
             if self.trace {
                 CANDIDATES.with(|value| value.set(value.get() + 1));
             }
-            if !rule.queries.iter().all(|query| query.matches(document, node, &self.containers)) {
+            if !rule
+                .queries
+                .iter()
+                .all(|query| query.matches(document, node, &self.containers))
+            {
                 continue;
             }
             let selectors = subjects
@@ -768,9 +868,8 @@ impl Cascade {
             }
         }
         if let Some(match_started) = match_started {
-            MATCH_NANOS.with(|nanos| {
-                nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3)
-            });
+            MATCH_NANOS
+                .with(|nanos| nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3));
         }
         if pseudo.is_none()
             && let Some(inline) = document.node(node).attribute("style")
@@ -800,7 +899,8 @@ impl Cascade {
         }
         candidates.sort_by_key(|(priority, _)| *priority);
         if let Some(started) = started {
-            ORDERED_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
+            ORDERED_NANOS
+                .with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
         }
         candidates
             .into_iter()

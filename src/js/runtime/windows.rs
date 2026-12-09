@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -202,10 +202,22 @@ impl Realm {
                 Attributes::accessor(Value::Object(getter), Value::Undefined),
             );
         }
-        let get = self.function_builtin("get frameBorder", 0, Native::Window(Method::FrameBorder(false)));
-        let set = self.function_builtin("set frameBorder", 1, Native::Window(Method::FrameBorder(true)));
+        let get = self.function_builtin(
+            "get frameBorder",
+            0,
+            Native::Window(Method::FrameBorder(false)),
+        );
+        let set = self.function_builtin(
+            "set frameBorder",
+            1,
+            Native::Window(Method::FrameBorder(true)),
+        );
         self.define_accessor(
-            prototype, "frameBorder", Value::Object(get), Some(Value::Object(set)), true,
+            prototype,
+            "frameBorder",
+            Value::Object(get),
+            Some(Value::Object(set)),
+            true,
         );
     }
 
@@ -333,8 +345,7 @@ impl Realm {
             let mut position = [0.0; 2];
             if let Some(Value::Object(_)) = arguments.first() {
                 for (index, name) in ["left", "top"].into_iter().enumerate() {
-                    let value =
-                        self.read_property(&arguments[0], &name.into())?;
+                    let value = self.read_property(&arguments[0], &name.into())?;
                     let number = if value.nullish() {
                         0.0
                     } else {
@@ -353,14 +364,21 @@ impl Realm {
                     *slot = if number.is_finite() { number } else { 0.0 };
                 }
             }
-            let base = if absolute { [0.0, 0.0] } else { self.window_scroll };
+            let base = if absolute {
+                [0.0, 0.0]
+            } else {
+                self.window_scroll
+            };
             self.window_scroll = [
                 (base[0] + position[0]).max(0.0),
                 (base[1] + position[1]).max(0.0),
             ];
             return Ok(Value::Undefined);
         }
-        if matches!(method, Method::ContentWindow | Method::ContentDocument | Method::FrameBorder(_)) {
+        if matches!(
+            method,
+            Method::ContentWindow | Method::ContentDocument | Method::FrameBorder(_)
+        ) {
             if let Value::Object(id) = receiver
                 && let ObjectKind::DomNode(node) = self.objects[id.0].kind
                 && forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe")
@@ -371,12 +389,16 @@ impl Realm {
                         let value = self.as_string(value)?.to_string_lossy();
                         self.allocate()?;
                         self.dom.as_mut().unwrap().document.set_attribute(
-                            node, "frameborder".into(), Some(value),
+                            node,
+                            "frameborder".into(),
+                            Some(value),
                         );
                         return Ok(Value::Undefined);
                     }
                     let entry = self.dom.as_ref().unwrap().document.node(node);
-                    return Ok(Value::String(entry.attribute("frameborder").unwrap_or("").into()));
+                    return Ok(Value::String(
+                        entry.attribute("frameborder").unwrap_or("").into(),
+                    ));
                 }
                 return self.iframe_window(node, matches!(method, Method::ContentDocument));
             }
@@ -461,7 +483,14 @@ impl Realm {
                 "The target frame cannot receive transferred ports".into(),
             )?));
         }
-        let ports = self.detach_transferred_ports(&transfer, target.as_ref())?;
+        let prepared = self.prepare_transfers(&transfer)?;
+        let data = super::structured_clone::Graph::capture_with_ports(
+            self,
+            data,
+            MAX_BYTES / MAX_QUEUED_MESSAGES,
+            &prepared.ports,
+        )?;
+        let ports = self.commit_transfers(prepared, target.as_ref())?;
         if self.trace_enabled {
             eprintln!(
                 "KAZE_WINDOW post ports={} target={}",
@@ -469,12 +498,6 @@ impl Realm {
                 target.is_some()
             );
         }
-        let data = self.packet(
-            data,
-            &mut HashSet::new(),
-            &mut (MAX_BYTES / MAX_QUEUED_MESSAGES),
-            0,
-        )?;
         if let Some(target) = target {
             let mut mailbox = target.lock().unwrap();
             if mailbox.active && mailbox.queue.len() < MAX_QUEUED_MESSAGES {
@@ -550,8 +573,8 @@ impl Realm {
         let result = (|| {
             let sender = message.source.clone();
             let source = Value::Object(self.window_proxy(sender.clone())?);
-            let data = self.unpack(message.data)?;
             let ports = self.attach_transferred_ports(&message.ports, &sender)?;
+            let data = self.unpack(message.data)?;
             self.dispatch_event_with(
                 ObjectId(0),
                 "message",

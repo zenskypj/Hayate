@@ -46,7 +46,11 @@ pub(super) enum Method {
 }
 
 impl Realm {
-    pub(super) fn install_navigator_extras(&mut self, navigator: ObjectId, identity: &DeviceIdentity) {
+    pub(super) fn install_navigator_extras(
+        &mut self,
+        navigator: ObjectId,
+        identity: &DeviceIdentity,
+    ) {
         // plugins / mimeTypes: a browser without bundled plugins reports none.
         for (name, element) in [("plugins", "PluginArray"), ("mimeTypes", "MimeTypeArray")] {
             let list = self.builtin(ObjectKind::Array(0));
@@ -60,7 +64,8 @@ impl Realm {
             for (member, length) in [("item", 1u8), ("namedItem", 1u8), ("refresh", 0u8)] {
                 let function =
                     self.function_builtin(member, length, Native::Navigator(Method::PluginRefresh));
-                self.set_property(list, member.into(), Value::Object(function)).ok();
+                self.set_property(list, member.into(), Value::Object(function))
+                    .ok();
             }
             self.objects[list.0]
                 .properties
@@ -87,10 +92,9 @@ impl Realm {
             self.objects[navigator.0]
                 .properties
                 .insert("userAgentData".into(), Value::Object(user_agent_data));
-            self.objects[navigator.0].descriptors.insert(
-                "userAgentData".into(),
-                Attributes::data(false, true, true),
-            );
+            self.objects[navigator.0]
+                .descriptors
+                .insert("userAgentData".into(), Attributes::data(false, true, true));
         }
 
         let connection = self.builtin(ObjectKind::Ordinary);
@@ -113,22 +117,21 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("connection".into(), Value::Object(connection));
-        self.objects[navigator.0].descriptors.insert(
-            "connection".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("connection".into(), Attributes::data(false, true, true));
 
         let permissions = self.builtin(ObjectKind::Ordinary);
-        let query = self.function_builtin("query", 1u8, Native::Navigator(Method::PermissionsQuery));
+        let query =
+            self.function_builtin("query", 1u8, Native::Navigator(Method::PermissionsQuery));
         self.set_property(permissions, "query".into(), Value::Object(query))
             .ok();
         self.objects[navigator.0]
             .properties
             .insert("permissions".into(), Value::Object(permissions));
-        self.objects[navigator.0].descriptors.insert(
-            "permissions".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("permissions".into(), Attributes::data(false, true, true));
 
         let storage = self.builtin(ObjectKind::Ordinary);
         for (name, native) in [
@@ -143,10 +146,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("storage".into(), Value::Object(storage));
-        self.objects[navigator.0].descriptors.insert(
-            "storage".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("storage".into(), Attributes::data(false, true, true));
 
         let credentials = self.builtin(ObjectKind::Ordinary);
         for (name, length, native) in [
@@ -166,10 +168,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("credentials".into(), Value::Object(credentials));
-        self.objects[navigator.0].descriptors.insert(
-            "credentials".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("credentials".into(), Attributes::data(false, true, true));
 
         let clipboard = self.builtin(ObjectKind::Ordinary);
         for (name, length, native) in [
@@ -205,21 +206,16 @@ impl Realm {
             0u8,
             Native::Navigator(Method::ClipboardItemTypes),
         );
-        self.objects[item_prototype.0].descriptors.insert(
-            "types".into(),
-            Attributes::getter(Value::Object(types)),
-        );
+        self.objects[item_prototype.0]
+            .descriptors
+            .insert("types".into(), Attributes::getter(Value::Object(types)));
         let get_type = self.function_builtin(
             "getType",
             1u8,
             Native::Navigator(Method::ClipboardItemGetType),
         );
-        self.set_property(
-            item_prototype,
-            "getType".into(),
-            Value::Object(get_type),
-        )
-        .ok();
+        self.set_property(item_prototype, "getType".into(), Value::Object(get_type))
+            .ok();
         let supports = self.function_builtin(
             "supports",
             1u8,
@@ -230,10 +226,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("clipboard".into(), Value::Object(clipboard));
-        self.objects[navigator.0].descriptors.insert(
-            "clipboard".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("clipboard".into(), Attributes::data(false, true, true));
 
         let geolocation = self.builtin(ObjectKind::Ordinary);
         for (name, length, native) in [
@@ -248,10 +243,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("geolocation".into(), Value::Object(geolocation));
-        self.objects[navigator.0].descriptors.insert(
-            "geolocation".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("geolocation".into(), Attributes::data(false, true, true));
 
         let media_devices = self.builtin(ObjectKind::Ordinary);
         for (name, native) in [
@@ -265,10 +259,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("mediaDevices".into(), Value::Object(media_devices));
-        self.objects[navigator.0].descriptors.insert(
-            "mediaDevices".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("mediaDevices".into(), Attributes::data(false, true, true));
 
         let capabilities = self.builtin(ObjectKind::Ordinary);
         for (name, native) in [
@@ -288,10 +281,12 @@ impl Realm {
         );
 
         let locks = self.builtin(ObjectKind::Ordinary);
-        let request = self.function_builtin("request", 1u8, Native::Navigator(Method::LocksRequest));
+        let request =
+            self.function_builtin("request", 1u8, Native::Navigator(Method::LocksRequest));
         self.set_property(locks, "request".into(), Value::Object(request))
             .ok();
-        self.set_property(locks, "query".into(), Value::Object(request)).ok();
+        self.set_property(locks, "query".into(), Value::Object(request))
+            .ok();
         self.objects[navigator.0]
             .properties
             .insert("locks".into(), Value::Object(locks));
@@ -305,15 +300,18 @@ impl Realm {
             0u8,
             Native::Navigator(Method::SchedulingIsInputPending),
         );
-        self.set_property(scheduling, "isInputPending".into(), Value::Object(is_input_pending))
-            .ok();
+        self.set_property(
+            scheduling,
+            "isInputPending".into(),
+            Value::Object(is_input_pending),
+        )
+        .ok();
         self.objects[navigator.0]
             .properties
             .insert("scheduling".into(), Value::Object(scheduling));
-        self.objects[navigator.0].descriptors.insert(
-            "scheduling".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("scheduling".into(), Attributes::data(false, true, true));
 
         let service_worker = self.builtin(ObjectKind::Ordinary);
         let register = self.function_builtin(
@@ -334,10 +332,9 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("serviceWorker".into(), Value::Object(service_worker));
-        self.objects[navigator.0].descriptors.insert(
-            "serviceWorker".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("serviceWorker".into(), Attributes::data(false, true, true));
 
         let activation = self.builtin(ObjectKind::Ordinary);
         self.set_property(activation, "isActive".into(), Value::Boolean(true))
@@ -347,20 +344,20 @@ impl Realm {
         self.objects[navigator.0]
             .properties
             .insert("userActivation".into(), Value::Object(activation));
-        self.objects[navigator.0].descriptors.insert(
-            "userActivation".into(),
-            Attributes::data(false, true, true),
-        );
+        self.objects[navigator.0]
+            .descriptors
+            .insert("userActivation".into(), Attributes::data(false, true, true));
 
         for (name, value) in [
             ("doNotTrack", Value::Null),
             ("appMinorVersion", Value::Null),
         ] {
-            self.objects[navigator.0].properties.insert(name.into(), value);
-            self.objects[navigator.0].descriptors.insert(
-                name.into(),
-                Attributes::data(false, true, true),
-            );
+            self.objects[navigator.0]
+                .properties
+                .insert(name.into(), value);
+            self.objects[navigator.0]
+                .descriptors
+                .insert(name.into(), Attributes::data(false, true, true));
         }
 
         for (name, native) in [
@@ -375,14 +372,16 @@ impl Realm {
                 .descriptors
                 .insert(name.into(), Attributes::data(true, true, true));
         }
-        let function = self.function_builtin("sendBeacon", 1u8, Native::Navigator(Method::SendBeacon));
+        let function =
+            self.function_builtin("sendBeacon", 1u8, Native::Navigator(Method::SendBeacon));
         self.objects[navigator.0]
             .properties
             .insert("sendBeacon".into(), Value::Object(function));
         self.objects[navigator.0]
             .descriptors
             .insert("sendBeacon".into(), Attributes::data(true, true, true));
-        let function = self.function_builtin("getGamepads", 0u8, Native::Navigator(Method::GetGamepads));
+        let function =
+            self.function_builtin("getGamepads", 0u8, Native::Navigator(Method::GetGamepads));
         self.objects[navigator.0]
             .properties
             .insert("getGamepads".into(), Value::Object(function));
@@ -446,9 +445,7 @@ impl Realm {
                 self.resolve_host(promise, Value::Boolean(false))?;
                 Ok(Value::Object(promise))
             }
-            Method::CredentialsGet
-            | Method::CredentialsStore
-            | Method::CredentialsCreate => {
+            Method::CredentialsGet | Method::CredentialsStore | Method::CredentialsCreate => {
                 let promise = self.host_promise()?;
                 self.resolve_host(promise, Value::Null)?;
                 Ok(Value::Object(promise))
@@ -464,8 +461,9 @@ impl Realm {
                 }
                 let input = self.as_string(argument(0))?.to_string_lossy();
                 let parsed = match &self.dom {
-                    Some(dom) => crate::browser::document_base(&dom.document, &dom.location)
-                        .join(&input),
+                    Some(dom) => {
+                        crate::browser::document_base(&dom.document, &dom.location).join(&input)
+                    }
                     None => url::Url::parse(&input),
                 }
                 .map_err(|_| Error::new(ErrorKind::Type, "invalid beacon URL"))?;
@@ -487,10 +485,8 @@ impl Realm {
                 if let Value::Object(list) = &items {
                     let length = self.array_like_length(*list)?;
                     for index in 0..length {
-                        let item = self.read_property(
-                            &items,
-                            &index.to_string().as_str().into(),
-                        )?;
+                        let item =
+                            self.read_property(&items, &index.to_string().as_str().into())?;
                         if !matches!(&item, Value::Object(id)
                             if matches!(self.objects[id.0].kind, ObjectKind::ClipboardItem(_)))
                         {
@@ -544,18 +540,14 @@ impl Realm {
             }
             Method::ClipboardItemTypes => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "ClipboardItem receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "ClipboardItem receiver required").into(),
+                    );
                 };
                 let ObjectKind::ClipboardItem(entries) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "ClipboardItem receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "ClipboardItem receiver required").into(),
+                    );
                 };
                 let values = entries
                     .iter()
@@ -565,19 +557,15 @@ impl Realm {
             }
             Method::ClipboardItemGetType => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "ClipboardItem receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "ClipboardItem receiver required").into(),
+                    );
                 };
                 let kind = self.as_string(argument(0))?.to_string_lossy();
                 let ObjectKind::ClipboardItem(entries) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "ClipboardItem receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "ClipboardItem receiver required").into(),
+                    );
                 };
                 let value = entries
                     .iter()
@@ -611,11 +599,13 @@ impl Realm {
                     self.set_property(error, "TIMEOUT".into(), Value::Number(3.0))?;
                     self.call(error_callback, Value::Undefined, vec![Value::Object(error)])?;
                 }
-                Ok(Value::Number(if matches!(method, Method::GeoWatchPosition) {
-                    1.0
-                } else {
-                    0.0
-                }))
+                Ok(Value::Number(
+                    if matches!(method, Method::GeoWatchPosition) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                ))
             }
             Method::GeoClearWatch => Ok(Value::Undefined),
             Method::MediaEnumerateDevices | Method::GetGamepads => {
@@ -640,11 +630,7 @@ impl Realm {
                 let capabilities = self.object(ObjectKind::Ordinary)?;
                 self.set_property(capabilities, "supported".into(), Value::Boolean(true))?;
                 self.set_property(capabilities, "smooth".into(), Value::Boolean(true))?;
-                self.set_property(
-                    capabilities,
-                    "powerEfficient".into(),
-                    Value::Boolean(false),
-                )?;
+                self.set_property(capabilities, "powerEfficient".into(), Value::Boolean(false))?;
                 let promise = self.host_promise()?;
                 self.resolve_host(promise, Value::Object(capabilities))?;
                 Ok(Value::Object(promise))
@@ -682,7 +668,16 @@ impl Realm {
                     ("bitness", Value::String(identity.bitness.into())),
                     ("model", Value::String("".into())),
                     ("platformVersion", Value::String("".into())),
-                    ("uaFullVersion", Value::String(identity.chromium_version.as_deref().unwrap_or_default().into())),
+                    (
+                        "uaFullVersion",
+                        Value::String(
+                            identity
+                                .chromium_version
+                                .as_deref()
+                                .unwrap_or_default()
+                                .into(),
+                        ),
+                    ),
                     ("wow64", Value::Boolean(false)),
                 ] {
                     self.set_property(hints, name.into(), value)?;
@@ -724,11 +719,19 @@ impl Realm {
         Ok(Value::Object(promise))
     }
 
-    fn write_identity_hints(&mut self, target: ObjectId, identity: &DeviceIdentity) -> RuntimeResult<()> {
+    fn write_identity_hints(
+        &mut self,
+        target: ObjectId,
+        identity: &DeviceIdentity,
+    ) -> RuntimeResult<()> {
         let brands = self.brand_list(identity.brands(false))?;
         self.set_property(target, "brands".into(), brands)?;
         self.set_property(target, "mobile".into(), Value::Boolean(identity.mobile))?;
-        self.set_property(target, "platform".into(), Value::String(identity.platform.into()))?;
+        self.set_property(
+            target,
+            "platform".into(),
+            Value::String(identity.platform.into()),
+        )?;
         Ok(())
     }
 

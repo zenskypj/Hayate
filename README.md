@@ -67,6 +67,8 @@ CSS と DOM のセレクターは `:nth-child()`、`:nth-last-child()`、`:nth-o
 
 `Symbol()`、`Symbol.for()`、`Symbol.keyFor()` と、シンボルを使ったプロパティキーに対応します。`Symbol.iterator` で定義した反復処理を `for…of`、スプレッド、Promise の集約に使えます。`Symbol.toPrimitive`、`Symbol.toStringTag`、`Symbol.hasInstance` と `Promise.then()` の `Symbol.species` にも対応します。すべての well-known symbol に対応する組み込み操作があるわけではありません。
 
+`structuredClone()`、Worker / MessagePort / window のメッセージ、履歴の state は共通の直列化処理を使い、循環参照と共有オブジェクトの同一性、Map / Set、Date / RegExp、BigInt、ArrayBuffer と同じバッファを参照する TypedArray / DataView を保持します。普通のオブジェクトは受信側の `Object.prototype` を使い、列挙可能な文字列キーの値を複製します。Symbol 値、関数、WeakMap / WeakSet、未対応のホストオブジェクトは `DataCloneError` になります。ArrayBuffer の transfer は全項目の検証と直列化に成功した後にだけ元バッファを切り離します。window / MessagePort はポートの転送にも対応します。Blob / File など追加の直列化可能な型、グローバル `structuredClone()` と Worker の MessagePort 転送、SharedArrayBuffer は未対応です。
+
 `eval()` は直接呼び出しでは呼び出し元のスコープ、間接呼び出しではグローバルスコープを使います。評価するソースが `"use strict"` を宣言している場合、そこで宣言した `var` は外部に作られません。strict モード全体への対応は実装途中です。
 
 `Function()` はグローバルスコープで実行する関数を作成できます。`Function.prototype.bind()` は引数と呼び出し時の `this` を束縛し、コンストラクターとして使う場合は元の関数でインスタンスを作ります。`apply()` は配列風オブジェクトから引数を読み取ります。関数の引数は、入れ子・既定値・残余プロパティ付きのオブジェクト分割代入に対応します。
@@ -108,7 +110,11 @@ DOM の主要操作として `innerHTML` / `outerHTML`（取得・設定）、`i
 
 ページスクリプトは `Event`、`CustomEvent`、`EventTarget` と `dispatchEvent()` を使えます。DOM のイベント配信はキャプチャ・ターゲット・バブリングの順に行い、伝播の停止と既定動作のキャンセルを扱います。リスナーには `capture`、`once`、`passive` を指定できます。メディアクエリの変更は `MediaQueryListEvent` で通知します。Shadow DOM 境界をまたぐ基本的な composed event 配信と retargeting は部分対応です。イベント経路全体と入力イベントの詳細は継続して検証しています。
 
-HTTP の `Set-Cookie` と `document.cookie` に対応します。Cookie はタブ（ページ処理プロセス）単位で保持し、別タブや再起動後には引き継がれません。Cookie のディスク保存には未対応です。`fetch()` は、Cookie、テキストの送信、HTTP ステータスとヘッダーの参照、`response.text()` と `response.json()` に対応します。通信を別スレッドで処理し、受信後に Promise のコールバックを実行します。別オリジンには CORS の許可判定、プリフライト、レスポンスヘッダーの公開範囲を適用します。成功したプリフライトは文書内でキャッシュします。`Access-Control-Max-Age` に従い最大2時間、256件まで保持し、オリジン・URL・メソッド・ヘッダー名・資格情報モードが一致する場合だけ再利用します。実レスポンスの CORS 判定は毎回行います。文書をまたぐキャッシュ共有、`no-cors` モード、レスポンスのストリーミングは未対応です。
+HTTP の `Set-Cookie` と `document.cookie` に対応します。GUI の Cookie は親プロセスが管理し、同じウィンドウのタブで共有します。有効期限のある Cookie は `cookies.sqlite3` に差分をまとめて保存し、再起動後に復元します。セッション Cookie とプライベートウィンドウの Cookie はディスクに保存しません。SQLite は WAL とビジー待ちを使い、Linux のファイル権限は 0600 です。**Cookie の保存内容は暗号化していません。** 別のブラウザ親プロセスとのリアルタイム同期は未対応です。
+
+`fetch()` は、Cookie、テキストの送信、HTTP ステータスとヘッダーの参照、`response.text()` と `response.json()` に対応します。通信を別スレッドで処理し、受信後に Promise のコールバックを実行します。別オリジンには CORS の許可判定、プリフライト、レスポンスヘッダーの公開範囲を適用します。成功したプリフライトは文書内でキャッシュします。`Access-Control-Max-Age` に従い最大2時間、256件まで保持し、オリジン・URL・メソッド・ヘッダー名・資格情報モードが一致する場合だけ再利用します。実レスポンスの CORS 判定は毎回行います。プリフライト許可の文書間共有、`no-cors` モード、ネットワーク本文の逐次ストリーミングは未対応です。
+
+GET の 200 応答には、ページ処理プロセスごとに上限 64 MiB のメモリ HTTP キャッシュを使います。URL、要求元オリジン、`Vary` を区別し、`max-age`、`Expires`、`Age`、`no-cache`、`no-store`、ETag／Last-Modified の条件付き再検証を扱います。Cookie／Authorization 付き要求と Set-Cookie 付き応答は再利用しません。拡張機能の要求判定、CORS、埋め込み制限はキャッシュ時にも適用します。ディスク HTTP キャッシュは未対応です。
 
 `AbortController` と `AbortSignal` は `fetch()` の中断とイベントリスナーの一括解除に使えます。`AbortSignal.abort()`、`timeout()`、`any()`、`throwIfAborted()` に対応します。`fetch()` は中断時に指定された理由で Promise を拒否し、受信済みで未読のレスポンス本文にも中断を適用します。通信ワーカーは送受信の区切りで中断を検知し、ブロック中の I/O には既存の通信タイムアウトが適用されます。
 
@@ -118,7 +124,11 @@ HTTP の `Set-Cookie` と `document.cookie` に対応します。Cookie はタ�
 
 Web Storage はオリジンごとに管理します。GTK 版の `localStorage` は `$XDG_DATA_HOME/kaze/webstorage/local.sqlite3` に保存し、未設定時は `~/.local/share` を使います。`sessionStorage` はタブごとに保持し、タブを閉じると消えます。各オリジンの容量はそれぞれ 5 MiB です。同一オリジンの別タブには `storage` イベントを通知します。別のブラウザプロセス間では保存値を共有し、イベント通知はプロセス内で行います。
 
-フォームはテキスト、パスワード、複数行入力、チェックボックス、ラジオボタン、単一選択のプルダウン、送信ボタンの基本操作に対応します。入力欄の見た目はページの HTML/CSS で描画し、GTK は文字入力・IME と選択メニューに使います。`:enabled`、`:disabled`、`:required`、`:optional` は CSS と DOM の両方で使えます。`select.value` と `select.selectedIndex` の読み書きができ、単一選択では `selectedcontent` に選択肢の内容を反映します。GET と URL エンコードまたはプレーンテキストの POST を送信できます。複数選択の UI、制約検証、ファイル添付、送信先タブの指定は今後の実装です。
+フォームはテキスト、パスワード、複数行入力、チェックボックス、ラジオボタン、単一・複数選択、ファイル添付、送信ボタンの基本操作に対応します。入力欄の見た目はページの HTML/CSS で描画し、GTK は文字入力・IME、Ctrl/Shift を使う複数選択、ファイル選択に使います。`:enabled`、`:disabled`、`:required`、`:optional`、`:valid`、`:invalid` を利用でき、`select.value`、`selectedIndex`、`option.selected`、ライブの `selectedOptions` を扱えます。単一選択では `selectedcontent` に選択肢の内容を反映します。GET、URL エンコード・プレーンテキスト・multipart/form-data の POST を送信できます。送信先タブの指定は今後の実装です。
+
+フォームの送信前に `required`、`minlength` / `maxlength`、`pattern`、email / URL / number の型、数値の min / max / step、`setCustomValidity()` を検証します。`checkValidity()` と `reportValidity()` は invalid イベントを送り、通常の送信は最初の無効な項目へフォーカスしてメッセージを表示します。`novalidate` と `formnovalidate` で検証を省略できます。pattern は実行量を制限した正規表現を使用し、JavaScript の Unicode-v 文字クラス集合の全構文にはまだ対応していません。
+
+ファイル添付は1ファイル8 MiB、タブ内の選択合計16 MiB、1回64ファイルまでです。選択した通常ファイルを親プロセスで読み、ファイル名・種類・更新時刻・内容だけをページ処理に渡します。実際のファイルパスは渡しません。JavaScript からは `File` / `FileList` と `C:\fakepath\` 形式の値を参照でき、スクリプトによる任意パスの指定は拒否します。`FormData(form)` は現在の入力値、複数選択、選択ファイルを含みます。選択をキャンセルした場合は既存の添付を保持します。
 
 リンクを中クリックまたは Ctrl+クリックするとバックグラウンドに新しいタブが開きます。Shift を押しながら同じ操作をすると、そのタブを選択します。`target="_blank"` のリンクは通常のクリックで新しいタブを開きます。Wayland・X11・Windows ではタブとウィンドウ操作ボタンを一体型のタイトルバーに配置します。Linux では操作ボタンの並びがデスクトップ設定に従います。
 
@@ -155,7 +165,7 @@ target/debug/kaze --list-extensions
 target/debug/kaze --enable-extension firefox uBlock0@raymondhill.net
 ```
 
-`--inspect-extension` は展開済みディレクトリ、XPI、CRX3 の Manifest V2/V3 を読み取ります。`--run-extension` はローカルで指定したパッケージのバックグラウンドスクリプト（クラシック／ES モジュール）を分離ワーカーで実行します。両方の名前空間で `runtime.id`、`runtime.getManifest()`、`runtime.getURL()`、`runtime.getPlatformInfo()` を使えます。Chrome Web Store のパッケージを保存する際は、配布元と開発者の CRX3 署名を検証し、拡張 ID が詳細 URL と一致することを確認します。Firefox Add-ons の XPI は、Mozilla の公開ルートへの署名チェーン、詳細 URL に対応する拡張 ID、署名済み JAR マニフェストが列挙する各ファイルの SHA-256 を照合します。詳細ページの「拡張機能をインストール」または `--install-extension` で検証済みパッケージをプロファイルに保存し、新しくインストールした拡張機能は有効になります。従来の版で登録済みの拡張機能は、ツールバーの「拡張機能」から個別に有効にできます。更新時は署名を再検証し、以前より古いバージョンへの置き換えを拒否して、前の有効状態を引き継ぎます。`--list-extensions` で JSON の一覧を表示します。`--enable-extension`、`--disable-extension`、`--remove-extension` には `<chrome|firefox> <id>` を指定します。
+`--inspect-extension` は展開済みディレクトリ、XPI、CRX3 の Manifest V2/V3 を読み取ります。`--run-extension` はローカルで指定したパッケージのバックグラウンドスクリプト（クラシック／ES モジュール）を分離ワーカーで実行します。両方の名前空間で `runtime.id`、`runtime.getManifest()`、`runtime.getURL()`、`runtime.getPlatformInfo()` を使えます。Chrome Web Store のパッケージを保存する際は、配布元と開発者の CRX3 署名を検証し、拡張 ID が詳細 URL と一致することを確認します。Firefox Add-ons の XPI は、Mozilla の公開ルートへの署名チェーン、詳細 URL に対応する拡張 ID、署名済み JAR マニフェストが列挙する各ファイルの SHA-256 を照合します。詳細ページの「拡張機能をインストール」または `--install-extension` は、署名検証後に要求するサイト権限・API と任意権限を表示し、許可後に保存・有効化します。任意権限はこの操作では許可しません。すべてのサイトへのアクセスやネットワーク要求の検査などの強い権限は再確認します。CLI は対話端末で確認し、確認を省略する場合だけ `--yes` を明示します。キャンセルした場合は登録しません。従来の版で登録済みの拡張機能は、ツールバーの「拡張機能」から個別に有効にできます。更新時は署名を再検証し、以前より古いバージョンへの置き換えを拒否します。権限が増えない更新は前の有効状態を引き継ぎ、権限が増える更新は再確認後に無効の状態で保存します。確認中に別ウィンドウが登録を変更した場合は更新を拒否し、再操作を求めます。`--list-extensions` で JSON の一覧を表示します。`--enable-extension`、`--disable-extension`、`--remove-extension` には `<chrome|firefox> <id>` を指定します。
 
 有効な拡張機能の `content_scripts` に宣言された CSS とクラシック JavaScript を、URL が一致するトップレベルの HTML ページに読み込みます。JavaScript のグローバル変数は拡張機能ごとに分離され、ページと DOM を共有します。Manifest V2 の `background.scripts`、`background.page`、および ES モジュールのバックグラウンドも読み込み、ページの解析前に起動します。`runtime` のメッセージイベント、`storage.local`/`sync`、`i18n`、`browserAction`、`tabs`、`webNavigation`、`menus`、`alarms`、`privacy`、`dns` の基本 API を提供します。`webRequest.onBeforeRequest` の `cancel` と `redirectUrl` は、スクリプト、スタイルシート、画像、フレームの読み込み前に適用します。拡張機能パッケージ内のファイルは `moz-extension://` URL の `fetch()` で読めます。
 
@@ -173,9 +183,23 @@ printf '<p>test</p><script>document.querySelector("p").textContent = "ok"</scrip
 
 GUI は GTK のウィンドウ・操作・保存ダイアログを持つプロセスと、タブを動かすページ処理プロセスに分かれています。ページ処理プロセスがネットワーク、HTML・CSS・JavaScript・WASM、DOM、レイアウト、表示領域のラスタライズを担当します。GTK 側はパイプから操作状態とピクセルを受け取り、表示を合成します。ダウンロード本体はパイプから順次読み込み、利用者が選んだファイルへ GTK 側で保存します。
 
-GUI はタブごとにページ処理プロセスを起動します。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie と sessionStorage はタブ単位です。localStorage の永続データは同一オリジンのタブで共有します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
+GUI はタブごとにページ処理プロセスを起動します。起動完了の待機は GTK スレッドの外で行い、同じプロファイル用の待機プロセスを最大1つ準備します。待機プロセスは未使用で2分経つと終了します。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie は同じウィンドウのタブで共有し、sessionStorage はタブ単位です。通常モードの localStorage の永続データは同一オリジンのタブで共有します。プライベートモードの localStorage は各タブのメモリに保持します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
 
-Linux x86-64 では Landlock を有効にした Linux 5.13 以降が必要です（ABI 3 未満のカーネルでも起動し、その場合はファイル切り詰めの制限だけが無効になります）。ページ処理プロセスのファイルアクセスはブラウザのプロファイル、一時ディレクトリ、ランタイムとフォントなどに限定され、仮想アドレス空間には 3 GiB の上限があります。Windows ではページ処理を専用の AppContainer と Job Object で実行します。同梱ランタイムは読み取り・実行専用で、アプリのデータではページ用プロファイルだけを共有します。パスワード保管庫、閲覧履歴、セッションのデータベースにはページ処理側からアクセスできません。Job Object でプロセスツリー全体のメモリを 3 GiB に制限します。Windows のラスター画像と CSS の処理は、ブラウザ本体が別の AppContainer で起動するネットワーク権限なしのワーカーに委ねます。
+Linux x86-64 では Landlock を有効にした Linux 5.13 以降が必要です（ABI 3 未満のカーネルでも起動し、その場合はファイル切り詰めの制限だけが無効になります）。ページ処理プロセスのファイルアクセスは `page-data` 内のページ用データ、一時ディレクトリ、ランタイムとフォントなどに限定され、仮想アドレス空間には 3 GiB の上限があります。従来のプロファイルからは設定とページ用 SQLite の整合したスナップショットだけを移行します。Windows ではページ処理を専用の AppContainer と Job Object で実行します。同梱ランタイムは読み取り・実行専用で、アプリのデータではページ用プロファイルだけを共有します。両 OS で Cookie、パスワード保管庫、閲覧履歴、セッションのデータベースをページ用データから分離します。Job Object でプロセスツリー全体のメモリを 3 GiB に制限します。Windows のラスター画像と CSS の処理は、ブラウザ本体が別の AppContainer で起動するネットワーク権限なしのワーカーに委ねます。
+
+### 閲覧データ・プライベートウィンドウ・タブ管理
+
+設定ページ、メニュー、Ctrl+Shift+Delete から閲覧データの消去ダイアログを開きます。Cookie、履歴、Web Storage、HTTP キャッシュを選択でき、Cookie／履歴／Web Storage は1時間・24時間・全期間を指定できます。HTTP キャッシュは全期間が対象です。同じウィンドウの動作中のタブから消去完了を受け取ってから結果を表示します。別プロセスで開いた通常ウィンドウへの同時消去通知は未対応です。
+
+Ctrl+Shift+N または `kaze --private --browse URL` でプライベートウィンドウを開きます。専用のメモリ Cookie・Web Storage・履歴を使い、セッション、設定、診断ログを保存しません。通常ウィンドウとは Cookie を共有せず、拡張機能と AI サイドバーを起動しません。暗い配色とタイトルの「プライベート」で区別します。パスワード保管庫は開きません。利用者が保存ダイアログで選んだダウンロードファイルはウィンドウを閉じた後も残ります。
+
+タブ上限は設定から12～256の選択肢で変更でき、既定は64です。背景タブの自動休止は既定で無効で、5／15／30／60分から有効にできます。読み込み、入力内容、POST の結果、音声、埋め込みフレーム、未処理の通信や終了確認などを確認し、休止可能なタブのプロセスを終了します。選択時に URL・倍率・スクロールを復元します。破棄したページの JavaScript 状態やタブ内の履歴全体は復元しません。実機の RSS・起動待ち時間の比較は継続検証事項です。
+
+HTTPS のみモードは設定から有効にできます。公開 HTTP サイトへのナビゲーションとリダイレクトを HTTPS に変更し、失敗時にはブラウザ内部の確認ページを表示します。HTTP への続行はそのタブで明示的に許可したオリジンだけに適用し、POST は再送しません。localhost・ローカル IP は対象外です。TLS 証明書の検証を省略する機能はありません。ツールバーには実際に表示したページの接続状態を表示します。
+
+追加ショートカットは Ctrl+G／Ctrl+Shift+G（検索結果移動）、Ctrl+K／Ctrl+E（検索入力）、Alt+D（アドレス入力）、Ctrl+N（通常ウィンドウ）、Ctrl+Shift+PageUp／PageDown（タブ並べ替え）、Ctrl+Shift+R／Ctrl+F5（HTTP キャッシュを消去して再読み込み）です。Ctrl+U／Ctrl+S／Ctrl+P は対応機能とあわせて今後実装します。
+
+各 issue の実装範囲と未完了項目は [issue 対応表](docs/issue-implementation.md) を参照してください。
 
 ### AI サイドバー
 
@@ -393,3 +417,26 @@ export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
 ## 査読と改善計画
 
 性能・Web仕様・日常利用機能の実装状況、今回の改善と検証、継続課題は [2026年12月9日の査読](docs/review-2026-12-09.md) にまとめています。API名が存在するだけの実装は仕様対応に数えず、実測のない Chrome 同等性能を主張しません。
+
+
+### 未対応機能のローカル集計
+
+`--log-unsupported FILE` または `KAZE_LOG=unsupported` で、未対応 CSS・JS の API 名や読み込みエラーの種類をローカル JSONL に集計できます。既定は無効で、URL はオリジンに丸め、本文・Cookie・生の CSS 値は記録しません。プライベートウィンドウでは記録しません。`tools/unsupported_report.py` で URL 一覧の描画と頻度順レポートを作成できます。使い方と集計範囲は [診断ログの説明](docs/unsupported-diagnostics.md) を参照してください。
+
+### 追加した CSS・Web フォント・PDF の対応範囲
+
+`position: sticky` は通常フローの領域を保ち、最も近いスクロールコンテナまたはビューポートの四辺の inset と包含ブロックから位置を補正します。同じフラグメント座標を描画とヒットテストに使います。`text-overflow: ellipsis` は非 visible の overflow であふれる行を、書記素クラスタの途中で切らずに省略します。`line-clamp`、および `display: -webkit-box`・`-webkit-box-orient: vertical` と組み合わせる `-webkit-line-clamp` は、同じインラインフローの折り返し後の行数を制限します。隠れた行と省略記号は選択・ページ内検索の対象から外します。複数のブロック子要素をまたぐ行数の集計は未対応です。
+
+CSS transition は短縮形と `transition-property`・`duration`・`delay`・`timing-function` を解析し、`opacity`・`color`・`background-color`・`transform` を補間します。途中の変更はその時点の表示値から開始し、終了後は描画の予約を止めます。`KAZE_REDUCED_MOTION=1` で `prefers-reduced-motion: reduce` と transition の停止を指定できます。OS の動きの低減設定との連動、transition イベント、width / height などレイアウトを動かす transition は未対応です。
+
+`color-mix()` は 2 色の `in srgb`、省略した割合、割合の正規化とアルファ補間に対応します。`light-dark()` は継承した `color-scheme` とブラウザのテーマから色を選び、`var()` 内でも使えます。`env(safe-area-inset-top/right/bottom/left)` は `0px`、未対応の環境変数は指定されたフォールバックを使います。`oklab` / `oklch` による混色やタイトルバー領域の環境値は未対応です。
+
+Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。現在は文書の資源取得中に同期して読み込むため、非同期の `font-display: swap` は未対応です。解析は既存のページ処理サンドボックス内で行い、フォント専用ワーカー、可変フォントの descriptor 範囲、`src: local()` は未対応です。
+
+`application/pdf` は Hayro 0.10.0 で分離ワーカー内で描画し、ページ画像を縦にスクロールして表示します。ページへのリンク、保存、既存のブラウザの拡大縮小を使えます。入力は 32 MiB、64 ページ、全ページ合計 1,600 万画素までとし、ページ数に応じて描画解像度を抑えます。PDF のテキスト検索・選択、入力フォーム、暗号化 PDF のパスワード入力、ズーム時の再ラスタライズは未対応です。ワーカーを起動できない環境では解析をブラウザ本体へ切り替えず、表示エラーにします。追加ライブラリと同梱フォント・CMap・色プロファイルの通知は [オープンソースライセンス一覧](OPEN_SOURCE_LICENSES.html) に含めています。
+
+### CI と接続数の計測
+
+PR のローカル回帰試験に加え、固定 WPT / Test262 サンプルを前回成功時の個別結果と比較する nightly、週次の依存関係監査、版番号タグから Linux / Windows パッケージを検証して draft release を作る workflow を用意しています。実行範囲、基準結果の更新、公開前に残る確認は [CI とリリース](docs/ci-and-release.md) を参照してください。
+
+`tools/measure_connections.py` は CSS・JS・画像を含むローカル fixture で実際の TCP 接続数と読み込み時間を記録します。keep-alive と接続を毎回閉じる条件、別ブラウザや信頼済み証明書を使う TLS 計測の手順は [接続数の計測](docs/network-measurement.md) にまとめています。

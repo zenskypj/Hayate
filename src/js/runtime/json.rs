@@ -104,7 +104,12 @@ impl Realm {
     }
 
     pub(super) fn parse_json(&mut self, source: &JsString) -> RuntimeResult<Value> {
-        Ok(parse::Parser::new(source, false).parse(self)?.value)
+        let budget = self.fetch_bodies.for_string(source);
+        let value = parse::Parser::new(source, false).parse(self)?.value;
+        if let Some(budget) = budget {
+            self.retain_fetch_value(&value, budget);
+        }
+        Ok(value)
     }
 
     fn json_wrapper(&mut self, value: Value) -> RuntimeResult<ObjectId> {

@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use super::{
     BindingKind, Completion, Expr, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, ScopeId,
-    Stmt, Value, array_index, parser::{IterationTarget, ParameterPattern}, primitive_kind,
-    with_default,
+    Stmt, Value, array_index,
+    parser::{IterationTarget, ParameterPattern},
+    primitive_kind, with_default,
 };
 
 impl Realm {
@@ -38,7 +39,8 @@ impl Realm {
                 if visited.contains(&key) {
                     continue;
                 }
-                let Some(enumerable) = self.own_property_enumerability(id, &key.clone().into())? else {
+                let Some(enumerable) = self.own_property_enumerability(id, &key.clone().into())?
+                else {
                     continue;
                 };
                 visited.insert(key.clone());

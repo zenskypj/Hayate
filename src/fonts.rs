@@ -106,3 +106,6 @@ mod tests {
         }
     }
 }
+
+mod web;
+pub(crate) use web::{DOCUMENT_FONT_LIMIT, FONT_LIMIT, FontFace, FontFile, WebFonts};

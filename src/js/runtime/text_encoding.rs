@@ -169,6 +169,7 @@ impl Realm {
                     )
                     .into());
                 }
+                self.require_attached_buffer(view.buffer)?;
                 let destination = self.byte_view_mut(view);
                 let mut read = 0;
                 let mut written = 0;
@@ -197,6 +198,7 @@ impl Realm {
                         return Err(Error::new(ErrorKind::Type, "invalid decode options").into());
                     }
                 };
+                let budget = self.fetch_value_budget(&input);
                 let bytes = match input {
                     Value::Undefined => Vec::new(),
                     Value::Object(id) => self
@@ -256,7 +258,11 @@ impl Realm {
                 if streaming {
                     decoder.stream = Some(engine);
                 }
-                Ok(Value::String(JsString::from(text.as_ref())))
+                let value = Value::String(JsString::from(text.as_ref()));
+                if let Some(budget) = budget {
+                    self.retain_fetch_value(&value, budget);
+                }
+                Ok(value)
             }
             _ => Err(Error::new(ErrorKind::Type, "invalid text encoding receiver").into()),
         }

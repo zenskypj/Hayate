@@ -1,9 +1,7 @@
 //! `Path2D`: reusable canvas paths, including the SVG path-data syntax the
 //! constructor accepts.
 
-use super::{
-    Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
-};
+use super::{Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
 use crate::html::canvas::PathPart;
 
 #[derive(Clone, Copy, Debug)]
@@ -50,9 +48,10 @@ impl Realm {
         self.objects[prototype.0]
             .properties
             .insert(tag.clone(), Value::String("Path2D".into()));
-        self.objects[prototype.0]
-            .descriptors
-            .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+        self.objects[prototype.0].descriptors.insert(
+            tag,
+            crate::js::runtime::properties::Attributes::data(false, false, true),
+        );
         self.path2d_prototype = Some(prototype);
     }
 
@@ -71,9 +70,8 @@ impl Realm {
             Value::String(text) => {
                 let text = text.to_string_lossy();
                 self.charge(1 + text.len() / 8)?;
-                parse_path_data(&text).ok_or_else(|| {
-                    Error::new(ErrorKind::Type, "invalid SVG path data")
-                })?
+                parse_path_data(&text)
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "invalid SVG path data"))?
             }
             Value::Object(id) => match &self.objects[id.0].kind {
                 ObjectKind::Path2D(parts) => (**parts).clone(),
@@ -110,11 +108,7 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         if matches!(method, Method::Constructor) {
-            return Err(Error::new(
-                ErrorKind::Type,
-                "Path2D must be constructed with new",
-            )
-            .into());
+            return Err(Error::new(ErrorKind::Type, "Path2D must be constructed with new").into());
         }
         if matches!(method, Method::Interface) {
             return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
@@ -206,8 +200,8 @@ impl Realm {
             Method::Ellipse => {
                 if numbers.len() >= 7 && numbers[2] >= 0.0 && numbers[3] >= 0.0 {
                     let [x, y, rx, ry, rotation, start, end] = [
-                        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4],
-                        numbers[5], numbers[6],
+                        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5],
+                        numbers[6],
                     ];
                     let counter = numbers.get(7).is_some_and(|value| *value != 0.0);
                     ellipse_parts([x, y], [rx, ry], rotation, start, end, counter, &mut parts);
@@ -422,28 +416,52 @@ fn round_rect_parts(rect: [f64; 4], radii: [f64; 4], parts: &mut Vec<PathPart>) 
     parts.push(PathPart::Line(x + width - top_right, y));
     if top_right > 0.0 {
         parts.push(PathPart::Arc(
-            [x + width - top_right, y + top_right, top_right, -std::f64::consts::FRAC_PI_2, 0.0],
+            [
+                x + width - top_right,
+                y + top_right,
+                top_right,
+                -std::f64::consts::FRAC_PI_2,
+                0.0,
+            ],
             false,
         ));
     }
     parts.push(PathPart::Line(x + width, y + height - bottom_right));
     if bottom_right > 0.0 {
         parts.push(PathPart::Arc(
-            [x + width - bottom_right, y + height - bottom_right, bottom_right, 0.0, std::f64::consts::FRAC_PI_2],
+            [
+                x + width - bottom_right,
+                y + height - bottom_right,
+                bottom_right,
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            ],
             false,
         ));
     }
     parts.push(PathPart::Line(x + bottom_left, y + height));
     if bottom_left > 0.0 {
         parts.push(PathPart::Arc(
-            [x + bottom_left, y + height - bottom_left, bottom_left, std::f64::consts::FRAC_PI_2, std::f64::consts::PI],
+            [
+                x + bottom_left,
+                y + height - bottom_left,
+                bottom_left,
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
+            ],
             false,
         ));
     }
     parts.push(PathPart::Line(x, y + top_left));
     if top_left > 0.0 {
         parts.push(PathPart::Arc(
-            [x + top_left, y + top_left, top_left, std::f64::consts::PI, std::f64::consts::PI + std::f64::consts::FRAC_PI_2],
+            [
+                x + top_left,
+                y + top_left,
+                top_left,
+                std::f64::consts::PI,
+                std::f64::consts::PI + std::f64::consts::FRAC_PI_2,
+            ],
             false,
         ));
     }
@@ -677,7 +695,10 @@ fn number(bytes: &[u8], index: &mut usize) -> Option<f64> {
             *index = exponent;
         }
     }
-    std::str::from_utf8(&bytes[start..*index]).ok()?.parse().ok()
+    std::str::from_utf8(&bytes[start..*index])
+        .ok()?
+        .parse()
+        .ok()
 }
 
 fn svg_arc(

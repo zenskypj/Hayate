@@ -267,7 +267,9 @@ impl Realm {
             if value != Value::Undefined {
                 let digits = self.as_number(value)?;
                 if !(1.0..=3.0).contains(&digits) {
-                    return Err(Error::new(ErrorKind::Range, "invalid fractionalSecondDigits").into());
+                    return Err(
+                        Error::new(ErrorKind::Range, "invalid fractionalSecondDigits").into(),
+                    );
                 }
                 out.fractional = Some(digits as u8);
             }
@@ -574,7 +576,9 @@ impl Realm {
             },
             FormatMethod::DateConstructor => {
                 let locale = match args.first() {
-                    Some(Value::String(value)) => parse_locale(&value.to_string_lossy())?.to_string(),
+                    Some(Value::String(value)) => {
+                        parse_locale(&value.to_string_lossy())?.to_string()
+                    }
                     Some(Value::Object(_)) => {
                         let tag = self.as_string(args.first().cloned().unwrap())?;
                         parse_locale(&tag.to_string_lossy())?.to_string()
@@ -586,15 +590,19 @@ impl Realm {
                         let option =
                             self.read_property(&Value::Object(options), &"timeZone".into())?;
                         if option == Value::Undefined {
-                            self.web_time_zone.clone().unwrap_or_else(jiff::tz::TimeZone::system)
+                            self.web_time_zone
+                                .clone()
+                                .unwrap_or_else(jiff::tz::TimeZone::system)
                         } else {
                             let name = self.as_string(option)?.to_string_lossy();
-                            jiff::tz::TimeZone::get(&name).map_err(|_| {
-                                Error::new(ErrorKind::Range, "Invalid time zone")
-                            })?
+                            jiff::tz::TimeZone::get(&name)
+                                .map_err(|_| Error::new(ErrorKind::Range, "Invalid time zone"))?
                         }
                     }
-                    None => self.web_time_zone.clone().unwrap_or_else(jiff::tz::TimeZone::system),
+                    None => self
+                        .web_time_zone
+                        .clone()
+                        .unwrap_or_else(jiff::tz::TimeZone::system),
                 };
                 Formatter::Date(Box::new(self.date_options(
                     locale,
@@ -616,7 +624,11 @@ impl Realm {
         let function = self.builtin(ObjectKind::Native(Native::IntlFormat(format_method)));
         self.set_property(object, "format".into(), Value::Object(function))?;
         if matches!(method, FormatMethod::DateConstructor) {
-            let resolved = self.function_builtin("resolvedOptions", 0, Native::IntlFormat(FormatMethod::DateResolvedOptions));
+            let resolved = self.function_builtin(
+                "resolvedOptions",
+                0,
+                Native::IntlFormat(FormatMethod::DateResolvedOptions),
+            );
             self.install_builtin_method(object, "resolvedOptions", resolved);
         }
         Ok(Value::Object(object))
@@ -635,7 +647,9 @@ impl Realm {
             let requested = args.first().cloned().unwrap_or(Value::Undefined);
             let locales = self.requested_locales(&requested)?;
             return self.array_values(
-                locales.into_iter().map(|tag| Value::String(tag.as_str().into())),
+                locales
+                    .into_iter()
+                    .map(|tag| Value::String(tag.as_str().into())),
             );
         }
         let Value::Object(id) = receiver else {
@@ -689,13 +703,7 @@ impl Realm {
                     ("numberingSystem", Value::String("latn".into())),
                     (
                         "timeZone",
-                        Value::String(
-                            options
-                                .zone
-                                .iana_name()
-                                .unwrap_or("UTC")
-                                .into(),
-                        ),
+                        Value::String(options.zone.iana_name().unwrap_or("UTC").into()),
                     ),
                     ("hour12", Value::Boolean(options.hour12.unwrap_or(true))),
                 ];

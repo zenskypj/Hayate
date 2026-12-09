@@ -38,7 +38,10 @@ impl BigInt {
     pub fn from_u64(value: u64) -> Self {
         let mut limbs = vec![value as u32, (value >> 32) as u32];
         Self::trim(&mut limbs);
-        Self { negative: false, limbs }
+        Self {
+            negative: false,
+            limbs,
+        }
     }
 
     pub fn is_zero(&self) -> bool {
@@ -171,9 +174,7 @@ impl BigInt {
             let mut carry = 0u64;
             for (right_index, &right) in other.limbs.iter().enumerate() {
                 let index = left_index + right_index;
-                let total = u64::from(left) * u64::from(right)
-                    + u64::from(product[index])
-                    + carry;
+                let total = u64::from(left) * u64::from(right) + u64::from(product[index]) + carry;
                 product[index] = total as u32;
                 carry = total >> 32;
             }
@@ -290,7 +291,9 @@ impl BigInt {
         if self.negative {
             let magnitude = Self::from_magnitude(self.limbs.clone(), false);
             let one = Self::from_u64(1);
-            let ceil = magnitude.add(&one.shl(count).sub(&one)).shr_magnitude(count);
+            let ceil = magnitude
+                .add(&one.shl(count).sub(&one))
+                .shr_magnitude(count);
             return Self::from_magnitude(ceil, true);
         }
         Self::from_magnitude(self.shr_magnitude(count), false)
@@ -337,7 +340,11 @@ impl BigInt {
         let width = self.limbs.len().max(other.limbs.len()) + 1;
         let left = self.to_twos(width);
         let right = other.to_twos(width);
-        let limbs: Vec<u32> = left.iter().zip(&right).map(|(left, right)| left | right).collect();
+        let limbs: Vec<u32> = left
+            .iter()
+            .zip(&right)
+            .map(|(left, right)| left | right)
+            .collect();
         Self::from_twos(limbs)
     }
 
@@ -345,7 +352,11 @@ impl BigInt {
         let width = self.limbs.len().max(other.limbs.len()) + 1;
         let left = self.to_twos(width);
         let right = other.to_twos(width);
-        let limbs: Vec<u32> = left.iter().zip(&right).map(|(left, right)| left ^ right).collect();
+        let limbs: Vec<u32> = left
+            .iter()
+            .zip(&right)
+            .map(|(left, right)| left ^ right)
+            .collect();
         Self::from_twos(limbs)
     }
 
@@ -398,7 +409,10 @@ impl BigInt {
         let negative = limbs.last().is_some_and(|limb| limb & 0x8000_0000 != 0);
         if !negative {
             Self::trim(&mut limbs);
-            return Self { negative: false, limbs };
+            return Self {
+                negative: false,
+                limbs,
+            };
         }
         for limb in &mut limbs {
             *limb = !*limb;
@@ -467,9 +481,8 @@ fn sub_magnitude(left: &[u32], right: &[u32]) -> Vec<u32> {
     let mut result = Vec::with_capacity(left.len());
     let mut borrow = 0i64;
     for index in 0..left.len() {
-        let difference = i64::from(left[index])
-            - i64::from(right.get(index).copied().unwrap_or(0))
-            - borrow;
+        let difference =
+            i64::from(left[index]) - i64::from(right.get(index).copied().unwrap_or(0)) - borrow;
         if difference < 0 {
             result.push((difference + (1i64 << 32)) as u32);
             borrow = 1;
@@ -551,7 +564,10 @@ mod tests {
     #[test]
     fn parses_and_prints_decimal() {
         assert_eq!(value("0").to_string_radix(10), "0");
-        assert_eq!(value("123456789012345678901234567890").to_string_radix(10), "123456789012345678901234567890");
+        assert_eq!(
+            value("123456789012345678901234567890").to_string_radix(10),
+            "123456789012345678901234567890"
+        );
         assert_eq!(value("-42").to_string_radix(10), "-42");
     }
 
@@ -560,17 +576,40 @@ mod tests {
         assert_eq!(value("2").add(&value("3")).to_string_radix(10), "5");
         assert_eq!(value("2").sub(&value("5")).to_string_radix(10), "-3");
         assert_eq!(value("-7").mul(&value("6")).to_string_radix(10), "-42");
-        assert_eq!(value("-7").div_rem(&value("2")).unwrap().0.to_string_radix(10), "-3");
-        assert_eq!(value("-7").div_rem(&value("2")).unwrap().1.to_string_radix(10), "-1");
-        assert_eq!(value("2").pow(&value("10")).unwrap().to_string_radix(10), "1024");
+        assert_eq!(
+            value("-7")
+                .div_rem(&value("2"))
+                .unwrap()
+                .0
+                .to_string_radix(10),
+            "-3"
+        );
+        assert_eq!(
+            value("-7")
+                .div_rem(&value("2"))
+                .unwrap()
+                .1
+                .to_string_radix(10),
+            "-1"
+        );
+        assert_eq!(
+            value("2").pow(&value("10")).unwrap().to_string_radix(10),
+            "1024"
+        );
     }
 
     #[test]
     fn bitwise_uses_twos_complement() {
-        assert_eq!(value("-1").bit_and(&value("255")).to_string_radix(10), "255");
+        assert_eq!(
+            value("-1").bit_and(&value("255")).to_string_radix(10),
+            "255"
+        );
         assert_eq!(value("-2").bit_or(&value("1")).to_string_radix(10), "-1");
         assert_eq!(value("-1").bit_not().to_string_radix(10), "0");
-        assert_eq!(value("1").shl(64).to_string_radix(10), "18446744073709551616");
+        assert_eq!(
+            value("1").shl(64).to_string_radix(10),
+            "18446744073709551616"
+        );
         assert_eq!(value("-1").shr(1).to_string_radix(10), "-1");
         assert_eq!(value("-8").shr(2).to_string_radix(10), "-2");
     }

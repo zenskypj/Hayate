@@ -12,15 +12,23 @@ pub(super) struct Resolved<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Pass {
+    ColorScheme,
     FontAndColor,
     Remainder,
 }
 
 impl Pass {
     fn accepts(self, entry: &Resolved<'_>) -> bool {
+        if matches!(self, Self::ColorScheme) {
+            return matches!(entry.name, "all" | "color-scheme");
+        }
+        if entry.name == "color-scheme" {
+            return false;
+        }
         entry.name == "all"
             || entry.name == "font"
             || match self {
+                Self::ColorScheme => false,
                 Self::FontAndColor => matches!(
                     entry.name,
                     "font-size" | "color" | "writing-mode" | "direction"
@@ -49,18 +57,26 @@ impl Pass {
             return;
         }
         match (self, name) {
+            (Self::ColorScheme, "all") => {
+                target.apply("color-scheme", value, parent, initial, units);
+            }
             (Self::FontAndColor, "all") => {
                 target.apply("font-size", value, parent, initial, units);
                 target.apply("color", value, parent, initial, units);
                 target.apply("writing-mode", value, parent, initial, units);
             }
             (Self::Remainder, "all") => {
-                let (font_size, color, writing_mode) =
-                    (target.font.size, target.color, target.writing_mode);
+                let (font_size, color, writing_mode, color_scheme) = (
+                    target.font.size,
+                    target.color,
+                    target.writing_mode,
+                    target.color_scheme,
+                );
                 target.apply(name, value, parent, initial, units);
                 target.font.size = font_size;
                 target.color = color;
                 target.writing_mode = writing_mode;
+                target.color_scheme = color_scheme;
             }
             (Self::FontAndColor, "font") => {
                 target.apply_font(value, parent, initial, units, true);

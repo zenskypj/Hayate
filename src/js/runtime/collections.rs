@@ -91,6 +91,23 @@ pub(super) struct Cursor {
 }
 
 impl Collection {
+    pub(super) fn clone_entries(&self) -> Option<Vec<(Value, Value)>> {
+        (!self.kind.is_weak()).then(|| self.entries.iter().flatten().cloned().collect())
+    }
+
+    pub(super) fn from_clone(kind: Kind, entries: Vec<(Value, Value)>) -> Self {
+        let indices = entries
+            .iter()
+            .enumerate()
+            .map(|(index, (key, _))| (Key::from(key), index))
+            .collect();
+        Self {
+            kind,
+            indices,
+            entries: entries.into_iter().map(Some).collect(),
+        }
+    }
+
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         for key in self.indices.keys() {
             if let Key::Object(id) = key {
