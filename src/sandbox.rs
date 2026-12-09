@@ -48,7 +48,10 @@ pub(crate) fn capture(arguments: &[OsString], input: &[u8], limit: usize) -> io:
 use windows::launch;
 
 #[cfg(windows)]
-pub(crate) use windows::{PageProcess, initialize_page_worker, page_directory, set_page_worker_directory, start_page_worker};
+pub(crate) use windows::{
+    PageProcess, initialize_page_worker, page_directory, set_page_worker_directory,
+    start_page_worker,
+};
 #[cfg(windows)]
 pub use windows::{check_installed_page_worker, prepare_installed_worker, run_page_probe};
 

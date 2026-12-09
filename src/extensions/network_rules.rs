@@ -76,7 +76,8 @@ impl ProfileRules {
         if path.is_empty() || path.split('/').any(|part| part == "..") {
             return None;
         }
-        let mut db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let mut db =
+            Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
         db.busy_timeout(std::time::Duration::from_secs(2)).ok()?;
         let tx = db.transaction().ok()?;
         let packages = registry::read_enabled(&tx).ok()?;
@@ -88,10 +89,7 @@ impl ProfileRules {
             let bytes = archive.resource(path, 32 * 1024 * 1024).ok()?;
             let mime = if path.ends_with(".json") {
                 "application/json"
-            } else if path.ends_with(".txt")
-                || path.ends_with(".list")
-                || path.ends_with(".dat")
-            {
+            } else if path.ends_with(".txt") || path.ends_with(".list") || path.ends_with(".dat") {
                 "text/plain"
             } else if path.ends_with(".css") {
                 "text/css"
@@ -138,14 +136,14 @@ impl ProfileRules {
             }
             if content_bytes != 0 {
                 let groups = content_scripts::load(&mut archive, &manifest, &mut content_bytes);
-                let background =
-                    content_scripts::background_scripts(&mut archive, &manifest, &mut content_bytes);
-                let mut module_bytes = 16 * 1024 * 1024;
-                let modules = content_scripts::background_modules(
+                let background = content_scripts::background_scripts(
                     &mut archive,
                     &manifest,
-                    &mut module_bytes,
+                    &mut content_bytes,
                 );
+                let mut module_bytes = 16 * 1024 * 1024;
+                let modules =
+                    content_scripts::background_modules(&mut archive, &manifest, &mut module_bytes);
                 if !groups.is_empty() || !background.is_empty() || modules.is_some() {
                     content.push(ExtensionContent {
                         id: Arc::from(package.id.as_str()),
@@ -768,10 +766,10 @@ mod mv2_tests {
     use crate::browser::Network;
 
     const PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R',
-        0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d,
-        b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
-        0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, b'I', b'D',
+        b'A', b'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d,
+        0xb4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
     ];
 
     fn package(manifest: serde_json::Value, files: &[(&str, &str)]) -> Vec<u8> {
@@ -802,18 +800,15 @@ mod mv2_tests {
                 let mut request = [0; 4096];
                 let count = stream.read(&mut request).unwrap_or(0);
                 let text = String::from_utf8_lossy(&request[..count]).to_string();
-                let path = text
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
                 seen.lock().unwrap().push(path.clone());
                 let (mime, body) = if path.ends_with(".png") {
                     ("image/png", PNG.to_vec())
                 } else {
                     (
                         "text/html",
-                        b"<!doctype html><img id=ad src=/blocked.png><img id=ok src=/ok.png>".to_vec(),
+                        b"<!doctype html><img id=ad src=/blocked.png><img id=ok src=/ok.png>"
+                            .to_vec(),
                     )
                 };
                 let header = format!(
@@ -868,10 +863,13 @@ mod mv2_tests {
             .unwrap();
 
         let network = Network::default().with_extension_profile(profile.path());
-        let url = crate::browser::address(&format!("http://{address}/"))
-            .expect("test URL");
+        let url = crate::browser::address(&format!("http://{address}/")).expect("test URL");
         let mut page = network.load(url, &AtomicBool::new(false)).unwrap();
-        page.render_layout(crate::css::Viewport::default(), &mut crate::raster::RasterMeasurer::new().unwrap(), 1.0);
+        page.render_layout(
+            crate::css::Viewport::default(),
+            &mut crate::raster::RasterMeasurer::new().unwrap(),
+            1.0,
+        );
         let seen = requests.lock().unwrap().clone();
         assert!(seen.iter().any(|path| path == "/ok.png"), "{seen:?}");
         assert!(
@@ -883,19 +881,39 @@ mod mv2_tests {
 
 #[cfg(test)]
 mod ubo_smoke {
-    use std::sync::{Arc, Mutex, atomic::AtomicBool};
-    use std::{io::{Read, Write}, net::TcpListener, thread};
     use super::super::registry::{Entry, Registry};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
 
     #[test]
     #[ignore]
     fn ublock_background_starts_without_errors() {
-        let Ok(bytes) = std::fs::read("/tmp/ublock-1.57.2.xpi") else { return };
-        let manifest = crate::extensions::manifest(std::path::Path::new("/tmp/ublock-1.57.2.xpi")).unwrap();
+        let Ok(bytes) = std::fs::read("/tmp/ublock-1.57.2.xpi") else {
+            return;
+        };
+        let manifest =
+            crate::extensions::manifest(std::path::Path::new("/tmp/ublock-1.57.2.xpi")).unwrap();
         let version = manifest["version"].as_str().unwrap_or("1.0").to_owned();
         let profile = tempfile::tempdir().unwrap();
         let mut registry = Registry::open(profile.path()).unwrap();
-        registry.write(Entry{store:"firefox".into(), id:"uBlock0@raymondhill.net".into(), name:"uBlock Origin".into(), version, source:"https://addons.mozilla.org/".into(), enabled:true}, &bytes, &AtomicBool::new(false)).unwrap();
+        registry
+            .write(
+                Entry {
+                    store: "firefox".into(),
+                    id: "uBlock0@raymondhill.net".into(),
+                    name: "uBlock Origin".into(),
+                    version,
+                    source: "https://addons.mozilla.org/".into(),
+                    enabled: true,
+                },
+                &bytes,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -909,9 +927,20 @@ mod ubo_smoke {
                 let text = String::from_utf8_lossy(&request[..count]).to_string();
                 let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
                 seen.lock().unwrap().push(path.clone());
-                let body = if path.ends_with(".png") { vec![] } else { b"<!doctype html><p>smoke</p>".to_vec() };
-                let mime = if path.ends_with(".png") { "image/png" } else { "text/html" };
-                let header = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let body = if path.ends_with(".png") {
+                    vec![]
+                } else {
+                    b"<!doctype html><p>smoke</p>".to_vec()
+                };
+                let mime = if path.ends_with(".png") {
+                    "image/png"
+                } else {
+                    "text/html"
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.write_all(&body);
             }
@@ -920,7 +949,11 @@ mod ubo_smoke {
         let network = crate::browser::Network::default().with_extension_profile(profile.path());
         let url = crate::browser::address(&format!("http://{address}/")).unwrap();
         let mut page = network.load(url, &AtomicBool::new(false)).unwrap();
-        page.render_layout(crate::css::Viewport::default(), &mut crate::raster::RasterMeasurer::new().unwrap(), 1.0);
+        page.render_layout(
+            crate::css::Viewport::default(),
+            &mut crate::raster::RasterMeasurer::new().unwrap(),
+            1.0,
+        );
         let errors = page.scripts().errors();
         eprintln!("UBO ERRORS ({}):", errors.len());
         for error in errors.iter().take(20) {

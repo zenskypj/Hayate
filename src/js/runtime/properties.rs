@@ -87,7 +87,12 @@ impl Realm {
             (constructor, "defineProperty", Method::Define, 3),
             (constructor, "defineProperties", Method::DefineMany, 2),
             (constructor, "getOwnPropertyDescriptor", Method::Describe, 2),
-            (constructor, "getOwnPropertyDescriptors", Method::DescribeAll, 1),
+            (
+                constructor,
+                "getOwnPropertyDescriptors",
+                Method::DescribeAll,
+                1,
+            ),
             (constructor, "getPrototypeOf", Method::GetPrototype, 1),
             (constructor, "setPrototypeOf", Method::SetPrototype, 2),
             (constructor, "create", Method::Create, 2),
@@ -582,11 +587,7 @@ impl Realm {
         Ok(self.own_keys_of(object, enumerable_only))
     }
 
-    pub(super) fn own_keys_of(
-        &self,
-        object: ObjectId,
-        enumerable_only: bool,
-    ) -> Vec<PropertyKey> {
+    pub(super) fn own_keys_of(&self, object: ObjectId, enumerable_only: bool) -> Vec<PropertyKey> {
         let entry = &self.objects[object.0];
         let mut keys = entry
             .properties
@@ -609,7 +610,13 @@ impl Realm {
             ObjectKind::Boxed(Value::String(text)) => text.units().len(),
             ObjectKind::DomTokenList(node) => self.token_count(*node),
             ObjectKind::DomCollection(super::dom::Collection::Static(nodes)) => nodes.len(),
-            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
+            ObjectKind::TypedArray(view) => {
+                if self.buffer_attached(view.buffer) {
+                    view.length
+                } else {
+                    0
+                }
+            }
             _ => 0,
         };
         keys.extend((0..indexed).map(|index| PropertyKey::from(index.to_string().as_str())));
@@ -672,7 +679,13 @@ impl Realm {
         }
         let frozen = matches!(method, Method::Freeze);
         let typed_length = match self.objects[id.0].kind {
-            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
+            ObjectKind::TypedArray(view) => {
+                if self.buffer_attached(view.buffer) {
+                    view.length
+                } else {
+                    0
+                }
+            }
             _ => 0,
         };
         if frozen && typed_length > 0 {
@@ -705,7 +718,13 @@ impl Realm {
             return Ok(Value::Boolean(false));
         }
         let typed_length = match self.objects[id.0].kind {
-            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
+            ObjectKind::TypedArray(view) => {
+                if self.buffer_attached(view.buffer) {
+                    view.length
+                } else {
+                    0
+                }
+            }
             _ => 0,
         };
         if frozen && typed_length > 0 {
@@ -866,10 +885,11 @@ impl Realm {
         setter: Option<Value>,
         enumerable: bool,
     ) {
-        let mut attributes =
-            Attributes::accessor(getter, setter.unwrap_or(Value::Undefined));
+        let mut attributes = Attributes::accessor(getter, setter.unwrap_or(Value::Undefined));
         attributes.enumerable = enumerable;
-        self.objects[id.0].descriptors.insert(name.into(), attributes);
+        self.objects[id.0]
+            .descriptors
+            .insert(name.into(), attributes);
     }
 
     pub(super) fn apply_definition(

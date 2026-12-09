@@ -164,9 +164,18 @@ impl Realm {
                 let transfer = arguments.next().unwrap_or(Value::Undefined);
                 let transfer = self.transfer_sequence(transfer)?;
                 let prepared = self.prepare_transfers(&transfer)?;
-                if prepared.ports.contains(&id) { return Err(self.clone_error("A port cannot transfer itself through its own message")?); }
+                if prepared.ports.contains(&id) {
+                    return Err(
+                        self.clone_error("A port cannot transfer itself through its own message")?
+                    );
+                }
                 let mailboxes = peer.channel.upgrade();
-                let data = super::structured_clone::Graph::capture_with_ports(self, data, super::worker::MAX_BYTES.min(32768), &prepared.ports)?;
+                let data = super::structured_clone::Graph::capture_with_ports(
+                    self,
+                    data,
+                    super::worker::MAX_BYTES.min(32768),
+                    &prepared.ports,
+                )?;
                 let ports = self.commit_transfers(prepared, mailboxes.as_ref())?;
                 let channel = mailboxes.is_some();
                 let mut queued = false;
@@ -219,7 +228,9 @@ impl Realm {
     /// Validate the complete transfer sequence before reading message getters.
     /// The returned ids do not change ownership until commit_transfers.
     pub(super) fn prepare_transfers(&mut self, transfer: &Value) -> RuntimeResult<Transfers> {
-        if transfer.nullish() { return Ok(Transfers::default()); }
+        if transfer.nullish() {
+            return Ok(Transfers::default());
+        }
         let mut iterator = self.iterate(transfer.clone())?;
         let mut seen = std::collections::HashSet::new();
         let mut prepared = Transfers::default();
@@ -228,26 +239,48 @@ impl Realm {
                 return Err(self.clone_error("A transfer item is not transferable")?);
             };
             if seen.len() >= 4096 || !seen.insert(id) {
-                return Err(self.clone_error("A transfer item is repeated or the list is too large")?);
+                return Err(
+                    self.clone_error("A transfer item is repeated or the list is too large")?
+                );
             }
-            if self.buffer_attached(id) { prepared.buffers.push(id); }
-            else if self.message_ports.get(&id).is_some_and(|port| !port.closed) { prepared.ports.push(id); }
-            else { return Err(self.clone_error("A transfer item is invalid or detached")?); }
+            if self.buffer_attached(id) {
+                prepared.buffers.push(id);
+            } else if self.message_ports.get(&id).is_some_and(|port| !port.closed) {
+                prepared.ports.push(id);
+            } else {
+                return Err(self.clone_error("A transfer item is invalid or detached")?);
+            }
         }
         Ok(prepared)
     }
 
     pub(super) fn transfer_sequence(&mut self, options: Value) -> RuntimeResult<Value> {
-        if !matches!(options, Value::Object(_)) { return Ok(options); }
-        let iterator = self.read_property(&options, &self.symbol_key(super::symbols::WellKnown::Iterator))?;
-        if iterator != Value::Undefined { Ok(options) }
-        else { self.read_property(&options, &"transfer".into()) }
+        if !matches!(options, Value::Object(_)) {
+            return Ok(options);
+        }
+        let iterator = self.read_property(
+            &options,
+            &self.symbol_key(super::symbols::WellKnown::Iterator),
+        )?;
+        if iterator != Value::Undefined {
+            Ok(options)
+        } else {
+            self.read_property(&options, &"transfer".into())
+        }
     }
 
-    pub(super) fn commit_transfers(&mut self, prepared: Transfers, target: Option<&Arc<Mutex<Mailbox>>>) -> RuntimeResult<Vec<TransferredPort>> {
+    pub(super) fn commit_transfers(
+        &mut self,
+        prepared: Transfers,
+        target: Option<&Arc<Mutex<Mailbox>>>,
+    ) -> RuntimeResult<Vec<TransferredPort>> {
         // A getter can run another postMessage. Revalidate everything before
         // changing either buffers or port ownership.
-        if prepared.ports.iter().any(|id| !self.message_ports.get(id).is_some_and(|port| !port.closed)) {
+        if prepared
+            .ports
+            .iter()
+            .any(|id| !self.message_ports.get(id).is_some_and(|port| !port.closed))
+        {
             return Err(self.clone_error("A port was detached during serialization")?);
         }
         self.commit_buffer_transfers(&prepared.buffers)?;
@@ -255,14 +288,25 @@ impl Realm {
         for id in prepared.ports {
             let port = self.message_ports.remove(&id).unwrap();
             self.message_endpoints.remove(&port.endpoint);
-            let Some(peer) = port.peer else { continue; };
-            if peer.channel.upgrade().is_some_and(|channel| Arc::ptr_eq(&channel, &self.windows.own))
+            let Some(peer) = port.peer else {
+                continue;
+            };
+            if peer
+                .channel
+                .upgrade()
+                .is_some_and(|channel| Arc::ptr_eq(&channel, &self.windows.own))
                 && let Some(local) = self.message_endpoints.get(&peer.endpoint).copied()
                 && let Some(local_port) = self.message_ports.get_mut(&local)
             {
-                local_port.peer = Some(PeerEndpoint { endpoint: port.endpoint, channel: target.map_or_else(Weak::new, Arc::downgrade) });
+                local_port.peer = Some(PeerEndpoint {
+                    endpoint: port.endpoint,
+                    channel: target.map_or_else(Weak::new, Arc::downgrade),
+                });
             }
-            transferred.push(TransferredPort { endpoint: port.endpoint, peer: peer.endpoint });
+            transferred.push(TransferredPort {
+                endpoint: port.endpoint,
+                peer: peer.endpoint,
+            });
         }
         Ok(transferred)
     }
@@ -274,7 +318,10 @@ impl Realm {
         source: &Weak<Mutex<Mailbox>>,
     ) -> RuntimeResult<Value> {
         let mut values = Vec::with_capacity(transferred.len());
-        let arriving = transferred.iter().map(|port| port.endpoint).collect::<std::collections::HashSet<_>>();
+        let arriving = transferred
+            .iter()
+            .map(|port| port.endpoint)
+            .collect::<std::collections::HashSet<_>>();
         for transferred in transferred {
             let object = self.object(ObjectKind::EventTarget)?;
             self.objects[object.0].prototype = self.message_port_prototype;
@@ -284,13 +331,16 @@ impl Realm {
                     endpoint: transferred.endpoint,
                     peer: Some(PeerEndpoint {
                         endpoint: transferred.peer,
-                        channel: if arriving.contains(&transferred.peer) { Arc::downgrade(&self.windows.own) } else { source.clone() },
+                        channel: if arriving.contains(&transferred.peer) {
+                            Arc::downgrade(&self.windows.own)
+                        } else {
+                            source.clone()
+                        },
                     }),
                     closed: false,
                 },
             );
-            self.message_endpoints
-                .insert(transferred.endpoint, object);
+            self.message_endpoints.insert(transferred.endpoint, object);
             if self.trace_enabled {
                 eprintln!(
                     "KAZE_PORT attach endpoint={} peer={}",
@@ -364,13 +414,30 @@ mod tests {
     fn structured_clone_transferred_channel_endpoints_remain_entangled_in_the_receiver() {
         let mut sender = ScriptPage::parse("", Limits::default());
         let mut receiver = ScriptPage::parse("", Limits::default());
-        let value = sender.evaluate("const channel = new MessageChannel(); [channel.port1, channel.port2]").unwrap();
+        let value = sender
+            .evaluate("const channel = new MessageChannel(); [channel.port1, channel.port2]")
+            .unwrap();
         let prepared = sender.realm.prepare_transfers(&value).unwrap();
-        let graph = super::super::structured_clone::Graph::capture_with_ports(&mut sender.realm, value, 32768, &prepared.ports).unwrap();
-        let ports = sender.realm.commit_transfers(prepared, Some(&receiver.realm.windows.own)).unwrap();
-        receiver.realm.attach_transferred_ports(&ports, &Arc::downgrade(&sender.realm.windows.own)).unwrap();
+        let graph = super::super::structured_clone::Graph::capture_with_ports(
+            &mut sender.realm,
+            value,
+            32768,
+            &prepared.ports,
+        )
+        .unwrap();
+        let ports = sender
+            .realm
+            .commit_transfers(prepared, Some(&receiver.realm.windows.own))
+            .unwrap();
+        receiver
+            .realm
+            .attach_transferred_ports(&ports, &Arc::downgrade(&sender.realm.windows.own))
+            .unwrap();
         let copied = graph.restore(&mut receiver.realm).unwrap();
-        receiver.realm.set_property(ObjectId(0), "ports".into(), copied).unwrap();
+        receiver
+            .realm
+            .set_property(ObjectId(0), "ports".into(), copied)
+            .unwrap();
         receiver.evaluate("let received = false; ports[1].onmessage = event => received = event.data === 'ok'; ports[0].postMessage('ok');").unwrap();
         receiver.poll_timer();
         assert_eq!(receiver.evaluate("received").unwrap(), Value::Boolean(true));

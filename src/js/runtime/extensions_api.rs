@@ -216,7 +216,10 @@ impl Realm {
         let web_request = self.install_extension_namespace(api, "webRequest");
         for (name, kind) in [
             ("onBeforeRequest", EventKind::WebRequestBeforeRequest),
-            ("onBeforeSendHeaders", EventKind::WebRequestBeforeSendHeaders),
+            (
+                "onBeforeSendHeaders",
+                EventKind::WebRequestBeforeSendHeaders,
+            ),
             ("onHeadersReceived", EventKind::WebRequestHeadersReceived),
             ("onCompleted", EventKind::WebRequestCompleted),
             ("onErrorOccurred", EventKind::WebRequestErrorOccurred),
@@ -240,7 +243,10 @@ impl Realm {
             ("setTitle", ApiMethod::ActionSetTitle),
             ("getTitle", ApiMethod::ActionGetTitle),
             ("setIcon", ApiMethod::ActionSetIcon),
-            ("setBadgeBackgroundColor", ApiMethod::ActionSetBadgeBackgroundColor),
+            (
+                "setBadgeBackgroundColor",
+                ApiMethod::ActionSetBadgeBackgroundColor,
+            ),
             ("enable", ApiMethod::ActionEnable),
             ("disable", ApiMethod::ActionDisable),
         ] {
@@ -316,7 +322,10 @@ impl Realm {
             ("contextMenus", &["onClicked"][..]),
             ("menus", &["onClicked"][..]),
             ("idle", &["onStateChanged"][..]),
-            ("notifications", &["onClicked", "onClosed", "onButtonClicked"][..]),
+            (
+                "notifications",
+                &["onClicked", "onClosed", "onButtonClicked"][..],
+            ),
             ("downloads", &["onChanged", "onCreated"][..]),
         ] {
             let target = self.install_extension_namespace(api, namespace);
@@ -423,8 +432,10 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let mut arguments = arguments.into_iter();
         let callback = arguments.next().unwrap_or(Value::Undefined);
-        if matches!(operation, EventOperation::AddListener | EventOperation::RemoveListener)
-            && !self.callable(&callback)
+        if matches!(
+            operation,
+            EventOperation::AddListener | EventOperation::RemoveListener
+        ) && !self.callable(&callback)
         {
             return Err(Error::new(ErrorKind::Type, "listener must be callable").into());
         }
@@ -457,11 +468,11 @@ impl Realm {
                 Ok(Value::Undefined)
             }
             EventOperation::HasListener => Ok(Value::Boolean(
-                self.extension_events
-                    .get(&kind)
-                    .is_some_and(|listeners| {
-                        listeners.iter().any(|listener| listener.callback == callback)
-                    }),
+                self.extension_events.get(&kind).is_some_and(|listeners| {
+                    listeners
+                        .iter()
+                        .any(|listener| listener.callback == callback)
+                }),
             )),
         }
     }
@@ -477,7 +488,9 @@ impl Realm {
             match filter {
                 Value::Object(id) => id,
                 _ => {
-                    return Err(Error::new(ErrorKind::Type, "webRequest filter must be an object").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "webRequest filter must be an object").into(),
+                    );
                 }
             },
             &"urls".into(),
@@ -506,7 +519,9 @@ impl Realm {
                 if let ObjectKind::Array(length) = self.objects[id.0].kind {
                     for index in 0..length {
                         let key = format!("{index}");
-                        if let Some(Value::String(kind)) = self.object_property(id, &key.as_str().into()) {
+                        if let Some(Value::String(kind)) =
+                            self.object_property(id, &key.as_str().into())
+                        {
                             types.push(kind.to_string_lossy());
                         }
                     }
@@ -547,7 +562,11 @@ impl Realm {
         };
         let mut results = Vec::new();
         for listener in listeners {
-            match self.call(listener.callback.clone(), Value::Object(ObjectId(0)), arguments.clone()) {
+            match self.call(
+                listener.callback.clone(),
+                Value::Object(ObjectId(0)),
+                arguments.clone(),
+            ) {
                 Ok(value) => results.push(value),
                 Err(fault) => {
                     let error = self.public_error(fault);
@@ -607,7 +626,8 @@ impl Realm {
             if cancel {
                 return Ok(Some(WebRequestDecision::Cancel));
             }
-            if let Some(Value::String(redirect)) = self.object_property(result, &"redirectUrl".into())
+            if let Some(Value::String(redirect)) =
+                self.object_property(result, &"redirectUrl".into())
                 && let Ok(target) = Url::parse(&redirect.to_string_lossy())
                 && matches!(target.scheme(), "http" | "https")
             {
@@ -634,9 +654,9 @@ impl Realm {
                 Ok(Value::String(key.as_str().into()))
             }
             ApiMethod::I18nUiLanguage => Ok(Value::String("en-US".into())),
-            ApiMethod::I18nAcceptLanguages => Ok(Value::Object(self.resolved_array(vec![
-                Value::String("en-US".into()),
-            ])?)),
+            ApiMethod::I18nAcceptLanguages => Ok(Value::Object(
+                self.resolved_array(vec![Value::String("en-US".into())])?,
+            )),
             ApiMethod::ActionSetBadgeText
             | ApiMethod::ActionSetTitle
             | ApiMethod::ActionSetIcon
@@ -661,11 +681,7 @@ impl Realm {
                 } else {
                     "title"
                 };
-                let value = self
-                    .extension_action
-                    .get(key)
-                    .cloned()
-                    .unwrap_or_default();
+                let value = self.extension_action.get(key).cloned().unwrap_or_default();
                 self.extension_result(Some(arguments), Value::String(value.as_str().into()))
             }
             ApiMethod::ActionEnable | ApiMethod::ActionDisable => Ok(Value::Undefined),
@@ -711,7 +727,8 @@ impl Realm {
             }
             ApiMethod::MenusCreate => {
                 let next = self.extension_action.len() + 1;
-                self.extension_action.insert(format!("menu:{next}"), String::new());
+                self.extension_action
+                    .insert(format!("menu:{next}"), String::new());
                 self.extension_result(Some(arguments), Value::Number(next as f64))
             }
             ApiMethod::MenusUpdate | ApiMethod::MenusRemove | ApiMethod::MenusRemoveAll => {

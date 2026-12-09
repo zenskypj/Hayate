@@ -10,9 +10,8 @@ use std::{
 };
 
 use super::{
-    properties::Attributes,
-    symbols::WellKnown,
     Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    properties::Attributes, symbols::WellKnown,
 };
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -400,8 +399,8 @@ impl Realm {
                     self.workers.attached.remove(&id);
                 } else if self.workers.attached.contains_key(&id) {
                     let transfers = self.worker_buffer_transfers(arg(1))?;
-                let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
-                self.commit_buffer_transfers(&transfers)?;
+                    let packet = self.packet(arg(0), &mut HashSet::new(), &mut 32768, 0)?;
+                    self.commit_buffer_transfers(&transfers)?;
                     let _ = self.workers.attached[&id].input.try_send(packet);
                 }
             }
@@ -411,7 +410,9 @@ impl Realm {
 
     fn worker_buffer_transfers(&mut self, options: Value) -> RuntimeResult<Vec<ObjectId>> {
         let transfer = self.transfer_sequence(options)?;
-        if transfer.nullish() { return Ok(Vec::new()); }
+        if transfer.nullish() {
+            return Ok(Vec::new());
+        }
         self.validate_buffer_transfers(transfer)
     }
 

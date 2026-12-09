@@ -196,7 +196,11 @@ impl Page {
     ) -> Option<(Url, Url)> {
         let (node, [x, y]) = layout.node_hit_at(point.0, point.1)?;
         if let Some(frames) = &self.frames {
-            let (index, slot) = frames.slots.iter().enumerate().find(|(_, slot)| slot.node == node)?;
+            let (index, slot) = frames
+                .slots
+                .iter()
+                .enumerate()
+                .find(|(_, slot)| slot.node == node)?;
             let rect = layout.box_rect(node)?;
             let child = slot.page.as_ref()?;
             let viewport = Viewport {

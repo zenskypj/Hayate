@@ -1144,9 +1144,7 @@ impl Realm {
         if let Some(result) = entry.iteration_result.take() {
             if !matches!(result, Value::Object(_)) {
                 task.loops.pop();
-                return Err(
-                    Error::new(ErrorKind::Type, "iterator result is not an object").into(),
-                );
+                return Err(Error::new(ErrorKind::Type, "iterator result is not an object").into());
             }
             if self.read_property(&result, &"done".into())?.truthy() {
                 task.loops.pop();

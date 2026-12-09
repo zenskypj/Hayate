@@ -366,9 +366,19 @@ impl Realm {
                 pop_state_prototype,
             ),
             ("SubmitEvent", 1, Interface::SubmitEvent, submit_prototype),
-            ("ProgressEvent", 1, Interface::ProgressEvent, progress_prototype),
+            (
+                "ProgressEvent",
+                1,
+                Interface::ProgressEvent,
+                progress_prototype,
+            ),
             ("ErrorEvent", 1, Interface::ErrorEvent, error_prototype),
-            ("MessageEvent", 1, Interface::MessageEvent, message_prototype),
+            (
+                "MessageEvent",
+                1,
+                Interface::MessageEvent,
+                message_prototype,
+            ),
             (
                 "MediaQueryListEvent",
                 1,
@@ -376,7 +386,12 @@ impl Realm {
                 media_prototype,
             ),
             ("CloseEvent", 1, Interface::CloseEvent, close_prototype),
-            ("StorageEvent", 1, Interface::StorageEvent, storage_prototype),
+            (
+                "StorageEvent",
+                1,
+                Interface::StorageEvent,
+                storage_prototype,
+            ),
             (
                 "AnimationEvent",
                 1,
@@ -504,10 +519,18 @@ impl Realm {
                 .descriptors
                 .insert(name.into(), Attributes::getter(Value::Object(get)));
         }
-        for (index, name) in ["message", "filename", "lineno", "colno", "error"].into_iter().enumerate() {
-            let getter = self.event_function(&format!("get {name}"), 0, Method::Get(Field::ErrorField(index)));
+        for (index, name) in ["message", "filename", "lineno", "colno", "error"]
+            .into_iter()
+            .enumerate()
+        {
+            let getter = self.event_function(
+                &format!("get {name}"),
+                0,
+                Method::Get(Field::ErrorField(index)),
+            );
             self.objects[error_prototype.0].descriptors.insert(
-                name.into(), Attributes::accessor(Value::Object(getter), Value::Undefined),
+                name.into(),
+                Attributes::accessor(Value::Object(getter), Value::Undefined),
             );
         }
         for (prototype, fields) in [
@@ -550,7 +573,10 @@ impl Realm {
                     "azimuthAngle",
                 ][..],
             ),
-            (wheel_prototype, &["deltaX", "deltaY", "deltaZ", "deltaMode"][..]),
+            (
+                wheel_prototype,
+                &["deltaX", "deltaY", "deltaZ", "deltaMode"][..],
+            ),
             (drag_prototype, &["dataTransfer"][..]),
             (hash_prototype, &["oldURL", "newURL"][..]),
             (pop_state_prototype, &["state"][..]),
@@ -561,11 +587,7 @@ impl Realm {
             ),
         ] {
             for &name in fields {
-                let getter = self.event_function(
-                    &format!("get {name}"),
-                    0,
-                    Method::Extra(name),
-                );
+                let getter = self.event_function(&format!("get {name}"), 0, Method::Extra(name));
                 self.objects[prototype.0].descriptors.insert(
                     name.into(),
                     Attributes::accessor(Value::Object(getter), Value::Undefined),
@@ -713,10 +735,15 @@ impl Realm {
                     }
                 }))
             }),
-            error: matches!(interface, Interface::ErrorEvent).then(|| Box::new([
-                Value::String("".into()), Value::String("".into()), Value::Number(0.0),
-                Value::Number(0.0), Value::Null,
-            ])),
+            error: matches!(interface, Interface::ErrorEvent).then(|| {
+                Box::new([
+                    Value::String("".into()),
+                    Value::String("".into()),
+                    Value::Number(0.0),
+                    Value::Number(0.0),
+                    Value::Null,
+                ])
+            }),
             media: "".into(),
             matches: false,
         };
@@ -821,18 +848,18 @@ impl Realm {
                 ("url", 0),
                 ("storageArea", 3),
             ],
-            Interface::AnimationEvent => {
-                &[("animationName", 0), ("elapsedTime", 1), ("pseudoElement", 0)]
-            }
-            Interface::TransitionEvent => {
-                &[("propertyName", 0), ("elapsedTime", 1), ("pseudoElement", 0)]
-            }
-            Interface::PageTransitionEvent => &[("persisted", 2)],
-            Interface::TouchEvent => &[
-                ("touches", 4),
-                ("targetTouches", 4),
-                ("changedTouches", 4),
+            Interface::AnimationEvent => &[
+                ("animationName", 0),
+                ("elapsedTime", 1),
+                ("pseudoElement", 0),
             ],
+            Interface::TransitionEvent => &[
+                ("propertyName", 0),
+                ("elapsedTime", 1),
+                ("pseudoElement", 0),
+            ],
+            Interface::PageTransitionEvent => &[("persisted", 2)],
+            Interface::TouchEvent => &[("touches", 4), ("targetTouches", 4), ("changedTouches", 4)],
             _ => &[],
         };
         for &(key, kind) in extra {
@@ -864,14 +891,19 @@ impl Realm {
             state.composed = composed;
             match interface {
                 Interface::ErrorEvent => {
-                    for (index, field) in ["message", "filename", "lineno", "colno", "error"].into_iter().enumerate() {
+                    for (index, field) in ["message", "filename", "lineno", "colno", "error"]
+                        .into_iter()
+                        .enumerate()
+                    {
                         let value = self.read_property(&options, &field.into())?;
                         if value == Value::Undefined {
                             continue;
                         }
                         let value = match index {
                             0 | 1 => Value::String(self.as_string(value)?),
-                            2 | 3 => Value::Number(f64::from(super::to_u32(self.as_number(value)?))),
+                            2 | 3 => {
+                                Value::Number(f64::from(super::to_u32(self.as_number(value)?)))
+                            }
                             _ => value,
                         };
                         self.event_state_mut(id).error.as_mut().unwrap()[index] = value;
@@ -1350,7 +1382,10 @@ impl Realm {
             ObjectKind::Global if super::is_ascii(name.units(), "popstate") => "onpopstate",
             ObjectKind::DomNode(node)
                 if ["iframe", "script", "link", "img"].into_iter().any(|tag| {
-                    crate::html::forms::is_html(self.dom.as_ref().unwrap().document.node(*node), tag)
+                    crate::html::forms::is_html(
+                        self.dom.as_ref().unwrap().document.node(*node),
+                        tag,
+                    )
                 }) =>
             {
                 match name.to_string_lossy().as_str() {
@@ -1418,7 +1453,9 @@ impl Realm {
 
     fn set_event_field(&mut self, id: ObjectId, name: &str, value: Value) -> RuntimeResult<()> {
         self.set_property(id, name.into(), value)?;
-        self.objects[id.0].descriptors.insert(name.into(), Attributes::data(false, true, false));
+        self.objects[id.0]
+            .descriptors
+            .insert(name.into(), Attributes::data(false, true, false));
         Ok(())
     }
 
@@ -1680,7 +1717,8 @@ impl Realm {
                 let error = current == ObjectId(0) && super::is_ascii(name.units(), "error");
                 let error_fields = self.event_state(event).error.as_ref().filter(|_| error);
                 let legacy = error_fields.is_some();
-                let arguments = error_fields.map_or_else(|| vec![Value::Object(event)], |fields| fields.to_vec());
+                let arguments = error_fields
+                    .map_or_else(|| vec![Value::Object(event)], |fields| fields.to_vec());
                 let result = self.call(handler, Value::Object(current), arguments);
                 self.dom.as_mut().unwrap().events.current = previous;
                 if legacy && matches!(result, Ok(Value::Boolean(true))) {
@@ -1728,8 +1766,11 @@ impl Realm {
             state.cancelable = true;
             state.trusted = true;
             state.error = Some(Box::new([
-                Value::String(message.as_str().into()), url, Value::Number(0.0),
-                Value::Number(0.0), value,
+                Value::String(message.as_str().into()),
+                url,
+                Value::Number(0.0),
+                Value::Number(0.0),
+                value,
             ]));
             self.dom.as_mut().unwrap().events.reporting_error = true;
             let result = self.dispatch(window, event, false);
@@ -1801,7 +1842,8 @@ impl Events {
     }
 
     pub(super) fn has_listener(&self, name: &JsString, target: ObjectId) -> bool {
-        self.at(name, target).is_some_and(|listeners| !listeners.is_empty())
+        self.at(name, target)
+            .is_some_and(|listeners| !listeners.is_empty())
     }
 
     fn at(&self, name: &JsString, target: ObjectId) -> Option<&TargetListeners> {
@@ -1863,9 +1905,7 @@ impl Event {
             {
                 self.detail.clone()
             }
-            Field::View if self.interface.is_ui() => {
-                self.view.clone()
-            }
+            Field::View if self.interface.is_ui() => self.view.clone(),
             Field::Media if matches!(self.interface, Interface::MediaQueryListEvent) => {
                 Value::String(self.media.clone())
             }

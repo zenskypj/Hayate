@@ -140,20 +140,34 @@ impl Store {
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let has_time: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('web_storage') WHERE name='modified_at')", [], |row| row.get(0))?;
-        if !has_time { tx.execute("ALTER TABLE web_storage ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0", [])?; }
+        if !has_time {
+            tx.execute(
+                "ALTER TABLE web_storage ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         tx.commit()?;
         Ok(conn)
     }
 
     pub(crate) fn clear_since(&self, since: i64) -> StorageResult<()> {
         let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
-        if guard.is_none() { *guard = Some(self.connect()?); }
+        if guard.is_none() {
+            *guard = Some(self.connect()?);
+        }
         let connection = guard.as_mut().unwrap();
         connection.execute("DELETE FROM web_storage WHERE modified_at >= ?1", [since])?;
         if let Ok(mut listeners) = self.listeners.lock() {
             listeners.retain(|listener| {
-                let Some(listener) = listener.upgrade() else { return false };
-                listener.enqueue(&Arc::new(Change { key: None, old_value: None, new_value: None, source: Arc::from("") }));
+                let Some(listener) = listener.upgrade() else {
+                    return false;
+                };
+                listener.enqueue(&Arc::new(Change {
+                    key: None,
+                    old_value: None,
+                    new_value: None,
+                    source: Arc::from(""),
+                }));
                 true
             });
         }
@@ -394,8 +408,17 @@ mod tests {
         let second = Area::new(store.clone(), origin.clone(), origin, None);
         first.set(&[1], &[10]).unwrap();
         first.set(&[2], &[20]).unwrap();
-        store.connection.lock().unwrap().as_mut().unwrap()
-            .execute("UPDATE web_storage SET modified_at=1 WHERE name=?1", [encode(&[1])]).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .execute(
+                "UPDATE web_storage SET modified_at=1 WHERE name=?1",
+                [encode(&[1])],
+            )
+            .unwrap();
         second.take_changes();
         store.clear_since(2).unwrap();
         assert_eq!(first.get(&[1]).unwrap(), Some(vec![10]));
@@ -413,7 +436,12 @@ mod tests {
         let path = directory.path().join("storage.sqlite3");
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch("CREATE TABLE web_storage(origin TEXT NOT NULL,name BLOB NOT NULL,value BLOB NOT NULL,UNIQUE(origin,name));").unwrap();
-        connection.execute("INSERT INTO web_storage VALUES(?1,?2,?3)", params!["https://example.test",encode(&[1]),encode(&[10])]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO web_storage VALUES(?1,?2,?3)",
+                params!["https://example.test", encode(&[1]), encode(&[10])],
+            )
+            .unwrap();
         drop(connection);
         let store = Arc::new(Store::persistent(path));
         let origin: Arc<str> = Arc::from("https://example.test");

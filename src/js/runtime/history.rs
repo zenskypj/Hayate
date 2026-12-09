@@ -57,8 +57,12 @@ pub(super) enum Method {
 
 impl HistoryState {
     fn capture(realm: &mut Realm, value: Value) -> RuntimeResult<Self> {
-        if value == Value::Null { return Ok(Self::default()); }
-        Ok(Self(Some(Arc::new(super::structured_clone::Graph::capture(realm, value, STATE_BYTES)?))))
+        if value == Value::Null {
+            return Ok(Self::default());
+        }
+        Ok(Self(Some(Arc::new(
+            super::structured_clone::Graph::capture(realm, value, STATE_BYTES)?,
+        ))))
     }
 
     fn restore(&self, realm: &mut Realm) -> RuntimeResult<Value> {
@@ -159,7 +163,11 @@ impl Realm {
                 .as_string(args.into_iter().next().unwrap_or(Value::Undefined))?
                 .to_string_lossy();
             self.dom.as_mut().unwrap().history.scroll_restoration =
-                if value.eq_ignore_ascii_case("manual") { "manual" } else { "auto" };
+                if value.eq_ignore_ascii_case("manual") {
+                    "manual"
+                } else {
+                    "auto"
+                };
             return Ok(Value::Undefined);
         }
         let dom = self.dom.as_ref().unwrap();
@@ -170,7 +178,7 @@ impl Realm {
             Method::State => return Ok(dom.history.state.clone()),
             Method::Length => return Ok(Value::Number(dom.history.length as f64)),
             Method::ScrollRestoration => {
-                return Ok(Value::String(dom.history.scroll_restoration.into()))
+                return Ok(Value::String(dom.history.scroll_restoration.into()));
             }
             _ => {}
         }

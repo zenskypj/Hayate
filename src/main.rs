@@ -249,7 +249,10 @@ fn render_url(
         }
         let stop = std::time::Instant::now() + std::time::Duration::from_millis(350);
         while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
-            let Some(delay) = page.next_embedded_task_delay().filter(|delay| *delay <= remaining) else {
+            let Some(delay) = page
+                .next_embedded_task_delay()
+                .filter(|delay| *delay <= remaining)
+            else {
                 break;
             };
             std::thread::sleep(delay);
@@ -270,7 +273,9 @@ fn render_url(
         if retry {
             network.refresh_assets(&mut page, &cancel);
         }
-        if !retry && !work_started && !page.has_pending_fetch()
+        if !retry
+            && !work_started
+            && !page.has_pending_fetch()
             && page.next_timer_delay() != Some(std::time::Duration::ZERO)
         {
             settled = Some(layout);
@@ -289,8 +294,10 @@ fn render_url(
         settled = None;
         let stop = std::time::Instant::now() + std::time::Duration::from_secs(4);
         while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
-            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_millis(300)))
-            {
+            if run_page_tasks(
+                page.scripts(),
+                remaining.min(std::time::Duration::from_millis(300)),
+            ) {
                 page.sync_script_url();
                 network.refresh_assets(&mut page, &cancel);
             }
@@ -312,14 +319,18 @@ fn render_url(
         if page.scripts().has_pending_window_tasks()
             && let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
         {
-            if run_page_tasks(page.scripts(), remaining.min(std::time::Duration::from_secs(5))) {
+            if run_page_tasks(
+                page.scripts(),
+                remaining.min(std::time::Duration::from_secs(5)),
+            ) {
                 page.sync_script_url();
                 network.refresh_assets(&mut page, &cancel);
                 settled = None;
             }
             continue;
         }
-        let Some(delay) = page.next_embedded_task_delay()
+        let Some(delay) = page
+            .next_embedded_task_delay()
             .filter(|delay| std::time::Instant::now() + *delay < deadline)
         else {
             eprintln!("Capture reached the time limit while loading embedded documents.");
@@ -411,7 +422,9 @@ fn configure_diagnostic_options(arguments: &mut Vec<std::ffi::OsString>) -> Resu
             arguments.remove(index);
             let mut modes = env::var("KAZE_LOG").unwrap_or_default();
             if !modes.split(',').any(|mode| mode.trim() == "unsupported") {
-                if !modes.is_empty() { modes.push(','); }
+                if !modes.is_empty() {
+                    modes.push(',');
+                }
                 modes.push_str("unsupported");
             }
             // SAFETY: main has not started threads or called host libraries.
@@ -422,7 +435,9 @@ fn configure_diagnostic_options(arguments: &mut Vec<std::ffi::OsString>) -> Resu
         } else if arguments[index] == "--log-unsupported-full-urls" {
             arguments.remove(index);
             // SAFETY: same single-threaded initialization as above.
-            unsafe { env::set_var("KAZE_LOG_URLS", "full"); }
+            unsafe {
+                env::set_var("KAZE_LOG_URLS", "full");
+            }
         } else {
             index += 1;
         }
@@ -436,8 +451,11 @@ fn main() -> ExitCode {
         eprintln!("Kaze: {error}");
         return ExitCode::FAILURE;
     }
-    let worker = arguments.first().is_some_and(|arg| arg == "--engine-worker" || arg == "--sandbox-worker");
-    let private = arguments.iter().any(|arg| arg == "--private") || env::var_os("KAZE_PRIVATE").is_some();
+    let worker = arguments
+        .first()
+        .is_some_and(|arg| arg == "--engine-worker" || arg == "--sandbox-worker");
+    let private =
+        arguments.iter().any(|arg| arg == "--private") || env::var_os("KAZE_PRIVATE").is_some();
     kaze::diagnostics::initialize(worker, private);
     kaze::diagnostics::set_page_url(&url::Url::parse("about:blank").unwrap());
     let _diagnostic_flush = kaze::diagnostics::FlushOnExit;
@@ -469,7 +487,9 @@ fn main() -> ExitCode {
     if let Some((flag, args)) = arguments.split_first() {
         let result = match flag.to_str() {
             Some("--page-sandbox-probe") => Some(sandbox::run_page_probe(args)),
-            Some("--check-page-sandbox") if args.is_empty() => Some(sandbox::check_installed_page_worker()),
+            Some("--check-page-sandbox") if args.is_empty() => {
+                Some(sandbox::check_installed_page_worker())
+            }
             _ => None,
         };
         if let Some(result) = result {
@@ -638,13 +658,18 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
             let mut registry = Registry::open_default()?;
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let prepared = kaze::browser::Network::default().prepare_extension_install(
-                &listing, &mut registry, &cancel,
+                &listing,
+                &mut registry,
+                &cancel,
             )?;
             eprintln!("{}", prepared.request.disclosure());
             let mut approved = yes;
             if prepared.request.confirmation_required && !yes {
                 if !std::io::stdin().is_terminal() {
-                    return Err("権限の許可が必要です。対話端末で確認するか --yes を明示してください。".into());
+                    return Err(
+                        "権限の許可が必要です。対話端末で確認するか --yes を明示してください。"
+                            .into(),
+                    );
                 }
                 let confirm = |question: &str| -> std::io::Result<bool> {
                     eprint!("{question} [yes/no]: ");
@@ -705,10 +730,16 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
     if arguments.first().is_some_and(|flag| flag == "--private") {
         let rest = &arguments[1..];
         let skip = usize::from(rest.first().is_some_and(|flag| flag == "--browse"));
-        let addresses = rest[skip..].iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let addresses = rest[skip..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         return match kaze::desktop::run_private(addresses) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
         };
     }
     if arguments.first().is_some_and(|flag| {
@@ -798,10 +829,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             }
         };
     }
-    if arguments
-        .first()
-        .is_some_and(|flag| flag == "--probe-url")
-    {
+    if arguments.first().is_some_and(|flag| flag == "--probe-url") {
         let mut url = None;
         let mut seconds = 5;
         let mut script = None;

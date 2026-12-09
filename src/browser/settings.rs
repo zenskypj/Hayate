@@ -56,7 +56,10 @@ impl BookmarksBar {
         match value {
             "1" => Some(Self::Always),
             "0" => Some(Self::Never),
-            _ => Self::OPTIONS.iter().find(|(_, key, _)| *key == value).map(|(mode, _, _)| *mode),
+            _ => Self::OPTIONS
+                .iter()
+                .find(|(_, key, _)| *key == value)
+                .map(|(mode, _, _)| *mode),
         }
     }
 }
@@ -125,7 +128,9 @@ fn custom_search_template(value: &str) -> Option<String> {
     let value = value.trim();
     if value.len() > 4096
         || value.matches("%s").count() != 1
-        || value.chars().any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
     {
         return None;
     }
@@ -135,7 +140,8 @@ fn custom_search_template(value: &str) -> Option<String> {
         || !url.username().is_empty()
         || url.password().is_some()
         || !url.query()?.split('&').any(|pair| {
-            pair.split_once('=').is_some_and(|(_, value)| value.contains("%s"))
+            pair.split_once('=')
+                .is_some_and(|(_, value)| value.contains("%s"))
         })
     {
         return None;
@@ -175,18 +181,31 @@ pub(crate) struct DeviceIdentity {
 impl DeviceIdentity {
     pub(crate) fn brands(&self, full_version: bool) -> [(&str, &str); 3] {
         let full = self.chromium_version.as_deref().unwrap_or_default();
-        let version = if full_version { full } else { full.split('.').next().unwrap_or(full) };
-        [("Chromium", version), ("Not_A Brand", if full_version { "24.0.0.0" } else { "24" }), ("Google Chrome", version)]
+        let version = if full_version {
+            full
+        } else {
+            full.split('.').next().unwrap_or(full)
+        };
+        [
+            ("Chromium", version),
+            ("Not_A Brand", if full_version { "24.0.0.0" } else { "24" }),
+            ("Google Chrome", version),
+        ]
     }
 
     pub(crate) fn client_hints(&self, url: &url::Url) -> Option<[(&'static str, String); 3]> {
         if url.scheme() != "https" || self.chromium_version.is_none() {
             return None;
         }
-        let brands = self.brands(false).map(|(brand, version)| format!("\"{brand}\";v=\"{version}\""));
+        let brands = self
+            .brands(false)
+            .map(|(brand, version)| format!("\"{brand}\";v=\"{version}\""));
         Some([
             ("sec-ch-ua", brands.join(", ")),
-            ("sec-ch-ua-mobile", if self.mobile { "?1" } else { "?0" }.into()),
+            (
+                "sec-ch-ua-mobile",
+                if self.mobile { "?1" } else { "?0" }.into(),
+            ),
             ("sec-ch-ua-platform", format!("\"{}\"", self.platform)),
         ])
     }
@@ -222,7 +241,10 @@ impl Platform {
         let automatic = self == Self::System;
         let platform = if automatic { Self::system() } else { self };
         let arm = (automatic && cfg!(any(target_arch = "aarch64", target_arch = "arm")))
-            || matches!(platform, Self::Android | Self::AndroidTablet | Self::IPhone | Self::IPad);
+            || matches!(
+                platform,
+                Self::Android | Self::AndroidTablet | Self::IPhone | Self::IPad
+            );
         let desktop_32 = automatic && cfg!(target_pointer_width = "32");
         let (ua_platform, navigator_platform, hint_platform) = match platform {
             Self::Windows if desktop_32 => ("Windows NT 10.0", "Win32", "Windows"),
@@ -232,7 +254,9 @@ impl Platform {
             Self::Linux if arm => ("X11; Linux aarch64", "Linux aarch64", "Linux"),
             Self::Linux if desktop_32 => ("X11; Linux i686", "Linux i686", "Linux"),
             Self::Linux => ("X11; Linux x86_64", "Linux x86_64", "Linux"),
-            Self::Android | Self::AndroidTablet => ("Linux; Android 10; K", "Linux armv8l", "Android"),
+            Self::Android | Self::AndroidTablet => {
+                ("Linux; Android 10; K", "Linux armv8l", "Android")
+            }
             Self::IPhone => ("iPhone; CPU iPhone OS 18_2 like Mac OS X", "iPhone", "iOS"),
             Self::IPad => ("iPad; CPU OS 18_2 like Mac OS X", "iPad", "iOS"),
             Self::System => unreachable!(),
@@ -245,15 +269,26 @@ impl Platform {
         let firefox = suffix.contains("Firefox/");
         let apple_mobile = matches!(platform, Self::IPhone | Self::IPad) && !firefox;
         if apple_mobile {
-            suffix = format!("AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1 Kaze/{}", env!("CARGO_PKG_VERSION"));
+            suffix = format!(
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1 Kaze/{}",
+                env!("CARGO_PKG_VERSION")
+            );
         } else if platform == Self::Android && !firefox {
             suffix = suffix.replace(" Safari/", " Mobile Safari/");
         }
-        let ua_platform = match base.split_once("rv:").and_then(|(_, tail)| tail.split(')').next()) {
-            Some(version) if firefox => std::borrow::Cow::Owned(format!("{ua_platform}; rv:{version}")),
+        let ua_platform = match base
+            .split_once("rv:")
+            .and_then(|(_, tail)| tail.split(')').next())
+        {
+            Some(version) if firefox => {
+                std::borrow::Cow::Owned(format!("{ua_platform}; rv:{version}"))
+            }
             _ => std::borrow::Cow::Borrowed(ua_platform),
         };
-        let chromium_version = suffix.split_once("Chrome/").and_then(|(_, tail)| tail.split_whitespace().next()).map(str::to_owned);
+        let chromium_version = suffix
+            .split_once("Chrome/")
+            .and_then(|(_, tail)| tail.split_whitespace().next())
+            .map(str::to_owned);
         DeviceIdentity {
             user_agent: format!("Mozilla/5.0 ({ua_platform}) {suffix}"),
             navigator_platform,
@@ -261,7 +296,13 @@ impl Platform {
             architecture: if arm { "arm" } else { "x86" },
             bitness: if desktop_32 { "32" } else { "64" },
             mobile: platform == Self::Android,
-            vendor: if firefox { "" } else if apple_mobile { "Apple Computer, Inc." } else { "Google Inc." },
+            vendor: if firefox {
+                ""
+            } else if apple_mobile {
+                "Apple Computer, Inc."
+            } else {
+                "Google Inc."
+            },
             product_sub: if firefox { "20100101" } else { "20030107" },
             chromium_version,
         }
@@ -299,7 +340,10 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         settings.normalize();
-        if crate::desktop::is_private() { settings.theme = Theme::Dark; settings.ai_sidebar = false; }
+        if crate::desktop::is_private() {
+            settings.theme = Theme::Dark;
+            settings.ai_sidebar = false;
+        }
         settings
     }
 
@@ -367,8 +411,16 @@ impl Settings {
                     self.ai_sidebar = enabled;
                 }
                 "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
-                "tab_limit" => if let Ok(limit) = value.parse::<u16>() { self.tab_limit = limit; },
-                "discard_after_minutes" => if let Ok(minutes) = value.parse::<u16>() { self.discard_after_minutes = minutes; },
+                "tab_limit" => {
+                    if let Ok(limit) = value.parse::<u16>() {
+                        self.tab_limit = limit;
+                    }
+                }
+                "discard_after_minutes" => {
+                    if let Ok(minutes) = value.parse::<u16>() {
+                        self.discard_after_minutes = minutes;
+                    }
+                }
                 "social_embeds" if value == "0" || value == "1" => {
                     let allow = value == "1";
                     self.social_embeds = allow;
@@ -388,8 +440,9 @@ impl Settings {
                     }
                 }
                 "search_engine" => {
-                    if let Some((engine, _, _)) =
-                        SearchEngine::OPTIONS.iter().find(|(_, key, _)| *key == value)
+                    if let Some((engine, _, _)) = SearchEngine::OPTIONS
+                        .iter()
+                        .find(|(_, key, _)| *key == value)
                     {
                         self.search_engine = *engine;
                     }
@@ -416,7 +469,9 @@ impl Settings {
 
     fn normalize(&mut self) {
         self.tab_limit = self.tab_limit.clamp(12, 256);
-        if !matches!(self.discard_after_minutes, 0 | 5 | 15 | 30 | 60) { self.discard_after_minutes = 0; }
+        if !matches!(self.discard_after_minutes, 0 | 5 | 15 | 30 | 60) {
+            self.discard_after_minutes = 0;
+        }
         if !ZOOM_STEPS.contains(&self.zoom) {
             self.zoom = 100;
         }
@@ -425,7 +480,10 @@ impl Settings {
             self.bookmark_label_width = 24;
         }
         self.time_zone = self.time_zone.as_deref().and_then(time_zone);
-        self.custom_search_url = self.custom_search_url.as_deref().and_then(custom_search_template);
+        self.custom_search_url = self
+            .custom_search_url
+            .as_deref()
+            .and_then(custom_search_template);
         if self.search_engine == SearchEngine::Custom && self.custom_search_url.is_none() {
             self.search_engine = SearchEngine::default();
         }
@@ -433,7 +491,10 @@ impl Settings {
 
     pub(crate) fn search_url(&self, query: &str) -> url::Url {
         if self.search_engine == SearchEngine::Custom
-            && let Some(template) = self.custom_search_url.as_deref().and_then(custom_search_template)
+            && let Some(template) = self
+                .custom_search_url
+                .as_deref()
+                .and_then(custom_search_template)
         {
             let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
             if let Ok(url) = url::Url::parse(&template.replace("%s", &encoded)) {
@@ -498,10 +559,12 @@ fn system_language() -> Option<String> {
     let mut names = [0u16; 512];
     let mut size = names.len() as u32;
     let mut count = 0;
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size) } != 0
-        && let Some(tag) = names.split(|&unit| unit == 0).find_map(|name| {
-            language(&String::from_utf16(name).ok()?)
-        })
+    if unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size)
+    } != 0
+        && let Some(tag) = names
+            .split(|&unit| unit == 0)
+            .find_map(|name| language(&String::from_utf16(name).ok()?))
     {
         return Some(tag);
     }
@@ -545,15 +608,21 @@ mod tests {
     #[test]
     fn custom_search_preserves_unicode_and_cannot_inject_url_components() {
         let mut settings = Settings::default();
-        assert!(settings.apply_query(&search_query("https://search.example/search?lang=ja&q=%s#results")));
+        assert!(settings.apply_query(&search_query(
+            "https://search.example/search?lang=ja&q=%s#results"
+        )));
         let query = "猫 と 鳥 &admin=1#fragment? / + %s 😀\0";
         let url = settings.search_url(query);
         assert_eq!(url.origin().ascii_serialization(), "https://search.example");
         assert_eq!(url.path(), "/search");
         assert_eq!(url.fragment(), Some("results"));
-        assert_eq!(url.query_pairs().collect::<Vec<_>>(), vec![("lang".into(), "ja".into()), ("q".into(), query.into())]);
+        assert_eq!(
+            url.query_pairs().collect::<Vec<_>>(),
+            vec![("lang".into(), "ja".into()), ("q".into(), query.into())]
+        );
         assert!(!url.as_str().contains('\0'));
-        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.search_url(query), url);
     }
 
@@ -570,7 +639,10 @@ mod tests {
         assert!(second.apply_query(&reverse));
         assert_eq!(first, second);
         assert!(!second.apply_query(&reverse));
-        assert_eq!(second.search_url("a+b & c").query_pairs().next().unwrap().1, "prefix:a+b & c:suffix");
+        assert_eq!(
+            second.search_url("a+b & c").query_pairs().next().unwrap().1,
+            "prefix:a+b & c:suffix"
+        );
     }
 
     #[test]
@@ -610,13 +682,19 @@ mod tests {
         assert!(settings.apply_query("custom_search_url="));
         assert_eq!(settings.search_engine, SearchEngine::DuckDuckGo);
         assert!(settings.custom_search_url.is_none());
-        assert_eq!(settings.search_url("cat").host_str(), Some("duckduckgo.com"));
+        assert_eq!(
+            settings.search_url("cat").host_str(),
+            Some("duckduckgo.com")
+        );
 
         settings.search_engine = SearchEngine::Custom;
         settings.custom_search_url = Some("javascript:alert('%s')".into());
         // Public Settings fields and manually edited JSON also pass through
         // validation when used, even before load() normalizes the profile.
-        assert_eq!(settings.search_url("cat").host_str(), Some("duckduckgo.com"));
+        assert_eq!(
+            settings.search_url("cat").host_str(),
+            Some("duckduckgo.com")
+        );
         settings.normalize();
         assert_eq!(settings, Settings::default());
         settings.apply_query(&search_query("https://search.example/?q=%s"));
@@ -632,7 +710,11 @@ mod tests {
         assert!(settings.apply_query("ai_sidebar=1"));
         assert!(settings.ai_sidebar);
         let options = serde_json::to_string(&settings).unwrap();
-        assert!(serde_json::from_str::<Settings>(&options).unwrap().ai_sidebar);
+        assert!(
+            serde_json::from_str::<Settings>(&options)
+                .unwrap()
+                .ai_sidebar
+        );
         assert!(settings.apply_query("ai_sidebar=0"));
         assert!(!settings.ai_sidebar);
     }
@@ -653,7 +735,10 @@ mod tests {
             _ => None,
         });
         assert_eq!(selected.as_deref(), Some("ja-JP"));
-        let settings = Settings { language: Some("ja-JP".into()), ..Settings::default() };
+        let settings = Settings {
+            language: Some("ja-JP".into()),
+            ..Settings::default()
+        };
         assert_eq!(settings.accept_language(), "ja-JP,ja;q=0.9");
     }
 
@@ -666,11 +751,16 @@ mod tests {
         assert!(legacy.bookmarks_bar.visible(false));
         let mut legacy: Settings = serde_json::from_str(r#"{"bookmarks_bar":false}"#).unwrap();
         assert!(!legacy.bookmarks_bar.visible(true));
-        assert!(legacy.apply_query("bookmarks_bar=home&bookmark_bar_compact=1&bookmark_label_width=36"));
+        assert!(
+            legacy.apply_query("bookmarks_bar=home&bookmark_bar_compact=1&bookmark_label_width=36")
+        );
         assert_eq!(legacy.bookmarks_bar, BookmarksBar::Home);
         assert!(legacy.bookmark_bar_compact);
         assert_eq!(legacy.bookmark_label_width, 36);
-        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&legacy).unwrap()).unwrap(), legacy);
+        assert_eq!(
+            serde_json::from_str::<Settings>(&serde_json::to_string(&legacy).unwrap()).unwrap(),
+            legacy
+        );
     }
 
     #[test]
@@ -682,9 +772,24 @@ mod tests {
         for (choice, ua, navigator, hints) in [
             ("windows", "Windows NT", "Win32", Some(("Windows", "?0"))),
             ("mac", "Macintosh", "MacIntel", Some(("macOS", "?0"))),
-            ("linux", "Linux x86_64", "Linux x86_64", Some(("Linux", "?0"))),
-            ("android", "Mobile Safari", "Linux armv8l", Some(("Android", "?1"))),
-            ("android-tablet", "Android 10; K", "Linux armv8l", Some(("Android", "?0"))),
+            (
+                "linux",
+                "Linux x86_64",
+                "Linux x86_64",
+                Some(("Linux", "?0")),
+            ),
+            (
+                "android",
+                "Mobile Safari",
+                "Linux armv8l",
+                Some(("Android", "?1")),
+            ),
+            (
+                "android-tablet",
+                "Android 10; K",
+                "Linux armv8l",
+                Some(("Android", "?0")),
+            ),
             ("iphone", "iPhone", "iPhone", None),
             ("ipad", "iPad", "iPad", None),
         ] {
@@ -694,7 +799,11 @@ mod tests {
             assert_eq!(settings, loaded);
             let identity = loaded.platform.identity(crate::browser::USER_AGENT);
             assert!(identity.user_agent.contains(ua), "{}", identity.user_agent);
-            assert!(identity.user_agent.ends_with(product), "{}", identity.user_agent);
+            assert!(
+                identity.user_agent.ends_with(product),
+                "{}",
+                identity.user_agent
+            );
             assert_eq!(identity.navigator_platform, navigator);
             if let Some((platform, mobile)) = hints {
                 let headers = identity.client_hints(&secure).unwrap();
@@ -710,8 +819,17 @@ mod tests {
         }
         assert!(settings.apply_query("platform=system"));
         let identity = settings.platform.identity(crate::browser::USER_AGENT);
-        assert!(identity.user_agent.ends_with(product), "{}", identity.user_agent);
-        assert_eq!(identity.platform, Platform::system().identity(crate::browser::USER_AGENT).platform);
+        assert!(
+            identity.user_agent.ends_with(product),
+            "{}",
+            identity.user_agent
+        );
+        assert_eq!(
+            identity.platform,
+            Platform::system()
+                .identity(crate::browser::USER_AGENT)
+                .platform
+        );
     }
 
     #[test]

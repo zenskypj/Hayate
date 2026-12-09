@@ -82,9 +82,10 @@ impl Realm {
             0,
             Native::Misc(Method::RequestPermission),
         );
-        self.objects[notification.0]
-            .properties
-            .insert("requestPermission".into(), Value::Object(request_permission));
+        self.objects[notification.0].properties.insert(
+            "requestPermission".into(),
+            Value::Object(request_permission),
+        );
         let close = self.function_builtin("close", 0, Native::Misc(Method::Close));
         self.install_builtin_method(notification_prototype, "close", close);
 
@@ -268,18 +269,14 @@ impl Realm {
             }
             Method::PostMessage => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "BroadcastChannel receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "BroadcastChannel receiver required").into(),
+                    );
                 };
                 let ObjectKind::BroadcastChannel { name } = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "BroadcastChannel receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "BroadcastChannel receiver required").into(),
+                    );
                 };
                 let name = name.clone();
                 let data = argument(0);
@@ -308,10 +305,8 @@ impl Realm {
             }
             Method::Share => {
                 let promise = self.host_promise()?;
-                let error = self.dom_exception(
-                    "NotAllowedError".into(),
-                    "sharing is not available".into(),
-                )?;
+                let error = self
+                    .dom_exception("NotAllowedError".into(), "sharing is not available".into())?;
                 self.settle(promise, error, true);
                 Ok(Value::Object(promise))
             }

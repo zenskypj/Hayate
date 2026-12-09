@@ -220,7 +220,10 @@ impl Realm {
         };
         let id = self.object(ObjectKind::Error)?;
         let object = &mut self.objects[id.0];
-        object.prototype = self.dom.as_ref().map(|dom| dom.abort.exception)
+        object.prototype = self
+            .dom
+            .as_ref()
+            .map(|dom| dom.abort.exception)
             .or_else(|| self.clone_prototypes.get("Error").copied());
         for (key, value) in [
             ("code", Value::Number(f64::from(code))),

@@ -358,8 +358,7 @@ impl Realm {
             ("WebGLRenderingContext", webgl),
             ("WebGL2RenderingContext", webgl2),
         ] {
-            let constructor =
-                self.function_builtin(name, 0, Native::WebGl(Method::Interface));
+            let constructor = self.function_builtin(name, 0, Native::WebGl(Method::Interface));
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
             let tag = self.symbol_key(super::symbols::WellKnown::ToStringTag);
@@ -375,10 +374,9 @@ impl Realm {
                 self.objects[prototype.0]
                     .properties
                     .insert((*name).into(), Value::Number(f64::from(*value)));
-                self.objects[prototype.0].descriptors.insert(
-                    (*name).into(),
-                    Attributes::data(false, false, true),
-                );
+                self.objects[prototype.0]
+                    .descriptors
+                    .insert((*name).into(), Attributes::data(false, false, true));
             }
         }
         for (name, method, length) in [
@@ -386,7 +384,11 @@ impl Realm {
             ("getExtension", Method::GetExtension, 1),
             ("getSupportedExtensions", Method::GetSupportedExtensions, 0),
             ("getContextAttributes", Method::GetContextAttributes, 0),
-            ("getShaderPrecisionFormat", Method::GetShaderPrecisionFormat, 2),
+            (
+                "getShaderPrecisionFormat",
+                Method::GetShaderPrecisionFormat,
+                2,
+            ),
             ("getShaderParameter", Method::GetShaderParameter, 2),
             ("getProgramParameter", Method::GetProgramParameter, 2),
             ("getAttribLocation", Method::GetAttribLocation, 2),
@@ -417,7 +419,11 @@ impl Realm {
             ("getShaderSource", 1u8, Method::GetInfoLog),
             ("getActiveUniform", 2u8, Method::GetActiveInfo),
             ("getActiveAttrib", 2u8, Method::GetActiveInfo),
-            ("checkFramebufferStatus", 1u8, Method::CheckFramebufferStatus),
+            (
+                "checkFramebufferStatus",
+                1u8,
+                Method::CheckFramebufferStatus,
+            ),
         ] {
             let function = self.function_builtin(name, length, Native::WebGl(native));
             self.install_builtin_method(webgl, name, function);
@@ -549,15 +555,16 @@ impl Realm {
             0,
             Native::WebGl(Method::DrawingBufferHeight),
         );
-        let canvas =
-            self.function_builtin("canvas", 0, Native::WebGl(Method::Canvas));
+        let canvas = self.function_builtin("canvas", 0, Native::WebGl(Method::Canvas));
         for prototype in [webgl, webgl2] {
-            self.objects[prototype.0]
-                .descriptors
-                .insert("drawingBufferWidth".into(), Attributes::getter(Value::Object(width)));
-            self.objects[prototype.0]
-                .descriptors
-                .insert("drawingBufferHeight".into(), Attributes::getter(Value::Object(height)));
+            self.objects[prototype.0].descriptors.insert(
+                "drawingBufferWidth".into(),
+                Attributes::getter(Value::Object(width)),
+            );
+            self.objects[prototype.0].descriptors.insert(
+                "drawingBufferHeight".into(),
+                Attributes::getter(Value::Object(height)),
+            );
             self.objects[prototype.0]
                 .descriptors
                 .insert("canvas".into(), Attributes::getter(Value::Object(canvas)));
@@ -566,10 +573,13 @@ impl Realm {
     }
 
     pub(super) fn new_webgl_context(&mut self, node: NodeId, webgl2: bool) -> RuntimeResult<Value> {
-        let prototype = self
-            .webgl
-            .as_ref()
-            .map(|prototypes| if webgl2 { prototypes.webgl2 } else { prototypes.webgl });
+        let prototype = self.webgl.as_ref().map(|prototypes| {
+            if webgl2 {
+                prototypes.webgl2
+            } else {
+                prototypes.webgl
+            }
+        });
         let object = self.object(ObjectKind::WebGl(node))?;
         if let Some(prototype) = prototype {
             self.objects[object.0].prototype = Some(prototype);
@@ -630,9 +640,8 @@ impl Realm {
                         )
                     })
                     .unwrap_or((300, 150));
-                let mut numbers = |values: &[f64]| self.array_values(
-                    values.iter().copied().map(Value::Number),
-                );
+                let mut numbers =
+                    |values: &[f64]| self.array_values(values.iter().copied().map(Value::Number));
                 Ok(match pname {
                     VENDOR => Value::String("WebKit".into()),
                     RENDERER => Value::String("WebKit WebGL".into()),
@@ -644,7 +653,9 @@ impl Realm {
                     UNMASKED_RENDERER => Value::String(
                         "ANGLE (Intel, Mesa Intel(R) UHD Graphics, OpenGL 4.6)".into(),
                     ),
-                    MAX_TEXTURE_SIZE | MAX_CUBE_MAP_TEXTURE_SIZE | MAX_RENDERBUFFER_SIZE
+                    MAX_TEXTURE_SIZE
+                    | MAX_CUBE_MAP_TEXTURE_SIZE
+                    | MAX_RENDERBUFFER_SIZE
                     | MAX_3D_TEXTURE_SIZE => Value::Number(16384.0),
                     MAX_VIEWPORT_DIMS => numbers(&[16384.0, 16384.0])?,
                     ALIASED_LINE_WIDTH_RANGE => numbers(&[1.0, 1.0])?,
@@ -688,30 +699,36 @@ impl Realm {
                     "webgl_lose_context" => {
                         let extension = self.object(ObjectKind::Ordinary)?;
                         for name in ["loseContext", "restoreContext"] {
-                            let function = self.function_builtin(name, 0, Native::WebGl(Method::Noop));
+                            let function =
+                                self.function_builtin(name, 0, Native::WebGl(Method::Noop));
                             self.set_property(extension, name.into(), Value::Object(function))?;
                         }
                         Ok(Value::Object(extension))
                     }
-                    "oes_texture_float" | "oes_texture_half_float" | "oes_element_index_uint"
-                    | "oes_standard_derivatives" | "oes_vertex_array_object" | "webgl_depth_texture"
-                    | "angle_instanced_arrays" | "ext_texture_filter_anisotropic"
-                    | "oes_texture_float_linear" | "oes_texture_half_float_linear"
-                    | "webgl_draw_buffers" | "ext_blend_minmax" | "ext_disjoint_timer_query"
-                    | "webgl_compressed_texture_s3tc" | "webgl_compressed_texture_etc"
-                    | "khr_parallel_shader_compile" => self
-                        .object(ObjectKind::Ordinary)
-                        .map(Value::Object),
+                    "oes_texture_float"
+                    | "oes_texture_half_float"
+                    | "oes_element_index_uint"
+                    | "oes_standard_derivatives"
+                    | "oes_vertex_array_object"
+                    | "webgl_depth_texture"
+                    | "angle_instanced_arrays"
+                    | "ext_texture_filter_anisotropic"
+                    | "oes_texture_float_linear"
+                    | "oes_texture_half_float_linear"
+                    | "webgl_draw_buffers"
+                    | "ext_blend_minmax"
+                    | "ext_disjoint_timer_query"
+                    | "webgl_compressed_texture_s3tc"
+                    | "webgl_compressed_texture_etc"
+                    | "khr_parallel_shader_compile" => {
+                        self.object(ObjectKind::Ordinary).map(Value::Object)
+                    }
                     _ => Ok(Value::Null),
                 }
             }
             Method::GetSupportedExtensions => {
                 let extensions = ["WEBGL_debug_renderer_info", "WEBGL_lose_context"];
-                self.array_values(
-                    extensions
-                        .iter()
-                        .map(|name| Value::String((*name).into())),
-                )
+                self.array_values(extensions.iter().map(|name| Value::String((*name).into())))
             }
             Method::GetContextAttributes => {
                 let attributes = self.object(ObjectKind::Ordinary)?;

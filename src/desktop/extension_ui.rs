@@ -10,9 +10,15 @@ struct Consent {
     final_warning: bool,
 }
 
-pub(super) fn request_permission(tab: &super::Tab, request: crate::extensions::permissions::InstallRequest) {
+pub(super) fn request_permission(
+    tab: &super::Tab,
+    request: crate::extensions::permissions::InstallRequest,
+) {
     let consent = Consent {
-        commands: tab.commands.sender(), version: tab.version, request, final_warning: false,
+        commands: tab.commands.sender(),
+        version: tab.version,
+        request,
+        final_warning: false,
     };
     unsafe { show_consent(gtk_widget_get_toplevel(tab.canvas), consent) }
 }
@@ -29,12 +35,19 @@ unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
         gtk_widget_set_margin_end(content, 16);
         gtk_widget_set_margin_top(content, 16);
         let disclosure = if consent.final_warning {
-            format!("強い権限を要求しています。信頼できる拡張機能であることを確認してください。\n\n{}\n\n本当にインストールしますか？", consent.request.disclosure())
-        } else { consent.request.disclosure() };
+            format!(
+                "強い権限を要求しています。信頼できる拡張機能であることを確認してください。\n\n{}\n\n本当にインストールしますか？",
+                consent.request.disclosure()
+            )
+        } else {
+            consent.request.disclosure()
+        };
         let label = gtk_label_new(ctext(&disclosure).as_ptr());
         gtk_label_set_line_wrap(label, 1);
         gtk_label_set_xalign(label, 0.0);
-        if consent.final_warning { style_class(label, c"warning"); }
+        if consent.final_warning {
+            style_class(label, c"warning");
+        }
         let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
         gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
         gtk_widget_set_size_request(scroll, 480, 300);
@@ -43,7 +56,12 @@ unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
         gtk_dialog_add_button(dialog, c"キャンセル".as_ptr(), -6);
         gtk_dialog_add_button(dialog, c"許可して続行".as_ptr(), -3);
         gtk_dialog_set_default_response(dialog, -6);
-        connect(dialog, c"response", consent_response as *const c_void, Box::into_raw(Box::new(consent)).cast());
+        connect(
+            dialog,
+            c"response",
+            consent_response as *const c_void,
+            Box::into_raw(Box::new(consent)).cast(),
+        );
         gtk_widget_show_all(dialog);
     }
 }
@@ -59,7 +77,8 @@ extern "C" fn consent_response(dialog: *mut Widget, response: i32, data: *mut c_
             show_consent(parent, consent);
         } else {
             let _ = consent.commands.send(super::Command::ConfirmExtension {
-                version: consent.version, approved,
+                version: consent.version,
+                approved,
             });
         }
         gtk_widget_destroy(dialog);

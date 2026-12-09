@@ -1,5 +1,6 @@
 use super::{
-    Error, ErrorKind, Fault, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value, forms,
+    Error, ErrorKind, Fault, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    forms,
 };
 use crate::{
     css::{canvas_font_needs_source, canvas_letter_spacing, canvas_text_font, css_px},
@@ -270,8 +271,7 @@ impl Realm {
         self.image_bitmap_prototype = Some(bitmap);
 
         let offscreen = self.builtin(ObjectKind::Ordinary);
-        let constructor =
-            self.canvas_function("OffscreenCanvas", 2, Method::OffscreenConstructor);
+        let constructor = self.canvas_function("OffscreenCanvas", 2, Method::OffscreenConstructor);
         self.link_constructor(constructor, offscreen);
         self.define_global("OffscreenCanvas", constructor);
         let tag = self.symbol_key(WellKnown::ToStringTag);
@@ -296,8 +296,7 @@ impl Realm {
         self.install_builtin_method(offscreen, "transferToImageBitmap", transfer);
         let convert = self.canvas_function("convertToBlob", 0, Method::ConvertToBlob);
         self.install_builtin_method(offscreen, "convertToBlob", convert);
-        let create =
-            self.canvas_function("createImageBitmap", 1, Method::CreateImageBitmap);
+        let create = self.canvas_function("createImageBitmap", 1, Method::CreateImageBitmap);
         self.define_global("createImageBitmap", create);
         for (name, field) in [
             ("fillStyle", PaintField::Fill),
@@ -407,11 +406,8 @@ impl Realm {
                 {
                     let dom = self.dom.as_mut().unwrap();
                     for (name, value) in [("width", size[0]), ("height", size[1])] {
-                        dom.document.set_attribute(
-                            node,
-                            name.into(),
-                            Some(value.to_string()),
-                        );
+                        dom.document
+                            .set_attribute(node, name.into(), Some(value.to_string()));
                     }
                     dom.document.canvas_styles.entry(node).or_default();
                 }
@@ -467,10 +463,9 @@ impl Realm {
                         let width = dimension(element, true);
                         let height = dimension(element, false);
                         std::sync::Arc::new(
-                            crate::resources::RasterImage::transparent(width, height)
-                                .ok_or_else(|| {
-                                    Error::new(ErrorKind::Range, "canvas is too large")
-                                })?,
+                            crate::resources::RasterImage::transparent(width, height).ok_or_else(
+                                || Error::new(ErrorKind::Range, "canvas is too large"),
+                            )?,
                         )
                     }
                 };
@@ -527,9 +522,7 @@ impl Realm {
             Method::ToBlob => {
                 let callback = argument();
                 if !self.callable(&callback) {
-                    return Err(
-                        Error::new(ErrorKind::Type, "toBlob requires a callback").into(),
-                    );
+                    return Err(Error::new(ErrorKind::Type, "toBlob requires a callback").into());
                 }
                 let node = self.canvas_node(&receiver)?;
                 let mime = arguments
@@ -581,11 +574,7 @@ impl Realm {
                     }
                     let value = self.new_webgl_context(node, kind == "webgl2")?;
                     if let Value::Object(id) = value {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .webgl_contexts
-                            .insert(node, id);
+                        self.dom.as_mut().unwrap().webgl_contexts.insert(node, id);
                         return Ok(Value::Object(id));
                     }
                     return Ok(Value::Null);
@@ -648,12 +637,15 @@ impl Realm {
             }
             Method::AddColorStop => {
                 let Value::Object(gradient) = receiver else {
-                    return Err(Error::new(ErrorKind::Type, "CanvasGradient receiver required").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "CanvasGradient receiver required").into(),
+                    );
                 };
-                let color = self.as_string(arguments.get(1).cloned().unwrap_or(Value::Undefined))?.to_string_lossy();
+                let color = self
+                    .as_string(arguments.get(1).cloned().unwrap_or(Value::Undefined))?
+                    .to_string_lossy();
                 self.charge(1)?;
-                let stops = match self
-                    .objects[gradient.0]
+                let stops = match self.objects[gradient.0]
                     .properties
                     .get(&PropertyKey::from("\u{0}stops"))
                 {
@@ -816,8 +808,11 @@ impl Realm {
                             .miter_limit = value;
                     }
                 }
-                PaintField::Composite | PaintField::Smoothing | PaintField::Shadow
-                | PaintField::Filter | PaintField::FontKerning => {}
+                PaintField::Composite
+                | PaintField::Smoothing
+                | PaintField::Shadow
+                | PaintField::Filter
+                | PaintField::FontKerning => {}
                 PaintField::Fill | PaintField::Stroke => {
                     // Gradients and patterns are accepted; their first stop is
                     // used as the flat colour because the rasterizer has no
@@ -833,7 +828,8 @@ impl Realm {
                                     &index.to_string().as_str().into(),
                                 )?;
                                 if let Value::String(text) = item
-                                    && let Some(parsed) = crate::css::canvas_color(&text.to_string_lossy())
+                                    && let Some(parsed) =
+                                        crate::css::canvas_color(&text.to_string_lossy())
                                 {
                                     color = Some(parsed);
                                 }
@@ -944,10 +940,7 @@ impl Realm {
                         let (sin, cos) = values[0].sin_cos();
                         multiply(current, [cos, sin, -sin, cos, 0.0, 0.0])
                     }
-                    2 => multiply(
-                        current,
-                        [values[0], 0.0, 0.0, values[1], 0.0, 0.0],
-                    ),
+                    2 => multiply(current, [values[0], 0.0, 0.0, values[1], 0.0, 0.0]),
                     3 => multiply(current, values),
                     4 => {
                         if count == 6 && values.iter().any(|value| !value.is_finite()) {
@@ -1028,11 +1021,9 @@ impl Realm {
             Paint::DrawImage => {
                 let source_value = arg(0);
                 if !matches!(source_value, Value::Object(_)) {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "drawImage requires an image source",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "drawImage requires an image source").into(),
+                    );
                 }
                 let Some((image, [intrinsic_width, intrinsic_height])) =
                     self.image_source(&source_value)?
@@ -1161,9 +1152,7 @@ impl Realm {
             Paint::GetImageData => {
                 let mut area = [0.0; 4];
                 if !self.canvas_numbers(&args, 0, &mut area)? {
-                    return Err(
-                        Error::new(ErrorKind::Type, "invalid ImageData rectangle").into(),
-                    );
+                    return Err(Error::new(ErrorKind::Type, "invalid ImageData rectangle").into());
                 }
                 let (x, y) = (area[0].trunc(), area[1].trunc());
                 let (width, height) = (area[2].trunc(), area[3].trunc());
@@ -1180,8 +1169,10 @@ impl Realm {
                 if let Some(image) = document.canvas_images.get(&node) {
                     let canvas_width = f64::from(image.pixel_width).max(1.0);
                     let canvas_height = f64::from(image.pixel_height).max(1.0);
-                    let scale_x = canvas_width / f64::from(dimension(document.node(node), true)).max(1.0);
-                    let scale_y = canvas_height / f64::from(dimension(document.node(node), false)).max(1.0);
+                    let scale_x =
+                        canvas_width / f64::from(dimension(document.node(node), true)).max(1.0);
+                    let scale_y =
+                        canvas_height / f64::from(dimension(document.node(node), false)).max(1.0);
                     for row in 0..height as usize {
                         let source_y = ((y + row as f64) * scale_y).floor();
                         if source_y < 0.0 || source_y >= canvas_height {
@@ -1235,18 +1226,28 @@ impl Realm {
                 let data = self.read_property(&Value::Object(image), &"data".into())?;
                 let bytes = match data {
                     Value::Object(view) => self.buffer_source(view).unwrap_or_default().to_vec(),
-                    _ => return Err(
-                        Error::new(ErrorKind::Type, "putImageData requires an ImageData").into(),
-                    ),
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "putImageData requires an ImageData",
+                        )
+                        .into());
+                    }
                 };
                 let mut offset = [0.0; 2];
                 for (index, slot) in offset.iter_mut().enumerate() {
                     let value = self.as_number(arg(1 + index))?;
-                    *slot = if value.is_finite() { value.trunc() } else { 0.0 };
+                    *slot = if value.is_finite() {
+                        value.trunc()
+                    } else {
+                        0.0
+                    };
                 }
                 let (offset_x, offset_y) = (offset[0], offset[1]);
-                let document_width = dimension(self.dom.as_ref().unwrap().document.node(node), true);
-                let document_height = dimension(self.dom.as_ref().unwrap().document.node(node), false);
+                let document_width =
+                    dimension(self.dom.as_ref().unwrap().document.node(node), true);
+                let document_height =
+                    dimension(self.dom.as_ref().unwrap().document.node(node), false);
                 {
                     let document = &mut self.dom.as_mut().unwrap().document;
                     if !document.canvas_images.contains_key(&node) {
@@ -1256,11 +1257,12 @@ impl Realm {
                         ) else {
                             return Ok(Value::Undefined);
                         };
-                        document.canvas_images.insert(node, std::sync::Arc::new(image));
+                        document
+                            .canvas_images
+                            .insert(node, std::sync::Arc::new(image));
                     }
-                    let bitmap = std::sync::Arc::make_mut(
-                        document.canvas_images.get_mut(&node).unwrap(),
-                    );
+                    let bitmap =
+                        std::sync::Arc::make_mut(document.canvas_images.get_mut(&node).unwrap());
                     for row in 0..height {
                         let target_y = offset_y as i64 + row as i64;
                         if target_y < 0 || target_y >= i64::from(bitmap.height) {
@@ -1281,9 +1283,8 @@ impl Realm {
                                 bytes[source + 2],
                                 bytes[source + 3],
                             );
-                            let premultiply = |channel: u8| {
-                                (u32::from(channel) * u32::from(alpha) + 127) / 255
-                            };
+                            let premultiply =
+                                |channel: u8| (u32::from(channel) * u32::from(alpha) + 127) / 255;
                             let word = u32::from(alpha) << 24
                                 | premultiply(red) << 16
                                 | premultiply(green) << 8
@@ -1414,8 +1415,7 @@ impl Realm {
                     }
                     point(&mut path, x + width, y + height - bottom_right);
                     for step in 1..=8 {
-                        let angle =
-                            std::f64::consts::FRAC_PI_2 * f64::from(step) / 8.0;
+                        let angle = std::f64::consts::FRAC_PI_2 * f64::from(step) / 8.0;
                         let (sin, cos) = angle.sin_cos();
                         point(
                             &mut path,
@@ -1596,7 +1596,9 @@ impl Realm {
             Paint::Text(stroke) => {
                 let mut values = [0.0; 3];
                 let count = if args.len() > 3 { 3 } else { 2 };
-                if self.canvas_numbers(&args, 1, &mut values[..count])? && (count == 2 || values[2] > 0.0) {
+                if self.canvas_numbers(&args, 1, &mut values[..count])?
+                    && (count == 2 || values[2] > 0.0)
+                {
                     let [x, y] = self.canvas_point(node, values[0], values[1]);
                     values[0] = x;
                     values[1] = y;
@@ -1661,11 +1663,17 @@ impl Realm {
         let ObjectKind::Ordinary = self.objects[id.0].kind else {
             return None;
         };
-        let width = match self.objects[id.0].properties.get(&PropertyKey::from("width")) {
+        let width = match self.objects[id.0]
+            .properties
+            .get(&PropertyKey::from("width"))
+        {
             Some(Value::Number(value)) if *value > 0.0 => *value as usize,
             _ => return None,
         };
-        let height = match self.objects[id.0].properties.get(&PropertyKey::from("height")) {
+        let height = match self.objects[id.0]
+            .properties
+            .get(&PropertyKey::from("height"))
+        {
             Some(Value::Number(value)) if *value > 0.0 => *value as usize,
             _ => return None,
         };
@@ -1685,9 +1693,7 @@ impl Realm {
                 .as_number(arguments.get(1).cloned().unwrap_or(Value::Undefined))?
                 .trunc();
             let height = match arguments.get(2) {
-                Some(value) if !value.nullish() => {
-                    self.as_number(value.clone())?.trunc()
-                }
+                Some(value) if !value.nullish() => self.as_number(value.clone())?.trunc(),
                 _ => {
                     if width <= 0.0 {
                         0.0
@@ -1803,12 +1809,14 @@ impl Realm {
             self.objects[id.0].prototype = Some(prototype);
         }
         self.set_property(id, "type".into(), Value::String(mime.as_str().into()))?;
-        self.set_property(id, "size".into(), Value::Number(
-            match &self.objects[id.0].kind {
+        self.set_property(
+            id,
+            "size".into(),
+            Value::Number(match &self.objects[id.0].kind {
                 ObjectKind::Blob(blob) => blob.bytes.len() as f64,
                 _ => 0.0,
-            },
-        ))?;
+            }),
+        )?;
         Ok(id)
     }
 
@@ -1819,7 +1827,10 @@ impl Realm {
         output: &mut [f64],
     ) -> RuntimeResult<bool> {
         for (offset, number) in output.iter_mut().enumerate() {
-            let value = args.get(start + offset).cloned().unwrap_or(Value::Undefined);
+            let value = args
+                .get(start + offset)
+                .cloned()
+                .unwrap_or(Value::Undefined);
             *number = self.as_number(value)?;
             if !number.is_finite() {
                 return Ok(false);
@@ -2371,7 +2382,11 @@ fn flatten_path(path: &[PathPart]) -> Vec<Vec<[f64; 2]>> {
                 use std::f64::consts::TAU;
                 let delta = end - start;
                 let length = if reverse {
-                    if -delta >= TAU { TAU } else { (-delta).rem_euclid(TAU) }
+                    if -delta >= TAU {
+                        TAU
+                    } else {
+                        (-delta).rem_euclid(TAU)
+                    }
                 } else if delta >= TAU {
                     TAU
                 } else {
@@ -2415,8 +2430,7 @@ fn path_hit(path: &[PathPart], point: [f64; 2], even_odd: bool) -> bool {
             let above_a = a[1] <= point[1];
             let above_b = b[1] <= point[1];
             if above_a != above_b {
-                let crossing_x =
-                    a[0] + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                let crossing_x = a[0] + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
                 if point[0] < crossing_x {
                     crossings += 1;
                 }
@@ -2448,8 +2462,7 @@ fn path_stroke_hit(path: &[PathPart], point: [f64; 2], width: f64) -> bool {
             let t = if length_squared == 0.0 {
                 0.0
             } else {
-                (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared)
-                    .clamp(0.0, 1.0)
+                (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length_squared).clamp(0.0, 1.0)
             };
             let nearest_x = a[0] + t * dx;
             let nearest_y = a[1] + t * dy;

@@ -51,7 +51,11 @@ enum RowAction {
 }
 
 impl LibraryWidgets {
-    pub(super) unsafe fn new(entry: *mut Widget, omnibox: *mut Widget, anchor: *mut Widget) -> Self {
+    pub(super) unsafe fn new(
+        entry: *mut Widget,
+        omnibox: *mut Widget,
+        anchor: *mut Widget,
+    ) -> Self {
         unsafe {
             let star = Icon::Bookmark.button(c"ブックマークに追加 (Ctrl+D)");
             gtk_widget_set_sensitive(star, 0);
@@ -150,13 +154,22 @@ impl LibraryWidgets {
                 gtk_style_context_remove_class(context, c"compact".as_ptr());
             }
             for (button, _) in &self.bookmark_buttons {
-                gtk_label_set_max_width_chars(gtk_bin_get_child(*button), self.bookmark_label_width);
+                gtk_label_set_max_width_chars(
+                    gtk_bin_get_child(*button),
+                    self.bookmark_label_width,
+                );
             }
         }
     }
 
     fn refresh_bar(&mut self, bookmarks: &[Page], data: *mut c_void) {
-        if self.bookmark_buttons.iter().rev().map(|(_, page)| page).eq(bookmarks) {
+        if self
+            .bookmark_buttons
+            .iter()
+            .rev()
+            .map(|(_, page)| page)
+            .eq(bookmarks)
+        {
             return;
         }
         unsafe {
@@ -170,7 +183,10 @@ impl LibraryWidgets {
                 gtk_label_set_ellipsize(label, 3);
                 gtk_label_set_max_width_chars(label, self.bookmark_label_width);
                 style_class(button, c"kaze-bookmark-item");
-                gtk_widget_set_tooltip_text(button, ctext(&format!("{}\n{}", page.title, page.url)).as_ptr());
+                gtk_widget_set_tooltip_text(
+                    button,
+                    ctext(&format!("{}\n{}", page.title, page.url)).as_ptr(),
+                );
                 gtk_container_add(button, label);
                 gtk_box_pack_start(self.bookmark_strip, button, 0, 0, 0);
                 connect(button, c"clicked", activate_bookmark as *const c_void, data);
@@ -260,7 +276,10 @@ impl LibraryWidgets {
     }
 
     pub(super) fn bookmark_url(&self, button: *mut Widget) -> Option<&str> {
-        self.bookmark_buttons.iter().find(|(item, _)| *item == button).map(|(_, page)| page.url.as_str())
+        self.bookmark_buttons
+            .iter()
+            .find(|(item, _)| *item == button)
+            .map(|(_, page)| page.url.as_str())
     }
 
     unsafe fn show(
@@ -379,7 +398,12 @@ impl LibraryWidgets {
             gtk_widget_show_all(panel);
             self.filter(query);
             connect(search, c"changed", filter_library as *const c_void, data);
-            connect(search, c"activate", open_first_result as *const c_void, data);
+            connect(
+                search,
+                c"activate",
+                open_first_result as *const c_void,
+                data,
+            );
             gtk_notebook_set_current_page(stack, history_selected.into());
             gtk_popover_popup(self.popover);
             gtk_widget_grab_focus(search);
@@ -426,7 +450,10 @@ impl State {
 
     pub(super) fn library_refresh(&mut self) {
         match (self.library.entries(false), self.library.entries(true)) {
-            (Ok(history), Ok(bookmarks)) => self.library_widgets.refresh(&history, &bookmarks, self.callbacks),
+            (Ok(history), Ok(bookmarks)) => {
+                self.library_widgets
+                    .refresh(&history, &bookmarks, self.callbacks)
+            }
             (Err(error), _) | (_, Err(error)) => eprintln!("閲覧データを読み取れません: {error}"),
         }
     }
@@ -442,7 +469,9 @@ impl State {
     }
 
     pub(super) fn bookmark_tabs(&mut self) {
-        let pages: Vec<_> = self.tabs.iter()
+        let pages: Vec<_> = self
+            .tabs
+            .iter()
             .filter(|tab| tab.cancel.is_none() && tab.committed == tab.address)
             .filter_map(|tab| Page::new(&tab.address, &tab.title))
             .collect();
@@ -460,7 +489,8 @@ impl State {
     pub(super) fn show_library(&mut self, history_selected: bool, query: &str) {
         match (self.library.entries(false), self.library.entries(true)) {
             (Ok(history), Ok(bookmarks)) => unsafe {
-                self.library_widgets.refresh(&history, &bookmarks, self.callbacks);
+                self.library_widgets
+                    .refresh(&history, &bookmarks, self.callbacks);
                 self.library_widgets.show(
                     &history,
                     &bookmarks,
@@ -498,9 +528,11 @@ extern "C" fn open_first_result(entry: *mut Widget, data: *mut c_void) {
         }
         let library = &state.library_widgets;
         let group = unsafe { gtk_notebook_get_current_page(library.groups) } as usize;
-        if let Some(row) = library.rows.iter().find(|row| {
-            row.group == group && unsafe { gtk_widget_get_visible(row.widget) != 0 }
-        }) {
+        if let Some(row) = library
+            .rows
+            .iter()
+            .find(|row| row.group == group && unsafe { gtk_widget_get_visible(row.widget) != 0 })
+        {
             let url = row.url.clone();
             state.dismiss_popovers();
             state.navigate(Action::Address(url, None));
@@ -560,7 +592,12 @@ extern "C" fn show_library(_button: *mut Widget, data: *mut c_void) {
 
 extern "C" fn activate_bookmark(button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        if let Some((_, page)) = state.library_widgets.bookmark_buttons.iter().find(|(widget, _)| *widget == button) {
+        if let Some((_, page)) = state
+            .library_widgets
+            .bookmark_buttons
+            .iter()
+            .find(|(widget, _)| *widget == button)
+        {
             state.navigate(Action::Address(page.url.clone(), None));
         }
         0

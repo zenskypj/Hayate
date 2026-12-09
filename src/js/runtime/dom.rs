@@ -16,21 +16,21 @@ use crate::{
     },
 };
 
-pub(super) mod canvas;
-pub(super) mod parser;
 pub(super) mod animation;
-pub(super) mod path2d;
+pub(super) mod canvas;
 pub(super) mod custom_elements;
 mod extension_worlds;
 mod geometry;
 pub(super) mod image;
 pub(super) mod intersection_observer;
 pub(super) mod mutation_observer;
+pub(super) mod parser;
+pub(super) mod path2d;
 mod position;
 pub(super) mod resize_observer;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
-pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
 use extension_worlds::Worlds;
+pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
 use position::POSITION_FLAGS;
 use std::{
     cell::RefCell,
@@ -253,9 +253,7 @@ impl DomMethod {
                     | Self::QuerySelector
                     | Self::QuerySelectorAll
             ),
-            _ => common
-                || matches!(self, Self::Animate)
-                || matches!(self, Self::GetAnimations),
+            _ => common || matches!(self, Self::Animate) || matches!(self, Self::GetAnimations),
         }
     }
 
@@ -282,10 +280,14 @@ impl DomMethod {
             | Self::CreateEvent
             | Self::ElementFromPoint => matches!(node.kind, NodeKind::Document),
             Self::GetElementById => matches!(node.kind, NodeKind::Document | NodeKind::Fragment),
-            Self::CheckValidity | Self::ReportValidity => ["form", "input", "select", "textarea", "button"]
-                .iter().any(|name| forms::is_html(node, name)),
+            Self::CheckValidity | Self::ReportValidity => {
+                ["form", "input", "select", "textarea", "button"]
+                    .iter()
+                    .any(|name| forms::is_html(node, name))
+            }
             Self::SetCustomValidity => ["input", "select", "textarea", "button"]
-                .iter().any(|name| forms::is_html(node, name)),
+                .iter()
+                .any(|name| forms::is_html(node, name)),
             Self::ShowDialog | Self::ShowDialogModal | Self::CloseDialog => {
                 forms::is_html(node, "dialog")
             }
@@ -327,10 +329,9 @@ impl DomMethod {
             | Self::GetBoundingClientRect
             | Self::ScrollIntoView
             | Self::Animate => matches!(node.kind, NodeKind::Element { .. }),
-            Self::GetAnimations => matches!(
-                node.kind,
-                NodeKind::Element { .. } | NodeKind::Document
-            ),
+            Self::GetAnimations => {
+                matches!(node.kind, NodeKind::Element { .. } | NodeKind::Document)
+            }
             Self::Before | Self::After | Self::ReplaceWith | Self::Remove => {
                 !matches!(node.kind, NodeKind::Document | NodeKind::Fragment)
             }
@@ -571,8 +572,13 @@ impl DomState {
         for &id in self.collections.values() {
             mark.object(id);
         }
-        for &id in self.image_collections.values().chain(self.option_collections.values())
-            .chain(self.file_lists.values()).chain(self.validity_states.values()) {
+        for &id in self
+            .image_collections
+            .values()
+            .chain(self.option_collections.values())
+            .chain(self.file_lists.values())
+            .chain(self.validity_states.values())
+        {
             mark.object(id);
         }
         for &id in self.attribute_maps.values() {
@@ -613,8 +619,13 @@ pub(crate) struct PointerClick {
 }
 
 pub(crate) trait ParserResources {
-    fn script(&mut self, _: &Document, _: &str, _: &ScriptPolicy, _: &ScriptAttributes)
-        -> Option<String> {
+    fn script(
+        &mut self,
+        _: &Document,
+        _: &str,
+        _: &ScriptPolicy,
+        _: &ScriptAttributes,
+    ) -> Option<String> {
         None
     }
     fn script_policy(&self) -> ScriptPolicy {
@@ -633,8 +644,12 @@ pub(crate) trait ParserResources {
     fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
         true
     }
-    fn module(&mut self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes)
-        -> Result<(url::Url, String, ScriptDigests), String> {
+    fn module(
+        &mut self,
+        _: &url::Url,
+        _: &ScriptPolicy,
+        _: &ScriptAttributes,
+    ) -> Result<(url::Url, String, ScriptDigests), String> {
         Err("external modules require a document loader".into())
     }
     fn content_scripts(&self) -> Vec<ContentScripts> {
@@ -670,12 +685,17 @@ fn apply_meta_script_policies(
     applied: &mut std::collections::HashSet<NodeId>,
     policy: &mut ScriptPolicy,
 ) {
-    let Some((head, _)) = document.walk(Document::ROOT).find(|(_, node)| forms::is_html(node, "head")) else {
+    let Some((head, _)) = document
+        .walk(Document::ROOT)
+        .find(|(_, node)| forms::is_html(node, "head"))
+    else {
         return;
     };
     for (id, node) in document.walk(head) {
-        if forms::is_html(node, "meta") && node.attribute("http-equiv")
-            .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+        if forms::is_html(node, "meta")
+            && node
+                .attribute("http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
             && let Some(content) = node.attribute("content")
             && applied.insert(id)
         {
@@ -794,7 +814,9 @@ impl ScriptPage {
         let user_agent = web
             .as_ref()
             .map_or(crate::browser::USER_AGENT, |(fetch, _)| fetch.user_agent);
-        let preferences = web.as_ref().map_or_else(Default::default, |(fetch, _)| fetch.preferences());
+        let preferences = web
+            .as_ref()
+            .map_or_else(Default::default, |(fetch, _)| fetch.preferences());
         realm.install_dom(user_agent, preferences.clone());
         realm.dom.as_mut().unwrap().character_set = loader.character_set();
         realm.install_timers();
@@ -819,7 +841,8 @@ impl ScriptPage {
         let extension_web = web.as_ref().map(|(fetch, _)| fetch.fork());
         if let Some((fetch, storage)) = web {
             realm.install_fetch(fetch);
-            realm.evaluate(include_str!("xml_http_request.js"))
+            realm
+                .evaluate(include_str!("xml_http_request.js"))
                 .expect("built-in XMLHttpRequest definition");
             realm.install_storage(Some(storage));
         } else {
@@ -836,9 +859,10 @@ impl ScriptPage {
             extension_web,
         )));
         loader.attach_request_filter(ExtensionRequestFilter(extensions.clone()));
-        extensions
-            .borrow_mut()
-            .settle(realm.dom.as_mut().unwrap(), std::time::Duration::from_secs(3));
+        extensions.borrow_mut().settle(
+            realm.dom.as_mut().unwrap(),
+            std::time::Duration::from_secs(3),
+        );
         extensions
             .borrow_mut()
             .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentStart);
@@ -851,9 +875,13 @@ impl ScriptPage {
                 apply_meta_script_policies(document, &mut applied_meta, &mut realm.script_policy);
                 let node = document.node(script);
                 let script_type = node.attribute("type").unwrap_or_default().trim();
-                if node.attribute("src").is_none() && !realm.script_policy.allows_inline(
-                    &document.text_content(script), node.attribute("nonce"), false,
-                ) {
+                if node.attribute("src").is_none()
+                    && !realm.script_policy.allows_inline(
+                        &document.text_content(script),
+                        node.attribute("nonce"),
+                        false,
+                    )
+                {
                     return None;
                 }
                 let attributes = ScriptAttributes::from_node(node, false);
@@ -950,7 +978,11 @@ impl ScriptPage {
         for (select, option) in changed {
             realm.reflect_single_selection(select, option);
         }
-        apply_meta_script_policies(&realm.dom.as_ref().unwrap().document, &mut applied_meta, &mut realm.script_policy);
+        apply_meta_script_policies(
+            &realm.dom.as_ref().unwrap().document,
+            &mut applied_meta,
+            &mut realm.script_policy,
+        );
         for (script, pending) in deferred {
             if realm.steps == 0 {
                 break;
@@ -980,10 +1012,20 @@ impl ScriptPage {
         extensions
             .borrow_mut()
             .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
-        let body_handler = realm.dom.as_ref().unwrap().document.walk(Document::ROOT)
-            .find_map(|(id, node)| forms::is_html(node, "body")
-                .then(|| node.attribute("onload").map(|source| (id, source.to_owned())))
-                .flatten());
+        let body_handler = realm
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .walk(Document::ROOT)
+            .find_map(|(id, node)| {
+                forms::is_html(node, "body")
+                    .then(|| {
+                        node.attribute("onload")
+                            .map(|source| (id, source.to_owned()))
+                    })
+                    .flatten()
+            });
         if let Some((body, source)) = body_handler
             && realm.global_binding(&"onload".into()).is_none()
             && realm.script_policy.allows_inline(&source, None, true)
@@ -998,8 +1040,11 @@ impl ScriptPage {
     }
 
     pub(crate) fn safe_to_discard(&self) -> bool {
-        !self.has_pending_fetch() && self.realm.worker_delay().is_none()
-            && !self.realm.has_event_subscription(ObjectId(0), "beforeunload")
+        !self.has_pending_fetch()
+            && self.realm.worker_delay().is_none()
+            && !self
+                .realm
+                .has_event_subscription(ObjectId(0), "beforeunload")
             && !self.realm.has_event_subscription(ObjectId(0), "unload")
             && !self.has_pending_window_tasks()
     }
@@ -1037,15 +1082,13 @@ impl ScriptPage {
         (self.realm.pending_intersection_notifications()
             || self.realm.window_task_pending()
             || !self.realm.dom.as_ref().unwrap().image_events.is_empty())
-            .then_some(std::time::Duration::ZERO)
-            .into_iter()
-            .chain(self.realm
-            .next_timer_delay()
-            )
-            .chain(self.extensions.borrow().next_timer_delay())
-            .chain(self.realm.worker_delay())
-            .chain(self.realm.audio_delay())
-            .min()
+        .then_some(std::time::Duration::ZERO)
+        .into_iter()
+        .chain(self.realm.next_timer_delay())
+        .chain(self.extensions.borrow().next_timer_delay())
+        .chain(self.realm.worker_delay())
+        .chain(self.realm.audio_delay())
+        .min()
     }
 
     pub fn poll_timer(&mut self) -> bool {
@@ -1059,7 +1102,13 @@ impl ScriptPage {
             .extensions
             .borrow_mut()
             .poll_timer(self.realm.dom.as_mut().unwrap());
-        window_changed || image_changed || intersections_changed || page_changed || worker_changed || audio_changed || extension_changed
+        window_changed
+            || image_changed
+            || intersections_changed
+            || page_changed
+            || worker_changed
+            || audio_changed
+            || extension_changed
     }
 
     pub fn poll_storage(&mut self) -> bool {
@@ -1095,28 +1144,57 @@ impl ScriptPage {
         measure: &mut impl crate::layout::TextMeasurer,
     ) -> crate::layout::LayoutPage {
         let resources = self.realm.dom.as_ref().unwrap().css_resources.clone();
-        let (layout, _) = self.layout_with_resize_observers(viewport, &resources, measure, 1.0, false);
+        let (layout, _) =
+            self.layout_with_resize_observers(viewport, &resources, measure, 1.0, false);
         self.sample_intersections(&layout, viewport, 0.0);
         layout
     }
 
-    pub(crate) fn sample_intersections(&mut self, layout: &crate::layout::LayoutPage, viewport: Viewport, scroll: f64) {
-        self.realm.sample_intersections(layout, crate::layout::Rect {
-            x: 0.0, y: scroll, width: viewport.width, height: viewport.height,
-        });
+    pub(crate) fn sample_intersections(
+        &mut self,
+        layout: &crate::layout::LayoutPage,
+        viewport: Viewport,
+        scroll: f64,
+    ) {
+        self.realm.sample_intersections(
+            layout,
+            crate::layout::Rect {
+                x: 0.0,
+                y: scroll,
+                width: viewport.width,
+                height: viewport.height,
+            },
+        );
     }
 
     pub(crate) fn observes_intersections(&self) -> bool {
-        !self.realm.dom.as_ref().unwrap().intersection_observers.active.is_empty()
+        !self
+            .realm
+            .dom
+            .as_ref()
+            .unwrap()
+            .intersection_observers
+            .active
+            .is_empty()
     }
 
     pub(crate) fn intersection_sample_delay(&self) -> Option<std::time::Duration> {
-        self.realm.dom.as_ref().unwrap().intersection_observers.next_sample
+        self.realm
+            .dom
+            .as_ref()
+            .unwrap()
+            .intersection_observers
+            .next_sample
             .map(|due| due.saturating_duration_since(std::time::Instant::now()))
     }
 
     pub(crate) fn enable_css_animations(&mut self) {
-        self.realm.dom.as_mut().unwrap().animation_start.get_or_insert_with(std::time::Instant::now);
+        self.realm
+            .dom
+            .as_mut()
+            .unwrap()
+            .animation_start
+            .get_or_insert_with(std::time::Instant::now);
     }
 
     pub(crate) fn css_animations_enabled(&self) -> bool {
@@ -1124,7 +1202,12 @@ impl ScriptPage {
     }
 
     pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
-        self.realm.dom.as_ref().unwrap().animation_frame.get()
+        self.realm
+            .dom
+            .as_ref()
+            .unwrap()
+            .animation_frame
+            .get()
             .map(|due| due.saturating_duration_since(std::time::Instant::now()))
     }
 
@@ -1182,13 +1265,22 @@ impl ScriptPage {
         transparent_canvas: bool,
     ) -> crate::layout::LayoutPage {
         let dom = self.realm.dom.as_ref().unwrap();
-        let script_failed = !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
+        let script_failed =
+            !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
         let (layout, animate) = crate::layout::layout_document_at(
-            &dom.document, resources, &dom.forms, viewport, measure, script_failed, transparent_canvas,
-            dom.animation_start.map(|start| start.elapsed().as_secs_f64()),
+            &dom.document,
+            resources,
+            &dom.forms,
+            viewport,
+            measure,
+            script_failed,
+            transparent_canvas,
+            dom.animation_start
+                .map(|start| start.elapsed().as_secs_f64()),
             Some(std::rc::Rc::clone(&dom.css_transitions)),
         );
-        dom.animation_frame.set(animate.then(|| std::time::Instant::now() + std::time::Duration::from_millis(17)));
+        dom.animation_frame
+            .set(animate.then(|| std::time::Instant::now() + std::time::Duration::from_millis(17)));
         layout
     }
 
@@ -1237,7 +1329,11 @@ impl ScriptPage {
             return false;
         };
         dom.events.has_listener(&"click".into(), target)
-            || self.realm.callable(&self.realm.property(&Value::Object(target), &"onclick".into()))
+            || self.realm.callable(
+                &self
+                    .realm
+                    .property(&Value::Object(target), &"onclick".into()),
+            )
     }
 
     pub(crate) fn pointer_click(&mut self, id: NodeId, input: PointerClick) -> Result<bool, Error> {
@@ -1266,16 +1362,21 @@ impl ScriptPage {
         };
         if !input.middle {
             self.realm.activate_audio();
-            self.realm.dispatch_event_with(target, "pointerdown", true, None, &extra);
-            self.realm.dispatch_event_with(target, "pointerup", true, None, &extra);
+            self.realm
+                .dispatch_event_with(target, "pointerdown", true, None, &extra);
+            self.realm
+                .dispatch_event_with(target, "pointerup", true, None, &extra);
         }
         let page_allowed = self
             .realm
             .dispatch_event_with(target, name, true, None, &extra);
-        let extension_allowed = self
-            .extensions
-            .borrow_mut()
-            .event(self.realm.dom.as_mut().unwrap(), id, name, None, &extra);
+        let extension_allowed = self.extensions.borrow_mut().event(
+            self.realm.dom.as_mut().unwrap(),
+            id,
+            name,
+            None,
+            &extra,
+        );
         if !input.middle {
             let forms = &mut self.realm.dom.as_mut().unwrap().forms;
             forms.active = previous_active;
@@ -1311,23 +1412,39 @@ impl ScriptPage {
         Ok(())
     }
 
-    pub(crate) fn select_files(&mut self, id: NodeId, files: Vec<forms::SelectedFile>) -> Result<(), Error> {
+    pub(crate) fn select_files(
+        &mut self,
+        id: NodeId,
+        files: Vec<forms::SelectedFile>,
+    ) -> Result<(), Error> {
         self.realm.reset_budget();
         let dom = self.realm.dom.as_mut().unwrap();
-        dom.forms.set_files(&dom.document, id, files).map_err(|message| Error::new(ErrorKind::Range, message))?;
-        self.realm.input_files(id, true).map_err(|fault| self.realm.public_error(fault))?;
+        dom.forms
+            .set_files(&dom.document, id, files)
+            .map_err(|message| Error::new(ErrorKind::Range, message))?;
+        self.realm
+            .input_files(id, true)
+            .map_err(|fault| self.realm.public_error(fault))?;
         self.event(id, "input", None)?;
         self.change_control(id)
     }
 
-    pub(crate) fn validate_form(&mut self, form: NodeId, submitter: Option<NodeId>) -> Result<bool, Error> {
+    pub(crate) fn validate_form(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<bool, Error> {
         self.realm.reset_budget();
         let dom = self.realm.dom.as_ref().unwrap();
         if dom.document.node(form).attribute("novalidate").is_some()
-            || submitter.is_some_and(|id| dom.document.node(id).attribute("formnovalidate").is_some()) {
+            || submitter
+                .is_some_and(|id| dom.document.node(id).attribute("formnovalidate").is_some())
+        {
             return Ok(true);
         }
-        self.realm.validate_control(form, true).map_err(|fault| self.realm.public_error(fault))
+        self.realm
+            .validate_control(form, true)
+            .map_err(|fault| self.realm.public_error(fault))
     }
 
     pub(crate) fn take_validation_message(&mut self) -> Option<(NodeId, String)> {
@@ -1363,19 +1480,38 @@ impl ScriptPage {
         self.change_control(select)
     }
 
-    pub(crate) fn choose_options(&mut self, select: NodeId, chosen: Vec<NodeId>) -> Result<(), Error> {
+    pub(crate) fn choose_options(
+        &mut self,
+        select: NodeId,
+        chosen: Vec<NodeId>,
+    ) -> Result<(), Error> {
         let dom = self.realm.dom.as_mut().unwrap();
         let doc = &dom.document;
-        if !forms::is_html(doc.node(select), "select") || doc.node(select).attribute("multiple").is_none()
-            || forms::disabled(doc, select) { return Ok(()); }
+        if !forms::is_html(doc.node(select), "select")
+            || doc.node(select).attribute("multiple").is_none()
+            || forms::disabled(doc, select)
+        {
+            return Ok(());
+        }
         let options = forms::select_options(doc, select);
-        if chosen.len() > options.len() || chosen.iter().any(|id| !options.contains(id) || forms::option_disabled(doc, *id, select)) {
+        if chosen.len() > options.len()
+            || chosen
+                .iter()
+                .any(|id| !options.contains(id) || forms::option_disabled(doc, *id, select))
+        {
             return Ok(());
         }
         let previous = dom.forms.selection(doc, select, &options);
-        let chosen = options.into_iter().filter(|id| chosen.contains(id)
-            || forms::option_disabled(doc, *id, select) && previous.contains(id)).collect::<Vec<_>>();
-        if chosen == previous { return Ok(()); }
+        let chosen = options
+            .into_iter()
+            .filter(|id| {
+                chosen.contains(id)
+                    || forms::option_disabled(doc, *id, select) && previous.contains(id)
+            })
+            .collect::<Vec<_>>();
+        if chosen == previous {
+            return Ok(());
+        }
         dom.forms.select(select, chosen);
         self.event(select, "input", None)?;
         self.change_control(select)
@@ -1500,7 +1636,10 @@ impl Realm {
             rows.sort_by(|left, right| right.1.cmp(&left.1));
             eprintln!("KAZE_PROFILE {} samples for {}", total, label);
             for ((name, offset), count) in rows.into_iter().take(12) {
-                eprintln!("KAZE_PROFILE   {count:5} {:>5.1}% {name}@{offset}", count as f64 * 100.0 / total.max(1) as f64);
+                eprintln!(
+                    "KAZE_PROFILE   {count:5} {:>5.1}% {name}@{offset}",
+                    count as f64 * 100.0 / total.max(1) as f64
+                );
             }
         }
         self.dom.as_mut().unwrap().current_script = previous;
@@ -1535,10 +1674,14 @@ impl Realm {
         };
         let started = std::time::Instant::now();
         let result = match input {
-            ModuleInput::External(src, attributes) => match crate::browser::resource_address(&base, &src) {
-                Some(url) => self.run_module_script(base, Some(url), None, Some(&attributes), loader),
-                None => Err(Error::new(ErrorKind::Type, "invalid module script URL")),
-            },
+            ModuleInput::External(src, attributes) => {
+                match crate::browser::resource_address(&base, &src) {
+                    Some(url) => {
+                        self.run_module_script(base, Some(url), None, Some(&attributes), loader)
+                    }
+                    None => Err(Error::new(ErrorKind::Type, "invalid module script URL")),
+                }
+            }
             ModuleInput::Inline(source) => {
                 self.run_module_script(base, None, Some(&source), None, loader)
             }
@@ -1583,13 +1726,18 @@ impl Realm {
                 continue;
             };
             let src = node.attribute("src");
-            if src.is_some_and(|src| !src.trim().is_empty()) && !loader.can_load_external_scripts() {
+            if src.is_some_and(|src| !src.trim().is_empty()) && !loader.can_load_external_scripts()
+            {
                 self.dom.as_mut().unwrap().deferred_external_scripts = true;
                 break;
             }
-            if src.is_none() && !self.script_policy.allows_inline(
-                &dom.document.text_content(id), node.attribute("nonce"), false,
-            ) {
+            if src.is_none()
+                && !self.script_policy.allows_inline(
+                    &dom.document.text_content(id),
+                    node.attribute("nonce"),
+                    false,
+                )
+            {
                 self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
                 if self.charge(1).is_err() {
                     break;
@@ -1620,7 +1768,9 @@ impl Realm {
                     .to_owned()
             });
             let source = match src {
-                Some(src) if !src.trim().is_empty() => loader.script(&dom.document, src, &self.script_policy, &attributes),
+                Some(src) if !src.trim().is_empty() => {
+                    loader.script(&dom.document, src, &self.script_policy, &attributes)
+                }
                 Some(_) => None,
                 None => Some(dom.document.text_content(id)),
             };
@@ -1689,9 +1839,13 @@ impl Realm {
         let dom = self.dom.as_ref().unwrap();
         let invalid = if forms::is_html(dom.document.node(node), "form") {
             dom.forms.invalid_controls(&dom.document, node)
-        } else if forms::will_validate(&dom.document, node) && !dom.forms.validity(&dom.document, node).valid() {
+        } else if forms::will_validate(&dom.document, node)
+            && !dom.forms.validity(&dom.document, node).valid()
+        {
             vec![node]
-        } else { Vec::new() };
+        } else {
+            Vec::new()
+        };
         let mut first = None;
         for &id in &invalid {
             let wrapper = self.dom_wrapper(id)?;
@@ -1755,17 +1909,18 @@ impl Realm {
     ) {
         let navigator = self.builtin(ObjectKind::Ordinary);
         let language = preferences.preferred_language();
-        let languages = self.array_values([Value::String(language.as_str().into())].into_iter())
+        let languages = self
+            .array_values([Value::String(language.as_str().into())].into_iter())
             .unwrap_or(Value::Undefined);
         self.web_user_agent = user_agent.to_owned();
         let identity = preferences.platform.identity(user_agent);
         let agent = &identity.user_agent;
-        self.web_time_zone = preferences.time_zone.as_deref().and_then(|name| jiff::tz::TimeZone::get(name).ok());
+        self.web_time_zone = preferences
+            .time_zone
+            .as_deref()
+            .and_then(|name| jiff::tz::TimeZone::get(name).ok());
         self.web_preferences = preferences;
-        let version = agent
-            .strip_prefix("Mozilla/")
-            .unwrap_or(agent)
-            .to_owned();
+        let version = agent.strip_prefix("Mozilla/").unwrap_or(agent).to_owned();
         for (key, value) in [
             ("userAgent", Value::String(agent.as_str().into())),
             ("appVersion", Value::String(version.as_str().into())),
@@ -1783,16 +1938,28 @@ impl Realm {
             ("maxTouchPoints", Value::Number(0.0)),
             ("language", Value::String(language.as_str().into())),
             ("languages", languages),
-            ("platform", Value::String(identity.navigator_platform.into())),
+            (
+                "platform",
+                Value::String(identity.navigator_platform.into()),
+            ),
         ] {
-            self.objects[navigator.0].properties.insert(key.into(), value);
-            self.objects[navigator.0].descriptors.insert(key.into(), super::properties::Attributes::data(false, true, true));
+            self.objects[navigator.0]
+                .properties
+                .insert(key.into(), value);
+            self.objects[navigator.0].descriptors.insert(
+                key.into(),
+                super::properties::Attributes::data(false, true, true),
+            );
         }
         self.install_navigator_extras(navigator, &identity);
         self.define_global("navigator", navigator);
     }
 
-    fn install_dom(&mut self, user_agent: &str, preferences: std::sync::Arc<crate::browser::settings::Settings>) {
+    fn install_dom(
+        &mut self,
+        user_agent: &str,
+        preferences: std::sync::Arc<crate::browser::settings::Settings>,
+    ) {
         // The DOM is built with `Realm.dom` still empty, so a collection in
         // the middle would not see the prototypes created here as roots.
         let installing = self.installing;
@@ -1950,12 +2117,30 @@ impl Realm {
         let abort = self.install_abort(events.target_prototype);
         let node_prototype = self.builtin(ObjectKind::Ordinary);
         let first_child = self.function_builtin("get firstChild", 0, Native::NodeFirstChild);
-        self.define_accessor(node_prototype, "firstChild", Value::Object(first_child), None, true);
+        self.define_accessor(
+            node_prototype,
+            "firstChild",
+            Value::Object(first_child),
+            None,
+            true,
+        );
         let document_prototype = self.builtin(ObjectKind::Ordinary);
         let referrer = self.function_builtin("get referrer", 0, Native::DocumentReferrer);
-        self.define_accessor(document_prototype, "referrer", Value::Object(referrer), None, true);
+        self.define_accessor(
+            document_prototype,
+            "referrer",
+            Value::Object(referrer),
+            None,
+            true,
+        );
         let images = self.function_builtin("get images", 0, Native::DocumentImages);
-        self.define_accessor(document_prototype, "images", Value::Object(images), None, true);
+        self.define_accessor(
+            document_prototype,
+            "images",
+            Value::Object(images),
+            None,
+            true,
+        );
         self.install_dom_parser();
         let implementation = self.builtin(ObjectKind::DomImplementation);
         let create_document = self.function_builtin(
@@ -2077,7 +2262,8 @@ impl Realm {
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
         }
-        let character_data = self.function_builtin("CharacterData", 0, Native::Dom(DomMethod::HtmlElement));
+        let character_data =
+            self.function_builtin("CharacterData", 0, Native::Dom(DomMethod::HtmlElement));
         self.link_constructor(character_data, character_data_prototype);
         self.define_global("CharacterData", character_data);
         // Interfaces that sites feature-detect even though they cannot be
@@ -2203,10 +2389,15 @@ impl Realm {
         self.define_global("Window", window_constructor);
         // `XMLSerializer` serializes a node with the HTML serializer.
         let serializer_prototype = self.builtin(ObjectKind::Ordinary);
-        let serializer = self.function_builtin("XMLSerializer", 0, Native::Dom(DomMethod::XmlSerializer));
+        let serializer =
+            self.function_builtin("XMLSerializer", 0, Native::Dom(DomMethod::XmlSerializer));
         self.link_constructor(serializer, serializer_prototype);
         self.define_global("XMLSerializer", serializer);
-        let serialize = self.function_builtin("serializeToString", 1, Native::Dom(DomMethod::SerializeHtml));
+        let serialize = self.function_builtin(
+            "serializeToString",
+            1,
+            Native::Dom(DomMethod::SerializeHtml),
+        );
         self.install_builtin_method(serializer_prototype, "serializeToString", serialize);
         self.xml_serializer_prototype = Some(serializer_prototype);
         let _ = self.evaluate(include_str!("dom_character_data.js"));
@@ -2279,7 +2470,9 @@ impl Realm {
         ];
         for name in EVENT_HANDLERS {
             for prototype in [element_prototype, html_element_prototype] {
-                self.objects[prototype.0].properties.insert(name.into(), Value::Null);
+                self.objects[prototype.0]
+                    .properties
+                    .insert(name.into(), Value::Null);
                 self.objects[prototype.0].descriptors.insert(
                     name.into(),
                     super::properties::Attributes::data(true, false, true),
@@ -2288,7 +2481,9 @@ impl Realm {
         }
         for prototype in [document_prototype, ObjectId(0)] {
             for name in ["onbeforeinput", "oninput", "onchange"] {
-                self.objects[prototype.0].properties.insert(name.into(), Value::Null);
+                self.objects[prototype.0]
+                    .properties
+                    .insert(name.into(), Value::Null);
                 self.objects[prototype.0].descriptors.insert(
                     name.into(),
                     super::properties::Attributes::data(true, false, true),
@@ -2363,17 +2558,16 @@ impl Realm {
                 self.function_builtin("SVGElement", 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(constructor, svg_element_prototype);
             self.define_global("SVGElement", constructor);
-            let svg = self.function_builtin("SVGSVGElement", 0, Native::Dom(DomMethod::HtmlElement));
+            let svg =
+                self.function_builtin("SVGSVGElement", 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(svg, svg_element_prototype);
             self.define_global("SVGSVGElement", svg);
-            let path = self.function_builtin("SVGPathElement", 0, Native::Dom(DomMethod::HtmlElement));
+            let path =
+                self.function_builtin("SVGPathElement", 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(path, svg_element_prototype);
             self.define_global("SVGPathElement", path);
-            let graphics = self.function_builtin(
-                "SVGGraphicsElement",
-                0,
-                Native::Dom(DomMethod::HtmlElement),
-            );
+            let graphics =
+                self.function_builtin("SVGGraphicsElement", 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(graphics, svg_element_prototype);
             self.define_global("SVGGraphicsElement", graphics);
         }
@@ -2401,8 +2595,14 @@ impl Realm {
                 element_prototypes.insert(*tag, prototype);
             }
             if name != "HTMLIFrameElement" {
-                for method in [DomMethod::CheckValidity, DomMethod::ReportValidity, DomMethod::SetCustomValidity] {
-                    if name == "HTMLFormElement" && matches!(method, DomMethod::SetCustomValidity) { continue; }
+                for method in [
+                    DomMethod::CheckValidity,
+                    DomMethod::ReportValidity,
+                    DomMethod::SetCustomValidity,
+                ] {
+                    if name == "HTMLFormElement" && matches!(method, DomMethod::SetCustomValidity) {
+                        continue;
+                    }
                     let function = methods[method.name()].1;
                     self.install_builtin_method(prototype, method.name(), function);
                 }
@@ -2416,13 +2616,21 @@ impl Realm {
         );
         for (name, field) in [("type", InputField::Type), ("name", InputField::Name)] {
             let get = self.function_builtin(
-                &format!("get {name}"), 0, Native::InputProperty(field, false),
+                &format!("get {name}"),
+                0,
+                Native::InputProperty(field, false),
             );
             let set = self.function_builtin(
-                &format!("set {name}"), 1, Native::InputProperty(field, true),
+                &format!("set {name}"),
+                1,
+                Native::InputProperty(field, true),
             );
             self.define_accessor(
-                input_prototype, name, Value::Object(get), Some(Value::Object(set)), true,
+                input_prototype,
+                name,
+                Value::Object(get),
+                Some(Value::Object(set)),
+                true,
             );
         }
         let computed_style_prototype = self.install_computed_style();
@@ -2552,12 +2760,7 @@ impl Realm {
 
     /// The host element of a shadow root node.
     pub(super) fn shadow_host_of(&self, root: NodeId) -> Option<NodeId> {
-        self.dom
-            .as_ref()
-            .unwrap()
-            .shadow_hosts
-            .get(&root)
-            .copied()
+        self.dom.as_ref().unwrap().shadow_hosts.get(&root).copied()
     }
 
     pub(super) fn dom_wrapper(&mut self, node: NodeId) -> RuntimeResult<ObjectId> {
@@ -2771,11 +2974,20 @@ impl Realm {
             self.set_dom_attribute(node, attribute.into(), Some(value));
             return Ok(Value::Undefined);
         }
-        let raw = self.dom.as_ref().unwrap().document.node(node).attribute(attribute);
-        Ok(Value::String(match field {
-            InputField::Type => forms::input_type(raw),
-            InputField::Name => raw.unwrap_or(""),
-        }.into()))
+        let raw = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .node(node)
+            .attribute(attribute);
+        Ok(Value::String(
+            match field {
+                InputField::Type => forms::input_type(raw),
+                InputField::Name => raw.unwrap_or(""),
+            }
+            .into(),
+        ))
     }
 
     fn set_dom_attribute(&mut self, node: NodeId, name: String, value: Option<String>) {
@@ -2836,7 +3048,10 @@ impl Realm {
                     return Ok(Value::String("".into()));
                 };
                 let base = crate::browser::document_base(&dom.document, &dom.location);
-                Value::String(base.join(src).map_or_else(|_| src.into(), |url| url.as_str().into()))
+                Value::String(
+                    base.join(src)
+                        .map_or_else(|_| src.into(), |url| url.as_str().into()),
+                )
             }
             "srcdoc" | "name" if forms::is_html(entry, "iframe") => {
                 Value::String(entry.attribute(name.as_str()).unwrap_or("").into())
@@ -2850,15 +3065,19 @@ impl Realm {
                 let set = self.object(ObjectKind::Ordinary)?;
                 let ready = self.host_promise()?;
                 self.settle_host_promise(ready, Ok(Value::Object(set)))?;
-                self.objects[set.0].properties.insert("ready".into(), Value::Object(ready));
-                self.objects[set.0].properties.insert("status".into(), Value::String("loaded".into()));
+                self.objects[set.0]
+                    .properties
+                    .insert("ready".into(), Value::Object(ready));
+                self.objects[set.0]
+                    .properties
+                    .insert("status".into(), Value::String("loaded".into()));
                 self.dom.as_mut().unwrap().font_set = Some(set);
                 Value::Object(set)
             }
             "sheet" if forms::is_html(entry, "style") => {
-                let enabled = entry.attribute("type").is_none_or(|kind| {
-                    kind.is_empty() || kind.eq_ignore_ascii_case("text/css")
-                });
+                let enabled = entry
+                    .attribute("type")
+                    .is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case("text/css"));
                 // A style sheet exists once the element sits in a document,
                 // including documents made by createHTMLDocument(), whose
                 // root is not this realm's main document.
@@ -2935,12 +3154,20 @@ impl Realm {
                 let parent = if geometry.layout_box || geometry.border.width > 0.0 {
                     self.offset_parent(node)?
                 } else {
-                    return Ok(if name == "offsetParent" { Value::Null } else { Value::Number(0.0) });
+                    return Ok(if name == "offsetParent" {
+                        Value::Null
+                    } else {
+                        Value::Number(0.0)
+                    });
                 };
                 if name == "offsetParent" {
-                    return parent.map_or(Ok(Value::Null), |node| self.dom_wrapper(node).map(Value::Object));
+                    return parent.map_or(Ok(Value::Null), |node| {
+                        self.dom_wrapper(node).map(Value::Object)
+                    });
                 }
-                let parent = parent.map(|node| self.cached_node_geometry(node)).unwrap_or_default();
+                let parent = parent
+                    .map(|node| self.cached_node_geometry(node))
+                    .unwrap_or_default();
                 let offset = if name == "offsetLeft" {
                     geometry.border.x - parent.border.x - parent.client_origin[0]
                 } else {
@@ -2977,35 +3204,92 @@ impl Realm {
             }
             "className" if element => Value::String(entry.attribute("class").unwrap_or("").into()),
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if ["input", "select", "textarea", "button", "form"].iter().any(|tag| forms::is_html(entry, tag)) =>
-                Value::Boolean(entry.attribute(&name.to_ascii_lowercase()).is_some()),
-            "pattern" | "min" | "max" | "step" | "accept"
-                if forms::is_html(entry, "input") => Value::String(entry.attribute(&name).unwrap_or("").into()),
-            "minLength" | "maxLength" if forms::is_html(entry, "input") || forms::is_html(entry, "textarea") =>
-                Value::Number(entry.attribute(&name.to_ascii_lowercase()).and_then(|value| value.parse::<u32>().ok()).map_or(-1.0, f64::from)),
-            "form" if ["input", "select", "textarea", "button"].iter().any(|tag| forms::is_html(entry, tag)) => {
+                if ["input", "select", "textarea", "button", "form"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::Boolean(entry.attribute(&name.to_ascii_lowercase()).is_some())
+            }
+            "pattern" | "min" | "max" | "step" | "accept" if forms::is_html(entry, "input") => {
+                Value::String(entry.attribute(&name).unwrap_or("").into())
+            }
+            "minLength" | "maxLength"
+                if forms::is_html(entry, "input") || forms::is_html(entry, "textarea") =>
+            {
+                Value::Number(
+                    entry
+                        .attribute(&name.to_ascii_lowercase())
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .map_or(-1.0, f64::from),
+                )
+            }
+            "form"
+                if ["input", "select", "textarea", "button"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
                 return self.dom_value(forms::owner(&dom.document, node));
             }
             "files" if forms::is_html(entry, "input") => {
-                return if forms::input(entry) == Some(Input::File) { self.input_files(node, false) } else { Ok(Value::Null) };
+                return if forms::input(entry) == Some(Input::File) {
+                    self.input_files(node, false)
+                } else {
+                    Ok(Value::Null)
+                };
             }
-            "validity" if ["input", "select", "textarea", "button"].iter().any(|tag| forms::is_html(entry, tag)) => {
+            "validity"
+                if ["input", "select", "textarea", "button"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
                 return self.control_validity(node);
             }
-            "willValidate" if ["input", "select", "textarea", "button"].iter().any(|tag| forms::is_html(entry, tag)) =>
-                Value::Boolean(forms::will_validate(&dom.document, node)),
-            "validationMessage" if ["input", "select", "textarea", "button"].iter().any(|tag| forms::is_html(entry, tag)) =>
-                Value::String(dom.forms.validation_message(&dom.document, node).as_str().into()),
+            "willValidate"
+                if ["input", "select", "textarea", "button"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::Boolean(forms::will_validate(&dom.document, node))
+            }
+            "validationMessage"
+                if ["input", "select", "textarea", "button"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(
+                    dom.forms
+                        .validation_message(&dom.document, node)
+                        .as_str()
+                        .into(),
+                )
+            }
             "selected" if forms::is_html(entry, "option") => {
-                let select = forms::ancestors(&dom.document, node).find(|&id| forms::is_html(dom.document.node(id), "select"));
-                Value::Boolean(select.map_or_else(|| entry.attribute("selected").is_some(), |select|
-                    dom.forms.selection(&dom.document, select, &forms::select_options(&dom.document, select)).contains(&node)))
+                let select = forms::ancestors(&dom.document, node)
+                    .find(|&id| forms::is_html(dom.document.node(id), "select"));
+                Value::Boolean(select.map_or_else(
+                    || entry.attribute("selected").is_some(),
+                    |select| {
+                        dom.forms
+                            .selection(
+                                &dom.document,
+                                select,
+                                &forms::select_options(&dom.document, select),
+                            )
+                            .contains(&node)
+                    },
+                ))
             }
             "options" | "selectedOptions" if forms::is_html(entry, "select") => {
                 let key = (node, name == "selectedOptions");
-                if let Some(&id) = dom.option_collections.get(&key) { return Ok(Value::Object(id)); }
+                if let Some(&id) = dom.option_collections.get(&key) {
+                    return Ok(Value::Object(id));
+                }
                 let collection = self.new_dom_collection(Collection::Options(node, key.1))?;
-                self.dom.as_mut().unwrap().option_collections.insert(key, collection);
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .option_collections
+                    .insert(key, collection);
                 return Ok(Value::Object(collection));
             }
             "value" | "selectedIndex" if forms::is_html(entry, "select") => {
@@ -3135,9 +3419,14 @@ impl Realm {
             "firstElementChild" | "lastElementChild" => {
                 let children = dom.document.dom_children(node);
                 let element = if name == "firstElementChild" {
-                    children.iter().find(|&&child| Self::is_element_node(&dom.document, child))
+                    children
+                        .iter()
+                        .find(|&&child| Self::is_element_node(&dom.document, child))
                 } else {
-                    children.iter().rev().find(|&&child| Self::is_element_node(&dom.document, child))
+                    children
+                        .iter()
+                        .rev()
+                        .find(|&&child| Self::is_element_node(&dom.document, child))
                 };
                 return self.dom_value(element.copied());
             }
@@ -3159,12 +3448,18 @@ impl Realm {
                     while let Some(next) = if forward {
                         nodes.get(cursor + 1).copied()
                     } else {
-                        cursor.checked_sub(1).and_then(|index| nodes.get(index).copied())
+                        cursor
+                            .checked_sub(1)
+                            .and_then(|index| nodes.get(index).copied())
                     } {
                         if Self::is_element_node(&dom.document, next) {
                             return Some(next);
                         }
-                        cursor = if forward { cursor + 1 } else { cursor.checked_sub(1)? };
+                        cursor = if forward {
+                            cursor + 1
+                        } else {
+                            cursor.checked_sub(1)?
+                        };
                     }
                     None
                 });
@@ -3427,9 +3722,8 @@ impl Realm {
             Collection::Tag(..)
             | Collection::Images(_)
             | Collection::Class { .. }
-            | Collection::Children(_, true) | Collection::Options(..) => {
-                dom.html_collection_prototype
-            }
+            | Collection::Children(_, true)
+            | Collection::Options(..) => dom.html_collection_prototype,
         };
         let id = self.object(ObjectKind::DomCollection(collection))?;
         self.objects[id.0].prototype = Some(prototype);
@@ -3479,8 +3773,15 @@ impl Realm {
         if let Collection::Options(select, selected) = collection {
             let dom = self.dom.as_ref().unwrap();
             let options = forms::select_options(&dom.document, *select);
-            let options = if *selected { dom.forms.selection(&dom.document, *select, &options) } else { options };
-            return Ok((index.and_then(|index| options.get(index).copied()), options.len()));
+            let options = if *selected {
+                dom.forms.selection(&dom.document, *select, &options)
+            } else {
+                options
+            };
+            return Ok((
+                index.and_then(|index| options.get(index).copied()),
+                options.len(),
+            ));
         }
         if let Collection::Static(nodes) = collection {
             return Ok((
@@ -3495,7 +3796,9 @@ impl Realm {
             Collection::Tag(..) | Collection::Images(_) | Collection::Name(..) => {
                 document.node_count()
             }
-            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => unreachable!(),
+            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => {
+                unreachable!()
+            }
         };
         self.charge(cost)?;
         let doc = &self.dom.as_ref().unwrap().document;
@@ -3542,9 +3845,10 @@ impl Realm {
                 }
             }
             Collection::Images(root) => {
-                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
-                    forms::is_html(node, "img").then_some(id)
-                });
+                let mut nodes = doc
+                    .walk(*root)
+                    .skip(1)
+                    .filter_map(|(id, node)| forms::is_html(node, "img").then_some(id));
                 if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
@@ -3563,7 +3867,9 @@ impl Realm {
                     (None, nodes.count())
                 }
             }
-            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => unreachable!(),
+            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => {
+                unreachable!()
+            }
         })
     }
 
@@ -3685,11 +3991,10 @@ impl Realm {
             "adoptedStyleSheets" if node == Document::ROOT => return self.adopt_stylesheets(value),
             "location" if node == Document::ROOT => return self.navigate_location(value),
             "domain" if node == Document::ROOT => return self.assign_document_domain(value),
-            "URL" | "documentURI" | "compatMode" | "hidden" | "visibilityState" | "wasDiscarded"
-            | "scrollingElement"
+            "URL" | "documentURI" | "compatMode" | "hidden" | "visibilityState"
+            | "wasDiscarded" | "scrollingElement"
                 if node == Document::ROOT => {}
-            "defaultView"
-            | "characterSet" | "charset" | "inputEncoding"
+            "defaultView" | "characterSet" | "charset" | "inputEncoding"
                 if matches!(
                     self.dom.as_ref().unwrap().document.node(node).kind,
                     NodeKind::Document
@@ -3702,7 +4007,11 @@ impl Realm {
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.allocate()?;
-                self.dom.as_mut().unwrap().document.set_attribute(node, name, Some(text));
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute(node, name, Some(text));
             }
             "href" | "rel"
                 if ["a", "area", "link"].iter().any(|tag| {
@@ -3726,32 +4035,65 @@ impl Realm {
                 }
             }
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if ["input", "select", "textarea", "button", "form"].iter().any(|tag| forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)) => {
-                self.set_dom_attribute(node, name.to_ascii_lowercase(), value.truthy().then(String::new));
+                if ["input", "select", "textarea", "button", "form"]
+                    .iter()
+                    .any(|tag| {
+                        forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)
+                    }) =>
+            {
+                self.set_dom_attribute(
+                    node,
+                    name.to_ascii_lowercase(),
+                    value.truthy().then(String::new),
+                );
             }
-            "pattern" | "min" | "max" | "step" | "accept" if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "input") => {
+            "pattern" | "min" | "max" | "step" | "accept"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "input") =>
+            {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.set_dom_attribute(node, name, Some(text));
             }
-            "minLength" | "maxLength" if ["input", "textarea"].iter().any(|tag| forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)) => {
+            "minLength" | "maxLength"
+                if ["input", "textarea"].iter().any(|tag| {
+                    forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)
+                }) =>
+            {
                 let number = super::to_u32(self.as_number(value)?) as i32;
-                if number < 0 { return Err(Fault::Throw(self.dom_exception("IndexSizeError".into(), "Length must be nonnegative".into())?)); }
+                if number < 0 {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "IndexSizeError".into(),
+                        "Length must be nonnegative".into(),
+                    )?));
+                }
                 self.set_dom_attribute(node, name.to_ascii_lowercase(), Some(number.to_string()));
             }
-            "files" | "validity" | "willValidate" | "validationMessage" | "options" | "selectedOptions" => {}
-            "selected" if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "option") => {
+            "files" | "validity" | "willValidate" | "validationMessage" | "options"
+            | "selectedOptions" => {}
+            "selected"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "option") =>
+            {
                 let selected = value.truthy();
                 let dom = self.dom.as_mut().unwrap();
-                let select = forms::ancestors(&dom.document, node).find(|&id| forms::is_html(dom.document.node(id), "select"));
+                let select = forms::ancestors(&dom.document, node)
+                    .find(|&id| forms::is_html(dom.document.node(id), "select"));
                 if let Some(select) = select {
                     let options = forms::select_options(&dom.document, select);
                     let mut selection = dom.forms.selection(&dom.document, select, &options);
                     if selected {
-                        if dom.document.node(select).attribute("multiple").is_none() { selection.clear(); }
-                        if !selection.contains(&node) { selection.push(node); }
-                    } else { selection.retain(|&id| id != node); }
+                        if dom.document.node(select).attribute("multiple").is_none() {
+                            selection.clear();
+                        }
+                        if !selection.contains(&node) {
+                            selection.push(node);
+                        }
+                    } else {
+                        selection.retain(|&id| id != node);
+                    }
                     dom.forms.select(select, selection);
-                } else { dom.document.set_attribute(node, "selected".into(), selected.then(String::new)); }
+                } else {
+                    dom.document
+                        .set_attribute(node, "selected".into(), selected.then(String::new));
+                }
             }
             "value" | "selectedIndex"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "select") =>
@@ -3789,10 +4131,13 @@ impl Realm {
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.allocate()?;
-                if forms::input(self.dom.as_ref().unwrap().document.node(node)) == Some(Input::File) {
+                if forms::input(self.dom.as_ref().unwrap().document.node(node)) == Some(Input::File)
+                {
                     if !text.is_empty() {
-                        return Err(Fault::Throw(self.dom_exception("InvalidStateError".into(),
-                            "A file input can only be cleared by script".into())?));
+                        return Err(Fault::Throw(self.dom_exception(
+                            "InvalidStateError".into(),
+                            "A file input can only be cleared by script".into(),
+                        )?));
                     }
                     let dom = self.dom.as_mut().unwrap();
                     dom.forms.set_value(&dom.document, node, text);
@@ -3925,7 +4270,10 @@ impl Realm {
 
     pub(super) fn document_referrer(&self, receiver: Value) -> RuntimeResult<Value> {
         let node = self.node_id(&receiver)?;
-        if !matches!(self.dom.as_ref().unwrap().document.node(node).kind, NodeKind::Document) {
+        if !matches!(
+            self.dom.as_ref().unwrap().document.node(node).kind,
+            NodeKind::Document
+        ) {
             return Err(Error::new(ErrorKind::Type, "Document receiver required").into());
         }
         // Kaze's document requests currently omit the Referer header.
@@ -3942,13 +4290,24 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         let id = self.new_dom_collection(Collection::Images(node))?;
-        self.dom.as_mut().unwrap().image_collections.insert(node, id);
+        self.dom
+            .as_mut()
+            .unwrap()
+            .image_collections
+            .insert(node, id);
         Ok(Value::Object(id))
     }
 
     pub(super) fn node_first_child(&mut self, receiver: Value) -> RuntimeResult<Value> {
         let node = self.node_id(&receiver)?;
-        let child = self.dom.as_ref().unwrap().document.dom_children(node).first().copied();
+        let child = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .dom_children(node)
+            .first()
+            .copied();
         self.dom_value(child)
     }
 
@@ -4259,11 +4618,22 @@ impl Realm {
                         _ => unreachable!(),
                     }
                 };
-                if matches!(method, DomMethod::CreateElement | DomMethod::CreateElementNs) {
-                    let owner = if matches!(self.dom.as_ref().unwrap().document.node(node).kind, NodeKind::Document) {
+                if matches!(
+                    method,
+                    DomMethod::CreateElement | DomMethod::CreateElementNs
+                ) {
+                    let owner = if matches!(
+                        self.dom.as_ref().unwrap().document.node(node).kind,
+                        NodeKind::Document
+                    ) {
                         node
                     } else {
-                        self.dom.as_ref().unwrap().document.owner_document(node).unwrap_or(Document::ROOT)
+                        self.dom
+                            .as_ref()
+                            .unwrap()
+                            .document
+                            .owner_document(node)
+                            .unwrap_or(Document::ROOT)
                     };
                     let Value::Object(element) = self.create_dom_value(kind, owner)? else {
                         unreachable!();
@@ -4625,11 +4995,7 @@ impl Realm {
             }
             DomMethod::ScrollIntoView => Ok(Value::Undefined),
             DomMethod::Animate => {
-                return self.animation_native(
-                    animation::Method::Animate,
-                    receiver,
-                    arguments,
-                );
+                return self.animation_native(animation::Method::Animate, receiver, arguments);
             }
             DomMethod::GetAnimations => {
                 return self.animation_native(
@@ -4646,14 +5012,17 @@ impl Realm {
                     None => Ok(Value::Null),
                 }
             }
-            DomMethod::CheckValidity | DomMethod::ReportValidity => {
-                self.validate_control(node, matches!(method, DomMethod::ReportValidity)).map(Value::Boolean)
-            }
+            DomMethod::CheckValidity | DomMethod::ReportValidity => self
+                .validate_control(node, matches!(method, DomMethod::ReportValidity))
+                .map(Value::Boolean),
             DomMethod::SetCustomValidity => {
                 let message = self.as_string(arg(0))?.to_string_lossy();
                 let dom = self.dom.as_mut().unwrap();
-                if message.is_empty() { dom.forms.custom_validity.remove(&node); }
-                else { dom.forms.custom_validity.insert(node, message); }
+                if message.is_empty() {
+                    dom.forms.custom_validity.remove(&node);
+                } else {
+                    dom.forms.custom_validity.insert(node, message);
+                }
                 dom.forms.revision += 1;
                 Ok(Value::Undefined)
             }
@@ -4680,7 +5049,9 @@ impl Realm {
             DomMethod::SerializeHtml => {
                 let node = self.node_id(&arg(0))?;
                 let document = &self.dom.as_ref().unwrap().document;
-                Ok(Value::String(serialize_html(document, node, true).as_str().into()))
+                Ok(Value::String(
+                    serialize_html(document, node, true).as_str().into(),
+                ))
             }
             DomMethod::XmlSerializer => {
                 Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
@@ -4891,11 +5262,19 @@ impl Realm {
             node
         };
         self.allocate()?;
-        self.dom.as_mut().unwrap().document.replace_text(node, title);
+        self.dom
+            .as_mut()
+            .unwrap()
+            .document
+            .replace_text(node, title);
         Ok(())
     }
 
-    fn build_html_document(&mut self, title: Option<String>, doctype: bool) -> RuntimeResult<NodeId> {
+    fn build_html_document(
+        &mut self,
+        title: Option<String>,
+        doctype: bool,
+    ) -> RuntimeResult<NodeId> {
         let document = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
         let kind = |name: &str| NodeKind::Element {
             namespace: Namespace::Html,
@@ -4954,7 +5333,11 @@ impl Realm {
         self.dom_value(Some(node))
     }
 
-    pub(super) fn create_dom_node(&mut self, kind: NodeKind, owner: NodeId) -> RuntimeResult<NodeId> {
+    pub(super) fn create_dom_node(
+        &mut self,
+        kind: NodeKind,
+        owner: NodeId,
+    ) -> RuntimeResult<NodeId> {
         self.allocate()?;
         if matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "template")
         {
@@ -5188,10 +5571,10 @@ impl Realm {
     }
 
     fn is_element_node(document: &Document, node: NodeId) -> bool {
-    matches!(document.node(node).kind, NodeKind::Element { .. })
-}
+        matches!(document.node(node).kind, NodeKind::Element { .. })
+    }
 
-fn insert_adjacent_html(
+    fn insert_adjacent_html(
         &mut self,
         node: NodeId,
         position: &str,
@@ -5238,7 +5621,13 @@ fn insert_adjacent_html(
         owner: NodeId,
     ) -> RuntimeResult<NodeId> {
         let node = self.create_dom_node(source.node(id).kind.clone(), owner)?;
-        let target = self.dom.as_ref().unwrap().document.template_content(node).unwrap_or(node);
+        let target = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .template_content(node)
+            .unwrap_or(node);
         let content = source.template_content(id).unwrap_or(id);
         for &child in source.dom_children(content) {
             let imported = self.import_node(source, child, owner)?;
@@ -5247,7 +5636,11 @@ fn insert_adjacent_html(
         Ok(node)
     }
 
-    fn dom_fragment_for_nodes(&mut self, owner: NodeId, nodes: &[NodeId]) -> RuntimeResult<Option<NodeId>> {
+    fn dom_fragment_for_nodes(
+        &mut self,
+        owner: NodeId,
+        nodes: &[NodeId],
+    ) -> RuntimeResult<Option<NodeId>> {
         match nodes {
             [] => Ok(None),
             [node] => Ok(Some(*node)),
@@ -5603,7 +5996,10 @@ mod tests {
 
     #[test]
     fn forms_validity_is_live_and_invalid_events_block_native_submission() {
-        let mut page = ScriptPage::parse(r#"<form id=f><input id=e type=email required><button id=b formnovalidate>Send</button></form>"#, Limits::default());
+        let mut page = ScriptPage::parse(
+            r#"<form id=f><input id=e type=email required><button id=b formnovalidate>Send</button></form>"#,
+            Limits::default(),
+        );
         assert_eq!(page.evaluate(r#"
             const f = document.getElementById('f'), e = document.getElementById('e');
             const validity = e.validity;
@@ -5621,11 +6017,17 @@ mod tests {
         let form = page.document().element_by_id("f").unwrap();
         let button = page.document().element_by_id("b").unwrap();
         assert!(!page.validate_form(form, None).unwrap());
-        assert!(page.take_validation_message().is_none(), "preventDefault suppresses the validation UI");
+        assert!(
+            page.take_validation_message().is_none(),
+            "preventDefault suppresses the validation UI"
+        );
         assert!(page.validate_form(form, Some(button)).unwrap());
         page.evaluate("f.noValidate = true").unwrap();
         assert!(page.validate_form(form, None).unwrap());
-        let mut dialog = ScriptPage::parse(r#"<dialog open><form method=dialog><input required><button id=close>Close</button></form></dialog>"#, Limits::default());
+        let mut dialog = ScriptPage::parse(
+            r#"<dialog open><form method=dialog><input required><button id=close>Close</button></form></dialog>"#,
+            Limits::default(),
+        );
         assert_eq!(dialog.evaluate(r#"
             const dialog = document.querySelector('dialog'), button = document.querySelector('#close');
             button.click();
@@ -5638,8 +6040,13 @@ mod tests {
 
     #[test]
     fn forms_multiple_selection_and_form_data_use_current_successful_controls() {
-        let mut page = ScriptPage::parse(r#"<form id=f><select id=s name=choice multiple><option value=a selected>A<option value=b>B<option value=c disabled selected>C</select><input id=t name=text value=old><input name=hidden disabled value=no></form><input form=f name=outside value=yes>"#, Limits::default());
-        assert_eq!(page.evaluate(r#"
+        let mut page = ScriptPage::parse(
+            r#"<form id=f><select id=s name=choice multiple><option value=a selected>A<option value=b>B<option value=c disabled selected>C</select><input id=t name=text value=old><input name=hidden disabled value=no></form><input form=f name=outside value=yes>"#,
+            Limits::default(),
+        );
+        assert_eq!(
+            page.evaluate(
+                r#"
             const s = document.getElementById('s'), f = document.getElementById('f');
             const chosen = s.selectedOptions;
             s.options[0].selected = false; s.options[1].selected = true;
@@ -5649,15 +6056,31 @@ mod tests {
                 data.getAll('choice').join(',') === 'b' && data.get('text') === 'edited' &&
                 data.get('outside') === 'yes' && !data.has('hidden') &&
                 Array.from(data.keys()).join(',') === 'choice,text,outside';
-        "#).unwrap(), Value::Boolean(true));
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
     }
 
     #[test]
     fn forms_selected_files_expose_live_file_lists_and_safe_fake_paths() {
-        let mut page = ScriptPage::parse(r#"<form id=f><input id=upload type=file name=upload multiple required></form>"#, Limits::default());
+        let mut page = ScriptPage::parse(
+            r#"<form id=f><input id=upload type=file name=upload multiple required></form>"#,
+            Limits::default(),
+        );
         page.evaluate("const upload = document.getElementById('upload'); const files = upload.files; let events = []; upload.addEventListener('input', () => events.push('input')); upload.addEventListener('change', () => events.push('change'));").unwrap();
         let upload = page.document().element_by_id("upload").unwrap();
-        page.select_files(upload, vec![forms::SelectedFile { name: "sample.bin".into(), mime: "application/octet-stream".into(), modified: 123, bytes: vec![0, 255, 42].into() }]).unwrap();
+        page.select_files(
+            upload,
+            vec![forms::SelectedFile {
+                name: "sample.bin".into(),
+                mime: "application/octet-stream".into(),
+                modified: 123,
+                bytes: vec![0, 255, 42].into(),
+            }],
+        )
+        .unwrap();
         assert_eq!(page.evaluate(r#"
             const data = new FormData(document.getElementById('f'));
             const saved = files[0];
@@ -5675,7 +6098,10 @@ mod tests {
 
     #[test]
     fn node_first_child_getter_supports_template_prototype_overrides() {
-        let mut page = ScriptPage::parse(r#"<template id="template"><span>child</span></template>"#, Limits::default());
+        let mut page = ScriptPage::parse(
+            r#"<template id="template"><span>child</span></template>"#,
+            Limits::default(),
+        );
         assert_eq!(page.evaluate(r#"
             const template = document.getElementById('template');
             const original = Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild');
@@ -5700,7 +6126,8 @@ mod tests {
 
     #[test]
     fn browser_input_tasks_do_not_inherit_an_expired_watchdog() {
-        let mut page = ScriptPage::parse(r#"
+        let mut page = ScriptPage::parse(
+            r#"
             <form id="form"><input id="input"><button id="button" type="button">Go</button></form>
             <script>
             const events = [];
@@ -5712,7 +6139,12 @@ mod tests {
                 });
             }
             </script>
-        "#, Limits { wall_clock: Some(Duration::from_secs(1)), ..Limits::default() });
+        "#,
+            Limits {
+                wall_clock: Some(Duration::from_secs(1)),
+                ..Limits::default()
+            },
+        );
         let input = page.document().element_by_id("input").unwrap();
         let form = page.document().element_by_id("form").unwrap();
         let button = page.document().element_by_id("button").unwrap();
@@ -5731,4 +6163,3 @@ mod tests {
         );
     }
 }
-

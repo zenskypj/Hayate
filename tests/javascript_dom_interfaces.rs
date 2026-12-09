@@ -8,7 +8,8 @@ fn check(source: &str) -> Value {
 #[test]
 fn document_title_tracks_its_html_title_element() {
     assert_eq!(
-        check(r#"
+        check(
+            r#"
             const initial = document.title === '' && 'title' in document;
             document.title = '  Search\t results\n ';
             const element = document.head.querySelector('title');
@@ -21,7 +22,8 @@ fn document_title_tracks_its_html_title_element() {
             initial && created && read.call(document) === 'changed' &&
                 secondary.title === 'Secondary title' &&
                 document.title === 'changed'
-        "#),
+        "#
+        ),
         Value::Boolean(true),
     );
 }
@@ -29,7 +31,8 @@ fn document_title_tracks_its_html_title_element() {
 #[test]
 fn node_equality_compares_attributes_unordered_and_children_in_order() {
     assert_eq!(
-        check(r#"
+        check(
+            r#"
             const first = document.createElement('div');
             const second = document.createElement('div');
             first.innerHTML = '<i id="a" class="b">one</i><!--two-->';
@@ -41,7 +44,8 @@ fn node_equality_compares_attributes_unordered_and_children_in_order() {
             try { first.isEqualNode({}); } catch (error) { invalid = error.name === 'TypeError'; }
             equal && invalid && !first.isEqualNode(second) &&
                 !first.isEqualNode(null) && first.isEqualNode(first.cloneNode(true))
-        "#),
+        "#
+        ),
         Value::Boolean(true),
     );
 }
@@ -49,7 +53,8 @@ fn node_equality_compares_attributes_unordered_and_children_in_order() {
 #[test]
 fn document_and_window_expose_input_event_handlers() {
     assert_eq!(
-        check(r#"
+        check(
+            r#"
             const names = ['onbeforeinput', 'oninput', 'onchange'];
             const supported = names.every(name =>
                 name in document && name in window &&
@@ -60,7 +65,8 @@ fn document_and_window_expose_input_event_handlers() {
             window.oninput = event => calls.push(event.currentTarget === window);
             input.dispatchEvent(new Event('input', {bubbles: true}));
             supported && calls.join() === 'true,true'
-        "#),
+        "#
+        ),
         Value::Boolean(true),
     );
 }
@@ -68,7 +74,8 @@ fn document_and_window_expose_input_event_handlers() {
 #[test]
 fn input_type_and_name_reflect_attributes_and_hidden_inputs_leave_layout() {
     assert_eq!(
-        check(r#"
+        check(
+            r#"
             const input = document.body.appendChild(document.createElement('input'));
             const initial = input.type === 'text' && input.name === '' &&
                 input.getBoundingClientRect().width > 0;
@@ -83,7 +90,8 @@ fn input_type_and_name_reflect_attributes_and_hidden_inputs_leave_layout() {
             input.type = 'unrecognized-type';
             initial && hidden && input.type === 'text' && input.value === 'updated' &&
                 input.getBoundingClientRect().width > 0
-        "#),
+        "#
+        ),
         Value::Boolean(true),
     );
 }

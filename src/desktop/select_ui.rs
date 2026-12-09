@@ -46,13 +46,20 @@ impl Picker {
                 gtk_container_add(row, label);
                 gtk_list_box_insert(list, row, -1);
                 if active.contains(&id) {
-                    if selected.is_null() { selected = row; }
+                    if selected.is_null() {
+                        selected = row;
+                    }
                     gtk_list_box_select_row(list, row);
                 }
                 choices.push(id);
             }
             if multiple {
-                connect(list, c"selected-rows-changed", selection_changed as *const c_void, callbacks);
+                connect(
+                    list,
+                    c"selected-rows-changed",
+                    selection_changed as *const c_void,
+                    callbacks,
+                );
             } else {
                 connect(list, c"row-activated", activate as *const c_void, callbacks);
             }
@@ -107,7 +114,9 @@ pub(super) fn key(tab: &mut Tab, key: u32) -> bool {
         if gtk_widget_get_visible(picker.popover) == 0 {
             return false;
         }
-        if picker.multiple && key != 0xff1b { return false; }
+        if picker.multiple && key != 0xff1b {
+            return false;
+        }
         let selected = gtk_list_box_get_selected_row(picker.list);
         let index = if selected.is_null() {
             -1
@@ -201,41 +210,63 @@ extern "C" fn close(popover: *mut Widget, callbacks: *mut c_void) {
     });
 }
 
-
 extern "C" fn selection_changed(list: *mut Widget, callbacks: *mut c_void) {
     callback(callbacks, |state| {
-        let Some(tab) = state.tabs.iter_mut().find(|tab| tab.editor.as_ref().is_some_and(|editor| editor.source == list)) else { return 0 };
+        let Some(tab) = state.tabs.iter_mut().find(|tab| {
+            tab.editor
+                .as_ref()
+                .is_some_and(|editor| editor.source == list)
+        }) else {
+            return 0;
+        };
         let Some(editor) = &tab.editor else { return 0 };
-        let NativeControl::Dropdown(picker) = &editor.kind else { return 0 };
+        let NativeControl::Dropdown(picker) = &editor.kind else {
+            return 0;
+        };
         let mut options = Vec::new();
         unsafe {
             let rows = gtk_list_box_get_selected_rows(list);
             let mut row = rows;
             while !row.is_null() {
                 let index = gtk_list_box_row_get_index((*row).data.cast());
-                if let Some(&id) = usize::try_from(index).ok().and_then(|index| picker.choices.get(index)) { options.push(id); }
+                if let Some(&id) = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| picker.choices.get(index))
+                {
+                    options.push(id);
+                }
                 row = (*row).next;
             }
             g_list_free(rows);
         }
-        let _ = tab.commands.send(Command::ChooseOptions { select: editor.id, options, version: tab.version });
+        let _ = tab.commands.send(Command::ChooseOptions {
+            select: editor.id,
+            options,
+            version: tab.version,
+        });
         0
     });
 }
 
 pub(super) fn show_validation(tab: &Tab, rect: crate::layout::Rect, message: &str) {
     unsafe {
-        let anchor = tab.editor.as_ref().map_or(tab.canvas, |editor| editor.widget);
+        let anchor = tab
+            .editor
+            .as_ref()
+            .map_or(tab.canvas, |editor| editor.widget);
         let popover = gtk_popover_new(anchor);
         gtk_popover_set_position(popover, 3);
         if anchor == tab.canvas {
             let scale = tab.scale();
-            gtk_popover_set_pointing_to(popover, &GdkRectangle {
-                x: (rect.x * scale).round() as i32,
-                y: (rect.y * scale - tab.scroll_pixels()).round() as i32,
-                width: (rect.width * scale).round().max(1.0) as i32,
-                height: (rect.height * scale).round().max(1.0) as i32,
-            });
+            gtk_popover_set_pointing_to(
+                popover,
+                &GdkRectangle {
+                    x: (rect.x * scale).round() as i32,
+                    y: (rect.y * scale - tab.scroll_pixels()).round() as i32,
+                    width: (rect.width * scale).round().max(1.0) as i32,
+                    height: (rect.height * scale).round().max(1.0) as i32,
+                },
+            );
         }
         let label = gtk_label_new(ctext(message).as_ptr());
         gtk_label_set_line_wrap(label, 1);
@@ -244,7 +275,12 @@ pub(super) fn show_validation(tab: &Tab, rect: crate::layout::Rect, message: &st
         gtk_widget_set_margin_top(label, 8);
         gtk_widget_set_margin_bottom(label, 8);
         gtk_container_add(popover, label);
-        connect(popover, c"closed", validation_closed as *const c_void, ptr::null_mut());
+        connect(
+            popover,
+            c"closed",
+            validation_closed as *const c_void,
+            ptr::null_mut(),
+        );
         gtk_widget_show_all(popover);
         gtk_popover_popup(popover);
     }

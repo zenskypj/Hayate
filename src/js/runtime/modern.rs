@@ -23,8 +23,19 @@ impl Realm {
     pub(super) fn install_modern(&mut self) -> RuntimeResult<()> {
         // Deserialization uses the receiving realm's intrinsic prototypes,
         // even when page code replaces globals or changes a source prototype.
-        for name in ["Map", "Set", "Date", "Error", "EvalError", "RangeError",
-            "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"] {
+        for name in [
+            "Map",
+            "Set",
+            "Date",
+            "Error",
+            "EvalError",
+            "RangeError",
+            "ReferenceError",
+            "SyntaxError",
+            "TypeError",
+            "URIError",
+            "AggregateError",
+        ] {
             let constructor = self.property(&Value::Object(ObjectId(0)), &name.into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
                 self.clone_prototypes.insert(name, prototype);
@@ -45,11 +56,8 @@ impl Realm {
         self.define_global("WeakRef", weak_ref);
 
         let registry_prototype = self.builtin(ObjectKind::Ordinary);
-        let registry = self.function_builtin(
-            "FinalizationRegistry",
-            1,
-            Native::Modern(Method::WeakRef),
-        );
+        let registry =
+            self.function_builtin("FinalizationRegistry", 1, Native::Modern(Method::WeakRef));
         self.link_constructor(registry, registry_prototype);
         for (name, method) in [
             ("register", Method::FinalizationRegister),
@@ -73,11 +81,8 @@ impl Realm {
             };
             // Keep the intrinsic prototype: overwriting globalThis.Map or
             // Map.prototype.set must not affect Map.groupBy's result.
-            let group = self.function_builtin(
-                "groupBy",
-                2,
-                Native::Modern(Method::MapGroupBy(prototype)),
-            );
+            let group =
+                self.function_builtin("groupBy", 2, Native::Modern(Method::MapGroupBy(prototype)));
             self.install_builtin_method(id, "groupBy", group);
         }
         let promise = self.read_property(&global, &"Promise".into())?;
@@ -115,10 +120,10 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let argument = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
-            Method::StructuredClone => {
-                self.structured_clone(argument(0), argument(1))
+            Method::StructuredClone => self.structured_clone(argument(0), argument(1)),
+            Method::WeakRef if construct => {
+                self.construct_weak_ref(receiver_object(&receiver), arguments)
             }
-            Method::WeakRef if construct => self.construct_weak_ref(receiver_object(&receiver), arguments),
             Method::WeakRef => {
                 let Value::Object(id) = receiver else {
                     return Err(Error::new(ErrorKind::Type, "WeakRef receiver required").into());
@@ -134,8 +139,9 @@ impl Realm {
                 self.group_by(argument(0), argument(1), method)
             }
             Method::WithResolvers => {
-                let promise =
-                    self.object(ObjectKind::Promise(super::promises::State::Pending(Vec::new())))?;
+                let promise = self.object(ObjectKind::Promise(super::promises::State::Pending(
+                    Vec::new(),
+                )))?;
                 self.objects[promise.0].prototype = self.promises.prototype;
                 let (resolve, reject) = self.resolvers(promise)?;
                 let result = self.object(ObjectKind::Ordinary)?;
@@ -150,12 +156,7 @@ impl Realm {
     /// ECMA-262 GroupBy: consume the iterator incrementally, coercing each
     /// Object key exactly once. Insertion-ordered hashing avoids rescanning
     /// every earlier key when a page produces many distinct groups.
-    fn group_by(
-        &mut self,
-        items: Value,
-        callback: Value,
-        method: Method,
-    ) -> RuntimeResult<Value> {
+    fn group_by(&mut self, items: Value, callback: Value, method: Method) -> RuntimeResult<Value> {
         if items.nullish() {
             return Err(Error::new(ErrorKind::Type, "groupBy items are null or undefined").into());
         }
@@ -228,8 +229,6 @@ impl Realm {
         }
         Ok(Value::Object(result))
     }
-
-
 }
 
 fn receiver_object(receiver: &Value) -> ObjectId {

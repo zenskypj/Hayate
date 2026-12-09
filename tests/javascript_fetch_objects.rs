@@ -41,7 +41,8 @@ fn headers_constructor_and_mutation_follow_the_fetch_standard() {
 #[test]
 fn file_extends_blob_with_name_and_last_modified() {
     let mut page = kaze::js::ScriptPage::parse("<body></body>", Limits::default());
-    let result = page.evaluate(
+    let result = page
+        .evaluate(
             r#"
         const file = new File(['hello ', 'world'], 'note.txt',
             {type: 'text/plain', lastModified: 1700000000000});
@@ -52,7 +53,9 @@ fn file_extends_blob_with_name_and_last_modified() {
             Object.prototype.toString.call(file) === '[object File]' &&
             Object.prototype.toString.call(new Blob([])) === '[object Blob]' &&
             blank.size === 0 && blank.lastModified > 0 && blank.name === 'x'
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
 #[test]

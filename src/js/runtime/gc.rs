@@ -8,8 +8,8 @@
 //! `Realm::gc_roots`.
 
 use super::{
-    properties::AttributeKind, Native, Object, ObjectId, ObjectKind, Realm, Reference, ScopeId,
-    Value,
+    Native, Object, ObjectId, ObjectKind, Realm, Reference, ScopeId, Value,
+    properties::AttributeKind,
 };
 
 /// Mark state for one collection cycle.
@@ -141,7 +141,9 @@ impl Realm {
         if self.installing || self.call_depth > 0 {
             return;
         }
-        let trigger = self.gc_trigger.map_or(self.next_gc, |trigger| trigger.min(self.next_gc));
+        let trigger = self
+            .gc_trigger
+            .map_or(self.next_gc, |trigger| trigger.min(self.next_gc));
         if self.allocations < trigger {
             return;
         }
@@ -311,8 +313,9 @@ impl Realm {
             ObjectKind::AbortController(id) => mark.object(*id),
             ObjectKind::AbortSignal(signal) => signal.trace(mark),
             ObjectKind::DomEvent(event) => event.trace(mark),
-            ObjectKind::MutationObserver(value)
-            | ObjectKind::PerformanceObserver(value) => mark.value(value),
+            ObjectKind::MutationObserver(value) | ObjectKind::PerformanceObserver(value) => {
+                mark.value(value)
+            }
             ObjectKind::MutationRecord(values) => {
                 for value in values.iter() {
                     mark.value(value);
@@ -590,17 +593,17 @@ impl Native {
             Self::DomParser(super::dom::parser::Method::Constructor(prototype)) => {
                 mark.object(*prototype);
             }
-            Self::MutationObserver(
-                super::dom::mutation_observer::Method::Constructor(prototype),
-            ) => {
+            Self::MutationObserver(super::dom::mutation_observer::Method::Constructor(
+                prototype,
+            )) => {
                 mark.object(*prototype);
             }
             Self::ResizeObserver(super::dom::resize_observer::Method::Constructor(prototype)) => {
                 mark.object(*prototype);
             }
-            Self::IntersectionObserver(
-                super::dom::intersection_observer::Method::Constructor(prototype),
-            ) => {
+            Self::IntersectionObserver(super::dom::intersection_observer::Method::Constructor(
+                prototype,
+            )) => {
                 mark.object(*prototype);
             }
             Self::IntlCollator(

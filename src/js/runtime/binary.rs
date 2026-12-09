@@ -124,9 +124,10 @@ impl Realm {
         self.objects[buffer.0]
             .properties
             .insert(tag.clone(), Value::String("ArrayBuffer".into()));
-        self.objects[buffer.0]
-            .descriptors
-            .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+        self.objects[buffer.0].descriptors.insert(
+            tag,
+            crate::js::runtime::properties::Attributes::data(false, false, true),
+        );
         self.binary_prototypes[0] = Some(buffer);
         let is_view = self.function_builtin("isView", 1, Native::IsBufferView);
         self.install_builtin_method(constructor, "isView", is_view);
@@ -144,9 +145,10 @@ impl Realm {
             self.objects[specific.0]
                 .properties
                 .insert(tag.clone(), Value::String(name.into()));
-            self.objects[specific.0]
-                .descriptors
-                .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+            self.objects[specific.0].descriptors.insert(
+                tag,
+                crate::js::runtime::properties::Attributes::data(false, false, true),
+            );
             self.binary_prototypes[1 + element as usize] = Some(specific);
             let from = self.function_builtin("from", 1, Native::TypedArray(Method::From(element)));
             let of = self.function_builtin("of", 0, Native::TypedArray(Method::Of(element)));
@@ -210,7 +212,9 @@ impl Realm {
         let ObjectKind::ArrayBuffer(bytes) = &mut self.objects[view.buffer.0].kind else {
             return &mut [];
         };
-        bytes.get_mut(view.offset..view.offset + view.byte_length()).unwrap_or(&mut [])
+        bytes
+            .get_mut(view.offset..view.offset + view.byte_length())
+            .unwrap_or(&mut [])
     }
 
     pub(super) fn buffer_attached(&self, buffer: ObjectId) -> bool {
@@ -218,8 +222,11 @@ impl Realm {
     }
 
     pub(super) fn require_attached_buffer(&self, buffer: ObjectId) -> RuntimeResult<()> {
-        if self.buffer_attached(buffer) { Ok(()) }
-        else { Err(Error::new(ErrorKind::Type, "The ArrayBuffer is detached").into()) }
+        if self.buffer_attached(buffer) {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorKind::Type, "The ArrayBuffer is detached").into())
+        }
     }
 
     pub(super) fn array_buffer(&mut self, bytes: Vec<u8>) -> RuntimeResult<ObjectId> {
@@ -316,7 +323,9 @@ impl Realm {
         let ObjectKind::DataView(view) = self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "DataView receiver required").into());
         };
-        if !matches!(method, DataViewMethod::Buffer) { self.require_attached_buffer(view.buffer)?; }
+        if !matches!(method, DataViewMethod::Buffer) {
+            self.require_attached_buffer(view.buffer)?;
+        }
         let (element, write) = match method {
             DataViewMethod::Buffer => return Ok(Value::Object(view.buffer)),
             DataViewMethod::ByteLength => return Ok(Value::Number(view.length as f64)),
@@ -431,7 +440,9 @@ impl Realm {
             if matches!(self.objects[id.0].kind, ObjectKind::DetachedArrayBuffer) {
                 self.require_attached_buffer(id)?;
             }
-            if let ObjectKind::TypedArray(view) | ObjectKind::DataView(view) = self.objects[id.0].kind {
+            if let ObjectKind::TypedArray(view) | ObjectKind::DataView(view) =
+                self.objects[id.0].kind
+            {
                 self.require_attached_buffer(view.buffer)?;
             }
             if typed.is_some()
@@ -499,7 +510,9 @@ impl Realm {
             } else {
                 let source = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let array = match source {
-                    Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Array(_)) => {
+                    Value::Object(id)
+                        if matches!(self.objects[id.0].kind, ObjectKind::Array(_)) =>
+                    {
                         Some(id)
                     }
                     Value::Object(id) => {
@@ -531,7 +544,7 @@ impl Realm {
                 {
                     if !self.callable(&map) {
                         return Err(
-                            Error::new(ErrorKind::Type, "map callback is not callable").into(),
+                            Error::new(ErrorKind::Type, "map callback is not callable").into()
                         );
                     }
                     let this = arguments.get(2).cloned().unwrap_or(Value::Undefined);

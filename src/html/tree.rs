@@ -115,7 +115,8 @@ pub struct Document {
     pub(crate) adopted_style_sheets: Vec<NodeId>,
     pub(crate) cssom_sheets: std::collections::HashMap<NodeId, CssomSheet>,
     pub(crate) canvas_styles: std::collections::HashMap<NodeId, super::canvas::CanvasTextStyle>,
-    pub(crate) canvas_images: std::collections::HashMap<NodeId, std::sync::Arc<crate::resources::RasterImage>>,
+    pub(crate) canvas_images:
+        std::collections::HashMap<NodeId, std::sync::Arc<crate::resources::RasterImage>>,
     /// Bumped whenever an SVG subtree changes, so cached SVG artwork can be
     /// reused across layout passes while still tracking icon updates.
     pub(crate) svg_epoch: u64,
@@ -207,7 +208,9 @@ impl Document {
         }
         loop {
             self.cssom_sheets.remove(&node);
-            let Some(parent) = self.nodes[node.0].parent else { break };
+            let Some(parent) = self.nodes[node.0].parent else {
+                break;
+            };
             node = parent;
         }
     }
@@ -215,9 +218,12 @@ impl Document {
     pub(crate) fn stylesheet_text(&self, node: NodeId) -> String {
         let source = self.text_content(node);
         match self.cssom_sheets.get(&node) {
-            Some(sheet) if sheet.source == source => {
-                sheet.rules.iter().map(|rule| rule.text.as_str()).collect::<Vec<_>>().join("\n")
-            }
+            Some(sheet) if sheet.source == source => sheet
+                .rules
+                .iter()
+                .map(|rule| rule.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
             _ => source,
         }
     }

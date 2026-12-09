@@ -36,7 +36,9 @@ impl Drop for Credential {
 
 pub(super) fn https_origin(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
-    (url.scheme() == "https").then(|| web_origin(&url)).flatten()
+    (url.scheme() == "https")
+        .then(|| web_origin(&url))
+        .flatten()
 }
 
 pub(super) fn storage_origin(address: &str) -> Option<String> {
@@ -142,7 +144,9 @@ impl Vault {
 
     pub fn initialized(&self) -> Result<bool> {
         self.0
-            .query_row("SELECT EXISTS (SELECT 1 FROM master_key)", [], |row| row.get(0))
+            .query_row("SELECT EXISTS (SELECT 1 FROM master_key)", [], |row| {
+                row.get(0)
+            })
             .map_err(db_error)
     }
 
@@ -181,7 +185,9 @@ impl Vault {
                 },
             )
             .map_err(db_error)?;
-        if format != FORMAT || !(ITERATIONS..=2_000_000).contains(&iterations) || ciphertext.len() != 48
+        if format != FORMAT
+            || !(ITERATIONS..=2_000_000).contains(&iterations)
+            || ciphertext.len() != 48
         {
             return Err("保管庫の暗号形式を読み込めません。".into());
         }
@@ -265,8 +271,9 @@ impl Unlocked<'_> {
             Some(item) => item.id,
             None => random()?,
         };
-        let plaintext =
-            Zeroizing::new(serde_json::to_vec(credential).map_err(|_| "保存項目を変換できません。")?);
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(credential).map_err(|_| "保存項目を変換できません。")?,
+        );
         let (nonce, ciphertext) = seal(&self.key, &id, &plaintext)?;
         let changed = match item {
             Some(item) => self.db.execute(
@@ -287,8 +294,8 @@ impl Unlocked<'_> {
     }
 
     pub fn import(&self, incoming: &[Credential], keep_conflicts: bool) -> Result<ImportReport> {
-        let transaction =
-            Transaction::new_unchecked(self.db, TransactionBehavior::Immediate).map_err(db_error)?;
+        let transaction = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)
+            .map_err(db_error)?;
         // Check again under the write lock so two browser windows cannot import the same record.
         let existing = self.items()?;
         let (add, report) = import_plan(&existing, incoming, keep_conflicts);
@@ -436,14 +443,19 @@ mod tests {
         let id = [3; 32];
         let salt = [4; 32];
         let secret = [5; 32];
-        unlocked.register_device("test", &id, &salt, &secret).unwrap();
+        unlocked
+            .register_device("test", &id, &salt, &secret)
+            .unwrap();
         let slot = vault.device("test").unwrap().unwrap();
         assert_eq!(slot.id.as_slice(), &id);
         assert_eq!(slot.salt, salt);
         assert!(vault.unlock_device(slot, &[6; 32]).is_err());
         let slot = vault.device("test").unwrap().unwrap();
         let unlocked = vault.unlock_device(slot, &secret).unwrap();
-        assert_eq!(unlocked.items().unwrap()[0].credential.password, "site password");
+        assert_eq!(
+            unlocked.items().unwrap()[0].credential.password,
+            "site password"
+        );
         unlocked.remove_device("test").unwrap();
         assert!(vault.device("test").unwrap().is_none());
         assert_eq!(

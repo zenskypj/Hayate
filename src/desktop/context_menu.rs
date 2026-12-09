@@ -3,7 +3,8 @@ use std::{ffi::c_void, ptr};
 use crate::layout::TextAlignment;
 
 use super::{
-    NativeControl, State, Tab, callback, connect, gtk::*,
+    NativeControl, State, Tab, callback, connect,
+    gtk::*,
     menu_ui::menu_item,
     session::{Action, Command, ContextMenu, ImageContext, NewTab},
 };
@@ -22,7 +23,9 @@ type Handler = extern "C" fn(*mut Widget, *mut c_void);
 impl State {
     pub(super) fn show_context_menu(&mut self, tab_id: u64, context: ContextMenu) {
         self.dismiss_context_menus();
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else { return };
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
         let canvas = tab.canvas;
         let version = tab.version;
         let editable = context.editable && tab.editor.is_some();
@@ -48,10 +51,16 @@ impl State {
         }
         if editable {
             groups.push(vec![
-                ("切り取り", cut, true), ("コピー", copy, true), ("貼り付け", paste, true),
+                ("切り取り", cut, true),
+                ("コピー", copy, true),
+                ("貼り付け", paste, true),
                 ("すべて選択", select_all, true),
             ]);
-            groups.push(alignment_actions().map(|(label, handler)| (label, handler, true)).into());
+            groups.push(
+                alignment_actions()
+                    .map(|(label, handler)| (label, handler, true))
+                    .into(),
+            );
         } else if context.selection && !tab.selection.text.is_empty() {
             groups.push(vec![
                 ("選択したテキストをコピー", copy, true),
@@ -60,16 +69,24 @@ impl State {
         }
         if groups.is_empty() {
             groups.push(vec![
-                ("戻る", page_back, tab.back), ("進む", page_forward, tab.forward),
-                ("再読み込み", page_reload, true), ("すべて選択", select_all, true),
+                ("戻る", page_back, tab.back),
+                ("進む", page_forward, tab.forward),
+                ("再読み込み", page_reload, true),
+                ("すべて選択", select_all, true),
             ]);
         }
         unsafe {
             let widget = gtk_popover_new(canvas);
             gtk_widget_set_name(widget, c"kaze-menu".as_ptr());
-            gtk_popover_set_pointing_to(widget, &GdkRectangle {
-                x: context.point.0, y: context.point.1, width: 1, height: 1,
-            });
+            gtk_popover_set_pointing_to(
+                widget,
+                &GdkRectangle {
+                    x: context.point.0,
+                    y: context.point.1,
+                    width: 1,
+                    height: 1,
+                },
+            );
             let rows = gtk_box_new(BOX_VERTICAL, 2);
             gtk_widget_set_size_request(rows, 218, -1);
             gtk_container_add(widget, rows);
@@ -87,7 +104,12 @@ impl State {
                 }
             }
             self.context_popup = Some(Popup {
-                widget, tab: tab_id, version, link: context.link, image: context.image, editable,
+                widget,
+                tab: tab_id,
+                version,
+                link: context.link,
+                image: context.image,
+                editable,
             });
             gtk_widget_show_all(rows);
             gtk_popover_popup(widget);
@@ -97,11 +119,11 @@ impl State {
     fn take_context(&mut self) -> Option<Popup> {
         let popup = self.context_popup.take()?;
         unsafe { gtk_widget_destroy(popup.widget) };
-        self.tabs.iter().any(|tab| tab.id == popup.tab && tab.version == popup.version)
+        self.tabs
+            .iter()
+            .any(|tab| tab.id == popup.tab && tab.version == popup.version)
             .then_some(popup)
     }
-
-
 }
 
 enum Edit {
@@ -117,24 +139,43 @@ impl Tab {
             unsafe {
                 match (&editor.kind, action) {
                     (NativeControl::Entry, Edit::Cut) => gtk_editable_cut_clipboard(editor.widget),
-                    (NativeControl::Entry, Edit::Copy) => gtk_editable_copy_clipboard(editor.widget),
-                    (NativeControl::Entry, Edit::Paste) => gtk_editable_paste_clipboard(editor.widget),
-                    (NativeControl::Entry, Edit::SelectAll) => gtk_editable_select_region(editor.widget, 0, -1),
-                    (NativeControl::Textarea, Edit::Cut) => gtk_text_buffer_cut_clipboard(
-                        editor.source, clipboard(editor.widget), 1),
-                    (NativeControl::Textarea, Edit::Copy) => gtk_text_buffer_copy_clipboard(
-                        editor.source, clipboard(editor.widget)),
+                    (NativeControl::Entry, Edit::Copy) => {
+                        gtk_editable_copy_clipboard(editor.widget)
+                    }
+                    (NativeControl::Entry, Edit::Paste) => {
+                        gtk_editable_paste_clipboard(editor.widget)
+                    }
+                    (NativeControl::Entry, Edit::SelectAll) => {
+                        gtk_editable_select_region(editor.widget, 0, -1)
+                    }
+                    (NativeControl::Textarea, Edit::Cut) => {
+                        gtk_text_buffer_cut_clipboard(editor.source, clipboard(editor.widget), 1)
+                    }
+                    (NativeControl::Textarea, Edit::Copy) => {
+                        gtk_text_buffer_copy_clipboard(editor.source, clipboard(editor.widget))
+                    }
                     (NativeControl::Textarea, Edit::Paste) => gtk_text_buffer_paste_clipboard(
-                        editor.source, clipboard(editor.widget), ptr::null_mut(), 1),
+                        editor.source,
+                        clipboard(editor.widget),
+                        ptr::null_mut(),
+                        1,
+                    ),
                     (NativeControl::Textarea, Edit::SelectAll) => g_signal_emit_by_name(
-                        editor.widget, c"select-all".as_ptr(), 1 as std::ffi::c_int),
+                        editor.widget,
+                        c"select-all".as_ptr(),
+                        1 as std::ffi::c_int,
+                    ),
                     (NativeControl::Dropdown(_), _) => {}
                 }
             }
         } else {
             match action {
-                Edit::Copy => { let _ = self.commands.send(Command::CopySelection(self.version)); }
-                Edit::SelectAll => { let _ = self.commands.send(Command::SelectAll(self.version)); }
+                Edit::Copy => {
+                    let _ = self.commands.send(Command::CopySelection(self.version));
+                }
+                Edit::SelectAll => {
+                    let _ = self.commands.send(Command::SelectAll(self.version));
+                }
                 _ => {}
             }
         }
@@ -143,8 +184,10 @@ impl Tab {
 
 unsafe fn clipboard(widget: *mut Widget) -> *mut Widget {
     unsafe {
-        gtk_clipboard_get_for_display(gtk_widget_get_display(widget),
-                                      gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()))
+        gtk_clipboard_get_for_display(
+            gtk_widget_get_display(widget),
+            gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
+        )
     }
 }
 
@@ -154,7 +197,11 @@ pub(super) fn copy_text(widget: *mut Widget, text: &str) {
     }
     unsafe {
         let clipboard = clipboard(widget);
-        gtk_clipboard_set_text(clipboard, text.as_ptr().cast(), text.len() as std::ffi::c_int);
+        gtk_clipboard_set_text(
+            clipboard,
+            text.as_ptr().cast(),
+            text.len() as std::ffi::c_int,
+        );
         gtk_clipboard_store(clipboard);
     }
 }
@@ -176,9 +223,16 @@ pub(super) fn copy_image(widget: *mut Widget, png: &[u8]) {
 extern "C" fn open_image(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         if let Some(image) = state.take_context().and_then(|popup| popup.image)
-            && let Some(url) = image.address.filter(|url| matches!(url.scheme(), "http" | "https"))
+            && let Some(url) = image
+                .address
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
         {
-            state.add_tab(Action::Link(url, image.source), state.default_zoom, None, true);
+            state.add_tab(
+                Action::Link(url, image.source),
+                state.default_zoom,
+                None,
+                true,
+            );
         }
         0
     });
@@ -202,7 +256,11 @@ fn send_image_action(data: *mut c_void, save: bool) {
             && let Some(image) = popup.image
             && let Some(tab) = state.tabs.iter().find(|tab| tab.id == popup.tab)
         {
-            let _ = tab.commands.send(Command::ImageAction { node: image.node, version: tab.version, save });
+            let _ = tab.commands.send(Command::ImageAction {
+                node: image.node,
+                version: tab.version,
+                save,
+            });
         }
         0
     });
@@ -294,10 +352,18 @@ edit_action!(paste, Edit::Paste);
 edit_action!(select_all, Edit::SelectAll);
 
 fn alignment_actions() -> [(&'static str, Handler); 3] {
-    [("左揃え", align_left), ("中央揃え", align_center), ("右揃え", align_right)]
+    [
+        ("左揃え", align_left),
+        ("中央揃え", align_center),
+        ("右揃え", align_right),
+    ]
 }
 
-pub(super) extern "C" fn add_alignment_items(_editor: *mut Widget, menu: *mut Widget, data: *mut c_void) {
+pub(super) extern "C" fn add_alignment_items(
+    _editor: *mut Widget,
+    menu: *mut Widget,
+    data: *mut c_void,
+) {
     unsafe {
         for (label, handler) in alignment_actions() {
             let item = gtk_menu_item_new_with_label(super::ctext(label).as_ptr());
@@ -313,12 +379,19 @@ macro_rules! align_action {
         extern "C" fn $handler(_button: *mut Widget, data: *mut c_void) {
             callback(data, |state| {
                 let tab = if state.context_popup.is_some() {
-                    state.take_context().and_then(|popup| state.tabs.iter().find(|tab| tab.id == popup.tab))
+                    state
+                        .take_context()
+                        .and_then(|popup| state.tabs.iter().find(|tab| tab.id == popup.tab))
                 } else {
                     state.current().map(|index| &state.tabs[index])
                 };
-                if let Some(tab) = tab && let Some(editor) = &tab.editor {
-                    let _ = tab.commands.send(Command::AlignEditor { id: editor.id, alignment: $alignment });
+                if let Some(tab) = tab
+                    && let Some(editor) = &tab.editor
+                {
+                    let _ = tab.commands.send(Command::AlignEditor {
+                        id: editor.id,
+                        alignment: $alignment,
+                    });
                 }
                 0
             });

@@ -62,7 +62,9 @@ pub(crate) struct Sound {
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-pub(crate) fn active() -> bool { ACTIVE.load(Ordering::Acquire) != 0 }
+pub(crate) fn active() -> bool {
+    ACTIVE.load(Ordering::Acquire) != 0
+}
 
 pub(crate) fn play(
     sound: Sound,

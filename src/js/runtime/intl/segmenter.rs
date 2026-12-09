@@ -82,10 +82,7 @@ impl Realm {
         }
 
         let segments = self.builtin(ObjectKind::Ordinary);
-        for (name, method) in [
-            ("containing", Method::Containing),
-            ("next", Method::Next),
-        ] {
+        for (name, method) in [("containing", Method::Containing), ("next", Method::Next)] {
             let function = self.segmenter_method(name, method);
             self.install_builtin_method(segments, name, function);
         }
@@ -99,14 +96,14 @@ impl Realm {
         );
         self.segments_prototype = Some(segments);
 
-        let supported =
-            self.segmenter_method("supportedLocalesOf", Method::SupportedLocales);
+        let supported = self.segmenter_method("supportedLocalesOf", Method::SupportedLocales);
         self.objects[constructor.0]
             .properties
             .insert("supportedLocalesOf".into(), Value::Object(supported));
-        self.objects[constructor.0]
-            .descriptors
-            .insert("supportedLocalesOf".into(), Attributes::data(false, true, true));
+        self.objects[constructor.0].descriptors.insert(
+            "supportedLocalesOf".into(),
+            Attributes::data(false, true, true),
+        );
 
         let tag = self.symbol_key(WellKnown::ToStringTag);
         for (owner, name) in [(prototype, "Intl.Segmenter"), (segments, "Intl.Segments")] {
@@ -183,27 +180,21 @@ impl Realm {
                 "Intl.Segmenter must be constructed with new",
             )
             .into()),
-            Method::Interface => {
-                Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
-            }
+            Method::Interface => Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
             Method::SupportedLocales => Ok(arguments
                 .first()
                 .cloned()
                 .unwrap_or_else(|| Value::Undefined)),
             Method::Segment => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segmenter receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segmenter receiver required").into(),
+                    );
                 };
                 let ObjectKind::Segmenter(segmenter) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segmenter receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segmenter receiver required").into(),
+                    );
                 };
                 let granularity = segmenter.granularity;
                 let text = self
@@ -233,7 +224,9 @@ impl Realm {
                     ("locale", Value::String(locale.as_str().into())),
                     ("granularity", Value::String(granularity.name().into())),
                 ] {
-                    self.objects[options.0].properties.insert(name.into(), value);
+                    self.objects[options.0]
+                        .properties
+                        .insert(name.into(), value);
                 }
                 Ok(Value::Object(options))
             }
@@ -242,27 +235,21 @@ impl Realm {
                     && matches!(self.objects[id.0].kind, ObjectKind::Segments(_))
                 {
                     let key = self.symbol_key(WellKnown::Iterator);
-                    self.objects[id.0]
-                        .properties
-                        .insert(key, receiver.clone());
+                    self.objects[id.0].properties.insert(key, receiver.clone());
                     return Ok(receiver);
                 }
                 Err(Error::new(ErrorKind::Type, "Intl.Segments receiver required").into())
             }
             Method::Next => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segments receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segments receiver required").into(),
+                    );
                 };
                 let ObjectKind::Segments(segments) = &mut self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segments receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segments receiver required").into(),
+                    );
                 };
                 let span = next_span(&segments.text, segments.offset, segments.granularity);
                 let Some((start, end, word_like)) = span else {
@@ -296,21 +283,17 @@ impl Realm {
             }
             Method::Containing => {
                 let Value::Object(id) = &receiver else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segments receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segments receiver required").into(),
+                    );
                 };
                 let input = self
                     .as_string(arguments.first().cloned().unwrap_or(Value::Undefined))?
                     .to_string_lossy();
                 let ObjectKind::Segments(segments) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Intl.Segments receiver required",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "Intl.Segments receiver required").into(),
+                    );
                 };
                 let granularity = segments.granularity;
                 let text = segments.text.clone();
@@ -329,9 +312,7 @@ impl Realm {
                             ("index", Value::Number(from as f64)),
                             ("input", Value::String(text.as_str().into())),
                         ] {
-                            self.objects[result.0]
-                                .properties
-                                .insert(name.into(), value);
+                            self.objects[result.0].properties.insert(name.into(), value);
                         }
                         if granularity == Granularity::Word {
                             self.objects[result.0]
@@ -400,7 +381,11 @@ fn next_span(text: &str, offset: usize, granularity: Granularity) -> Option<Span
                     break;
                 }
             }
-            Some((offset, end.max(offset + rest.chars().next()?.len_utf8()), false))
+            Some((
+                offset,
+                end.max(offset + rest.chars().next()?.len_utf8()),
+                false,
+            ))
         }
     }
 }

@@ -140,14 +140,15 @@ impl Pattern {
                 '0'..='9' if !unicode => {
                     // A decimal escape is a reference only if its entire number names a capture.
                     let first = escaped.to_digit(10).unwrap() as usize;
-                    let reference = chars.clone().take_while(char::is_ascii_digit).fold(
-                        first,
-                        |number, ch| {
-                            number
-                                .saturating_mul(10)
-                                .saturating_add(ch.to_digit(10).unwrap() as usize)
-                        },
-                    );
+                    let reference =
+                        chars
+                            .clone()
+                            .take_while(char::is_ascii_digit)
+                            .fold(first, |number, ch| {
+                                number
+                                    .saturating_mul(10)
+                                    .saturating_add(ch.to_digit(10).unwrap() as usize)
+                            });
                     if !in_class && first != 0 && reference <= captures {
                         translated.push('\\');
                         translated.push(escaped);
@@ -278,7 +279,9 @@ impl Realm {
         for index in 0..9 {
             let key = format!("${}", index + 1);
             let get = self.function_builtin(
-                &format!("get {key}"), 0, Native::RegExp(Method::LegacyCapture(index)),
+                &format!("get {key}"),
+                0,
+                Native::RegExp(Method::LegacyCapture(index)),
             );
             self.objects[constructor.0].descriptors.insert(
                 key.as_str().into(),
@@ -289,9 +292,10 @@ impl Realm {
         self.objects[prototype.0]
             .properties
             .insert(tag.clone(), Value::String("RegExp".into()));
-        self.objects[prototype.0]
-            .descriptors
-            .insert(tag, crate::js::runtime::properties::Attributes::data(false, false, true));
+        self.objects[prototype.0].descriptors.insert(
+            tag,
+            crate::js::runtime::properties::Attributes::data(false, false, true),
+        );
         self.define_global("RegExp", constructor);
     }
 
@@ -529,11 +533,9 @@ impl Realm {
             self.regexp_native(Method::Exec, receiver, arguments)?
         };
         if !matches!(result, Value::Null | Value::Object(_)) {
-            return Err(Error::new(
-                ErrorKind::Type,
-                "RegExp exec must return an object or null",
-            )
-            .into());
+            return Err(
+                Error::new(ErrorKind::Type, "RegExp exec must return an object or null").into(),
+            );
         }
         Ok(result)
     }

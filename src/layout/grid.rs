@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
 use crate::{
+    css::Length,
     css::{
-        Alignment, ComputedStyle, GridLine, GridPlacement, GridRepeat, MAX_TRACKS, Position, Size, Track,
-        TrackBreadth, WritingMode,
+        Alignment, ComputedStyle, GridLine, GridPlacement, GridRepeat, MAX_TRACKS, Position, Size,
+        Track, TrackBreadth, WritingMode,
     },
     html::{NodeId, NodeKind},
-    css::Length,
 };
 
 use super::{
@@ -81,12 +81,7 @@ impl GridTracks {
         )
     }
 
-    fn new(
-        explicit: &[Track],
-        implicit: &[Track],
-        count: usize,
-        available: Option<f64>,
-    ) -> Self {
+    fn new(explicit: &[Track], implicit: &[Track], count: usize, available: Option<f64>) -> Self {
         let default = Track::default();
         let sizes = (0..count)
             .map(|index| {
@@ -122,10 +117,9 @@ impl GridTracks {
                         _ => None,
                     },
                     fit_content_limit: match track.max {
-                        TrackBreadth::FitContent(limit) => {
-                            available.or((limit.percent == 0.0).then_some(0.0))
-                                .map(|space| limit.resolve(space).max(0.0))
-                        }
+                        TrackBreadth::FitContent(limit) => available
+                            .or((limit.percent == 0.0).then_some(0.0))
+                            .map(|space| limit.resolve(space).max(0.0)),
                         _ => None,
                     },
                     collapsed: false,
@@ -144,10 +138,16 @@ impl GridTracks {
     }
 
     fn inherit(&self, start: usize, count: usize) -> (Vec<Track>, f64) {
-        let tracks = self.sizes[start..start + count].iter().map(|track| {
-            let breadth = TrackBreadth::Length(Length::px(track.size));
-            Track { min: breadth, max: breadth }
-        }).collect();
+        let tracks = self.sizes[start..start + count]
+            .iter()
+            .map(|track| {
+                let breadth = TrackBreadth::Length(Length::px(track.size));
+                Track {
+                    min: breadth,
+                    max: breadth,
+                }
+            })
+            .collect();
         (tracks, self.spacing)
     }
 
@@ -167,14 +167,28 @@ impl GridTracks {
         }
         let uncapped = |track: &TrackSize| track.limit;
         if span > 1 {
-            Self::grow_tracks(tracks, intrinsic.min - occupied,
-                |track| track.intrinsic_min && track.item_limit.is_none(), uncapped);
+            Self::grow_tracks(
+                tracks,
+                intrinsic.min - occupied,
+                |track| track.intrinsic_min && track.item_limit.is_none(),
+                uncapped,
+            );
             occupied = tracks.iter().map(|track| track.size).sum::<f64>()
                 + gap * span.saturating_sub(1) as f64;
-            Self::grow_tracks(tracks, intrinsic.min - occupied, |track| track.intrinsic_min, uncapped);
+            Self::grow_tracks(
+                tracks,
+                intrinsic.min - occupied,
+                |track| track.intrinsic_min,
+                uncapped,
+            );
             occupied = tracks.iter().map(|track| track.size).sum::<f64>()
                 + gap * span.saturating_sub(1) as f64;
-            Self::grow_tracks(tracks, intrinsic.max - occupied, |track| track.max_content_min, uncapped);
+            Self::grow_tracks(
+                tracks,
+                intrinsic.max - occupied,
+                |track| track.max_content_min,
+                uncapped,
+            );
             occupied = tracks.iter().map(|track| track.size).sum::<f64>()
                 + gap * span.saturating_sub(1) as f64;
         }
@@ -183,12 +197,20 @@ impl GridTracks {
             .filter(|track| track.grows)
             .any(|track| track.fraction.is_none() && !track.min_content);
         if use_max && prefers_max && tracks.iter().any(|track| track.fit_content_limit.is_some()) {
-            Self::grow_tracks(tracks, intrinsic.min - occupied, |track| track.intrinsic_min, uncapped);
+            Self::grow_tracks(
+                tracks,
+                intrinsic.min - occupied,
+                |track| track.intrinsic_min,
+                uncapped,
+            );
         }
         let required = if use_max && prefers_max {
             let deferred_fixed_growth = if span > 1 {
-                tracks.iter().filter(|track| track.caps_growth && !track.intrinsic_min)
-                    .map(|track| track.limit - track.size).sum()
+                tracks
+                    .iter()
+                    .filter(|track| track.caps_growth && !track.intrinsic_min)
+                    .map(|track| track.limit - track.size)
+                    .sum()
             } else {
                 0.0
             };
@@ -201,13 +223,20 @@ impl GridTracks {
         let eligible = |track: &TrackSize| !use_max || !track.min_content || span == 1;
         let ceiling = |track: &TrackSize| {
             if use_max {
-                track.fit_content_limit.map_or(track.limit, |limit| limit.min(track.limit))
+                track
+                    .fit_content_limit
+                    .map_or(track.limit, |limit| limit.min(track.limit))
             } else {
                 track.limit
             }
         };
         if span > 1 && use_max {
-            Self::grow_tracks(tracks, required - occupied, |track| eligible(track) && track.item_limit.is_none(), ceiling);
+            Self::grow_tracks(
+                tracks,
+                required - occupied,
+                |track| eligible(track) && track.item_limit.is_none(),
+                ceiling,
+            );
         }
         let occupied = tracks.iter().map(|track| track.size).sum::<f64>()
             + gap * span.saturating_sub(1) as f64;
@@ -217,8 +246,12 @@ impl GridTracks {
         }
     }
 
-    fn grow_tracks(tracks: &mut [TrackSize], mut remaining: f64,
-                   allowed: impl Fn(&TrackSize) -> bool, ceiling: impl Fn(&TrackSize) -> f64) {
+    fn grow_tracks(
+        tracks: &mut [TrackSize],
+        mut remaining: f64,
+        allowed: impl Fn(&TrackSize) -> bool,
+        ceiling: impl Fn(&TrackSize) -> f64,
+    ) {
         for _ in 0..tracks.len() {
             let eligible = tracks
                 .iter()
@@ -371,8 +404,13 @@ fn definite(breadth: TrackBreadth, available: Option<f64>) -> Option<f64> {
     }
 }
 
-fn expand_repeat(tracks: &mut Vec<Track>, names: &mut Vec<Vec<String>>, repeat: &mut GridRepeat,
-                 available: Option<f64>, gap: Length) {
+fn expand_repeat(
+    tracks: &mut Vec<Track>,
+    names: &mut Vec<Vec<String>>,
+    repeat: &mut GridRepeat,
+    available: Option<f64>,
+    gap: Length,
+) {
     let Some(available) = available else { return };
     let gap = gap.resolve(available).max(0.0);
     let breadth = |track: &Track| {
@@ -386,24 +424,43 @@ fn expand_repeat(tracks: &mut Vec<Track>, names: &mut Vec<Vec<String>>, repeat: 
     let count = extra.min((MAX_TRACKS - tracks.len()) / repeat.tracks.len());
     let end = repeat.start + repeat.tracks.len();
     if count > 0 {
-        tracks.splice(end..end, (0..count).flat_map(|_| repeat.tracks.iter().copied()));
+        tracks.splice(
+            end..end,
+            (0..count).flat_map(|_| repeat.tracks.iter().copied()),
+        );
         let mut boundary = repeat.lines.last().cloned().unwrap_or_default();
         boundary.extend(repeat.lines[0].iter().cloned());
-        let extra_names = (0..count).flat_map(|_| {
-            std::iter::once(boundary.clone()).chain(repeat.lines[1..repeat.tracks.len()].iter().cloned())
-        }).collect::<Vec<_>>();
+        let extra_names = (0..count)
+            .flat_map(|_| {
+                std::iter::once(boundary.clone())
+                    .chain(repeat.lines[1..repeat.tracks.len()].iter().cloned())
+            })
+            .collect::<Vec<_>>();
         names.splice(end..end, extra_names);
         repeat.tracks = tracks[repeat.start..end + count * repeat.tracks.len()].to_vec();
     }
 }
 
-fn collapse_empty_tracks(tracks: &mut GridTracks, repeat: Option<&GridRepeat>, items: &[Item], row: bool) {
-    let Some(repeat) = repeat.filter(|repeat| repeat.collapse_empty) else { return };
+fn collapse_empty_tracks(
+    tracks: &mut GridTracks,
+    repeat: Option<&GridRepeat>,
+    items: &[Item],
+    row: bool,
+) {
+    let Some(repeat) = repeat.filter(|repeat| repeat.collapse_empty) else {
+        return;
+    };
     for index in repeat.start..repeat.start + repeat.tracks.len() {
-        let occupied = items.iter().any(|item| item.position.is_some_and(|(column, line)| {
-            let (start, count) = if row { (line, item.row.count) } else { (column, item.column.count) };
-            (start..start + count).contains(&index)
-        }));
+        let occupied = items.iter().any(|item| {
+            item.position.is_some_and(|(column, line)| {
+                let (start, count) = if row {
+                    (line, item.row.count)
+                } else {
+                    (column, item.column.count)
+                };
+                (start..start + count).contains(&index)
+            })
+        });
         if !occupied {
             let track = &mut tracks.sizes[index];
             track.min = 0.0;
@@ -438,7 +495,10 @@ fn physical_grid(style: &ComputedStyle) -> Option<ComputedStyle> {
     Some(style)
 }
 
-fn physical_area<'a>(style: &'a ComputedStyle, parent: &ComputedStyle) -> (&'a GridPlacement, &'a GridPlacement) {
+fn physical_area<'a>(
+    style: &'a ComputedStyle,
+    parent: &ComputedStyle,
+) -> (&'a GridPlacement, &'a GridPlacement) {
     if parent.writing_mode == WritingMode::HorizontalTb {
         (&style.grid_column, &style.grid_row)
     } else {
@@ -447,15 +507,15 @@ fn physical_area<'a>(style: &'a ComputedStyle, parent: &ComputedStyle) -> (&'a G
 }
 
 fn mirror_area(start: f64, size: f64, extent: f64, reversed: bool) -> f64 {
-    if reversed { extent - start - size } else { start }
+    if reversed {
+        extent - start - size
+    } else {
+        start
+    }
 }
 
 impl<M: TextMeasurer> Engine<'_, M> {
-    fn grid_items(
-        &self,
-        node: NodeId,
-        parent: &ComputedStyle,
-    ) -> (Vec<Item>, Vec<NodeId>) {
+    fn grid_items(&self, node: NodeId, parent: &ComputedStyle) -> (Vec<Item>, Vec<NodeId>) {
         let mut items = Vec::new();
         let mut positioned = Vec::new();
         let mut pending_text: Option<(NodeId, String)> = None;
@@ -543,13 +603,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         depth: usize,
     ) -> GridTracks {
         let gap = parent.column_gap.resolve(available.unwrap_or(0.0)).max(0.0);
-        let mut columns = GridTracks::new(
-            &parent.grid_columns,
-            &parent.auto_columns,
-            count,
-            available,
+        let mut columns =
+            GridTracks::new(&parent.grid_columns, &parent.auto_columns, count, available);
+        collapse_empty_tracks(
+            &mut columns,
+            parent.grid_column_repeat.as_ref(),
+            items,
+            false,
         );
-        collapse_empty_tracks(&mut columns, parent.grid_column_repeat.as_ref(), items, false);
         let mut minimum = (preferred && available.is_some()).then(|| columns.clone());
         let mut column_order = (0..items.len()).collect::<Vec<_>>();
         column_order.sort_by_key(|&index| items[index].column.count);
@@ -574,19 +635,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 // The base size of a flexible track uses the item's minimum
                 // size contribution. A specified min-width of zero allows the
                 // track to shrink below the width of its longest content.
-                super::box_dimension(item.style.min_width, available, frame, item.style.box_sizing)
-                    .or_else(|| item.style.scrolls_content().then_some(frame))
-                    .or(explicit)
-                    .unwrap_or(measured.min + frame)
+                super::box_dimension(
+                    item.style.min_width,
+                    available,
+                    frame,
+                    item.style.box_sizing,
+                )
+                .or_else(|| item.style.scrolls_content().then_some(frame))
+                .or(explicit)
+                .unwrap_or(measured.min + frame)
             } else {
                 explicit.unwrap_or(measured.min + frame)
             };
             let max = explicit.unwrap_or(measured.max + frame);
             let contribution = Intrinsic::new(min + margins, max + margins);
-            contributions.entry((column, item.column.count)).and_modify(|combined| {
-                combined.min = combined.min.max(contribution.min);
-                combined.max = combined.max.max(contribution.max);
-            }).or_insert(contribution);
+            contributions
+                .entry((column, item.column.count))
+                .and_modify(|combined| {
+                    combined.min = combined.min.max(contribution.min);
+                    combined.max = combined.max.max(contribution.max);
+                })
+                .or_insert(contribution);
         }
         for ((column, span), contribution) in contributions {
             if let Some(minimum) = &mut minimum {
@@ -597,7 +666,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if let Some(available) = available
             && let Some(mut minimum) = minimum
         {
-            let active = columns.sizes.iter().filter(|track| !track.collapsed).count();
+            let active = columns
+                .sizes
+                .iter()
+                .filter(|track| !track.collapsed)
+                .count();
             let available = available - gap * active.saturating_sub(1) as f64;
             if columns.sizes.iter().map(|track| track.size).sum::<f64>() > available {
                 for (min, max) in minimum.sizes.iter_mut().zip(&columns.sizes) {
@@ -606,9 +679,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         min.caps_growth = true;
                     }
                 }
-                let mut free = available - minimum.sizes.iter().map(|track| track.size).sum::<f64>();
+                let mut free =
+                    available - minimum.sizes.iter().map(|track| track.size).sum::<f64>();
                 for _ in 0..count {
-                    let eligible = minimum.sizes.iter_mut().zip(&columns.sizes)
+                    let eligible = minimum
+                        .sizes
+                        .iter_mut()
+                        .zip(&columns.sizes)
                         .filter(|(min, max)| !max.caps_growth && min.size < min.limit)
                         .collect::<Vec<_>>();
                     if free <= 0.0 || eligible.is_empty() {
@@ -645,20 +722,37 @@ impl<M: TextMeasurer> Engine<'_, M> {
         depth: usize,
     ) -> Content {
         let vertical = parent.writing_mode != WritingMode::HorizontalTb;
-        let reverse_x = parent.writing_mode == WritingMode::VerticalRl || !vertical && parent.right_to_left;
+        let reverse_x =
+            parent.writing_mode == WritingMode::VerticalRl || !vertical && parent.right_to_left;
         let reverse_y = vertical && parent.right_to_left;
         let inherited = self.subgrids.get(&node);
-        let adjusted = (vertical || inherited.is_some() || parent.grid_column_repeat.is_some()
-            || parent.grid_row_repeat.is_some()).then(|| {
+        let adjusted = (vertical
+            || inherited.is_some()
+            || parent.grid_column_repeat.is_some()
+            || parent.grid_row_repeat.is_some())
+        .then(|| {
             let mut style = physical_grid(parent).unwrap_or_else(|| (**parent).clone());
             if let Some(repeat) = &mut style.grid_column_repeat {
-                expand_repeat(&mut style.grid_columns, &mut style.grid_column_lines, repeat, Some(space.width), style.column_gap);
+                expand_repeat(
+                    &mut style.grid_columns,
+                    &mut style.grid_column_lines,
+                    repeat,
+                    Some(space.width),
+                    style.column_gap,
+                );
             }
             if let Some(repeat) = &mut style.grid_row_repeat {
-                expand_repeat(&mut style.grid_rows, &mut style.grid_row_lines, repeat, space.height, style.row_gap);
+                expand_repeat(
+                    &mut style.grid_rows,
+                    &mut style.grid_row_lines,
+                    repeat,
+                    space.height,
+                    style.row_gap,
+                );
             }
             if let Some((columns, gap)) = inherited.and_then(|axes| axes.columns.as_ref()) {
-                let explicit_gap = (!style.column_gap_normal).then(|| style.column_gap.resolve(space.width));
+                let explicit_gap =
+                    (!style.column_gap_normal).then(|| style.column_gap.resolve(space.width));
                 style.grid_columns = subgrid_tracks(columns, *gap, explicit_gap);
                 if style.column_gap_normal {
                     style.column_gap = Length::px(*gap);
@@ -666,7 +760,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 style.justify_content = Alignment::Start;
             }
             if let Some((rows, gap)) = inherited.and_then(|axes| axes.rows.as_ref()) {
-                let explicit_gap = (!style.row_gap_normal).then(|| style.row_gap.resolve(space.height.unwrap_or(0.0)));
+                let explicit_gap = (!style.row_gap_normal)
+                    .then(|| style.row_gap.resolve(space.height.unwrap_or(0.0)));
                 style.grid_rows = subgrid_tracks(rows, *gap, explicit_gap);
                 if style.row_gap_normal {
                     style.row_gap = Length::px(*gap);
@@ -679,15 +774,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let (mut items, positioned) = self.grid_items(node, parent);
         let (columns, rows) = position(&mut items, parent);
         let row_gap = parent.row_gap.resolve(space.height.unwrap_or(0.0)).max(0.0);
-        let columns = self.size_grid_columns(
-            &items, parent, columns, Some(space.width), true, depth,
-        );
-        let mut rows = GridTracks::new(
-            &parent.grid_rows,
-            &parent.auto_rows,
-            rows,
-            space.height,
-        );
+        let columns =
+            self.size_grid_columns(&items, parent, columns, Some(space.width), true, depth);
+        let mut rows = GridTracks::new(&parent.grid_rows, &parent.auto_rows, rows, space.height);
         collapse_empty_tracks(&mut rows, parent.grid_row_repeat.as_ref(), &items, true);
 
         let mut slots = Vec::with_capacity(items.len());
@@ -705,10 +794,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let subgrid = if let Subject::Element(node) = item.subject
                 && item.style.subgrid_columns
             {
-                self.subgrids.insert(node, InheritedGrid {
-                    columns: Some(columns.inherit(column, item.column.count)),
-                    rows: None,
-                });
+                self.subgrids.insert(
+                    node,
+                    InheritedGrid {
+                        columns: Some(columns.inherit(column, item.column.count)),
+                        rows: None,
+                    },
+                );
                 Some(node)
             } else {
                 None
@@ -770,8 +862,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let x = mirror_area(x, width, space.width, reverse_x);
             let y = mirror_area(y, item_height, height, reverse_y);
             let height = item_height;
-            let (horizontal, vertical) = if vertical { (item.style.align_self, item.style.justify_self) }
-                else { (item.style.justify_self, item.style.align_self) };
+            let (horizontal, vertical) = if vertical {
+                (item.style.align_self, item.style.justify_self)
+            } else {
+                (item.style.justify_self, item.style.align_self)
+            };
             let justify = item_alignment(parent.justify_items, horizontal);
             let align = item_alignment(parent.align_items, vertical);
             let x = x + item_offset(
@@ -784,10 +879,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let subgrid = if let Subject::Element(node) = item.subject
                 && (item.style.subgrid_columns || item.style.subgrid_rows)
             {
-                self.subgrids.insert(node, InheritedGrid {
-                    columns: item.style.subgrid_columns.then(|| columns.inherit(column, item.column.count)),
-                    rows: item.style.subgrid_rows.then(|| rows.inherit(row, item.row.count)),
-                });
+                self.subgrids.insert(
+                    node,
+                    InheritedGrid {
+                        columns: item
+                            .style
+                            .subgrid_columns
+                            .then(|| columns.inherit(column, item.column.count)),
+                        rows: item
+                            .style
+                            .subgrid_rows
+                            .then(|| rows.inherit(row, item.row.count)),
+                    },
+                );
                 Some(node)
             } else {
                 None
@@ -865,14 +969,18 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         for id in positioned {
             let style = self.style(id);
-            let grid_area = |placement: &GridPlacement, tracks: &GridTracks, names: &[Vec<String>],
-                             areas: &dyn Fn(&str) -> Option<(usize, usize)>, extent: f64| {
+            let grid_area = |placement: &GridPlacement,
+                             tracks: &GridTracks,
+                             names: &[Vec<String>],
+                             areas: &dyn Fn(&str) -> Option<(usize, usize)>,
+                             extent: f64| {
                 let count = tracks.sizes.len();
                 let coordinate = |line: &GridLine, end: bool| {
                     let line = match line {
                         GridLine::Index(line) if *line > 0 => *line as usize - 1,
                         GridLine::Index(line) => (count as i32 + 1 + line).try_into().ok()?,
-                        GridLine::Named(name) => areas(name).map(|(start, finish)| if end { finish } else { start })
+                        GridLine::Named(name) => areas(name)
+                            .map(|(start, finish)| if end { finish } else { start })
                             .or_else(|| names.iter().position(|words| words.contains(name)))?,
                         _ => return None,
                     };
@@ -892,14 +1000,36 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (0.0, space.width, 0.0, height)
             } else {
                 let (column, row) = physical_area(&style, parent);
-                let (x, width) = grid_area(column, &columns, &parent.grid_column_lines,
-                    &|name| parent.grid_areas.names.get(name).map(|area| area.columns), space.width);
-                let (y, height) = grid_area(row, &rows, &parent.grid_row_lines,
-                    &|name| parent.grid_areas.names.get(name).map(|area| area.rows), height);
-                (mirror_area(x, width, space.width, reverse_x), width,
-                 mirror_area(y, height, space.height.unwrap_or(rows.content), reverse_y), height)
+                let (x, width) = grid_area(
+                    column,
+                    &columns,
+                    &parent.grid_column_lines,
+                    &|name| parent.grid_areas.names.get(name).map(|area| area.columns),
+                    space.width,
+                );
+                let (y, height) = grid_area(
+                    row,
+                    &rows,
+                    &parent.grid_row_lines,
+                    &|name| parent.grid_areas.names.get(name).map(|area| area.rows),
+                    height,
+                );
+                (
+                    mirror_area(x, width, space.width, reverse_x),
+                    width,
+                    mirror_area(y, height, space.height.unwrap_or(rows.content), reverse_y),
+                    height,
+                )
             };
-            if let Some(mut fragment) = self.positioned_fragment(id, Space { width, height: Some(height) }, [0.0; 2], depth) {
+            if let Some(mut fragment) = self.positioned_fragment(
+                id,
+                Space {
+                    width,
+                    height: Some(height),
+                },
+                [0.0; 2],
+                depth,
+            ) {
                 fragment.rect = fragment.rect.offset(x, y);
                 fragments.push(fragment);
             }
@@ -917,11 +1047,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let edges = Self::edges(&item.style, area.width);
         match &item.subject {
             Subject::Element(node) => {
-                let alignment = item_alignment(parent.justify_items, if parent.writing_mode == WritingMode::HorizontalTb {
-                    item.style.justify_self
-                } else {
-                    item.style.align_self
-                });
+                let alignment = item_alignment(
+                    parent.justify_items,
+                    if parent.writing_mode == WritingMode::HorizontalTb {
+                        item.style.justify_self
+                    } else {
+                        item.style.align_self
+                    },
+                );
                 let width = if alignment == Alignment::Stretch
                     && item.style.width == Size::Auto
                     && edges.margin[1].is_some()
@@ -976,14 +1109,26 @@ impl<M: TextMeasurer> Engine<'_, M> {
 }
 
 fn subgrid_tracks(tracks: &[Track], inherited_gap: f64, gap: Option<f64>) -> Vec<Track> {
-    let Some(gap) = gap else { return tracks.to_vec() };
+    let Some(gap) = gap else {
+        return tracks.to_vec();
+    };
     let delta = (inherited_gap - gap) / 2.0;
-    tracks.iter().enumerate().map(|(index, track)| {
-        let TrackBreadth::Length(value) = track.min else { return *track };
-        let borders = usize::from(index > 0) + usize::from(index + 1 < tracks.len());
-        let breadth = TrackBreadth::Length(Length::px((value.pixels + delta * borders as f64).max(0.0)));
-        Track { min: breadth, max: breadth }
-    }).collect()
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let TrackBreadth::Length(value) = track.min else {
+                return *track;
+            };
+            let borders = usize::from(index > 0) + usize::from(index + 1 < tracks.len());
+            let breadth =
+                TrackBreadth::Length(Length::px((value.pixels + delta * borders as f64).max(0.0)));
+            Track {
+                min: breadth,
+                max: breadth,
+            }
+        })
+        .collect()
 }
 
 fn item_alignment(parent: Alignment, value: Alignment) -> Alignment {
@@ -1028,15 +1173,24 @@ fn span(
     area: impl Fn(&str) -> Option<(usize, usize)>,
 ) -> Span {
     let nth_named = |name: &str, index: i32| {
-        let matches = names.iter().enumerate()
+        let matches = names
+            .iter()
+            .enumerate()
             .filter_map(|(line, words)| words.iter().any(|word| word == name).then_some(line))
             .collect::<Vec<_>>();
         let occurrence = index.unsigned_abs() as usize;
         if index > 0 {
-            matches.get(occurrence.saturating_sub(1)).copied()
-                .unwrap_or_else(|| (count + occurrence.saturating_sub(matches.len())).min(MAX_TRACKS))
+            matches
+                .get(occurrence.saturating_sub(1))
+                .copied()
+                .unwrap_or_else(|| {
+                    (count + occurrence.saturating_sub(matches.len())).min(MAX_TRACKS)
+                })
         } else {
-            matches.len().checked_sub(occurrence).map_or(0, |index| matches[index])
+            matches
+                .len()
+                .checked_sub(occurrence)
+                .map_or(0, |index| matches[index])
         }
     };
     let absolute = |line: &GridLine, end: bool| match line {
@@ -1056,9 +1210,17 @@ fn span(
                 }
             })
             .or_else(|| {
-                let implicit = if end { format!("{name}-end") } else { format!("{name}-start") };
+                let implicit = if end {
+                    format!("{name}-end")
+                } else {
+                    format!("{name}-start")
+                };
                 let line = nth_named(&implicit, 1);
-                Some(if line > count { nth_named(name, 1) } else { line })
+                Some(if line > count {
+                    nth_named(name, 1)
+                } else {
+                    line
+                })
             }),
         GridLine::NamedIndex(index, name) => Some(nth_named(name, *index)),
         _ => None,
@@ -1074,13 +1236,27 @@ fn span(
         1
     };
     let named_span = |start: usize, count: usize, name: &str, forward: bool| {
-        let found = |index: usize| index > names.len().saturating_sub(1)
-            || names.get(index).is_some_and(|line| line.iter().any(|word| word == name));
+        let found = |index: usize| {
+            index > names.len().saturating_sub(1)
+                || names
+                    .get(index)
+                    .is_some_and(|line| line.iter().any(|word| word == name))
+        };
         if forward {
-            (start + 1..MAX_TRACKS).filter(|&index| found(index)).nth(count - 1)
-                .unwrap_or(MAX_TRACKS).saturating_sub(start)
+            (start + 1..MAX_TRACKS)
+                .filter(|&index| found(index))
+                .nth(count - 1)
+                .unwrap_or(MAX_TRACKS)
+                .saturating_sub(start)
         } else {
-            start.saturating_sub((0..start).rev().filter(|&index| found(index)).nth(count - 1).unwrap_or(0))
+            start
+                .saturating_sub(
+                    (0..start)
+                        .rev()
+                        .filter(|&index| found(index))
+                        .nth(count - 1)
+                        .unwrap_or(0),
+                )
                 .max(1)
         }
     };

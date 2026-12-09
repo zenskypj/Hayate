@@ -139,7 +139,10 @@ pub(super) enum Property {
     Proto(Expr),
     Spread,
     Method(Function),
-    Accessor { get: bool, function: Function },
+    Accessor {
+        get: bool,
+        function: Function,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -388,9 +391,15 @@ impl<'a> Parser<'a> {
         if crate::diagnostics::enabled() {
             let previous = self.diagnostic_previous;
             let token = self.current();
-            crate::diagnostics::record("js-syntax", &format!(
-                "byte:{}:previous:{}:token:{}", offset, previous, diagnostic_token_kind(&token.kind)
-            ));
+            crate::diagnostics::record(
+                "js-syntax",
+                &format!(
+                    "byte:{}:previous:{}:token:{}",
+                    offset,
+                    previous,
+                    diagnostic_token_kind(&token.kind)
+                ),
+            );
         }
     }
 
@@ -496,14 +505,13 @@ impl<'a> Parser<'a> {
         let offset = self.current().offset;
         match self.bump() {
             Kind::Word { value, .. } if self.identifier_allowed(&value) => Ok(value),
-            Kind::Punct(token) => Err(self.syntax_error(
-                offset,
-                format!("expected an identifier, found {token:?}"),
-            )),
+            Kind::Punct(token) => {
+                Err(self.syntax_error(offset, format!("expected an identifier, found {token:?}")))
+            }
             Kind::Invalid(error) => {
                 self.record_syntax_error(offset);
                 Err(error)
-            },
+            }
             _ => Err(self.syntax_error(offset, "expected an identifier")),
         }
     }
@@ -1101,10 +1109,7 @@ impl<'a> Parser<'a> {
         offset: usize,
     ) -> Result<(), Error> {
         if name == "constructor" {
-            return Err(self.syntax_error(
-                offset,
-                "a private element cannot be named #constructor",
-            ));
+            return Err(self.syntax_error(offset, "a private element cannot be named #constructor"));
         }
         let kind = match accessor {
             Some(true) => 1,
@@ -1119,10 +1124,7 @@ impl<'a> Parser<'a> {
             .entry(name.to_owned())
             .or_insert((is_static, 0));
         if entry.0 != is_static || entry.1 & kind != 0 {
-            return Err(self.syntax_error(
-                offset,
-                format!("duplicate private declaration #{name}"),
-            ));
+            return Err(self.syntax_error(offset, format!("duplicate private declaration #{name}")));
         }
         entry.1 |= kind;
         Ok(())
@@ -1130,10 +1132,7 @@ impl<'a> Parser<'a> {
 
     fn reference_private(&mut self, name: &str, offset: usize) -> Result<(), Error> {
         let Some(context) = self.private_names.last_mut() else {
-            return Err(self.syntax_error(
-                offset,
-                format!("private name #{name} is not declared"),
-            ));
+            return Err(self.syntax_error(offset, format!("private name #{name} is not declared")));
         };
         context.references.push((name.to_owned(), offset));
         Ok(())
@@ -1812,10 +1811,9 @@ impl<'a> Parser<'a> {
         let mut substitutions = Vec::new();
         loop {
             let Kind::Template { chunk, tail, .. } = kind else {
-                return Err(self.syntax_error(
-                    offset,
-                    "expected the end of a template substitution",
-                ));
+                return Err(
+                    self.syntax_error(offset, "expected the end of a template substitution")
+                );
             };
             if !tagged && chunk.cooked.is_none() {
                 return Err(self.syntax_error(offset, "invalid escape in template literal"));
@@ -1874,7 +1872,7 @@ impl<'a> Parser<'a> {
             };
             self.function_kind = previous_kind;
             return Ok(Expr::Function(Rc::new(Function {
-            offset: 0,
+                offset: 0,
                 name: None,
                 parameters,
                 rest,
@@ -1890,7 +1888,7 @@ impl<'a> Parser<'a> {
             Kind::Invalid(error) => {
                 self.record_syntax_error(offset);
                 Err(error)
-            },
+            }
             Kind::Punct("/" | "/=") => {
                 let (source, flags) = self.lexer.regexp(offset)?;
                 super::runtime::regexp::Pattern::parse(source, flags)
@@ -1928,10 +1926,9 @@ impl<'a> Parser<'a> {
                 ) =>
             {
                 if minimum > 2 {
-                    return Err(self.syntax_error(
-                        offset,
-                        "yield must be used as an assignment expression",
-                    ));
+                    return Err(
+                        self.syntax_error(offset, "yield must be used as an assignment expression")
+                    );
                 }
                 if !self.current().newline && self.eat("*") {
                     let value = self.expression_with_in(2, allow_in)?;
@@ -2037,10 +2034,9 @@ impl<'a> Parser<'a> {
             } if value == "import" => {
                 if self.eat(".") {
                     if !self.module_goal {
-                        return Err(self.syntax_error(
-                            offset,
-                            "import.meta is only valid in modules",
-                        ));
+                        return Err(
+                            self.syntax_error(offset, "import.meta is only valid in modules")
+                        );
                     }
                     self.expect("meta")?;
                     Ok(Expr::ImportMeta)
@@ -2234,7 +2230,9 @@ impl<'a> Parser<'a> {
 }
 
 fn strict_parameter_error(names: &[&str]) -> bool {
-    names.iter().any(|name| matches!(*name, "eval" | "arguments"))
+    names
+        .iter()
+        .any(|name| matches!(*name, "eval" | "arguments"))
 }
 
 fn duplicate_parameters(parameters: &[Parameter], rest: Option<&ParameterPattern>) -> bool {

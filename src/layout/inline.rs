@@ -464,18 +464,29 @@ impl Inline {
             && self.used > line_width + super::LAYOUT_EPSILON
             && line_width.is_finite()
         {
-            let mut fragments = self.line.drain(..).map(|piece| {
-                let mut fragment = piece.fragment;
-                fragment.rect.y = ascent - piece.baseline;
-                fragment
-            }).collect::<Vec<_>>();
+            let mut fragments = self
+                .line
+                .drain(..)
+                .map(|piece| {
+                    let mut fragment = piece.fragment;
+                    fragment.rect.y = ascent - piece.baseline;
+                    fragment
+                })
+                .collect::<Vec<_>>();
             self.used = ellipsize(&mut fragments, line_width, &self.parent, ascent, measure);
-            self.line = fragments.into_iter().map(|mut fragment| {
-                let baseline = ascent - fragment.rect.y;
-                let outer_height = fragment.rect.height;
-                fragment.rect.y = 0.0;
-                Piece { fragment, baseline, outer_height }
-            }).collect();
+            self.line = fragments
+                .into_iter()
+                .map(|mut fragment| {
+                    let baseline = ascent - fragment.rect.y;
+                    let outer_height = fragment.rect.height;
+                    fragment.rect.y = 0.0;
+                    Piece {
+                        fragment,
+                        baseline,
+                        outer_height,
+                    }
+                })
+                .collect();
         }
         let available = if right.is_finite() {
             (right - left).max(0.0) - self.used
@@ -497,26 +508,44 @@ impl Inline {
             if right_to_left {
                 piece.fragment.rect.x = content - piece.fragment.rect.x - piece.fragment.rect.width;
             }
-            piece.fragment.rect = piece.fragment.rect.offset(offset, self.y + ascent - piece.baseline);
+            piece.fragment.rect = piece
+                .fragment
+                .rect
+                .offset(offset, self.y + ascent - piece.baseline);
             self.fragments.push(piece.fragment);
         }
         self.y += ascent + descent;
-        self.lines.push(Line { start, end: self.fragments.len(), offset, used: content,
-            bottom: self.y, width: line_width });
+        self.lines.push(Line {
+            start,
+            end: self.fragments.len(),
+            offset,
+            used: content,
+            bottom: self.y,
+            width: line_width,
+        });
         self.used = 0.0;
     }
 
     pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {
         self.flush(false, measure);
         self.search_space = false;
-        let limit = self.parent.line_clamp.or_else(||
+        let limit = self.parent.line_clamp.or_else(|| {
             (self.parent.legacy_box && self.parent.legacy_box_vertical)
-                .then_some(self.parent.legacy_line_clamp).flatten());
+                .then_some(self.parent.legacy_line_clamp)
+                .flatten()
+        });
         if let Some(limit) = limit.filter(|limit| self.lines.len() > *limit) {
             let last = &self.lines[limit - 1];
-            let mut visible = self.fragments.drain(last.start..last.end).collect::<Vec<_>>();
+            let mut visible = self
+                .fragments
+                .drain(last.start..last.end)
+                .collect::<Vec<_>>();
             self.fragments.truncate(last.start);
-            let top = if limit > 1 { self.lines[limit - 2].bottom } else { 0.0 };
+            let top = if limit > 1 {
+                self.lines[limit - 2].bottom
+            } else {
+                0.0
+            };
             for fragment in &mut visible {
                 fragment.rect.x -= last.offset;
                 if self.parent.right_to_left {
@@ -524,21 +553,26 @@ impl Inline {
                 }
                 fragment.rect.y -= top;
             }
-            let baseline = visible.iter().find_map(|fragment| match &fragment.kind {
-                FragmentKind::Text(text) => Some(fragment.rect.y + text.baseline),
-                _ => None,
-            }).unwrap_or(self.parent.font.size);
+            let baseline = visible
+                .iter()
+                .find_map(|fragment| match &fragment.kind {
+                    FragmentKind::Text(text) => Some(fragment.rect.y + text.baseline),
+                    _ => None,
+                })
+                .unwrap_or(self.parent.font.size);
             let used = ellipsize(&mut visible, last.width, &self.parent, baseline, measure);
-            let left = last.offset - match self.parent.physical_text_alignment() {
-                TextAlign::Center => (last.width - last.used) / 2.0,
-                TextAlign::End | TextAlign::Right => last.width - last.used,
-                _ => 0.0,
-            };
-            let offset = left + match self.parent.physical_text_alignment() {
-                TextAlign::Center => (last.width - used) / 2.0,
-                TextAlign::End | TextAlign::Right => last.width - used,
-                _ => 0.0,
-            };
+            let left = last.offset
+                - match self.parent.physical_text_alignment() {
+                    TextAlign::Center => (last.width - last.used) / 2.0,
+                    TextAlign::End | TextAlign::Right => last.width - last.used,
+                    _ => 0.0,
+                };
+            let offset = left
+                + match self.parent.physical_text_alignment() {
+                    TextAlign::Center => (last.width - used) / 2.0,
+                    TextAlign::End | TextAlign::Right => last.width - used,
+                    _ => 0.0,
+                };
             for fragment in &mut visible {
                 if self.parent.right_to_left {
                     fragment.rect.x = used - fragment.rect.x - fragment.rect.width;
@@ -559,13 +593,14 @@ impl Inline {
 pub(super) fn last_baseline(fragment: &Fragment) -> Option<f64> {
     match &fragment.kind {
         FragmentKind::Text(paint) => Some(paint.baseline),
-        FragmentKind::Box(paint) if !paint.clip => fragment.children.iter().rev().find_map(|child| {
-            last_baseline(child).map(|baseline| child.rect.y + baseline)
-        }),
+        FragmentKind::Box(paint) if !paint.clip => fragment
+            .children
+            .iter()
+            .rev()
+            .find_map(|child| last_baseline(child).map(|baseline| child.rect.y + baseline)),
         _ => None,
     }
 }
-
 
 /// Truncate a logical line at grapheme boundaries. The marker is a paint-only
 /// fragment: it is never included in selection, find-in-page, or hit testing.
@@ -593,9 +628,15 @@ fn ellipsize(
             let mut high = ends.len();
             while low < high {
                 let mid = (low + high + 1) / 2;
-                if measure.measure(&text.font, &text.text[..ends[mid - 1]]).advance <= room {
+                if measure
+                    .measure(&text.font, &text.text[..ends[mid - 1]])
+                    .advance
+                    <= room
+                {
                     low = mid;
-                } else { high = mid - 1; }
+                } else {
+                    high = mid - 1;
+                }
             }
             if low > 0 {
                 text.text.truncate(ends[low - 1]);
@@ -613,11 +654,21 @@ fn ellipsize(
         node: None,
         pointer_events: false,
         cursor: style.cursor,
-        rect: Rect { x: used, y: baseline - metrics.ascent, width: marker_width, height },
+        rect: Rect {
+            x: used,
+            y: baseline - metrics.ascent,
+            width: marker_width,
+            height,
+        },
         kind: FragmentKind::Text(TextPaint {
-            text: "…".to_owned(), font: style.font.clone(), color: style.color,
-            gradient: style.text_gradient.clone(), baseline: metrics.ascent,
-            underline: style.underline, searchable: false, selectable: false,
+            text: "…".to_owned(),
+            font: style.font.clone(),
+            color: style.color,
+            gradient: style.text_gradient.clone(),
+            baseline: metrics.ascent,
+            underline: style.underline,
+            searchable: false,
+            selectable: false,
             search_space_before: false,
         }),
         children: Vec::new(),

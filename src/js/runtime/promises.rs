@@ -177,9 +177,7 @@ impl Job {
                 mark.value(then);
             }
             Self::Reaction {
-                reaction,
-                value,
-                ..
+                reaction, value, ..
             } => {
                 reaction.trace(mark);
                 mark.value(value);
@@ -528,7 +526,10 @@ impl Realm {
         if self.call_depth > 0 || self.promises.running {
             return Vec::new();
         }
-        if let Err(fault) = self.run_custom_element_reactions().and_then(|()| self.schedule_mutation_observers()) {
+        if let Err(fault) = self
+            .run_custom_element_reactions()
+            .and_then(|()| self.schedule_mutation_observers())
+        {
             self.discard_microtasks();
             return vec![self.public_error(fault)];
         }

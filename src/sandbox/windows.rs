@@ -45,7 +45,10 @@ mod helper_broker;
 mod page;
 mod restriction;
 
-pub(crate) use page::{PageProcess, initialize_page_worker, page_directory, set_page_worker_directory, start_page_worker};
+pub(crate) use page::{
+    PageProcess, initialize_page_worker, page_directory, set_page_worker_directory,
+    start_page_worker,
+};
 pub use page::{check_installed_page_worker, run_probe as run_page_probe};
 
 pub(super) fn capture_page_helper(
@@ -396,7 +399,9 @@ fn worker_environment(profile: &Profile, page: bool) -> io::Result<(Vec<u16>, te
     // Use only the AppContainer's existing writable area. The desktop owns
     // this directory so abrupt worker termination also removes downloaded
     // fonts and other temporary page data, including private windows.
-    let temporary = tempfile::Builder::new().prefix("kaze-worker-").tempdir_in(&temp)?;
+    let temporary = tempfile::Builder::new()
+        .prefix("kaze-worker-")
+        .tempdir_in(&temp)?;
     let mut windows = vec![0u16; 260];
     let mut len = unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) };
     if len as usize >= windows.len() {
@@ -420,7 +425,14 @@ fn worker_environment(profile: &Profile, page: bool) -> io::Result<(Vec<u16>, te
     Ok((environment, temporary))
 }
 
-fn environment_block(local: &OsStr, windows: &[u16], temp: &OsStr, diagnostics: bool, full_urls: bool, private: bool) -> Vec<u16> {
+fn environment_block(
+    local: &OsStr,
+    windows: &[u16],
+    temp: &OsStr,
+    diagnostics: bool,
+    full_urls: bool,
+    private: bool,
+) -> Vec<u16> {
     let local = local.encode_wide().collect::<Vec<_>>();
     let temp = temp.encode_wide().collect::<Vec<_>>();
     let mut block = Vec::new();
@@ -432,7 +444,10 @@ fn environment_block(local: &OsStr, windows: &[u16], temp: &OsStr, diagnostics: 
         ("KAZE_LOG_URLS=full", diagnostics && full_urls && !private),
         ("KAZE_PRIVATE=1", private),
     ] {
-        if include { block.extend(entry.encode_utf16()); block.push(0); }
+        if include {
+            block.extend(entry.encode_utf16());
+            block.push(0);
+        }
     }
     for (key, value) in [
         ("LOCALAPPDATA=", local.as_slice()),
@@ -652,7 +667,10 @@ pub(super) fn launch(
         )
     };
     if page::is_page_worker() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "page decoders require the broker"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "page decoders require the broker",
+        ));
     }
     let profile = Profile::open(PROFILE)?;
     let Spawned {

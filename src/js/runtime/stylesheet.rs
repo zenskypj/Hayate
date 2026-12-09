@@ -52,11 +52,8 @@ impl Realm {
     /// the CSSOM specification.
     fn install_css_rule(&mut self) -> ObjectId {
         let base = self.builtin(ObjectKind::Ordinary);
-        let base_constructor = self.function_builtin(
-            "CSSRule",
-            0,
-            Native::CssSheet(Method::IllegalConstructor),
-        );
+        let base_constructor =
+            self.function_builtin("CSSRule", 0, Native::CssSheet(Method::IllegalConstructor));
         self.link_constructor(base_constructor, base);
         self.define_global("CSSRule", base_constructor);
         let style = self.builtin(ObjectKind::Ordinary);
@@ -132,15 +129,23 @@ impl Realm {
     }
 
     pub(super) fn document_style_sheets(&mut self) -> RuntimeResult<Value> {
-        let nodes = self.dom.as_ref().unwrap().document.walk(Document::ROOT)
+        let nodes = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .walk(Document::ROOT)
             .filter_map(|(id, node)| {
                 (crate::html::forms::is_html(node, "style")
                     && node.attribute("type").is_none_or(|kind| {
                         kind.is_empty() || kind.eq_ignore_ascii_case("text/css")
-                    })).then_some(id)
+                    }))
+                .then_some(id)
             })
             .collect::<Vec<_>>();
-        let sheets = nodes.into_iter().map(|node| self.css_sheet(node))
+        let sheets = nodes
+            .into_iter()
+            .map(|node| self.css_sheet(node))
             .collect::<RuntimeResult<Vec<_>>>()?;
         self.array_values(sheets.into_iter())
     }
@@ -184,14 +189,23 @@ impl Realm {
             sheets.push(self.validate_adopted_sheet(&value)?);
         }
         let dom = self.dom.as_ref().unwrap();
-        let values = sheets.iter().map(|node| Value::Object(dom.style_sheets[node])).collect::<Vec<_>>();
+        let values = sheets
+            .iter()
+            .map(|node| Value::Object(dom.style_sheets[node]))
+            .collect::<Vec<_>>();
         if let Value::Object(array) = self.adopted_stylesheets()? {
             let object = &mut self.objects[array.0];
             object.kind = ObjectKind::Array(sheets.len() as u32);
-            object.properties.retain(|name, _| array_index(name.units()).is_none());
-            object.descriptors.retain(|name, _| array_index(name.units()).is_none());
+            object
+                .properties
+                .retain(|name, _| array_index(name.units()).is_none());
+            object
+                .descriptors
+                .retain(|name, _| array_index(name.units()).is_none());
             for (index, value) in values.into_iter().enumerate() {
-                object.properties.insert(index.to_string().as_str().into(), value);
+                object
+                    .properties
+                    .insert(index.to_string().as_str().into(), value);
             }
         }
         self.commit_adopted_sheets(sheets);
@@ -205,7 +219,13 @@ impl Realm {
     pub(super) fn validate_adopted_sheet(&mut self, value: &Value) -> RuntimeResult<NodeId> {
         if let Value::Object(id) = value
             && let ObjectKind::CssSheet(node) = self.objects[id.0].kind
-            && self.dom.as_ref().unwrap().document.constructed_stylesheets.contains_key(&node)
+            && self
+                .dom
+                .as_ref()
+                .unwrap()
+                .document
+                .constructed_stylesheets
+                .contains_key(&node)
         {
             return Ok(node);
         }
@@ -219,13 +239,26 @@ impl Realm {
         if !self.is_adopted_styles_array(array) {
             return;
         }
-        let mut nodes = self.objects[array.0].properties.iter().filter_map(|(key, value)| {
-            let index = array_index(key.units())?;
-            let Value::Object(id) = value else { return None };
-            let ObjectKind::CssSheet(node) = self.objects[id.0].kind else { return None };
-            self.dom.as_ref().unwrap().document.constructed_stylesheets.contains_key(&node)
-                .then_some((index, node))
-        }).collect::<Vec<_>>();
+        let mut nodes = self.objects[array.0]
+            .properties
+            .iter()
+            .filter_map(|(key, value)| {
+                let index = array_index(key.units())?;
+                let Value::Object(id) = value else {
+                    return None;
+                };
+                let ObjectKind::CssSheet(node) = self.objects[id.0].kind else {
+                    return None;
+                };
+                self.dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .constructed_stylesheets
+                    .contains_key(&node)
+                    .then_some((index, node))
+            })
+            .collect::<Vec<_>>();
         nodes.sort_by_key(|&(index, _)| index);
         self.commit_adopted_sheets(nodes.into_iter().map(|(_, node)| node).collect());
     }

@@ -104,8 +104,18 @@ pub(crate) struct CookieJar {
 /// and its database. Session cookies never enter the persistent representation.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Operation {
-    Get { url: Url, script: bool, same_site: bool, safe_navigation: bool },
-    Set { url: Url, values: Vec<String>, script: bool, first_party: bool },
+    Get {
+        url: Url,
+        script: bool,
+        same_site: bool,
+        safe_navigation: bool,
+    },
+    Set {
+        url: Url,
+        values: Vec<String>,
+        script: bool,
+        first_party: bool,
+    },
 }
 
 #[derive(Default)]
@@ -137,7 +147,12 @@ impl CookieJar {
         same_site: bool,
         safe_navigation: bool,
     ) -> String {
-        self.execute(Operation::Get { url: url.clone(), script: false, same_site, safe_navigation })
+        self.execute(Operation::Get {
+            url: url.clone(),
+            script: false,
+            same_site,
+            safe_navigation,
+        })
     }
 
     pub(super) fn receive(
@@ -148,37 +163,64 @@ impl CookieJar {
         navigation: bool,
     ) {
         self.execute(Operation::Set {
-            url: url.clone(), values: values.take(256).map(|value| value.as_ref().to_owned()).collect(),
-            script: false, first_party: same_site || navigation,
+            url: url.clone(),
+            values: values
+                .take(256)
+                .map(|value| value.as_ref().to_owned())
+                .collect(),
+            script: false,
+            first_party: same_site || navigation,
         });
     }
 
     pub(crate) fn remote(callback: impl Fn(Operation) -> String + Send + Sync + 'static) -> Self {
-        Self { remote: Some(Arc::new(callback)), contents: Mutex::default(), persistence: None }
+        Self {
+            remote: Some(Arc::new(callback)),
+            contents: Mutex::default(),
+            persistence: None,
+        }
     }
 
     pub(crate) fn persistent(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
         let (database, contents) = persistence::Database::open(path)?;
         let jar = Arc::new(Self {
-            contents: Mutex::new(contents), persistence: Some(Mutex::new(database)), remote: None,
+            contents: Mutex::new(contents),
+            persistence: Some(Mutex::new(database)),
+            remote: None,
         });
         let weak = Arc::downgrade(&jar);
-        std::thread::Builder::new().name("kaze-cookie-save".into()).spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let Some(jar) = weak.upgrade() else { break };
-            if let Err(error) = jar.flush() { eprintln!("Kaze Cookie save: {error}"); }
-        })?;
+        std::thread::Builder::new()
+            .name("kaze-cookie-save".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let Some(jar) = weak.upgrade() else { break };
+                    if let Err(error) = jar.flush() {
+                        eprintln!("Kaze Cookie save: {error}");
+                    }
+                }
+            })?;
         Ok(jar)
     }
 
     pub(crate) fn execute(&self, operation: Operation) -> String {
-        if let Some(remote) = &self.remote { return remote(operation); }
+        if let Some(remote) = &self.remote {
+            return remote(operation);
+        }
         let mut contents = self.contents();
         match operation {
-            Operation::Get { url, script, same_site, safe_navigation } => {
-                contents.serialize(&url, script, same_site, safe_navigation)
-            }
-            Operation::Set { url, values, script, first_party } => {
+            Operation::Get {
+                url,
+                script,
+                same_site,
+                safe_navigation,
+            } => contents.serialize(&url, script, same_site, safe_navigation),
+            Operation::Set {
+                url,
+                values,
+                script,
+                first_party,
+            } => {
                 for value in values.into_iter().take(256) {
                     contents.store(&url, &value, script, first_party);
                 }
@@ -192,7 +234,10 @@ impl CookieJar {
         let mut contents = self.contents();
         contents.cookies.retain(|entry| entry.created_at < since);
         if let Some(database) = &self.persistence {
-            database.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(&contents)?;
+            database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .save(&contents)?;
         }
         Ok(())
     }
@@ -200,7 +245,10 @@ impl CookieJar {
     pub(crate) fn flush(&self) -> std::io::Result<()> {
         if let Some(database) = &self.persistence {
             let contents = self.contents();
-            database.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(&contents)?;
+            database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .save(&contents)?;
         }
         Ok(())
     }
@@ -208,7 +256,9 @@ impl CookieJar {
 
 impl Drop for CookieJar {
     fn drop(&mut self) {
-        if let Err(error) = self.flush() { eprintln!("Kaze Cookie save: {error}"); }
+        if let Err(error) = self.flush() {
+            eprintln!("Kaze Cookie save: {error}");
+        }
     }
 }
 
@@ -220,11 +270,21 @@ pub(crate) struct DocumentCookies {
 
 impl DocumentCookies {
     pub(crate) fn get(&self) -> String {
-        self.jar.execute(Operation::Get { url: self.url.clone(), script: true, same_site: true, safe_navigation: false })
+        self.jar.execute(Operation::Get {
+            url: self.url.clone(),
+            script: true,
+            same_site: true,
+            safe_navigation: false,
+        })
     }
 
     pub(crate) fn set(&self, value: &str) {
-        self.jar.execute(Operation::Set { url: self.url.clone(), values: vec![value.to_owned()], script: true, first_party: true });
+        self.jar.execute(Operation::Set {
+            url: self.url.clone(),
+            values: vec![value.to_owned()],
+            script: true,
+            first_party: true,
+        });
     }
 }
 

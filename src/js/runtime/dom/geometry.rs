@@ -156,7 +156,10 @@ impl Realm {
         let viewport = self.dom.as_ref().unwrap().viewport;
         if !self.layout_geometry_current(viewport) {
             if self.trace_enabled {
-                eprintln!("KAZE_LAYOUT geometry revision={}", self.dom.as_ref().unwrap().document.revision);
+                eprintln!(
+                    "KAZE_LAYOUT geometry revision={}",
+                    self.dom.as_ref().unwrap().document.revision
+                );
             }
             self.charge(self.dom.as_ref().unwrap().document.node_count().max(1))?;
             let dom = self.dom.as_ref().unwrap();
@@ -184,15 +187,20 @@ impl Realm {
         let candidates = crate::html::forms::ancestors(&dom.document, node)
             .filter(|&ancestor| dom.document.node(ancestor).name().is_some())
             .collect::<Vec<_>>();
-        let Some(style) = self.computed_css(Some((node, None)))? else { return Ok(None) };
+        let Some(style) = self.computed_css(Some((node, None)))? else {
+            return Ok(None);
+        };
         if matches!(style.position, Position::Fixed) {
             return Ok(None);
         }
         for parent in candidates {
             let entry = self.dom.as_ref().unwrap().document.node(parent);
             if is_html(entry, "body")
-                || matches!(entry.name(), Some("td" | "th" | "table")) && style.position == Position::Static
-                || self.computed_css(Some((parent, None)))?.is_some_and(|style| style.position != Position::Static)
+                || matches!(entry.name(), Some("td" | "th" | "table"))
+                    && style.position == Position::Static
+                || self
+                    .computed_css(Some((parent, None)))?
+                    .is_some_and(|style| style.position != Position::Static)
             {
                 return Ok(Some(parent));
             }
@@ -200,10 +208,17 @@ impl Realm {
         Ok(None)
     }
 
-    pub(in crate::js::runtime) fn grid_track_sizes(&mut self, node: NodeId, axis: usize) -> RuntimeResult<Vec<f64>> {
+    pub(in crate::js::runtime) fn grid_track_sizes(
+        &mut self,
+        node: NodeId,
+        axis: usize,
+    ) -> RuntimeResult<Vec<f64>> {
         self.node_geometry(node)?;
         let dom = self.dom.as_ref().unwrap();
-        Ok(dom.geometry.as_ref().and_then(|geometry| geometry.grid_tracks.get(&node))
+        Ok(dom
+            .geometry
+            .as_ref()
+            .and_then(|geometry| geometry.grid_tracks.get(&node))
             .map_or_else(Vec::new, |tracks| tracks[axis].clone()))
     }
 
@@ -251,7 +266,12 @@ impl Realm {
             .children
             .iter()
             .copied()
-            .find(|node| matches!(document.node(*node).kind, crate::html::NodeKind::Element { .. }))
+            .find(|node| {
+                matches!(
+                    document.node(*node).kind,
+                    crate::html::NodeKind::Element { .. }
+                )
+            })
             .unwrap_or(crate::html::Document::ROOT);
         self.node_geometry(root)?;
         let dom = self.dom.as_ref().unwrap();

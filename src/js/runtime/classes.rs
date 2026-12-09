@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc};
 
 use super::{
-    BindingKind, Closure, Error, ErrorKind, Expr, Function, ObjectId, ObjectKind,
-    PropertyKey, Realm, Reference, RuntimeResult, ScopeId, Value,
+    BindingKind, Closure, Error, ErrorKind, Expr, Function, ObjectId, ObjectKind, PropertyKey,
+    Realm, Reference, RuntimeResult, ScopeId, Value,
     parser::{Class, ClassElementValue},
     properties::Attributes,
 };
@@ -149,7 +149,7 @@ impl Realm {
         self.declare_private_names(scope, class)?;
         let function = class.constructor.clone().unwrap_or_else(|| {
             Rc::new(Function {
-            offset: 0,
+                offset: 0,
                 name: None,
                 parameters: Vec::new(),
                 rest: None,
@@ -224,7 +224,7 @@ impl Realm {
                 None => name,
             };
             let function = Rc::new(Function {
-            offset: 0,
+                offset: 0,
                 name: Some(name),
                 parameters: method.parameters.clone(),
                 rest: method.rest.clone(),

@@ -283,11 +283,7 @@ impl Realm {
         result
     }
 
-    fn broadcast_resizes_inner(
-        &mut self,
-        depth: usize,
-        scale: f64,
-    ) -> RuntimeResult<Broadcast> {
+    fn broadcast_resizes_inner(&mut self, depth: usize, scale: f64) -> RuntimeResult<Broadcast> {
         let dom = self.dom.as_ref().unwrap();
         let mut batches = Vec::new();
         let mut skipped = false;

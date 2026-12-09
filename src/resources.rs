@@ -140,7 +140,8 @@ impl RasterImage {
         }
         // Decode scanlines in order and retain only a bounded sample surface.
         // The original dimensions still drive CSS layout and object fitting.
-        let stride = (2..).find(|&step| pixel_bytes(width.div_ceil(step), height.div_ceil(step)).is_some())?;
+        let stride = (2..)
+            .find(|&step| pixel_bytes(width.div_ceil(step), height.div_ceil(step)).is_some())?;
         let pixel_width = width.div_ceil(stride);
         let pixel_height = height.div_ceil(stride);
         let expected = pixel_bytes(pixel_width, pixel_height)?;
@@ -150,7 +151,11 @@ impl RasterImage {
             if y % stride != 0 {
                 continue;
             }
-            for sample in row.data().chunks_exact(color.samples()).step_by(stride as usize) {
+            for sample in row
+                .data()
+                .chunks_exact(color.samples())
+                .step_by(stride as usize)
+            {
                 let rgba = match sample {
                     [gray] => argb(*gray, *gray, *gray, 255),
                     [gray, alpha] => argb(*gray, *gray, *gray, *alpha),
@@ -244,7 +249,9 @@ impl RasterImage {
         let height = u32::from_le_bytes(frame.get(4..8)?.try_into().ok()?);
         let pixel_width = u32::from_le_bytes(frame.get(8..12)?.try_into().ok()?);
         let pixel_height = u32::from_le_bytes(frame.get(12..IMAGE_HEADER)?.try_into().ok()?);
-        if !valid_dimensions(width, height) || pixel_width > width || pixel_height > height
+        if !valid_dimensions(width, height)
+            || pixel_width > width
+            || pixel_height > height
             || frame.len() != IMAGE_HEADER + pixel_bytes(pixel_width, pixel_height)?
         {
             return None;
@@ -276,7 +283,12 @@ mod tests {
     fn large_png_keeps_intrinsic_dimensions_and_bounds_the_worker_surface() {
         let mut png = Vec::new();
         PngEncoder::new(&mut png)
-            .write_image(&vec![90; 4096 * 2048], 4096, 2048, image::ExtendedColorType::L8)
+            .write_image(
+                &vec![90; 4096 * 2048],
+                4096,
+                2048,
+                image::ExtendedColorType::L8,
+            )
             .unwrap();
         let mut packet = Vec::new();
         run_image_worker(png.as_slice(), &mut packet).unwrap();
@@ -286,7 +298,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(dimensions, [4096, 2048, 2048, 1024]);
         assert_eq!(packet.len(), IMAGE_HEADER + 2048 * 1024 * 4);
-        assert_eq!(&packet[IMAGE_HEADER..IMAGE_HEADER + 4], &0xff5a5a5a_u32.to_ne_bytes());
+        assert_eq!(
+            &packet[IMAGE_HEADER..IMAGE_HEADER + 4],
+            &0xff5a5a5a_u32.to_ne_bytes()
+        );
     }
 
     #[test]

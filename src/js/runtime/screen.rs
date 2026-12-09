@@ -70,12 +70,12 @@ impl Realm {
             ("pixelDepth", Method::ColorDepth),
             ("orientation", Method::Orientation),
         ] {
-            let getter =
-                self.function_builtin(&format!("get {name}"), 0, Native::Screen(method));
-            let mut attributes =
-                Attributes::accessor(Value::Object(getter), Value::Undefined);
+            let getter = self.function_builtin(&format!("get {name}"), 0, Native::Screen(method));
+            let mut attributes = Attributes::accessor(Value::Object(getter), Value::Undefined);
             attributes.enumerable = false;
-            self.objects[prototype.0].descriptors.insert(name.into(), attributes);
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), attributes);
         }
     }
 
@@ -88,14 +88,13 @@ impl Realm {
 
     fn create_screen_orientation(&mut self) -> ObjectId {
         let prototype = self.builtin(ObjectKind::Ordinary);
-        if let Some(target) = self
-            .scopes[0]
+        if let Some(target) = self.scopes[0]
             .bindings
             .get("EventTarget")
             .and_then(|binding| binding.value.clone())
             && let Value::Object(target) = target
-            && let Value::Object(target_prototype) =
-                self.read_property(&Value::Object(target), &"prototype".into())
+            && let Value::Object(target_prototype) = self
+                .read_property(&Value::Object(target), &"prototype".into())
                 .unwrap_or(Value::Undefined)
         {
             self.objects[prototype.0].prototype = Some(target_prototype);
@@ -104,12 +103,12 @@ impl Realm {
             ("type", Method::OrientationType),
             ("angle", Method::OrientationAngle),
         ] {
-            let getter =
-                self.function_builtin(&format!("get {name}"), 0, Native::Screen(method));
-            let mut attributes =
-                Attributes::accessor(Value::Object(getter), Value::Undefined);
+            let getter = self.function_builtin(&format!("get {name}"), 0, Native::Screen(method));
+            let mut attributes = Attributes::accessor(Value::Object(getter), Value::Undefined);
             attributes.enumerable = false;
-            self.objects[prototype.0].descriptors.insert(name.into(), attributes);
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), attributes);
         }
         self.objects[prototype.0]
             .properties
@@ -161,21 +160,19 @@ impl Realm {
                 self.screen_orientation
                     .expect("screen orientation is installed with the document"),
             ),
-            Method::OrientationType => {
-                Value::String(if width >= height {
+            Method::OrientationType => Value::String(
+                if width >= height {
                     "landscape-primary"
                 } else {
                     "portrait-primary"
                 }
-                .into())
-            }
+                .into(),
+            ),
             Method::OrientationAngle => Value::Number(0.0),
             Method::IllegalConstructor => {
-                return Err(super::Error::new(
-                    super::ErrorKind::Type,
-                    "Illegal constructor",
-                )
-                .into());
+                return Err(
+                    super::Error::new(super::ErrorKind::Type, "Illegal constructor").into(),
+                );
             }
         })
     }

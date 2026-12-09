@@ -168,8 +168,9 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         pseudo = match name.to_ascii_lowercase().as_str() {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
-            "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
-                Some(PseudoElement::Placeholder),
+            "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
+                Some(PseudoElement::Placeholder)
+            }
             _ => None,
         };
         if pseudo.is_some() {
@@ -873,7 +874,8 @@ impl Simple {
                 if forms::is_html(node, "form") {
                     state.invalid_controls(document, id).is_empty() == *expected
                 } else {
-                    forms::will_validate(document, id) && state.validity(document, id).valid() == *expected
+                    forms::will_validate(document, id)
+                        && state.validity(document, id).valid() == *expected
                 }
             }
             Self::Required(expected) => {
@@ -905,13 +907,19 @@ impl Simple {
                 active == id || ancestors(document, active).any(|parent| parent == id)
             }),
             Self::PlaceholderShown => {
-                matches!(forms::input(node), Some(forms::Input::Text | forms::Input::Password | forms::Input::Textarea))
-                    && node.attribute("placeholder").is_some_and(|text| !text.is_empty())
+                matches!(
+                    forms::input(node),
+                    Some(forms::Input::Text | forms::Input::Password | forms::Input::Textarea)
+                ) && node
+                    .attribute("placeholder")
+                    .is_some_and(|text| !text.is_empty())
                     && forms.map_or_else(
-                        || if node.name() == Some("textarea") {
-                            document.text_content(id).is_empty()
-                        } else {
-                            node.attribute("value").is_none_or(str::is_empty)
+                        || {
+                            if node.name() == Some("textarea") {
+                                document.text_content(id).is_empty()
+                            } else {
+                                node.attribute("value").is_none_or(str::is_empty)
+                            }
                         },
                         |state| state.value(document, id).is_empty(),
                     )

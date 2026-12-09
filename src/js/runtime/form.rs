@@ -53,10 +53,18 @@ impl Realm {
         self.define_global("FileList", constructor);
         let item = self.function_builtin("item", 1, Native::Form(Method::FileItem));
         self.install_builtin_method(file_list, "item", item);
-        let iterator = self.function_builtin("values", 0, Native::Iterator(super::iterators::Method::ArrayValues));
+        let iterator = self.function_builtin(
+            "values",
+            0,
+            Native::Iterator(super::iterators::Method::ArrayValues),
+        );
         self.install_iterator_alias(file_list, iterator);
-        self.symbol_property(file_list, self.symbol_key(super::symbols::WellKnown::ToStringTag),
-            Value::String("FileList".into()), Attributes::data(false, false, true));
+        self.symbol_property(
+            file_list,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("FileList".into()),
+            Attributes::data(false, false, true),
+        );
         let prototype = self.builtin(ObjectKind::Ordinary);
         let constructor = self.function_builtin("FormData", 0, Native::Form(Method::FormData));
         self.link_constructor(constructor, prototype);
@@ -136,7 +144,8 @@ impl Realm {
             entries = self.form_entries(node)?;
         }
         let object = self.object(ObjectKind::FormData(entries))?;
-        if let Value::Object(prototype) = self.read_property(&Value::Object(id), &"prototype".into())?
+        if let Value::Object(prototype) =
+            self.read_property(&Value::Object(id), &"prototype".into())?
         {
             self.objects[object.0].prototype = Some(prototype);
         }
@@ -145,21 +154,30 @@ impl Realm {
 
     /// Collects a form's successful controls, mirroring native submission for
     /// the common input types.
-    fn form_entries(
-        &mut self,
-        form: crate::html::NodeId,
-    ) -> RuntimeResult<Vec<(String, Entry)>> {
+    fn form_entries(&mut self, form: crate::html::NodeId) -> RuntimeResult<Vec<(String, Entry)>> {
         let dom = self.dom.as_ref().unwrap();
         if !crate::html::forms::is_html(dom.document.node(form), "form") {
             return Err(Error::new(ErrorKind::Type, "FormData requires an HTMLFormElement").into());
         }
-        Ok(dom.forms.entry_list(&dom.document, form, None, "UTF-8").into_iter()
-            .map(|(name, value)| (name, match value {
-                crate::html::forms::FormEntry::Text(text) => Entry::Text(text),
-                crate::html::forms::FormEntry::File(file) => Entry::Blob {
-                    bytes: file.bytes.to_vec(), mime: file.mime, name: file.name, modified: file.modified,
-                },
-            })).collect())
+        Ok(dom
+            .forms
+            .entry_list(&dom.document, form, None, "UTF-8")
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name,
+                    match value {
+                        crate::html::forms::FormEntry::Text(text) => Entry::Text(text),
+                        crate::html::forms::FormEntry::File(file) => Entry::Blob {
+                            bytes: file.bytes.to_vec(),
+                            mime: file.mime,
+                            name: file.name,
+                            modified: file.modified,
+                        },
+                    },
+                )
+            })
+            .collect())
     }
 
     pub(super) fn form_native(
@@ -174,11 +192,20 @@ impl Realm {
             Method::FileItem => {
                 let index = super::to_u32(self.as_number(argument(0))?);
                 let value = self.read_property(&receiver, &index.to_string().as_str().into())?;
-                Ok(if value == Value::Undefined { Value::Null } else { value })
+                Ok(if value == Value::Undefined {
+                    Value::Null
+                } else {
+                    value
+                })
             }
             Method::ValidityGet(node, field) => {
-                let dom = self.dom.as_ref().ok_or_else(|| Error::new(ErrorKind::Type, "Document is unavailable"))?;
-                Ok(Value::Boolean(dom.forms.validity(&dom.document, node).flags()[field as usize].1))
+                let dom = self
+                    .dom
+                    .as_ref()
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "Document is unavailable"))?;
+                Ok(Value::Boolean(
+                    dom.forms.validity(&dom.document, node).flags()[field as usize].1,
+                ))
             }
             Method::FileReader => {
                 let object = self.object(ObjectKind::FileReader)?;
@@ -198,9 +225,7 @@ impl Realm {
                     ("onprogress", Value::Null),
                     ("onabort", Value::Null),
                 ] {
-                    self.objects[object.0]
-                        .properties
-                        .insert(name.into(), value);
+                    self.objects[object.0].properties.insert(name.into(), value);
                 }
                 Ok(Value::Object(object))
             }
@@ -248,11 +273,8 @@ impl Realm {
                     .properties
                     .insert("readyState".into(), Value::Number(1.0));
                 // Completion is a task, like the specification's queue-a-task.
-                let done = self.function_builtin(
-                    "FileReader.onload",
-                    1,
-                    Native::FileReaderDone(id),
-                );
+                let done =
+                    self.function_builtin("FileReader.onload", 1, Native::FileReaderDone(id));
                 self.host_promise_then(result, Value::Object(done))?;
                 Ok(Value::Undefined)
             }
@@ -323,10 +345,15 @@ impl Realm {
                         let ObjectKind::FormData(entries) = &self.objects[id.0].kind else {
                             unreachable!()
                         };
-                        let entries = entries.iter().filter(|(key, _)| key == &name)
-                            .map(|(_, entry)| entry.clone()).collect::<Vec<_>>();
+                        let entries = entries
+                            .iter()
+                            .filter(|(key, _)| key == &name)
+                            .map(|(_, entry)| entry.clone())
+                            .collect::<Vec<_>>();
                         let mut values = Vec::new();
-                        for entry in entries { values.push(self.form_entry_value(entry)?); }
+                        for entry in entries {
+                            values.push(self.form_entry_value(entry)?);
+                        }
                         if matches!(method, Method::Get) {
                             Ok(values.first().cloned().unwrap_or(Value::Null))
                         } else {
@@ -377,11 +404,7 @@ impl Realm {
                             self.call(
                                 callback.clone(),
                                 Value::Undefined,
-                                vec![
-                                    value,
-                                    Value::String(key.as_str().into()),
-                                    Value::Object(id),
-                                ],
+                                vec![value, Value::String(key.as_str().into()), Value::Object(id)],
                             )?;
                         }
                         Ok(Value::Undefined)
@@ -427,7 +450,12 @@ impl Realm {
                 Value::Number(value) if value.is_finite() && value >= 0.0 => value as u64,
                 _ => 0,
             };
-            return Ok(Entry::Blob { bytes: bytes.to_vec(), mime, name, modified });
+            return Ok(Entry::Blob {
+                bytes: bytes.to_vec(),
+                mime,
+                name,
+                modified,
+            });
         }
         Ok(Entry::Text(self.as_string(value)?.to_string_lossy()))
     }
@@ -463,49 +491,85 @@ impl Realm {
         let ObjectKind::FormData(entries) = &self.objects[id.0].kind else {
             return Ok(None);
         };
-        let entries = entries.iter().map(|(name, entry)| (name.clone(), match entry {
-            Entry::Text(text) => crate::html::forms::FormEntry::Text(text.clone()),
-            Entry::Blob { bytes, mime, name, modified } => crate::html::forms::FormEntry::File(
-                crate::html::forms::SelectedFile { bytes: bytes.clone().into(), mime: mime.clone(), name: name.clone(), modified: *modified }),
-        })).collect::<Vec<_>>();
+        let entries = entries
+            .iter()
+            .map(|(name, entry)| {
+                (
+                    name.clone(),
+                    match entry {
+                        Entry::Text(text) => crate::html::forms::FormEntry::Text(text.clone()),
+                        Entry::Blob {
+                            bytes,
+                            mime,
+                            name,
+                            modified,
+                        } => {
+                            crate::html::forms::FormEntry::File(crate::html::forms::SelectedFile {
+                                bytes: bytes.clone().into(),
+                                mime: mime.clone(),
+                                name: name.clone(),
+                                modified: *modified,
+                            })
+                        }
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
         let encoded = crate::html::forms::multipart::encode(&entries, encoding_rs::UTF_8)
             .map_err(|message| Error::new(ErrorKind::Range, message))?;
         self.charge(1 + encoded.0.len() / 512)?;
         Ok(Some(encoded))
     }
-
 }
-
 
 impl Realm {
     fn form_entry_value(&mut self, entry: Entry) -> RuntimeResult<Value> {
         match entry {
             Entry::Text(text) => Ok(Value::String(text.as_str().into())),
-            Entry::Blob { bytes, mime, name, modified } => {
+            Entry::Blob {
+                bytes,
+                mime,
+                name,
+                modified,
+            } => {
                 let size = bytes.len();
-                let id = self.object(ObjectKind::Blob(super::worker::Blob { bytes: bytes.into(), mime: mime.clone() }))?;
+                let id = self.object(ObjectKind::Blob(super::worker::Blob {
+                    bytes: bytes.into(),
+                    mime: mime.clone(),
+                }))?;
                 let constructor = self.property(&Value::Object(ObjectId(0)), &"File".into());
                 if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
                     self.objects[id.0].prototype = Some(prototype);
                 }
-                for (key, value) in [("name", Value::String(name.as_str().into())),
-                    ("type", Value::String(mime.as_str().into())), ("size", Value::Number(size as f64)),
-                    ("lastModified", Value::Number(modified as f64))] {
+                for (key, value) in [
+                    ("name", Value::String(name.as_str().into())),
+                    ("type", Value::String(mime.as_str().into())),
+                    ("size", Value::Number(size as f64)),
+                    ("lastModified", Value::Number(modified as f64)),
+                ] {
                     self.objects[id.0].properties.insert(key.into(), value);
-                    self.objects[id.0].descriptors.insert(key.into(), Attributes::data(false, true, false));
+                    self.objects[id.0]
+                        .descriptors
+                        .insert(key.into(), Attributes::data(false, true, false));
                 }
                 Ok(Value::Object(id))
             }
         }
     }
 
-    pub(super) fn input_files(&mut self, node: crate::html::NodeId, refresh: bool) -> RuntimeResult<Value> {
+    pub(super) fn input_files(
+        &mut self,
+        node: crate::html::NodeId,
+        refresh: bool,
+    ) -> RuntimeResult<Value> {
         if !refresh && let Some(&id) = self.dom.as_ref().unwrap().file_lists.get(&node) {
             return Ok(Value::Object(id));
         }
         let files = self.dom.as_ref().unwrap().forms.files(node).to_vec();
         let existing = self.dom.as_ref().unwrap().file_lists.get(&node).copied();
-        let list = if let Some(id) = existing { id } else {
+        let list = if let Some(id) = existing {
+            id
+        } else {
             let id = self.object(ObjectKind::Ordinary)?;
             let constructor = self.property(&Value::Object(ObjectId(0)), &"FileList".into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
@@ -518,7 +582,8 @@ impl Realm {
         self.objects[list.0].descriptors.clear();
         for (index, file) in files.iter().enumerate() {
             let object = self.object(ObjectKind::Blob(super::worker::Blob {
-                bytes: file.bytes.clone(), mime: file.mime.clone(),
+                bytes: file.bytes.clone(),
+                mime: file.mime.clone(),
             }))?;
             let constructor = self.property(&Value::Object(ObjectId(0)), &"File".into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
@@ -531,26 +596,50 @@ impl Realm {
                 ("lastModified", Value::Number(file.modified as f64)),
             ] {
                 self.objects[object.0].properties.insert(name.into(), value);
-                self.objects[object.0].descriptors.insert(name.into(), Attributes::data(false, true, false));
+                self.objects[object.0]
+                    .descriptors
+                    .insert(name.into(), Attributes::data(false, true, false));
             }
             let key = index.to_string();
-            self.objects[list.0].properties.insert(key.as_str().into(), Value::Object(object));
-            self.objects[list.0].descriptors.insert(key.as_str().into(), Attributes::data(false, true, false));
+            self.objects[list.0]
+                .properties
+                .insert(key.as_str().into(), Value::Object(object));
+            self.objects[list.0]
+                .descriptors
+                .insert(key.as_str().into(), Attributes::data(false, true, false));
         }
-        self.objects[list.0].properties.insert("length".into(), Value::Number(files.len() as f64));
-        self.objects[list.0].descriptors.insert("length".into(), Attributes::data(false, false, false));
+        self.objects[list.0]
+            .properties
+            .insert("length".into(), Value::Number(files.len() as f64));
+        self.objects[list.0]
+            .descriptors
+            .insert("length".into(), Attributes::data(false, false, false));
         Ok(Value::Object(list))
     }
 
     pub(super) fn control_validity(&mut self, node: crate::html::NodeId) -> RuntimeResult<Value> {
-        if let Some(&id) = self.dom.as_ref().unwrap().validity_states.get(&node) { return Ok(Value::Object(id)); }
+        if let Some(&id) = self.dom.as_ref().unwrap().validity_states.get(&node) {
+            return Ok(Value::Object(id));
+        }
         let id = self.object(ObjectKind::Ordinary)?;
-        for (field, (name, _)) in crate::html::forms::Validity::default().flags().into_iter().enumerate() {
-            let getter = self.function_builtin(&format!("get {name}"), 0, Native::Form(Method::ValidityGet(node, field as u8)));
+        for (field, (name, _)) in crate::html::forms::Validity::default()
+            .flags()
+            .into_iter()
+            .enumerate()
+        {
+            let getter = self.function_builtin(
+                &format!("get {name}"),
+                0,
+                Native::Form(Method::ValidityGet(node, field as u8)),
+            );
             self.define_accessor(id, name, Value::Object(getter), None, true);
         }
-        self.symbol_property(id, self.symbol_key(super::symbols::WellKnown::ToStringTag),
-            Value::String("ValidityState".into()), Attributes::data(false, false, true));
+        self.symbol_property(
+            id,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("ValidityState".into()),
+            Attributes::data(false, false, true),
+        );
         self.dom.as_mut().unwrap().validity_states.insert(node, id);
         Ok(Value::Object(id))
     }

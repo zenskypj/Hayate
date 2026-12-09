@@ -182,14 +182,19 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
             && (1..=1024).contains(&response.cbCredentialId)
         {
             Some(
-                std::slice::from_raw_parts(response.pbCredentialId, response.cbCredentialId as usize)
-                    .to_vec(),
+                std::slice::from_raw_parts(
+                    response.pbCredentialId,
+                    response.cbCredentialId as usize,
+                )
+                .to_vec(),
             )
         } else {
             None
         };
         (api.free_attestation)(result);
-        id.ok_or_else(|| "この Windows Hello の認証器は鍵の復号に必要な PRF に対応していません。".into())
+        id.ok_or_else(|| {
+            "この Windows Hello の認証器は鍵の復号に必要な PRF に対応していません。".into()
+        })
     }
 }
 

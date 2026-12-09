@@ -60,9 +60,16 @@ pub(super) enum Command {
         version: u64,
     },
     StorageChanged,
-    PrepareDiscard { version: u64 },
+    PrepareDiscard {
+        version: u64,
+    },
     Resume,
-    ClearData { request: u64, since: i64, storage: bool, cache: bool },
+    ClearData {
+        request: u64,
+        since: i64,
+        storage: bool,
+        cache: bool,
+    },
     ConfirmExtension {
         version: u64,
         approved: bool,
@@ -74,7 +81,10 @@ pub(super) enum Command {
         error: Option<String>,
     },
     Stop(u64),
-    DismissEditor { id: NodeId, version: u64 },
+    DismissEditor {
+        id: NodeId,
+        version: u64,
+    },
     Edit {
         id: NodeId,
         value: String,
@@ -116,13 +126,30 @@ pub(super) enum Command {
         cancel: Arc<AtomicBool>,
     },
     Hover(Option<(f64, f64)>),
-    BeginSelection { point: (f64, f64), version: u64 },
-    ExtendSelection { point: (f64, f64), version: u64 },
+    BeginSelection {
+        point: (f64, f64),
+        version: u64,
+    },
+    ExtendSelection {
+        point: (f64, f64),
+        version: u64,
+    },
     SelectAll(u64),
     CopySelection(u64),
-    ImageAction { node: NodeId, version: u64, save: bool },
-    ContextMenu { point: (f64, f64), widget_point: (i32, i32), version: u64 },
-    AlignEditor { id: NodeId, alignment: TextAlignment },
+    ImageAction {
+        node: NodeId,
+        version: u64,
+        save: bool,
+    },
+    ContextMenu {
+        point: (f64, f64),
+        widget_point: (i32, i32),
+        version: u64,
+    },
+    AlignEditor {
+        id: NodeId,
+        alignment: TextAlignment,
+    },
 
     ReleaseScrollbar,
     Scroll {
@@ -251,10 +278,14 @@ impl CredentialField {
         if forms::disabled(doc, id) || node.attribute("readonly").is_some() {
             return None;
         }
-        let autocomplete = node.attribute("autocomplete").unwrap_or("").to_ascii_lowercase();
-        if autocomplete.split_ascii_whitespace().any(|part| {
-            matches!(part, "one-time-code") || part.starts_with("cc-")
-        }) {
+        let autocomplete = node
+            .attribute("autocomplete")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if autocomplete
+            .split_ascii_whitespace()
+            .any(|part| matches!(part, "one-time-code") || part.starts_with("cc-"))
+        {
             return None;
         }
         match forms::input(node)? {
@@ -264,11 +295,28 @@ impl CredentialField {
                 if !matches!(kind, "text" | "email" | "tel") {
                     return None;
                 }
-                let named_login = ["id", "name"].into_iter().filter_map(|key| node.attribute(key))
-                    .any(|name| matches!(name.to_ascii_lowercase().as_str(),
-                        "username" | "user_name" | "userid" | "user_id" | "login" | "loginid" | "login_id" | "email"));
-                if autocomplete.split_ascii_whitespace().any(|part| matches!(part, "username" | "email"))
-                    || kind == "email" || named_login {
+                let named_login = ["id", "name"]
+                    .into_iter()
+                    .filter_map(|key| node.attribute(key))
+                    .any(|name| {
+                        matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "username"
+                                | "user_name"
+                                | "userid"
+                                | "user_id"
+                                | "login"
+                                | "loginid"
+                                | "login_id"
+                                | "email"
+                        )
+                    });
+                if autocomplete
+                    .split_ascii_whitespace()
+                    .any(|part| matches!(part, "username" | "email"))
+                    || kind == "email"
+                    || named_login
+                {
                     Some(Self::Login)
                 } else {
                     Some(Self::OtherText)
@@ -328,7 +376,9 @@ pub(super) fn start(
                         session.handle(command);
                         // Finish a short burst of queued input before background page work.
                         for _ in 1..8 {
-                            let Ok(command) = commands.try_recv() else { break };
+                            let Ok(command) = commands.try_recv() else {
+                                break;
+                            };
                             session.handle(command);
                         }
                     }
@@ -349,7 +399,9 @@ pub(super) fn start(
 
 impl Session {
     fn next_script_poll(&self) -> Option<Duration> {
-        if self.frozen { return None; }
+        if self.frozen {
+            return None;
+        }
         let page = self.page.as_ref()?;
         [
             page.has_history_changes().then_some(Duration::ZERO),
@@ -361,7 +413,10 @@ impl Session {
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
             page.animation_frame_delay(),
-            self.script_redraw.is_none().then(|| page.intersection_sample_delay()).flatten(),
+            self.script_redraw
+                .is_none()
+                .then(|| page.intersection_sample_delay())
+                .flatten(),
             self.script_redraw
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         ]
@@ -371,7 +426,9 @@ impl Session {
     }
 
     fn poll_scripts(&mut self) {
-        if self.frozen { return; }
+        if self.frozen {
+            return;
+        }
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
         let Some(page) = &mut self.page else { return };
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO);
@@ -412,13 +469,18 @@ impl Session {
     }
 
     fn poll_navigation(&mut self, scroll: f64, cancel: &AtomicBool) -> bool {
-        let navigation = self.page.as_mut().and_then(|page| page.scripts().take_navigation());
+        let navigation = self
+            .page
+            .as_mut()
+            .and_then(|page| page.scripts().take_navigation());
         let action = if std::mem::take(&mut self.initial_script_navigation) {
             HistoryAction::Replace
         } else {
             HistoryAction::Push(None)
         };
-        let Some(page) = self.page.as_ref() else { return false };
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
         let Some(next) = navigation.and_then(|target| page.url().join(&target).ok()) else {
             return false;
         };
@@ -496,7 +558,10 @@ impl Session {
             Command::AgentPage { request, cancel } => {
                 let id = request.id;
                 let outcome = session.agent_page(request, &cancel);
-                session.agent_signal = Some(agent_page::Signal { request: id, outcome });
+                session.agent_signal = Some(agent_page::Signal {
+                    request: id,
+                    outcome,
+                });
                 session.emit(None, None, false);
             }
             Command::StorageChanged => {
@@ -540,7 +605,12 @@ impl Session {
                     session.confirm_extension(approved);
                 }
             }
-            Command::SelectFiles { id, version, files, error } => {
+            Command::SelectFiles {
+                id,
+                version,
+                files,
+                error,
+            } => {
                 if version == session.version && session.pending_file_picker == Some(id) {
                     session.pending_file_picker = None;
                     if let Some(error) = error {
@@ -558,17 +628,30 @@ impl Session {
                 }
             }
             Command::Edit { id, value } => session.edit(id, value),
-            Command::FillCredential { id, version, origin, field, value, login } => {
+            Command::FillCredential {
+                id,
+                version,
+                origin,
+                field,
+                value,
+                login,
+            } => {
                 session.fill_credential(id, version, &origin, field, value, login);
             }
             Command::DismissEditor { id, version } => {
-                if version == session.version && session.editing.is_some_and(|(open, _)| open == id) {
+                if version == session.version && session.editing.is_some_and(|(open, _)| open == id)
+                {
                     session.finish_edit();
                     session.emit(None, None, false);
                 }
             }
-            Command::ChooseOptions { select, options, version } => {
-                if version == session.version && session.editing.is_some_and(|(id, _)| id == select) {
+            Command::ChooseOptions {
+                select,
+                options,
+                version,
+            } => {
+                if version == session.version && session.editing.is_some_and(|(id, _)| id == select)
+                {
                     if let Some(page) = &mut session.page {
                         if let Err(error) = page.scripts().choose_options(select, options) {
                             session.status = error.to_string();
@@ -614,16 +697,33 @@ impl Session {
                 }
                 session.render(jump, false);
             }
-            Command::Resume => { session.frozen = false; }
+            Command::Resume => {
+                session.frozen = false;
+            }
             Command::PrepareDiscard { version } => {
                 let safe = version == session.version && session.can_discard();
                 session.frozen = safe;
                 session.discard_ready = Some(safe);
                 session.emit(None, None, false);
             }
-            Command::ClearData { request, since, storage, cache } => {
-                let error = if storage { session.network.clear_web_storage(since).err().map(|_| "Web Storage を消去できません。".to_owned()) } else { None };
-                if cache { session.network.clear_http_cache(); }
+            Command::ClearData {
+                request,
+                since,
+                storage,
+                cache,
+            } => {
+                let error = if storage {
+                    session
+                        .network
+                        .clear_web_storage(since)
+                        .err()
+                        .map(|_| "Web Storage を消去できません。".to_owned())
+                } else {
+                    None
+                };
+                if cache {
+                    session.network.clear_http_cache();
+                }
                 session.data_cleared = Some((request, error));
                 session.emit(None, None, false);
             }
@@ -632,9 +732,14 @@ impl Session {
                     session.viewport_offset = scroll;
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
-                        page.scripts().sample_intersections(layout, session.viewport, scroll);
+                        page.scripts()
+                            .sample_intersections(layout, session.viewport, scroll);
                     }
-                    if session.layout.as_ref().is_some_and(|layout| layout.has_sticky()) {
+                    if session
+                        .layout
+                        .as_ref()
+                        .is_some_and(|layout| layout.has_sticky())
+                    {
                         if let Some(layout) = &mut session.layout {
                             Arc::make_mut(layout).update_sticky(session.viewport, scroll);
                             let frame = Frame::new(Arc::clone(layout));
@@ -679,21 +784,35 @@ impl Session {
                     session.use_image(node, false);
                 }
             }
-            Command::ImageAction { node, version, save } if version == session.version => {
+            Command::ImageAction {
+                node,
+                version,
+                save,
+            } if version == session.version => {
                 session.use_image(node, save);
             }
-            Command::ContextMenu { point, widget_point, version } if version == session.version => {
+            Command::ContextMenu {
+                point,
+                widget_point,
+                version,
+            } if version == session.version => {
                 session.context_menu(point, widget_point);
             }
-            Command::AlignEditor { id, alignment } if session.editing.is_some_and(|(open, _)| open == id) => {
+            Command::AlignEditor { id, alignment }
+                if session.editing.is_some_and(|(open, _)| open == id) =>
+            {
                 if let Some(page) = &mut session.page {
                     page.scripts().align_control(id, alignment);
                     session.render(None, false);
                 }
             }
-            Command::BeginSelection { .. } | Command::ExtendSelection { .. }
-                | Command::SelectAll(_) | Command::CopySelection(_) | Command::ContextMenu { .. } | Command::AlignEditor { .. }
-                | Command::ImageAction { .. } => {}
+            Command::BeginSelection { .. }
+            | Command::ExtendSelection { .. }
+            | Command::SelectAll(_)
+            | Command::CopySelection(_)
+            | Command::ContextMenu { .. }
+            | Command::AlignEditor { .. }
+            | Command::ImageAction { .. } => {}
 
             Command::ReleaseScrollbar => session.scrollbar_drag = None,
             Command::Scroll {
@@ -797,7 +916,10 @@ struct Session {
     focus_chrome: bool,
     download: Option<Download>,
     new_tab: Option<NewTab>,
-    pending_install: Option<(std::path::PathBuf, crate::extensions::registry::PreparedInstall)>,
+    pending_install: Option<(
+        std::path::PathBuf,
+        crate::extensions::registry::PreparedInstall,
+    )>,
     extension_permission: Option<crate::extensions::permissions::InstallRequest>,
     file_picker: Option<FilePicker>,
     pending_file_picker: Option<NodeId>,
@@ -824,12 +946,22 @@ enum Jump {
 
 impl Session {
     fn can_discard(&mut self) -> bool {
-        !self.loading && self.editing.is_none() && !crate::audio::active()
-            && self.pending_install.is_none() && self.pending_file_picker.is_none()
+        !self.loading
+            && self.editing.is_none()
+            && !crate::audio::active()
+            && self.pending_install.is_none()
+            && self.pending_file_picker.is_none()
             && self.page.as_mut().is_some_and(|page| {
-                !page.was_posted() && !page.has_pending_images() && !page.forms().has_unsaved_changes()
-                    && !page.document().walk(crate::html::Document::ROOT).any(|(_,node)| node.attribute("contenteditable").is_some()
-                        || matches!(node.name(),Some("iframe"|"audio"|"video")))
+                !page.was_posted()
+                    && !page.has_pending_images()
+                    && !page.forms().has_unsaved_changes()
+                    && !page
+                        .document()
+                        .walk(crate::html::Document::ROOT)
+                        .any(|(_, node)| {
+                            node.attribute("contenteditable").is_some()
+                                || matches!(node.name(), Some("iframe" | "audio" | "video"))
+                        })
                     && page.scripts().safe_to_discard()
             })
     }
@@ -908,16 +1040,28 @@ impl Session {
 
     fn confirm_extension(&mut self, approved: bool) {
         use crate::extensions::registry::{InstallOutcome, Registry};
-        let Some((profile, prepared)) = self.pending_install.take() else { return };
+        let Some((profile, prepared)) = self.pending_install.take() else {
+            return;
+        };
         self.status = match Registry::open(&profile).and_then(|mut registry| {
             registry.confirm_install(prepared, approved, &AtomicBool::new(false))
         }) {
-            Ok(InstallOutcome::Installed(entry)) =>
-                format!("{} {} をインストールしました。", entry.name, entry.version),
-            Ok(InstallOutcome::Updated(entry)) => format!("{} を {} に更新しました。{}",
-                entry.name, entry.version, if entry.enabled { "" } else { "拡張機能は無効です。" }),
-            Ok(InstallOutcome::Unchanged(entry)) =>
-                format!("{} {} は登録済みです。", entry.name, entry.version),
+            Ok(InstallOutcome::Installed(entry)) => {
+                format!("{} {} をインストールしました。", entry.name, entry.version)
+            }
+            Ok(InstallOutcome::Updated(entry)) => format!(
+                "{} を {} に更新しました。{}",
+                entry.name,
+                entry.version,
+                if entry.enabled {
+                    ""
+                } else {
+                    "拡張機能は無効です。"
+                }
+            ),
+            Ok(InstallOutcome::Unchanged(entry)) => {
+                format!("{} {} は登録済みです。", entry.name, entry.version)
+            }
             Err(error) => error.to_string(),
         };
         self.emit(None, None, true);
@@ -925,7 +1069,12 @@ impl Session {
 
     fn navigate(&mut self, action: Action, scroll: f64, cancel: &AtomicBool) {
         self.frozen = false;
-        let action = if matches!(action, Action::ReloadUncached) { self.network.clear_http_cache(); Action::Reload } else { action };
+        let action = if matches!(action, Action::ReloadUncached) {
+            self.network.clear_http_cache();
+            Action::Reload
+        } else {
+            action
+        };
         self.pending_install = None;
         self.pending_file_picker = None;
         self.hovered_link = None;
@@ -949,7 +1098,8 @@ impl Session {
                 self.status = "拡張機能を検証中…".into();
                 self.emit(None, None, false);
                 match Registry::open(&profile).and_then(|mut registry| {
-                    self.network.prepare_listing_install(listing, &mut registry, cancel)
+                    self.network
+                        .prepare_listing_install(listing, &mut registry, cancel)
                 }) {
                     Ok(prepared) => {
                         let requires_confirmation = prepared.request.confirmation_required;
@@ -978,14 +1128,16 @@ impl Session {
                 );
                 return;
             }
-            Action::Address(input, offset) => match address_with_search(&input, &self.network.preferences()) {
-                Ok(url) => (url, HistoryAction::Push(offset)),
-                Err(error) => {
-                    self.status = error.to_string();
-                    self.emit(None, None, true);
-                    return;
+            Action::Address(input, offset) => {
+                match address_with_search(&input, &self.network.preferences()) {
+                    Ok(url) => (url, HistoryAction::Push(offset)),
+                    Err(error) => {
+                        self.status = error.to_string();
+                        self.emit(None, None, true);
+                        return;
+                    }
                 }
-            },
+            }
             Action::Back => {
                 let Some(index) = self.current.checked_sub(1) else {
                     self.emit(None, None, true);
@@ -1016,7 +1168,9 @@ impl Session {
     }
 
     fn restore_displayed_address(&mut self) {
-        self.address = self.page.as_ref()
+        self.address = self
+            .page
+            .as_ref()
             .filter(|page| page.url().as_str() != "kaze:home")
             .map_or_else(String::new, |page| page.url().to_string());
     }
@@ -1210,15 +1364,17 @@ impl Session {
     }
 
     fn use_image(&mut self, node: NodeId, save: bool) {
-        let bitmap = self.layout.as_ref().and_then(|layout| layout.fragments().find_map(|(_, fragment)| {
-            if fragment.node == Some(node)
-                && let FragmentKind::Image(paint) = &fragment.kind
-                && paint.visible
-            {
-                return paint.image.clipboard_png();
-            }
-            None
-        }));
+        let bitmap = self.layout.as_ref().and_then(|layout| {
+            layout.fragments().find_map(|(_, fragment)| {
+                if fragment.node == Some(node)
+                    && let FragmentKind::Image(paint) = &fragment.kind
+                    && paint.visible
+                {
+                    return paint.image.clipboard_png();
+                }
+                None
+            })
+        });
         if let Some(bitmap) = bitmap {
             if save {
                 self.download = Some(Download::image_png(bitmap));
@@ -1239,38 +1395,59 @@ impl Session {
                 let _ = page.scripts().focus_element(None);
             }
         }
-        self.selection_start = self.layout.as_ref().and_then(|layout| {
-            find::TextPosition::hit(layout, point, true)
-        });
-        let uri = self.page.as_ref().zip(self.layout.as_ref()).and_then(|(page, layout)| {
-            let (node, fragment) = layout.content_at(point.0, point.1)?;
-            let document = page.document();
-            let allowed = std::iter::once(node).chain(forms::ancestors(document, node))
-                .find_map(|id| match document.node(id).attribute("draggable") {
-                    Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
-                    Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
-                    _ => None,
-                }).unwrap_or(true);
-            if !allowed {
-                return None;
-            }
-            page.link(node).or_else(|| {
-                matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible)
-                    .then(|| page.image_url(node)).flatten()
-            })
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .map(|url| url.to_string())
-        });
+        self.selection_start = self
+            .layout
+            .as_ref()
+            .and_then(|layout| find::TextPosition::hit(layout, point, true));
+        let uri = self
+            .page
+            .as_ref()
+            .zip(self.layout.as_ref())
+            .and_then(|(page, layout)| {
+                let (node, fragment) = layout.content_at(point.0, point.1)?;
+                let document = page.document();
+                let allowed = std::iter::once(node)
+                    .chain(forms::ancestors(document, node))
+                    .find_map(|id| match document.node(id).attribute("draggable") {
+                        Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
+                        Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
+                        _ => None,
+                    })
+                    .unwrap_or(true);
+                if !allowed {
+                    return None;
+                }
+                page.link(node)
+                    .or_else(|| {
+                        matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible)
+                            .then(|| page.image_url(node))
+                            .flatten()
+                    })
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
+                    .map(|url| url.to_string())
+            });
         self.drag_target = Some(DragTarget { point, uri });
-        if self.layout.as_ref().is_some_and(|layout| layout.scrollbar_at(point.0, point.1).is_some()) {
-            self.click(point.0, point.1, PointerClick::default(), self.viewport_offset, &AtomicBool::new(false));
+        if self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.scrollbar_at(point.0, point.1).is_some())
+        {
+            self.click(
+                point.0,
+                point.1,
+                PointerClick::default(),
+                self.viewport_offset,
+                &AtomicBool::new(false),
+            );
         } else {
             self.emit(None, None, false);
         }
     }
 
     fn extend_selection(&mut self, point: (f64, f64)) {
-        let (Some(start), Some(layout)) = (self.selection_start, &self.layout) else { return };
+        let (Some(start), Some(layout)) = (self.selection_start, &self.layout) else {
+            return;
+        };
         if self.scrollbar_drag.is_none()
             && let Some(end) = find::TextPosition::hit(layout, point, false)
         {
@@ -1280,24 +1457,41 @@ impl Session {
     }
 
     fn context_menu(&mut self, point: (f64, f64), widget_point: (i32, i32)) {
-        let (Some(page), Some(layout)) = (&self.page, &self.layout) else { return };
-        let link = RasterMeasurer::new().ok().and_then(|mut measure| {
-            page.link_at(layout, self.viewport, point, &mut measure)
-        }).map(|(url, source)| NewTab { url, source, foreground: false });
+        let (Some(page), Some(layout)) = (&self.page, &self.layout) else {
+            return;
+        };
+        let link = RasterMeasurer::new()
+            .ok()
+            .and_then(|mut measure| page.link_at(layout, self.viewport, point, &mut measure))
+            .map(|(url, source)| NewTab {
+                url,
+                source,
+                foreground: false,
+            });
         let editable = layout.node_at(point.0, point.1).and_then(|node| {
-            std::iter::once(node).chain(forms::ancestors(page.document(), node))
-                .find(|&id| page.editable_value(id).is_some()
-                    && page.document().node(id).attribute("readonly").is_none()
-                    && !forms::disabled(page.document(), id))
+            std::iter::once(node)
+                .chain(forms::ancestors(page.document(), node))
+                .find(|&id| {
+                    page.editable_value(id).is_some()
+                        && page.document().node(id).attribute("readonly").is_none()
+                        && !forms::disabled(page.document(), id)
+                })
         });
-        let image = layout.content_at(point.0, point.1).and_then(|(node, fragment)| {
-            matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible).then(|| ImageContext {
-                node,
-                address: page.image_url(node),
-                source: page.url().clone(),
-            })
-        });
-        let selection = self.selection_rects.iter().any(|rect| rect.contains(point.0, point.1));
+        let image = layout
+            .content_at(point.0, point.1)
+            .and_then(|(node, fragment)| {
+                matches!(&fragment.kind, FragmentKind::Image(paint) if paint.visible).then(|| {
+                    ImageContext {
+                        node,
+                        address: page.image_url(node),
+                        source: page.url().clone(),
+                    }
+                })
+            });
+        let selection = self
+            .selection_rects
+            .iter()
+            .any(|rect| rect.contains(point.0, point.1));
         let needs_editor = editable.is_some() && self.editing.map(|(id, _)| id) != editable;
         if needs_editor {
             self.selection_start = None;
@@ -1307,7 +1501,13 @@ impl Session {
             let _ = page.scripts().focus_element(editable);
             self.editing = editable.map(|id| (id, false));
         }
-        self.context_menu = Some(ContextMenu { point: widget_point, link, editable: editable.is_some(), selection, image });
+        self.context_menu = Some(ContextMenu {
+            point: widget_point,
+            link,
+            editable: editable.is_some(),
+            selection,
+            image,
+        });
         if needs_editor {
             self.render(None, false);
         } else {
@@ -1385,7 +1585,11 @@ impl Session {
                     source,
                     foreground,
                 })) => {
-                    self.new_tab = Some(NewTab { url, source, foreground });
+                    self.new_tab = Some(NewTab {
+                        url,
+                        source,
+                        foreground,
+                    });
                     self.emit(None, None, true);
                     self.script_redraw = Some(Instant::now());
                     return;
@@ -1453,7 +1657,8 @@ impl Session {
                 false
             }
         };
-        let link = page.link_target(target)
+        let link = page
+            .link_target(target)
             .map(|link| (link.url, link.download.map(str::to_owned), link.new_context));
         let start_autoscroll = input.middle && default && link.is_none();
         if default && let Some((url, hint, new_context)) = link {
@@ -1537,9 +1742,16 @@ impl Session {
                         let _ = page.scripts().toggle_control(control);
                     }
                     Some(Input::File) => {
-                        self.file_picker = Some(FilePicker { id: control,
+                        self.file_picker = Some(FilePicker {
+                            id: control,
                             multiple: node.attribute("multiple").is_some(),
-                            accept: node.attribute("accept").unwrap_or("").chars().take(8192).collect() });
+                            accept: node
+                                .attribute("accept")
+                                .unwrap_or("")
+                                .chars()
+                                .take(8192)
+                                .collect(),
+                        });
                         self.pending_file_picker = Some(control);
                     }
                     _ => {}
@@ -1631,8 +1843,11 @@ impl Session {
             }
             return;
         }
-        let (link, cursor) = point.zip(self.page.as_ref().zip(self.layout.as_deref()))
-            .map_or((None, None), |(point, (page, layout))| pointer_at(page, layout, point));
+        let (link, cursor) = point
+            .zip(self.page.as_ref().zip(self.layout.as_deref()))
+            .map_or((None, None), |(point, (page, layout))| {
+                pointer_at(page, layout, point)
+            });
         if link != self.hovered_link || cursor != self.cursor {
             self.hovered_link = link;
             self.cursor = cursor;
@@ -1697,14 +1912,26 @@ impl Session {
         let frame = Frame::new(Arc::clone(layout));
         if let Some(page) = &mut self.page {
             page.prioritize_visible_frames(layout, self.viewport, self.viewport_offset);
-            page.scripts().sample_intersections(layout, self.viewport, self.viewport_offset);
+            page.scripts()
+                .sample_intersections(layout, self.viewport, self.viewport_offset);
         }
         self.emit(Some(frame), None, done);
         true
     }
 
-    fn agent_page(&mut self, request: agent_page::Request, cancel: &AtomicBool) -> agent_page::Outcome {
-        let agent_page::Request { id, observation, version, origin, top, operation: action } = request;
+    fn agent_page(
+        &mut self,
+        request: agent_page::Request,
+        cancel: &AtomicBool,
+    ) -> agent_page::Outcome {
+        let agent_page::Request {
+            id,
+            observation,
+            version,
+            origin,
+            top,
+            operation: action,
+        } = request;
         use agent_page::{Click, Operation, Outcome};
         if cancel.load(Ordering::Relaxed) {
             return Outcome::Error("AI の操作は中止されました。".into());
@@ -1731,36 +1958,68 @@ impl Session {
         }
         match action {
             Operation::Read => {
-                let (result, snapshot) = agent_page::observe(page, layout, self.viewport, top, self.document);
+                let (result, snapshot) =
+                    agent_page::observe(page, layout, self.viewport, top, self.document);
                 self.agent_snapshot = Some((id, snapshot));
                 Outcome::Page(result)
             }
             Operation::Capture => {
-                if page.document().walk(crate::html::Document::ROOT).any(|(_, node)| forms::is_html(node, "iframe")) {
-                    return Outcome::Error("埋め込みフレームのあるページでは撮影できません。".into());
+                if page
+                    .document()
+                    .walk(crate::html::Document::ROOT)
+                    .any(|(_, node)| forms::is_html(node, "iframe"))
+                {
+                    return Outcome::Error(
+                        "埋め込みフレームのあるページでは撮影できません。".into(),
+                    );
                 }
                 use base64::{Engine, engine::general_purpose::STANDARD};
-                match Frame::new(Arc::clone(layout)).agent_png(self.viewport.width, self.viewport.height, top) {
+                match Frame::new(Arc::clone(layout)).agent_png(
+                    self.viewport.width,
+                    self.viewport.height,
+                    top,
+                ) {
                     Ok(png) => Outcome::Image(STANDARD.encode(png)),
                     Err(error) => Outcome::Error(error.to_string()),
                 }
             }
             Operation::Click { element, .. } | Operation::Fill { element, .. } => {
-                let Some((node, label)) = self.agent_snapshot.as_ref().and_then(|(read, snapshot)| {
-                    (Some(*read) == observation).then(|| {
-                        snapshot.target(page, layout, self.viewport, top, self.document, element)
-                    }).flatten()
-                }) else {
-                    return Outcome::Error("要素が移動したかページが変わりました。ページを読み直してください。".into());
+                let Some((node, label)) =
+                    self.agent_snapshot.as_ref().and_then(|(read, snapshot)| {
+                        (Some(*read) == observation)
+                            .then(|| {
+                                snapshot.target(
+                                    page,
+                                    layout,
+                                    self.viewport,
+                                    top,
+                                    self.document,
+                                    element,
+                                )
+                            })
+                            .flatten()
+                    })
+                else {
+                    return Outcome::Error(
+                        "要素が移動したかページが変わりました。ページを読み直してください。".into(),
+                    );
                 };
                 if let Operation::Click { approved, .. } = action {
                     match agent_page::click(page, node, label, approved) {
                         Click::Review(message) => return Outcome::Review(message),
                         Click::Handoff(message) => return Outcome::Handoff(message),
-                        Click::Activate(node) => self.activate_node(node, PointerClick::default(), top, cancel),
+                        Click::Activate(node) => {
+                            self.activate_node(node, PointerClick::default(), top, cancel)
+                        }
                         Click::Navigate(url) => {
                             let source = page.script_url().clone();
-                            self.load_target(url, Navigation::Link(source, None), HistoryAction::Push(None), top, cancel);
+                            self.load_target(
+                                url,
+                                Navigation::Link(source, None),
+                                HistoryAction::Push(None),
+                                top,
+                                cancel,
+                            );
                         }
                     }
                 } else if let Operation::Fill { value, .. } = action {
@@ -1768,7 +2027,9 @@ impl Session {
                         return Outcome::Handoff("この入力欄はページで操作してください。".into());
                     }
                     if self.editing.is_some() {
-                        return Outcome::Handoff("ページ上で編集中の入力を終えてから再開してください。".into());
+                        return Outcome::Handoff(
+                            "ページ上で編集中の入力を終えてから再開してください。".into(),
+                        );
                     }
                     if let Some(page) = self.page.as_mut() {
                         if page.scripts().edit_control(node, value).is_err() {
@@ -1797,13 +2058,23 @@ impl Session {
         let mut login = login.map(Zeroizing::new);
         let accepted = version == self.version
             && self.editing.is_some_and(|(open, _)| open == id)
-            && self.page.as_ref().is_some_and(|page| can_fill_credential(page.document(), page.script_url(), id, origin, field));
+            && self.page.as_ref().is_some_and(|page| {
+                can_fill_credential(page.document(), page.script_url(), id, origin, field)
+            });
         if accepted && let Some(page) = self.page.as_mut() {
             let login_filled = login.take().is_none_or(|mut value| {
                 let target = paired_login(page.document(), id);
                 target.is_some_and(|target| {
-                    page.scripts().edit_control(target, std::mem::take(&mut *value)).is_ok()
-                        && can_fill_credential(page.document(), page.script_url(), id, origin, field)
+                    page.scripts()
+                        .edit_control(target, std::mem::take(&mut *value))
+                        .is_ok()
+                        && can_fill_credential(
+                            page.document(),
+                            page.script_url(),
+                            id,
+                            origin,
+                            field,
+                        )
                 })
             });
             if login_filled {
@@ -1928,7 +2199,9 @@ impl Session {
         let Some(page) = &mut self.page else { return };
         page.enable_css_animations();
         let frame = (|| {
-            if self.measurer.is_none() { self.measurer = Some(RasterMeasurer::new()?); }
+            if self.measurer.is_none() {
+                self.measurer = Some(RasterMeasurer::new()?);
+            }
             let measure = self.measurer.as_mut().unwrap();
             let (mut layout, retry) =
                 page.layout_for_render(self.viewport, measure, f64::from(self.zoom) / 100.0);
@@ -1963,7 +2236,8 @@ impl Session {
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
-            page.scripts().sample_intersections(&layout, self.viewport, self.viewport_offset);
+            page.scripts()
+                .sample_intersections(&layout, self.viewport, self.viewport_offset);
             self.find_clip = layout.container;
             if !self.find.query.is_empty() {
                 self.find.refresh(&layout, self.find_clip, self.committed);
@@ -2003,15 +2277,22 @@ impl Session {
     }
 
     fn emit(&mut self, frame: Option<Frame>, mut jump: Option<f64>, done: bool) {
-        let validation_message = self.page.as_mut().and_then(|page| page.scripts().take_validation_message())
+        let validation_message = self
+            .page
+            .as_mut()
+            .and_then(|page| page.scripts().take_validation_message())
             .and_then(|(id, message)| {
                 self.status = message.clone();
                 let (rect, _) = self.layout.as_ref()?.box_data(id)?;
-                if rect.y < self.viewport_offset || rect.bottom() > self.viewport_offset + self.viewport.height {
+                if rect.y < self.viewport_offset
+                    || rect.bottom() > self.viewport_offset + self.viewport.height
+                {
                     jump = Some((rect.y - self.viewport.height / 4.0).max(0.0));
                 }
                 if let Some(page) = &self.page {
-                    if page.editable_value(id).is_some() || forms::is_html(page.document().node(id), "select") {
+                    if page.editable_value(id).is_some()
+                        || forms::is_html(page.document().node(id), "select")
+                    {
                         self.editing = Some((id, false));
                     }
                 }
@@ -2042,12 +2323,24 @@ impl Session {
             scroll_delta: std::mem::take(&mut self.scroll_delta),
             scroll_regions,
             autoscroll: std::mem::take(&mut self.autoscroll),
-            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections) || self.layout.as_ref().is_some_and(|layout| layout.has_sticky()),
+            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections)
+                || self
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.has_sticky()),
             data_cleared: self.data_cleared.take(),
             discard_ready: self.discard_ready.take(),
-            connection_security: self.page.as_ref().filter(|page| page.url().as_str() == self.address).map_or("接続未確認", |page| {
-                match page.url().scheme() { "https" if page.status().is_some() => "HTTPS（暗号化）", "http" if page.status().is_some() => "保護されていない通信", "kaze" => "Kaze 内部ページ", _ => "接続未確認" }
-            }).into(),
+            connection_security: self
+                .page
+                .as_ref()
+                .filter(|page| page.url().as_str() == self.address)
+                .map_or("接続未確認", |page| match page.url().scheme() {
+                    "https" if page.status().is_some() => "HTTPS（暗号化）",
+                    "http" if page.status().is_some() => "保護されていない通信",
+                    "kaze" => "Kaze 内部ページ",
+                    _ => "接続未確認",
+                })
+                .into(),
             done,
             loading: self.loading,
             focus_chrome: std::mem::take(&mut self.focus_chrome),
@@ -2068,7 +2361,11 @@ impl Session {
                     if options.is_empty() {
                         return None;
                     }
-                    EditorKind::Dropdown { options, active, multiple }
+                    EditorKind::Dropdown {
+                        options,
+                        active,
+                        multiple,
+                    }
                 } else {
                     let (value, kind) = page.editable_value(id)?;
                     let [top, right, bottom, left] = std::array::from_fn::<_, 4, _>(|side| {
@@ -2091,13 +2388,23 @@ impl Session {
                 let credential_field = CredentialField::at(doc, id);
                 let credential_has_login = credential_field == Some(CredentialField::Password)
                     && paired_login(doc, id).is_some();
-                Some(Editor { id, rect, kind, alignment, credential_field, credential_has_login })
+                Some(Editor {
+                    id,
+                    rect,
+                    kind,
+                    alignment,
+                    credential_field,
+                    credential_has_login,
+                })
             }),
             hovered_link: self.hovered_link.clone(),
             cursor: self.cursor.clone(),
             visit: std::mem::take(&mut self.visit),
             committed: std::mem::take(&mut self.committed),
-            home: self.page.as_ref().is_some_and(|page| page.url().as_str() == "kaze:home"),
+            home: self
+                .page
+                .as_ref()
+                .is_some_and(|page| page.url().as_str() == "kaze:home"),
             find: self.find_update.take(),
             download: self.download.take(),
             new_tab: self.new_tab.take(),
@@ -2113,7 +2420,8 @@ impl Session {
 fn paired_login(doc: &crate::html::Document, id: NodeId) -> Option<NodeId> {
     let form = forms::owner(doc, id)?;
     let mut fields = doc.walk(crate::html::Document::ROOT).filter(|&(node, _)| {
-        node != id && forms::owner(doc, node) == Some(form)
+        node != id
+            && forms::owner(doc, node) == Some(form)
             && CredentialField::at(doc, node) == Some(CredentialField::Login)
     });
     let (login, _) = fields.next()?;
@@ -2131,33 +2439,49 @@ fn can_fill_credential(
     use crate::browser::{document_base, resource_address};
 
     if https_origin(source.as_str()).as_deref() != Some(origin)
-        || !doc.walk(crate::html::Document::ROOT).any(|(node, _)| node == id)
+        || !doc
+            .walk(crate::html::Document::ROOT)
+            .any(|(node, _)| node == id)
         || !CredentialField::at(doc, id).is_some_and(|kind| kind.accepts(field))
     {
         return false;
     }
-    let Some(form) = forms::owner(doc, id) else { return true };
+    let Some(form) = forms::owner(doc, id) else {
+        return true;
+    };
     let base = document_base(doc, source);
     let same_site = |action: Option<&str>| {
-        action.filter(|value| !value.trim().is_empty()).is_none_or(|action| {
-            resource_address(&base, action).and_then(|url| https_origin(url.as_str())).as_deref()
-                == Some(origin)
-        })
+        action
+            .filter(|value| !value.trim().is_empty())
+            .is_none_or(|action| {
+                resource_address(&base, action)
+                    .and_then(|url| https_origin(url.as_str()))
+                    .as_deref()
+                    == Some(origin)
+            })
     };
     same_site(doc.node(form).attribute("action"))
-        && doc.walk(crate::html::Document::ROOT).all(|(node, element)| {
-            !forms::is_submitter(doc, node) || forms::owner(doc, node) != Some(form)
-                || same_site(element.attribute("formaction"))
-        })
+        && doc
+            .walk(crate::html::Document::ROOT)
+            .all(|(node, element)| {
+                !forms::is_submitter(doc, node)
+                    || forms::owner(doc, node) != Some(form)
+                    || same_site(element.attribute("formaction"))
+            })
 }
 
 fn frame_scroll_regions(layout: &Option<Arc<LayoutPage>>) -> Vec<(Rect, [bool; 2])> {
     layout.as_ref().map_or_else(Vec::new, |layout| {
-        layout.fragments().filter_map(|(rect, fragment)| {
-            let FragmentKind::Box(paint) = &fragment.kind else { return None };
-            let axes = paint.scroll_max.map(|maximum| maximum > 0.0);
-            (axes != [false; 2]).then_some((rect, axes))
-        }).collect()
+        layout
+            .fragments()
+            .filter_map(|(rect, fragment)| {
+                let FragmentKind::Box(paint) = &fragment.kind else {
+                    return None;
+                };
+                let axes = paint.scroll_max.map(|maximum| maximum > 0.0);
+                (axes != [false; 2]).then_some((rect, axes))
+            })
+            .collect()
     })
 }
 
@@ -2168,7 +2492,11 @@ fn page_status(page: &Page) -> String {
         .unwrap_or_default()
 }
 
-fn pointer_at(page: &Page, layout: &LayoutPage, point: (f64, f64)) -> (Option<String>, Option<String>) {
+fn pointer_at(
+    page: &Page,
+    layout: &LayoutPage,
+    point: (f64, f64),
+) -> (Option<String>, Option<String>) {
     let Some((node, fragment)) = layout.content_at(point.0, point.1) else {
         return (None, None);
     };
@@ -2176,22 +2504,37 @@ fn pointer_at(page: &Page, layout: &LayoutPage, point: (f64, f64)) -> (Option<St
     let link = page.link(node).map(|url| url.to_string());
     let cursor = if fragment.cursor != Cursor::Auto {
         Some(fragment.cursor.as_css())
-    } else if std::iter::once(node).chain(forms::ancestors(document, node))
+    } else if std::iter::once(node)
+        .chain(forms::ancestors(document, node))
         .any(|id| {
             let element = document.node(id);
-            matches!(forms::input(element), Some(Input::Text | Input::Password | Input::Textarea))
-                && element.attribute("readonly").is_none()
+            matches!(
+                forms::input(element),
+                Some(Input::Text | Input::Password | Input::Textarea)
+            ) && element.attribute("readonly").is_none()
                 && !forms::disabled(document, id)
-        }) {
+        })
+    {
         Some("text")
-    } else if link.is_some() || std::iter::once(node).chain(forms::ancestors(document, node)).any(|id| {
-        let element = document.node(id);
-        !forms::disabled(document, id) && element.attribute("aria-disabled") != Some("true")
-            && (element.attribute("onclick").is_some() || page.has_click_handler(id)
-                || element.attribute("role").is_some_and(|role| matches!(role, "button" | "link" | "checkbox" | "radio" | "tab"))
-                || forms::input(element).is_some() || forms::is_html(element, "button") || forms::is_html(element, "summary")
-                || forms::is_html(element, "label") && forms::label_control(document, id).is_some())
-    }) {
+    } else if link.is_some()
+        || std::iter::once(node)
+            .chain(forms::ancestors(document, node))
+            .any(|id| {
+                let element = document.node(id);
+                !forms::disabled(document, id)
+                    && element.attribute("aria-disabled") != Some("true")
+                    && (element.attribute("onclick").is_some()
+                        || page.has_click_handler(id)
+                        || element.attribute("role").is_some_and(|role| {
+                            matches!(role, "button" | "link" | "checkbox" | "radio" | "tab")
+                        })
+                        || forms::input(element).is_some()
+                        || forms::is_html(element, "button")
+                        || forms::is_html(element, "summary")
+                        || forms::is_html(element, "label")
+                            && forms::label_control(document, id).is_some())
+            })
+    {
         Some("pointer")
     } else if matches!(&fragment.kind, FragmentKind::Text(text) if text.selectable) {
         Some("text")
@@ -2208,7 +2551,8 @@ fn same_document(a: &Url, b: &Url) -> bool {
 #[cfg(test)]
 #[test]
 fn credentials_can_be_filled_into_matching_https_login_controls() {
-    let doc = crate::html::parse(r#"
+    let doc = crate::html::parse(
+        r#"
         <form action="/login">
           <input id="login" autocomplete="username">
           <input id="password" type="password">
@@ -2220,17 +2564,48 @@ fn credentials_can_be_filled_into_matching_https_login_controls() {
           <button formaction="https://other.example/log">Continue</button>
         </form>
         <input id="otp" autocomplete="one-time-code">
-    "#);
+    "#,
+    );
     let site = "https://vault.example";
     let source = Url::parse(site).unwrap();
     let id = |name| doc.element_by_id(name).unwrap();
     assert_eq!(paired_login(&doc, id("password")), Some(id("login")));
     assert_eq!(paired_login(&doc, id("second")), None);
-    assert!(can_fill_credential(&doc, &source, id("first"), site, CredentialField::Login));
-    assert!(can_fill_credential(&doc, &source, id("second"), site, CredentialField::Password));
-    assert!(!can_fill_credential(&doc, &source, id("unsafe"), site, CredentialField::Password));
-    assert!(!can_fill_credential(&doc, &source, id("otp"), site, CredentialField::Login));
-    assert!(!can_fill_credential(&doc, &source, id("password"), "https://other.example", CredentialField::Password));
+    assert!(can_fill_credential(
+        &doc,
+        &source,
+        id("first"),
+        site,
+        CredentialField::Login
+    ));
+    assert!(can_fill_credential(
+        &doc,
+        &source,
+        id("second"),
+        site,
+        CredentialField::Password
+    ));
+    assert!(!can_fill_credential(
+        &doc,
+        &source,
+        id("unsafe"),
+        site,
+        CredentialField::Password
+    ));
+    assert!(!can_fill_credential(
+        &doc,
+        &source,
+        id("otp"),
+        site,
+        CredentialField::Login
+    ));
+    assert!(!can_fill_credential(
+        &doc,
+        &source,
+        id("password"),
+        "https://other.example",
+        CredentialField::Password
+    ));
 }
 
 #[cfg(test)]
@@ -2247,22 +2622,51 @@ mod history_tests {
         let network = Network::default();
         let (sender, _) = mpsc::channel();
         let mut session = Session::new(sender, network.clone(), 100);
-        session.page = Some(network.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false)).unwrap());
+        session.page = Some(
+            network
+                .load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+                .unwrap(),
+        );
         let page = session.page.as_mut().unwrap();
-        page.scripts().evaluate("document.body.innerHTML = '<input id=upload type=file>';").unwrap();
+        page.scripts()
+            .evaluate("document.body.innerHTML = '<input id=upload type=file>';")
+            .unwrap();
         let id = page.document().element_by_id("upload").unwrap();
-        page.scripts().select_files(id, vec![forms::SelectedFile {
-            name: "saved.txt".into(), mime: "text/plain".into(), modified: 0, bytes: b"saved".to_vec().into(),
-        }]).unwrap();
+        page.scripts()
+            .select_files(
+                id,
+                vec![forms::SelectedFile {
+                    name: "saved.txt".into(),
+                    mime: "text/plain".into(),
+                    modified: 0,
+                    bytes: b"saved".to_vec().into(),
+                }],
+            )
+            .unwrap();
         page.scripts().evaluate("let events = 0; const input = document.querySelector('#upload'); input.onchange = () => events++;").unwrap();
         session.version = 4;
         session.pending_file_picker = Some(id);
-        session.handle(Command::SelectFiles { id, version: 4, files: None, error: None });
+        session.handle(Command::SelectFiles {
+            id,
+            version: 4,
+            files: None,
+            error: None,
+        });
         assert_eq!(session.pending_file_picker, None);
         session.pending_file_picker = Some(id);
-        session.handle(Command::SelectFiles { id, version: 3, files: Some(Vec::new()), error: None });
+        session.handle(Command::SelectFiles {
+            id,
+            version: 3,
+            files: Some(Vec::new()),
+            error: None,
+        });
         assert_eq!(session.pending_file_picker, Some(id));
-        session.handle(Command::SelectFiles { id, version: 4, files: None, error: Some("ファイルの上限を超えています。".into()) });
+        session.handle(Command::SelectFiles {
+            id,
+            version: 4,
+            files: None,
+            error: Some("ファイルの上限を超えています。".into()),
+        });
         assert_eq!(session.pending_file_picker, None);
         assert_eq!(session.page.as_mut().unwrap().scripts().evaluate("input.files.length === 1 && input.files[0].name === 'saved.txt' && events === 0").unwrap(), Value::Boolean(true));
     }
@@ -2272,24 +2676,54 @@ mod history_tests {
         let network = Network::default();
         let (sender, _) = mpsc::channel();
         let mut session = Session::new(sender, network.clone(), 100);
-        let home = || network.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false)).unwrap();
+        let home = || {
+            network
+                .load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+                .unwrap()
+        };
         session.page = Some(home());
         assert!(session.can_discard(), "a clean idle page is eligible");
         session.loading = true;
         assert!(!session.can_discard());
         session.loading = false;
-        session.page.as_mut().unwrap().scripts().evaluate("document.querySelector('input').value = 'unfinished work'").unwrap();
+        session
+            .page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate("document.querySelector('input').value = 'unfinished work'")
+            .unwrap();
         assert!(!session.can_discard(), "entered input must survive");
         session.page = Some(home());
-        session.page.as_mut().unwrap().scripts().evaluate("addEventListener('beforeunload', () => {})").unwrap();
+        session
+            .page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate("addEventListener('beforeunload', () => {})")
+            .unwrap();
         assert!(!session.can_discard(), "unload protection must survive");
         for tag in ["iframe", "audio", "video"] {
             session.page = Some(home());
-            session.page.as_mut().unwrap().scripts().evaluate(&format!("document.body.appendChild(document.createElement('{tag}'))")).unwrap();
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate(&format!(
+                    "document.body.appendChild(document.createElement('{tag}'))"
+                ))
+                .unwrap();
             assert!(!session.can_discard(), "{tag} must remain live");
         }
         session.page = Some(home());
-        session.page.as_mut().unwrap().scripts().evaluate("document.body.setAttribute('contenteditable','true')").unwrap();
+        session
+            .page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate("document.body.setAttribute('contenteditable','true')")
+            .unwrap();
         assert!(!session.can_discard());
     }
 

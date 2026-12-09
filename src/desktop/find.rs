@@ -102,7 +102,10 @@ impl SelectionItem {
         match *self {
             Self::Text(run) => {
                 let run = &index.runs[run];
-                run.text.selectable.then(|| intersect(run.rect, run.clip)).flatten()
+                run.text
+                    .selectable
+                    .then(|| intersect(run.rect, run.clip))
+                    .flatten()
             }
             Self::Image { rect, .. } => Some(rect),
         }
@@ -321,7 +324,10 @@ impl TextPosition {
         let index = Index::new(page, page.container);
         let (x, y) = point;
         let distance = |value: f64, start: f64, end: f64| (start - value).max(value - end).max(0.0);
-        let (run, target, bounds) = index.selection.iter().enumerate()
+        let (run, target, bounds) = index
+            .selection
+            .iter()
+            .enumerate()
             .filter_map(|(i, item)| item.bounds(&index).map(|rect| (i, item, rect)))
             .filter(|(_, _, rect)| !exact || rect.contains(x, y))
             .min_by(|(_, _, a), (_, _, b)| {
@@ -333,7 +339,11 @@ impl TextPosition {
         let byte = match *target {
             SelectionItem::Text(target) => {
                 let target = &index.runs[target];
-                RasterMeasurer::new().ok()?.text_offset(&target.text.font, &target.text.text, x - target.rect.x)
+                RasterMeasurer::new().ok()?.text_offset(
+                    &target.text.font,
+                    &target.text.text,
+                    x - target.rect.x,
+                )
             }
             SelectionItem::Image { .. } => usize::from(x >= bounds.x + bounds.width / 2.0),
         };
@@ -347,7 +357,14 @@ impl TextSelection {
         let Some((run, last)) = index.selection.iter().enumerate().next_back() else {
             return Self::default();
         };
-        Self::extract(&index, TextPosition::default(), TextPosition { run, byte: last.len(&index) })
+        Self::extract(
+            &index,
+            TextPosition::default(),
+            TextPosition {
+                run,
+                byte: last.len(&index),
+            },
+        )
     }
 
     pub(super) fn between(page: &LayoutPage, a: TextPosition, b: TextPosition) -> Self {
@@ -359,7 +376,13 @@ impl TextSelection {
         let mut raster = RasterMeasurer::new().ok();
         let mut previous = None;
         let mut images = 0;
-        for (position, item) in index.selection.iter().enumerate().take(end.run + 1).skip(start.run) {
+        for (position, item) in index
+            .selection
+            .iter()
+            .enumerate()
+            .take(end.run + 1)
+            .skip(start.run)
+        {
             if output.rects.len() >= 16_384 {
                 break;
             }
@@ -387,8 +410,16 @@ impl TextSelection {
                 }
                 index
             };
-            let left = if position == start.run { boundary(start.byte) } else { 0 };
-            let right = if position == end.run { boundary(end.byte) } else { value.len() };
+            let left = if position == start.run {
+                boundary(start.byte)
+            } else {
+                0
+            };
+            let right = if position == end.run {
+                boundary(end.byte)
+            } else {
+                value.len()
+            };
             if left >= right {
                 continue;
             }
@@ -411,9 +442,14 @@ impl TextSelection {
                 output.rects.extend(intersect(run.rect, run.clip));
             } else if let Some(raster) = &mut raster {
                 for (left, right) in raster.text_ranges(&run.text.font, value, left, right) {
-                    output.rects.extend(intersect(Rect {
-                        x: run.rect.x + left, width: right - left, ..run.rect
-                    }, run.clip));
+                    output.rects.extend(intersect(
+                        Rect {
+                            x: run.rect.x + left,
+                            width: right - left,
+                            ..run.rect
+                        },
+                        run.clip,
+                    ));
                 }
             }
         }
@@ -427,15 +463,26 @@ impl TextSelection {
 #[cfg(test)]
 #[test]
 fn selection_ranges_include_images_without_treating_them_as_text() {
-    let doc = crate::html::parse(r#"<style>body{margin:0}p{margin:0}</style>
-        <p>Before</p><img id="picture" width="30" height="10"><p>After</p>"#);
+    let doc = crate::html::parse(
+        r#"<style>body{margin:0}p{margin:0}</style>
+        <p>Before</p><img id="picture" width="30" height="10"><p>After</p>"#,
+    );
     let node = doc.element_by_id("picture").unwrap();
     let mut resources = crate::resources::Resources::default();
-    resources.images.insert(node, Arc::new(crate::resources::RasterImage::transparent(30, 10).unwrap()));
-    let page = crate::layout::layout_with_resources(
-        &doc, &resources, crate::css::Viewport::default(), &mut RasterMeasurer::new().unwrap(),
+    resources.images.insert(
+        node,
+        Arc::new(crate::resources::RasterImage::transparent(30, 10).unwrap()),
     );
-    let (rect, _) = page.fragments().find(|(_, fragment)| matches!(fragment.kind, FragmentKind::Image(_))).unwrap();
+    let page = crate::layout::layout_with_resources(
+        &doc,
+        &resources,
+        crate::css::Viewport::default(),
+        &mut RasterMeasurer::new().unwrap(),
+    );
+    let (rect, _) = page
+        .fragments()
+        .find(|(_, fragment)| matches!(fragment.kind, FragmentKind::Image(_)))
+        .unwrap();
     let start = TextPosition::hit(&page, (rect.x + 2.0, rect.y + 2.0), true).unwrap();
     let end = TextPosition::hit(&page, (rect.right() - 2.0, rect.y + 2.0), true).unwrap();
     let image = TextSelection::between(&page, start, end);
@@ -450,10 +497,12 @@ fn selection_ranges_include_images_without_treating_them_as_text() {
 #[test]
 fn selection_keeps_unicode_and_inline_spacing_and_excludes_nonselectable_text() {
     let page = crate::layout::layout(
-        &crate::html::parse(r#"
+        &crate::html::parse(
+            r#"
             <style>body{margin:0}p{margin:0} .locked{user-select:none}</style>
             <p>日<span>本</span> 語</p><p class=locked>private</p><p>Tail</p>
-        "#),
+        "#,
+        ),
         crate::css::Viewport::default(),
         &mut RasterMeasurer::new().unwrap(),
     );

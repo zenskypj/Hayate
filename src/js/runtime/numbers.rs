@@ -151,11 +151,9 @@ impl Realm {
                 let digits = self.as_number(digits)?;
                 let digits = if digits.is_nan() { 0.0 } else { digits.trunc() };
                 if !(0.0..=100.0).contains(&digits) {
-                    return Err(Error::new(
-                        ErrorKind::Range,
-                        "invalid number of fraction digits",
-                    )
-                    .into());
+                    return Err(
+                        Error::new(ErrorKind::Range, "invalid number of fraction digits").into(),
+                    );
                 }
                 let text = format!("{value:.*e}", digits as usize);
                 return Ok(Value::String(text.as_str().into()));

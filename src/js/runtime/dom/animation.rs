@@ -9,8 +9,8 @@
 use super::{
     Error, ErrorKind, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value, forms,
 };
-use crate::js::runtime::{properties::Attributes, timers};
 use crate::html::{Document, InsertPosition, Namespace, NodeKind};
+use crate::js::runtime::{properties::Attributes, timers};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::js::runtime) enum Method {
@@ -129,10 +129,14 @@ impl Realm {
             ("playbackRate", Method::SetPlaybackRate),
         ] {
             let setter = self.animation_function(&format!("set {name}"), 1, method);
-            let getter = self.animation_function(&format!("get {name}"), 0, match name {
-                "currentTime" => Method::CurrentTime,
-                _ => Method::PlaybackRate,
-            });
+            let getter = self.animation_function(
+                &format!("get {name}"),
+                0,
+                match name {
+                    "currentTime" => Method::CurrentTime,
+                    _ => Method::PlaybackRate,
+                },
+            );
             self.objects[prototype.0].descriptors.insert(
                 name.into(),
                 Attributes::accessor(Value::Object(getter), Value::Object(setter)),
@@ -277,9 +281,9 @@ impl Realm {
                     return Err(Error::new(ErrorKind::Type, "Animation receiver required").into());
                 };
                 match method {
-                    Method::PlayState => {
-                        Ok(Value::String(self.animation_state(*id)?.play_state.name().into()))
-                    }
+                    Method::PlayState => Ok(Value::String(
+                        self.animation_state(*id)?.play_state.name().into(),
+                    )),
                     Method::CurrentTime => {
                         Ok(Value::Number(self.animation_state(*id)?.current_time))
                     }
@@ -393,17 +397,11 @@ impl Realm {
                     self.remove_style_property(node, property);
                 }
                 let style_node = self.animation_state(id)?.style_node;
-                self.dom
-                    .as_mut()
-                    .unwrap()
-                    .document
-                    .detach(style_node);
+                self.dom.as_mut().unwrap().document.detach(style_node);
                 let finished = self.animation_state(id)?.finished;
                 self.animation_state_mut(id)?.play_state = PlayState::Idle;
-                let error = self.dom_exception(
-                    "AbortError".into(),
-                    "the animation was cancelled".into(),
-                )?;
+                let error =
+                    self.dom_exception("AbortError".into(), "the animation was cancelled".into())?;
                 self.settle(finished, error, true);
             }
             Method::Finish => {
@@ -416,7 +414,11 @@ impl Realm {
             }
             Method::Reverse => {
                 let direction = self.animation_state(id)?.direction.clone();
-                let reversed = if direction == "reverse" { "normal" } else { "reverse" };
+                let reversed = if direction == "reverse" {
+                    "normal"
+                } else {
+                    "reverse"
+                };
                 self.set_style_property(node, "animationDirection", reversed.into());
                 self.animation_state_mut(id)?.direction = reversed.into();
             }
@@ -636,12 +638,11 @@ impl Realm {
             },
             head,
         )?;
-        let _ = self
-            .dom
-            .as_mut()
-            .unwrap()
-            .document
-            .insert_dom(head, Some(style), InsertPosition::Before(None));
+        let _ = self.dom.as_mut().unwrap().document.insert_dom(
+            head,
+            Some(style),
+            InsertPosition::Before(None),
+        );
         self.dom
             .as_mut()
             .unwrap()

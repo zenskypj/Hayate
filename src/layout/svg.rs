@@ -39,7 +39,12 @@ impl IntrinsicSize {
     }
 }
 
-pub(super) fn intrinsic_size(node: &Node, font: f64, root: f64, viewport: Viewport) -> IntrinsicSize {
+pub(super) fn intrinsic_size(
+    node: &Node,
+    font: f64,
+    root: f64,
+    viewport: Viewport,
+) -> IntrinsicSize {
     let dimension = |name| svg_intrinsic_length(node.attribute(name)?, font, root, viewport);
     let viewbox_ratio = node.attribute("viewBox").and_then(|viewbox| {
         let mut values = viewbox
@@ -58,7 +63,11 @@ pub(super) fn intrinsic_size(node: &Node, font: f64, root: f64, viewport: Viewpo
         .filter(|&(width, height)| width > 0.0 && height > 0.0)
         .map(|(width, height)| width / height)
         .or(viewbox_ratio);
-    IntrinsicSize { width, height, ratio }
+    IntrinsicSize {
+        width,
+        height,
+        ratio,
+    }
 }
 
 /// Rasterised inline SVG artwork, shared across layout passes and invalidated

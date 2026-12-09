@@ -33,7 +33,8 @@ fn bounds(page: &LayoutPage, document: &Document, id: &str) -> Rect {
 
 #[test]
 fn svg_viewbox_provides_a_ratio_without_inventing_intrinsic_dimensions() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>body{margin:0} .narrow{width:24px} .flex{display:flex;width:100px}
         .flex div{flex:0 0 55px;height:1px} .shrink{display:inline-block}
         .percent{width:100px;height:60px} .relative{width:100px;font-size:12px}
@@ -48,7 +49,8 @@ fn svg_viewbox_provides_a_ratio_without_inventing_intrinsic_dimensions() {
         <div class=positioned><svg id=abs viewBox="0 0 2 1" style="position:absolute;left:10px"></svg></div>
         <div class=narrow><svg id=fixed viewBox="0 0 2 1" width="30" height="30" style="height:10px"></svg></div>
         <div class=narrow><svg id=fallback></svg></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 640.0);
     for (id, expected) in [
         ("block", (24.0, 24.0)),
@@ -69,7 +71,8 @@ fn svg_viewbox_provides_a_ratio_without_inventing_intrinsic_dimensions() {
 
 #[test]
 fn positioned_auto_margins_use_the_inset_space_and_fixed_boxes_use_the_viewport() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 8px }
         .parent { position: relative; margin-left: 40px; width: 800px; height: 100px }
@@ -79,7 +82,8 @@ fn positioned_auto_margins_use_the_inset_space_and_fixed_boxes_use_the_viewport(
         #edge { position: fixed; right: 10%; bottom: 10px; width: 60px; height: 20px }
         </style>
         <div class="parent"><div id="fixed"></div><div id="absolute"></div><div id="edge"></div></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 1280.0);
     let fixed = bounds(&page, &document, "fixed");
     let absolute = bounds(&page, &document, "absolute");
@@ -91,7 +95,8 @@ fn positioned_auto_margins_use_the_inset_space_and_fixed_boxes_use_the_viewport(
 
 #[test]
 fn absolute_insets_use_the_initial_containing_block_across_static_ancestors() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 8px }
         .static { width: 200px; margin: 20px 30px 0 }
@@ -106,7 +111,8 @@ fn absolute_insets_use_the_initial_containing_block_across_static_ancestors() {
             <div class="target" id="static-y"></div>
         </div>
         <div class="local"><div class="target" id="local"></div></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 1280.0);
     for (id, expected) in [
         ("panel", (1052.0, 15.0, 20.0)),
@@ -121,20 +127,27 @@ fn absolute_insets_use_the_initial_containing_block_across_static_ancestors() {
 
 #[test]
 fn iframe_frame_border_reflects_the_attribute_and_updates_layout() {
-    let mut script = ScriptPage::parse(r#"
+    let mut script = ScriptPage::parse(
+        r#"
         <iframe id="plain" width="100" height="30"></iframe>
         <iframe id="panel" width="100" height="30"></iframe>
         <iframe id="legacy" width="100" height="30" frameborder="false"></iframe>
         <iframe id="positive" width="100" height="30" frameborder=" 1px"></iframe>
         <iframe id="override" width="100" height="30" frameborder="0" style="border: 3px solid"></iframe>
-    "#, Limits::default());
-    script.evaluate(r##"
+    "#,
+        Limits::default(),
+    );
+    script
+        .evaluate(
+            r##"
         const panel = document.querySelector("#panel");
         if (panel.frameBorder !== "") throw new Error("missing frameBorder");
         panel.frameBorder = 0;
         if (panel.frameBorder !== "0" || panel.getAttribute("frameborder") !== "0")
             throw new Error("frameBorder did not reflect");
-    "##).unwrap();
+    "##,
+        )
+        .unwrap();
     let document = script.document();
     let page = calculate(document, 1280.0);
     for (id, expected) in [
@@ -170,12 +183,14 @@ fn document_rules_keep_valid_selectors_grouped_with_shadow_host() {
 
 #[test]
 fn block_children_of_inline_elements_still_fill_the_block_formatting_context() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>body { margin: 0 } header { display: flex; width: 100%; height: 30px; }
         .inner { margin-left: auto; width: 30px }</style>
         <site-section><span><header id="header"><div>Menu</div><div id="right" class="inner">End</div></header></span></site-section>
         <main id="main">Content</main>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 320.0);
     let header = bounds(&page, &document, "header");
     assert_eq!((header.x, header.width), (0.0, 320.0));
@@ -185,7 +200,8 @@ fn block_children_of_inline_elements_still_fill_the_block_formatting_context() {
 
 #[test]
 fn logical_insets_and_placeholder_styles_keep_a_floating_label_readable() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin:0 }
         .field { position:relative; width:200px; height:64px }
@@ -195,13 +211,17 @@ fn logical_insets_and_placeholder_styles_keep_a_floating_label_readable() {
         </style>
         <div class="field"><label id="label" for="email">Email address</label>
             <input id="email" placeholder="you@example.org"></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 320.0);
     let label = bounds(&page, &document, "label");
     assert_eq!((label.x, label.y), (16.0, 32.0));
     assert_eq!(label.width, 104.0);
     let input = document.element_by_id("email").unwrap();
-    let parts = page.fragments().filter(|(_, fragment)| fragment.node == Some(input)).collect::<Vec<_>>();
+    let parts = page
+        .fragments()
+        .filter(|(_, fragment)| fragment.node == Some(input))
+        .collect::<Vec<_>>();
     assert!(parts.iter().any(|(_, fragment)| {
         matches!(&fragment.kind, FragmentKind::Text(paint) if paint.text == "you@example.org" && paint.color.3 == 0)
     }));
@@ -212,7 +232,8 @@ fn logical_insets_and_placeholder_styles_keep_a_floating_label_readable() {
 
 #[test]
 fn a_flexible_grid_track_respects_a_grid_items_explicit_minimum_width() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin:0 }
         main { display:grid; width:240px; grid-template-columns:1fr; }
@@ -220,14 +241,16 @@ fn a_flexible_grid_track_respects_a_grid_items_explicit_minimum_width() {
         .nowrap { white-space:nowrap }
         </style>
         <main><article id="article"><div class="nowrap">A deliberately long row of content with no allowed line wrapping</div></article></main>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 300.0);
     assert_eq!(bounds(&page, &document, "article").width, 240.0);
 }
 
 #[test]
 fn grid_tracks_resolve_a_mixed_percentage_and_length_and_honor_legacy_gap() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         .layout { display:grid; grid-auto-flow:column; grid-gap:20px;
@@ -238,32 +261,43 @@ fn grid_tracks_resolve_a_mixed_percentage_and_length_and_honor_legacy_gap() {
         <div class="layout"><aside>Profile</aside><section id="main">
           <div style="font-size:40px;white-space:nowrap">An arbitrarily wide repository name</div>
         </section></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 620.0);
     let content = bounds(&page, &document, "main");
-    assert_eq!((content.x, content.width, content.right()), (140.0, 480.0, 620.0));
+    assert_eq!(
+        (content.x, content.width, content.right()),
+        (140.0, 480.0, 620.0)
+    );
 }
 
 #[test]
 fn a_clipped_positioned_descendant_does_not_take_up_inline_space() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin:0; font-size:16px }
         .assistive { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:rect(0 0 0 0) }
         </style>
         <div><span>Start<span class="assistive" id="assistive">Loading</span>End</span></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 320.0);
     assert_eq!(bounds(&page, &document, "assistive").width, 1.0);
-    let end = page.fragments().find_map(|(rect, fragment)| {
-        matches!(&fragment.kind, FragmentKind::Text(paint) if paint.text == "End").then_some(rect)
-    }).unwrap();
+    let end = page
+        .fragments()
+        .find_map(|(rect, fragment)| {
+            matches!(&fragment.kind, FragmentKind::Text(paint) if paint.text == "End")
+                .then_some(rect)
+        })
+        .unwrap();
     assert_eq!(end.x, 40.0);
 }
 
 #[test]
 fn a_grid_inside_a_flex_control_reserves_each_icon_and_label_track() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0; font-size: 16px }
         nav, a { display: flex }
@@ -276,7 +310,8 @@ fn a_grid_inside_a_flex_control_reserves_each_icon_and_label_track() {
         </style>
         <nav><a id="first"><span class="content"><b class="icon"></b><span id="label" class="label">Branches</span></span></a>
         <a id="second"><span class="content"><b class="icon"></b><span class="label">Tags</span></span></a></nav>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 320.0);
     let first = bounds(&page, &document, "first");
     let second = bounds(&page, &document, "second");
@@ -287,7 +322,8 @@ fn a_grid_inside_a_flex_control_reserves_each_icon_and_label_track() {
 
 #[test]
 fn position_only_background_resets_button_fill_and_inset_clips_hit_testing() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0; }
         button { position: absolute; left: 0; top: 0; width: 80px; height: 30px; background: 0 0; }
@@ -295,11 +331,14 @@ fn position_only_background_resets_button_fill_and_inset_clips_hit_testing() {
         #clipped:not(:focus):not(:active):not(:focus-within) { clip-path: inset(50%); }
         </style>
         <button id="button">Menu</button><div id="clipped"><a href="/">Alternate</a></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 320.0);
     let id = document.element_by_id("button").unwrap();
     let background = page.fragments().find_map(|(_, fragment)| {
-        if fragment.node == Some(id) && let FragmentKind::Box(paint) = &fragment.kind {
+        if fragment.node == Some(id)
+            && let FragmentKind::Box(paint) = &fragment.kind
+        {
             return Some(paint.background);
         }
         None
@@ -1084,12 +1123,16 @@ fn positioned_rowspan_uses_the_padding_box_of_the_full_cell() {
     assert!((pane.y - (cell.y + 2.0 + 102.0 * 0.10)).abs() < 1e-6);
     assert!((pane.height - 102.0 * 0.80).abs() < 1e-6);
     let auto_insets = bounds(&page, &document, "auto-insets");
-    assert_eq!((auto_insets.x, auto_insets.y), (cell.x + 10.0, cell.y + 10.0));
+    assert_eq!(
+        (auto_insets.x, auto_insets.y),
+        (cell.x + 10.0, cell.y + 10.0)
+    );
 }
 
 #[test]
 fn a_table_cell_height_is_a_minimum_for_its_inline_contents() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         table { border-collapse: collapse; width: 200px }
@@ -1099,7 +1142,8 @@ fn a_table_cell_height_is_a_minimum_for_its_inline_contents() {
         </style>
         <table><tr><td id=header><button id=button>Play</button> Track title<div id=cover></div></td></tr>
         <tr><td id=body>Contents</td></tr></table>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 200.0);
     let header = bounds(&page, &document, "header");
     let button = bounds(&page, &document, "button");
@@ -1119,7 +1163,8 @@ fn a_table_cell_height_is_a_minimum_for_its_inline_contents() {
 
 #[test]
 fn legacy_image_align_floats_and_can_be_overridden_by_css() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         h1 { margin: 0 }
@@ -1128,7 +1173,8 @@ fn legacy_image_align_floats_and_can_be_overridden_by_css() {
         <section><a href="/portrait"><img id=portrait width=60 height=100 align=RIGHT></a>
         <h1 id=heading>Heading</h1></section>
         <section style="clear:both"><img id=inline width=60 height=30 align=right></section>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 240.0);
     let portrait = bounds(&page, &document, "portrait");
     let heading = bounds(&page, &document, "heading");
@@ -1139,13 +1185,15 @@ fn legacy_image_align_floats_and_can_be_overridden_by_css() {
 
 #[test]
 fn ruby_centers_each_reading_above_its_base_without_fallback_punctuation() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0; font-size: 20px }
         p { margin: 0; text-align: center }
         </style>
         <p>前<ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp>京<rt>きょう</rt></ruby>後</p>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 240.0);
     let text = |value: &str| {
         page.fragments()
@@ -1684,7 +1732,10 @@ fn visual_properties_reach_computed_style_and_paint() {
     };
     let a = style("a");
     assert_eq!(a.opacity, 0.5);
-    assert_eq!(a.radius, [12.0, 4.0, 12.0, 4.0].map(|px| [kaze::css::Length::px(px); 2]));
+    assert_eq!(
+        a.radius,
+        [12.0, 4.0, 12.0, 4.0].map(|px| [kaze::css::Length::px(px); 2])
+    );
     let gradient = a.background_image.as_ref().unwrap();
     assert_eq!(gradient.angle, 90.0);
     assert_eq!(gradient.stops[0], (0.0, Color(255, 0, 0, 255)));
@@ -1705,15 +1756,20 @@ fn visual_properties_reach_computed_style_and_paint() {
 
 #[test]
 fn elliptical_border_radii_cascade_and_serialize_per_corner() {
-    let mut script = ScriptPage::parse(r#"
+    let mut script = ScriptPage::parse(
+        r#"
         <style>
         .shape { border-radius: 30% 8px 6px / 10px 20%; border-top-right-radius: 12px }
         .shape { border-bottom-left-radius: -1px; border-bottom-right-radius: initial }
         .child { border-top-left-radius: inherit }
         </style>
         <div class="shape"><div class="child"></div></div>
-    "#, Limits::default());
-    script.evaluate(r#"
+    "#,
+        Limits::default(),
+    );
+    script
+        .evaluate(
+            r#"
         const shape = getComputedStyle(document.querySelector(".shape"));
         const child = getComputedStyle(document.querySelector(".child"));
         const expected = [
@@ -1729,7 +1785,9 @@ fn elliptical_border_radii_cascade_and_serialize_per_corner() {
         }
         if (child.borderTopLeftRadius !== "30% 10px")
             throw new Error("The longhand did not inherit");
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -1866,7 +1924,8 @@ fn isolated_negative_layers_and_filled_animations_keep_controls_visible() {
 
 #[test]
 fn named_size_queries_follow_the_container_content_box() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         .shell { container: cards / inline-size; width: 60%; padding: 12px }
@@ -1876,16 +1935,30 @@ fn named_size_queries_follow_the_container_content_box() {
         @container (min-width: 120px) { #item { height: 30px } }
         </style>
         <main class="shell"><section class="inner"><div id="item"></div></section></main>
-    "#);
+    "#,
+    );
     let small = calculate(&document, 320.0);
     let large = calculate(&document, 480.0);
-    assert_eq!((bounds(&small, &document, "item").width, bounds(&small, &document, "item").height), (20.0, 10.0));
-    assert_eq!((bounds(&large, &document, "item").width, bounds(&large, &document, "item").height), (80.0, 30.0));
+    assert_eq!(
+        (
+            bounds(&small, &document, "item").width,
+            bounds(&small, &document, "item").height
+        ),
+        (20.0, 10.0)
+    );
+    assert_eq!(
+        (
+            bounds(&large, &document, "item").width,
+            bounds(&large, &document, "item").height
+        ),
+        (80.0, 30.0)
+    );
 }
 
 #[test]
 fn subgrid_items_share_parent_columns_and_rows() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         main { display: grid; grid-template-columns: 40px 80px 100px;
@@ -1896,17 +1969,25 @@ fn subgrid_items_share_parent_columns_and_rows() {
         #last { grid-area: 2 / 2 }
         </style>
         <main><section><div id="first"></div><div id="last"></div></section></main>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 300.0);
     let first = bounds(&page, &document, "first");
     let last = bounds(&page, &document, "last");
-    assert_eq!((first.x, first.y, first.width, first.height), (50.0, 35.0, 80.0, 60.0));
-    assert_eq!((last.x, last.y, last.width, last.height), (140.0, 105.0, 100.0, 80.0));
+    assert_eq!(
+        (first.x, first.y, first.width, first.height),
+        (50.0, 35.0, 80.0, 60.0)
+    );
+    assert_eq!(
+        (last.x, last.y, last.width, last.height),
+        (140.0, 105.0, 100.0, 80.0)
+    );
 }
 
 #[test]
 fn container_units_use_the_nearest_container_supporting_each_axis() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         main { width: 280px; height: 120px; container-type: size }
@@ -1914,7 +1995,8 @@ fn container_units_use_the_nearest_container_supporting_each_axis() {
         #target { width: 50cqw; height: 25cqb }
         </style>
         <main><section><div id=target></div></section></main>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 500.0);
     let target = bounds(&page, &document, "target");
     assert_eq!((target.width, target.height), (50.0, 30.0));
@@ -1922,7 +2004,8 @@ fn container_units_use_the_nearest_container_supporting_each_axis() {
 
 #[test]
 fn text_align_positions_text_physically_and_respects_direction_for_start_and_end() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         p { width: 100px; margin: 0; font-size: 10px }
@@ -1931,17 +2014,22 @@ fn text_align_positions_text_physically_and_respects_direction_for_start_and_end
         </style>
         <p class=left>Left</p><p class=middle>Cent</p><p class=right>Rght</p>
         <p class=rtl>Strt</p><p class="rtl end">Ends</p>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 180.0);
-    let positions = page.fragments().filter_map(|(rect, fragment)| {
-        matches!(fragment.kind, FragmentKind::Text(_)).then_some(rect.x)
-    }).collect::<Vec<_>>();
+    let positions = page
+        .fragments()
+        .filter_map(|(rect, fragment)| {
+            matches!(fragment.kind, FragmentKind::Text(_)).then_some(rect.x)
+        })
+        .collect::<Vec<_>>();
     assert_eq!(positions, [0.0, 40.0, 80.0, 80.0, 0.0]);
 }
 
 #[test]
 fn logical_margin_and_padding_longhands_follow_the_writing_mode() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body{margin:0}
         .lead{width:10px;height:10px;display:inline-block}
@@ -1950,10 +2038,14 @@ fn logical_margin_and_padding_longhands_follow_the_writing_mode() {
         </style>
         <div class="start" id="start"></div>
         <div class="pad" id="pad"></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 200.0);
     let start = bounds(&page, &document, "start");
-    assert_eq!(start.x, 20.0, "margin-inline-start is the left margin in LTR");
+    assert_eq!(
+        start.x, 20.0,
+        "margin-inline-start is the left margin in LTR"
+    );
     assert_eq!(start.y, 7.0, "margin-block-start is the top margin");
     let pad = bounds(&page, &document, "pad");
     assert_eq!(pad.width, 15.0, "padding-inline-start widens a content-box");
@@ -1966,7 +2058,8 @@ fn percentage_heights_use_the_used_height_only_where_css_defines_a_basis() {
     // height of its containing block even when that height is `auto`; an
     // in-flow child does not, because CSS says such a percentage computes to
     // `auto` (Chrome agrees).
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         #cb { position: relative; width: 100px }
@@ -1978,7 +2071,8 @@ fn percentage_heights_use_the_used_height_only_where_css_defines_a_basis() {
         </style>
         <div id=cb><div id=content></div><div id=abs></div><div id=block></div></div>
         <div id=fixed-cb><div id=inner></div></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 200.0);
     let cb = bounds(&page, &document, "cb");
     assert_eq!(cb.height, 20.0);
@@ -1990,7 +2084,8 @@ fn percentage_heights_use_the_used_height_only_where_css_defines_a_basis() {
 
 #[test]
 fn rtl_inline_boxes_are_ordered_from_the_right() {
-    let document = parse(r#"
+    let document = parse(
+        r#"
         <style>
         body { margin: 0 }
         .host { width: 300px }
@@ -1999,7 +2094,8 @@ fn rtl_inline_boxes_are_ordered_from_the_right() {
         </style>
         <div id=ltr class=host><span id=la class=b></span><span id=lb class=b></span></div>
         <div id=rtl class=host><span id=ra class=b></span><span id=rb class=b></span></div>
-    "#);
+    "#,
+    );
     let page = calculate(&document, 400.0);
     // LTR: declaration order left to right.
     assert_eq!(bounds(&page, &document, "la").x, 0.0);
@@ -2012,7 +2108,8 @@ fn rtl_inline_boxes_are_ordered_from_the_right() {
 
 #[test]
 fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
-    let document = parse(r#"<!doctype html><style>
+    let document = parse(
+        r#"<!doctype html><style>
       #mix { color: color-mix(in srgb, red 25%, blue 25%) }
       #alpha { color: color-mix(in srgb, transparent, red) }
       #normal { color: light-dark(red, blue) }
@@ -2024,11 +2121,19 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
       #env { padding: env(safe-area-inset-top, 20px) env(titlebar-area-width, 12px);
              width: calc(100px - env(titlebar-area-width, 12px)); }
     </style><div id=mix></div><div id=alpha></div><div id=normal></div>
-    <div id=dark></div><div id=nested></div><div id=unsupported></div><div id=zero></div><div id=env></div>"#);
+    <div id=dark></div><div id=nested></div><div id=unsupported></div><div id=zero></div><div id=env></div>"#,
+    );
     let viewport = Viewport::default();
     let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
-    let style = |id| cascade.computed(&document, document.element_by_id(id).unwrap(),
-        &kaze::css::ComputedStyle::default(), 16.0, viewport);
+    let style = |id| {
+        cascade.computed(
+            &document,
+            document.element_by_id(id).unwrap(),
+            &kaze::css::ComputedStyle::default(),
+            16.0,
+            viewport,
+        )
+    };
     assert_eq!(style("mix").color, Color(128, 0, 128, 128));
     assert_eq!(style("alpha").color, Color(255, 0, 0, 128));
     assert_eq!(style("normal").color, Color(255, 0, 0, 255));
@@ -2036,43 +2141,71 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
     assert_eq!(style("nested").background, Color(191, 0, 0, 255));
     assert_eq!(style("unsupported").color, Color(0, 128, 0, 255));
     assert_eq!(style("zero").color, Color(0, 128, 0, 255));
-    assert_eq!(style("env").padding.map(|length| length.resolve(500.0)), [0.0, 12.0, 0.0, 12.0]);
+    assert_eq!(
+        style("env").padding.map(|length| length.resolve(500.0)),
+        [0.0, 12.0, 0.0, 12.0]
+    );
     assert_eq!(style("env").width.resolve(500.0), Some(88.0));
 }
 
 #[test]
 fn text_overflow_ellipsis_trims_graphemes_and_does_not_change_dom_text() {
-    let document = parse(r#"<!doctype html><style>
+    let document = parse(
+        r#"<!doctype html><style>
       body { margin:0; font:16px sans-serif }
       div { width:40px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-    </style><div id=target>AéBCDEF</div><div id=rtl dir=rtl>ABCDEFG</div>"#);
+    </style><div id=target>AéBCDEF</div><div id=rtl dir=rtl>ABCDEFG</div>"#,
+    );
     let page = calculate(&document, 300.0);
-    let texts = page.fragments().filter_map(|(_, fragment)| match &fragment.kind {
-        FragmentKind::Text(text) => Some(text.text.as_str()), _ => None,
-    }).collect::<Vec<_>>();
+    let texts = page
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(texts, ["AéB", "…", "ABCD", "…"]);
-    assert_eq!(document.text_content(document.element_by_id("target").unwrap()), "AéBCDEF");
+    assert_eq!(
+        document.text_content(document.element_by_id("target").unwrap()),
+        "AéBCDEF"
+    );
     let rtl = bounds(&page, &document, "rtl");
-    let rtl_marker = page.fragments().find(|(rect, fragment)| rect.y >= rtl.y
-        && matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "…")).unwrap().0;
+    let rtl_marker = page
+        .fragments()
+        .find(|(rect, fragment)| {
+            rect.y >= rtl.y
+                && matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "…")
+        })
+        .unwrap()
+        .0;
     assert_eq!(rtl_marker.x, rtl.x);
 }
 
 #[test]
 fn line_clamp_counts_wrapped_lines_and_removes_hidden_fragment_hits() {
-    let document = parse(r#"<!doctype html><style>
+    let document = parse(
+        r#"<!doctype html><style>
       body { margin:0; font:16px sans-serif }
       #clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; width:40px }
       #plain { line-clamp:1; width:40px }
       #inactive { -webkit-line-clamp:1; width:40px }
-    </style><div id=clamped>abcd efgh ijkl mnop</div><div id=plain>abcd efgh</div><div id=inactive>abcd efgh</div>"#);
+    </style><div id=clamped>abcd efgh ijkl mnop</div><div id=plain>abcd efgh</div><div id=inactive>abcd efgh</div>"#,
+    );
     let page = calculate(&document, 300.0);
     assert_eq!(bounds(&page, &document, "clamped").height, 32.0);
     assert_eq!(bounds(&page, &document, "plain").height, 16.0);
     assert_eq!(bounds(&page, &document, "inactive").height, 32.0);
-    let texts = page.fragments().filter_map(|(_, fragment)| match &fragment.kind {
-        FragmentKind::Text(text) => Some(text.text.as_str()), _ => None,
-    }).collect::<Vec<_>>();
+    let texts = page
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(texts, ["abcd", "efgh", "…", "abcd", "…", "abcd", "efgh"]);
-    assert!(!texts.iter().any(|text| text.contains("ijkl") || text.contains("mnop")));
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.contains("ijkl") || text.contains("mnop"))
+    );
 }

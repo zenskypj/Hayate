@@ -85,11 +85,8 @@ impl Realm {
                 .insert(name.into(), attributes);
         }
         for (name, setter) in [("binaryType", true)] {
-            let getter = self.websocket_function(
-                &format!("get {name}"),
-                0,
-                Method::BinaryType(false),
-            );
+            let getter =
+                self.websocket_function(&format!("get {name}"), 0, Method::BinaryType(false));
             let setter = setter.then(|| {
                 Value::Object(self.websocket_function(
                     &format!("set {name}"),
@@ -148,7 +145,8 @@ impl Realm {
                         _ => unreachable!(),
                     })?;
                     for index in 0..length {
-                        let item = self.read_property(&value, &index.to_string().as_str().into())?;
+                        let item =
+                            self.read_property(&value, &index.to_string().as_str().into())?;
                         protocols.push(self.as_string(item)?.to_string_lossy());
                     }
                 }
@@ -156,10 +154,8 @@ impl Realm {
             }
         }
         let Some(target) = parse_websocket_url(&url) else {
-            let exception = self.dom_exception(
-                "SyntaxError".into(),
-                "invalid WebSocket URL".into(),
-            )?;
+            let exception =
+                self.dom_exception("SyntaxError".into(), "invalid WebSocket URL".into())?;
             return Err(Fault::Throw(exception));
         };
         if !valid_protocols(&protocols) {
@@ -188,7 +184,9 @@ impl Realm {
                     event_sender,
                 );
             })
-            .map_err(|error| Error::new(ErrorKind::Type, format!("cannot start socket: {error}")))?;
+            .map_err(|error| {
+                Error::new(ErrorKind::Type, format!("cannot start socket: {error}"))
+            })?;
         let socket = self.object(ObjectKind::WebSocket(Box::new(Socket {
             ready_state: CONNECTING,
             url: url.to_string(),
@@ -206,7 +204,9 @@ impl Realm {
             self.objects[socket.0].prototype = Some(prototype);
         }
         for name in ["onopen", "onmessage", "onerror", "onclose"] {
-            self.objects[socket.0].properties.insert(name.into(), Value::Null);
+            self.objects[socket.0]
+                .properties
+                .insert(name.into(), Value::Null);
         }
         Ok(Value::Object(socket))
     }
@@ -221,28 +221,18 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "WebSocket receiver required").into());
         };
         match method {
-            Method::Constructor => Err(Error::new(
-                ErrorKind::Type,
-                "WebSocket must be constructed with new",
-            )
-            .into()),
+            Method::Constructor => {
+                Err(Error::new(ErrorKind::Type, "WebSocket must be constructed with new").into())
+            }
             Method::ReadyState => {
                 let ObjectKind::WebSocket(socket) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "WebSocket receiver required",
-                    )
-                    .into());
+                    return Err(Error::new(ErrorKind::Type, "WebSocket receiver required").into());
                 };
                 Ok(Value::Number(f64::from(socket.ready_state)))
             }
             Method::Url | Method::Protocol | Method::Extensions | Method::BufferedAmount => {
                 let ObjectKind::WebSocket(socket) = &self.objects[id.0].kind else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "WebSocket receiver required",
-                    )
-                    .into());
+                    return Err(Error::new(ErrorKind::Type, "WebSocket receiver required").into());
                 };
                 Ok(match method {
                     Method::Url => Value::String(socket.url.as_str().into()),
@@ -264,11 +254,9 @@ impl Realm {
                     Ok(Value::Undefined)
                 } else {
                     let ObjectKind::WebSocket(socket) = &self.objects[id.0].kind else {
-                        return Err(Error::new(
-                            ErrorKind::Type,
-                            "WebSocket receiver required",
-                        )
-                        .into());
+                        return Err(
+                            Error::new(ErrorKind::Type, "WebSocket receiver required").into()
+                        );
                     };
                     Ok(Value::String(socket.binary_type.as_str().into()))
                 }
@@ -277,11 +265,9 @@ impl Realm {
                 let ready = match &self.objects[id.0].kind {
                     ObjectKind::WebSocket(socket) => socket.ready_state,
                     _ => {
-                        return Err(Error::new(
-                            ErrorKind::Type,
-                            "WebSocket receiver required",
-                        )
-                        .into());
+                        return Err(
+                            Error::new(ErrorKind::Type, "WebSocket receiver required").into()
+                        );
                     }
                 };
                 if ready != OPEN {
@@ -308,10 +294,8 @@ impl Realm {
                 } else {
                     let value = self.as_number(code)?;
                     if !(1000.0..=4999.0).contains(&value) {
-                        let exception = self.dom_exception(
-                            "SyntaxError".into(),
-                            "invalid close code".into(),
-                        )?;
+                        let exception =
+                            self.dom_exception("SyntaxError".into(), "invalid close code".into())?;
                         return Err(Fault::Throw(exception));
                     }
                     value as u16
@@ -347,11 +331,9 @@ impl Realm {
                 }
                 match self.buffer_source(id) {
                     Some(bytes) => Ok((0x2, bytes.to_vec())),
-                    None => Err(Error::new(
-                        ErrorKind::Type,
-                        "unsupported WebSocket payload",
-                    )
-                    .into()),
+                    None => {
+                        Err(Error::new(ErrorKind::Type, "unsupported WebSocket payload").into())
+                    }
                 }
             }
             _ => Err(Error::new(ErrorKind::Type, "unsupported WebSocket payload").into()),
@@ -411,11 +393,7 @@ impl Realm {
         (changed, errors)
     }
 
-    fn deliver_websocket(
-        &mut self,
-        id: ObjectId,
-        event: Event,
-    ) -> RuntimeResult<()> {
+    fn deliver_websocket(&mut self, id: ObjectId, event: Event) -> RuntimeResult<()> {
         match event {
             Event::Open(protocol) => {
                 if let ObjectKind::WebSocket(socket) = &mut self.objects[id.0].kind {
@@ -430,7 +408,10 @@ impl Realm {
                     "message",
                     false,
                     None,
-                    &[("data", Value::String(text.as_str().into())), ("origin", Value::String("".into()))],
+                    &[
+                        ("data", Value::String(text.as_str().into())),
+                        ("origin", Value::String("".into())),
+                    ],
                     true,
                 );
             }
@@ -504,9 +485,9 @@ fn valid_protocols(protocols: &[String]) -> bool {
     let mut seen = std::collections::HashSet::new();
     protocols.iter().all(|protocol| {
         !protocol.is_empty()
-            && protocol.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte)
-            })
+            && protocol
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte))
             && seen.insert(protocol)
     })
 }
@@ -583,11 +564,20 @@ fn run_socket(
             let mut chunk = [0u8; 8192];
             match connection.read(&mut chunk) {
                 Ok(0) => {
-                    events.try_send(Event::Closed(1006, String::new(), false)).ok();
+                    events
+                        .try_send(Event::Closed(1006, String::new(), false))
+                        .ok();
                     return Ok(());
                 }
                 Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error.to_string()),
             }
             while let Some(frame) = take_frame(&mut buffer)? {
@@ -596,9 +586,13 @@ fn run_socket(
                         if frame.fin {
                             if frame.opcode == 0x1 {
                                 let text = String::from_utf8_lossy(&frame.payload).to_string();
-                                events.try_send(Event::Text(text)).map_err(|error| error.to_string())?;
+                                events
+                                    .try_send(Event::Text(text))
+                                    .map_err(|error| error.to_string())?;
                             } else {
-                                events.try_send(Event::Binary(frame.payload)).map_err(|error| error.to_string())?;
+                                events
+                                    .try_send(Event::Binary(frame.payload))
+                                    .map_err(|error| error.to_string())?;
                             }
                         } else {
                             pending = Some((frame.opcode, frame.payload));
@@ -613,9 +607,13 @@ fn run_socket(
                             if frame.fin {
                                 if opcode == 0x1 {
                                     let text = String::from_utf8_lossy(&payload).to_string();
-                                    events.try_send(Event::Text(text)).map_err(|error| error.to_string())?;
+                                    events
+                                        .try_send(Event::Text(text))
+                                        .map_err(|error| error.to_string())?;
                                 } else {
-                                    events.try_send(Event::Binary(payload)).map_err(|error| error.to_string())?;
+                                    events
+                                        .try_send(Event::Binary(payload))
+                                        .map_err(|error| error.to_string())?;
                                 }
                             } else {
                                 pending = Some((opcode, payload));
@@ -653,7 +651,10 @@ fn run_socket(
 trait ReadWrite: Read + Write + Send {}
 impl<T: Read + Write + Send> ReadWrite for T {}
 
-fn tls_connect(stream: TcpStream, host: &str) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
+fn tls_connect(
+    stream: TcpStream,
+    host: &str,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     let config = CONFIG.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -668,8 +669,8 @@ fn tls_connect(stream: TcpStream, host: &str) -> Result<rustls::StreamOwned<rust
     });
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid TLS server name {host}"))?;
-    let connection = rustls::ClientConnection::new(config.clone(), name)
-        .map_err(|error| error.to_string())?;
+    let connection =
+        rustls::ClientConnection::new(config.clone(), name).map_err(|error| error.to_string())?;
     Ok(rustls::StreamOwned::new(connection, stream))
 }
 
@@ -693,7 +694,10 @@ fn handshake(
         request.push_str(&format!("Origin: {origin}\r\n"));
     }
     if !protocols.is_empty() {
-        request.push_str(&format!("Sec-WebSocket-Protocol: {}\r\n", protocols.join(", ")));
+        request.push_str(&format!(
+            "Sec-WebSocket-Protocol: {}\r\n",
+            protocols.join(", ")
+        ));
     }
     request.push_str("\r\n");
     stream
@@ -709,7 +713,14 @@ fn handshake(
         match stream.read(&mut byte) {
             Ok(0) => return Err("connection closed during handshake".into()),
             Ok(_) => header.push(byte[0]),
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
             Err(error) => return Err(error.to_string()),
         }
         if header.len() > 16 * 1024 {
@@ -736,7 +747,9 @@ fn handshake(
             _ => {}
         }
     }
-    let expected = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+    let expected = base64(&sha1(
+        format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+    ));
     if accept.as_deref() != Some(expected.as_str()) {
         return Err("invalid Sec-WebSocket-Accept".into());
     }
@@ -823,13 +836,17 @@ fn write_frame(stream: &mut Box<dyn ReadWrite>, opcode: u8, payload: &[u8]) -> R
         header.extend_from_slice(&(length as u64).to_be_bytes());
     }
     header.extend_from_slice(&mask);
-    stream.write_all(&header).map_err(|error| error.to_string())?;
+    stream
+        .write_all(&header)
+        .map_err(|error| error.to_string())?;
     let masked = payload
         .iter()
         .enumerate()
         .map(|(index, byte)| byte ^ mask[index % 4])
         .collect::<Vec<_>>();
-    stream.write_all(&masked).map_err(|error| error.to_string())?;
+    stream
+        .write_all(&masked)
+        .map_err(|error| error.to_string())?;
     stream.flush().map_err(|error| error.to_string())
 }
 

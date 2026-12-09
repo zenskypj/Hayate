@@ -1,8 +1,8 @@
 //! `DOMParser` builds a detached document from a string and hands it to script.
 
 use super::{Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
-use crate::js::runtime::properties::Attributes;
 use crate::html::{Document, InsertPosition, Namespace, NodeKind};
+use crate::js::runtime::properties::Attributes;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::js::runtime) enum Method {

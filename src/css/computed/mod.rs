@@ -20,13 +20,14 @@ use super::{
 };
 use crate::html::{Document, NodeId, forms::FormState};
 
-pub(crate) use grid::{GridRepeat, MAX_TRACKS};
 pub use grid::{GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Track, TrackBreadth};
+pub(crate) use grid::{GridRepeat, MAX_TRACKS};
 pub(crate) use paint_image::{PaintImage, PaintSize};
 pub use values::{BoxShadow, Color, Length, LinearGradient, ObjectFit, Size, TransformOp};
 use values::{
-    Units, aspect_ratio_value, box_shadow as box_shadow_value, color, corner_radius, deferred_size, ident, length,
-    linear_gradient, non_space, number, opacity, radius, size, transform_ops, transform_origin,
+    Units, aspect_ratio_value, box_shadow as box_shadow_value, color, corner_radius, deferred_size,
+    ident, length, linear_gradient, non_space, number, opacity, radius, size, transform_ops,
+    transform_origin,
 };
 
 pub(crate) fn svg_intrinsic_length(
@@ -44,7 +45,16 @@ pub(crate) fn svg_intrinsic_length(
         let [value] = values.as_slice() else {
             return None;
         };
-        size(value, Units { font, root, viewport, container: None })?.definite(None)?
+        size(
+            value,
+            Units {
+                font,
+                root,
+                viewport,
+                container: None,
+            },
+        )?
+        .definite(None)?
     };
     (absolute.is_finite() && absolute >= 0.0).then(|| absolute.min(100_000.0))
 }
@@ -221,11 +231,16 @@ fn container_names(values: &[&Component]) -> Option<Vec<String>> {
     if values.is_empty() {
         return None;
     }
-    values.iter().map(|value| {
-        let name = ident(value)?;
-        (!["none", "and", "or", "not", "default"].iter().any(|word| name.eq_ignore_ascii_case(word)))
+    values
+        .iter()
+        .map(|value| {
+            let name = ident(value)?;
+            (!["none", "and", "or", "not", "default"]
+                .iter()
+                .any(|word| name.eq_ignore_ascii_case(word)))
             .then(|| name.to_owned())
-    }).collect()
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -472,30 +487,23 @@ impl Cascade {
     ) -> Rc<ComputedStyle> {
         let entries = self.ordered(document, node, forms);
         if !self.share_styles {
-            return self.sample_transitions(node, Rc::new(self.compute_entries(
-                entries,
-                document,
+            return self.sample_transitions(
                 node,
-                parent,
-                root_font,
-                viewport,
-                false,
-            )));
+                Rc::new(
+                    self.compute_entries(
+                        entries, document, node, parent, root_font, viewport, false,
+                    ),
+                ),
+            );
         }
         let (signature, signature_high) = style_signature(document, node, &entries);
         let key = (Rc::as_ptr(parent) as usize, signature, signature_high);
         if let Some(shared) = self.style_cache.borrow().get(&key) {
             return self.sample_transitions(node, Rc::clone(shared));
         }
-        let computed = Rc::new(self.compute_entries(
-            entries,
-            document,
-            node,
-            parent,
-            root_font,
-            viewport,
-            false,
-        ));
+        let computed = Rc::new(
+            self.compute_entries(entries, document, node, parent, root_font, viewport, false),
+        );
         let mut cache = self.style_cache.borrow_mut();
         if cache.len() < 8192 {
             cache.insert(key, Rc::clone(&computed));
@@ -505,10 +513,18 @@ impl Cascade {
     }
 
     fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
-        let Some(transitions) = &self.transitions else { return style; };
-        let (style, active) = transitions.borrow_mut().sample_shared(node, style, self.animation_time,
-            super::media::prefers_reduced_motion());
-        if active { self.pending_animation.set(true); }
+        let Some(transitions) = &self.transitions else {
+            return style;
+        };
+        let (style, active) = transitions.borrow_mut().sample_shared(
+            node,
+            style,
+            self.animation_time,
+            super::media::prefers_reduced_motion(),
+        );
+        if active {
+            self.pending_animation.set(true);
+        }
         style
     }
 
@@ -522,8 +538,11 @@ impl Cascade {
         forms: Option<&FormState>,
     ) -> ComputedStyle {
         let entries = self.ordered(document, node, forms);
-        let style = self.compute_entries(entries, document, node, parent, root_font, viewport, false);
-        if self.transitions.is_none() { return style; }
+        let style =
+            self.compute_entries(entries, document, node, parent, root_font, viewport, false);
+        if self.transitions.is_none() {
+            return style;
+        }
         (*self.sample_transitions(node, Rc::new(style))).clone()
     }
 
@@ -540,13 +559,17 @@ impl Cascade {
         let entries = self.ordered_for(document, node, Some(forms), Some(pseudo));
         let placeholder = pseudo == super::PseudoElement::Placeholder;
         if entries.is_empty()
-            || !placeholder && !entries.iter().any(|entry| entry.declaration.name == "content")
+            || !placeholder
+                && !entries
+                    .iter()
+                    .any(|entry| entry.declaration.name == "content")
         {
             return None;
         }
         let result =
             self.compute_entries(entries, document, node, parent, root_font, viewport, true);
-        (placeholder || result.display != Display::None && result.content.is_some()).then_some(result)
+        (placeholder || result.display != Display::None && result.content.is_some())
+            .then_some(result)
     }
 
     fn compute_entries(
@@ -578,7 +601,9 @@ impl Cascade {
                             &mut remaining,
                             0,
                         )
-                        .unwrap_or_else(|| vec![Component::Token(Token::Ident("unset".to_owned()))]),
+                        .unwrap_or_else(|| {
+                            vec![Component::Token(Token::Ident("unset".to_owned()))]
+                        }),
                     )
                 } else {
                     std::borrow::Cow::Borrowed(declaration.as_slice())
@@ -611,10 +636,26 @@ impl Cascade {
             })
             .collect::<Vec<_>>();
         let is_root = !pseudo && document.node(node).parent == Some(Document::ROOT);
-        let container = self.container_units(document, node, viewport, pseudo, parent.writing_mode != WritingMode::HorizontalTb);
-        rollback::apply(&mut result, &resolved, parent, &initial,
-            Units { font: parent.font.size, root: root_font, container, viewport },
-            rollback::Pass::ColorScheme);
+        let container = self.container_units(
+            document,
+            node,
+            viewport,
+            pseudo,
+            parent.writing_mode != WritingMode::HorizontalTb,
+        );
+        rollback::apply(
+            &mut result,
+            &resolved,
+            parent,
+            &initial,
+            Units {
+                font: parent.font.size,
+                root: root_font,
+                container,
+                viewport,
+            },
+            rollback::Pass::ColorScheme,
+        );
         rollback::apply(
             &mut result,
             &resolved,
@@ -642,7 +683,12 @@ impl Cascade {
             units,
             rollback::Pass::Remainder,
         );
-        if let Some(frames) = result.animation.name.as_ref().and_then(|name| self.keyframes.get(name)) {
+        if let Some(frames) = result
+            .animation
+            .name
+            .as_ref()
+            .and_then(|name| self.keyframes.get(name))
+        {
             let (progress, active) = result.animation.sample(self.animation_time);
             if active && result.display != Display::None {
                 self.pending_animation.set(true);
@@ -650,12 +696,18 @@ impl Cascade {
             if let Some(progress) = progress {
                 let base = result.clone();
                 for &name in animation::PROPERTIES {
-                    if entries.iter().any(|entry| entry.declaration.important && entry.declaration.name == name) {
+                    if entries
+                        .iter()
+                        .any(|entry| entry.declaration.important && entry.declaration.name == name)
+                    {
                         continue;
                     }
                     let mut before = None;
                     let mut after = None;
-                    for (offset, declaration) in frames.iter().filter(|(_, declaration)| declaration.name == name) {
+                    for (offset, declaration) in frames
+                        .iter()
+                        .filter(|(_, declaration)| declaration.name == name)
+                    {
                         if *offset <= progress {
                             before = Some((*offset, declaration));
                         } else if after.is_none_or(|(position, _)| *offset == position) {
@@ -671,9 +723,13 @@ impl Cascade {
                         let mut style = base.clone();
                         let offset = if let Some((offset, declaration)) = frame {
                             let mut remaining = 16_384;
-                            if let Some(value) = substitute(&declaration.value, &base.custom,
-                                &mut HashSet::new(), &mut remaining, 0)
-                            {
+                            if let Some(value) = substitute(
+                                &declaration.value,
+                                &base.custom,
+                                &mut HashSet::new(),
+                                &mut remaining,
+                                0,
+                            ) {
                                 style.apply(name, &value, parent, &initial, units);
                             }
                             offset
@@ -685,7 +741,9 @@ impl Cascade {
                     let (start, from) = apply_frame(before, 0.0);
                     let (end, to) = apply_frame(after, 1.0);
                     let position = if end > start && progress != start {
-                        base.animation.timing.map((progress - start) / (end - start))
+                        base.animation
+                            .timing
+                            .map((progress - start) / (end - start))
                     } else {
                         0.0
                     };
@@ -788,7 +846,9 @@ impl ComputedStyle {
                 None => return false,
             };
             scheme_values.as_slice()
-        } else { input };
+        } else {
+            input
+        };
         let values = non_space(input);
         let first = match values.as_slice() {
             [value] => Some(*value),
@@ -852,7 +912,11 @@ impl ComputedStyle {
                     return true;
                 }
                 if matches!(word.as_deref(), Some("-webkit-box" | "-webkit-inline-box")) {
-                    self.display = if word.as_deref() == Some("-webkit-inline-box") { Display::InlineBlock } else { Display::Block };
+                    self.display = if word.as_deref() == Some("-webkit-inline-box") {
+                        Display::InlineBlock
+                    } else {
+                        Display::Block
+                    };
                     self.legacy_box = true;
                     return true;
                 }
@@ -860,9 +924,15 @@ impl ComputedStyle {
             "text-overflow" => parsed!(text_overflow, TextOverflow),
             "line-clamp" => field!(line_clamp, false, first.and_then(clamp_lines)),
             "-webkit-line-clamp" => field!(legacy_line_clamp, false, first.and_then(clamp_lines)),
-            "-webkit-box-orient" => field!(legacy_box_vertical, false, match word.as_deref() {
-                Some("vertical") => Some(true), Some("horizontal") => Some(false), _ => None,
-            }),
+            "-webkit-box-orient" => field!(
+                legacy_box_vertical,
+                false,
+                match word.as_deref() {
+                    Some("vertical") => Some(true),
+                    Some("horizontal") => Some(false),
+                    _ => None,
+                }
+            ),
             "color-scheme" => field!(color_scheme, true, ColorScheme::parse(&values)),
             "container-name" => field!(container_names, false, container_names(&values)),
             "container-type" => parsed!(container_type, ContainerType),
@@ -872,12 +942,17 @@ impl ComputedStyle {
                     self.container_type = style.container_type;
                     return true;
                 }
-                let mut groups = values.split(|value| matches!(value, Component::Token(Token::Delim('/'))));
-                let Some(names) = groups.next().and_then(container_names) else { return false };
+                let mut groups =
+                    values.split(|value| matches!(value, Component::Token(Token::Delim('/'))));
+                let Some(names) = groups.next().and_then(container_names) else {
+                    return false;
+                };
                 let kind = match groups.next() {
                     None => ContainerType::Normal,
                     Some([kind]) if groups.next().is_none() => {
-                        let Some(kind) = ContainerType::parse(kind) else { return false };
+                        let Some(kind) = ContainerType::parse(kind) else {
+                            return false;
+                        };
                         kind
                     }
                     _ => return false,
@@ -1047,20 +1122,65 @@ impl ComputedStyle {
                 }
             ),
             "transition" => field!(transition, false, transition::Transitions::shorthand(input)),
-            "transition-property" => field!(transition.properties, false,
-                transition::list(input, transition::property).filter(|names| names.len() == 1 || !names.iter().any(|name| name == "none"))),
-            "transition-duration" => field!(transition.durations, false,
-                transition::list(input, |v| animation::seconds(v).filter(|v| *v >= 0.0))),
-            "transition-delay" => field!(transition.delays, false, transition::list(input, animation::seconds)),
-            "transition-timing-function" => field!(transition.timings, false, transition::list(input, animation::Timing::parse)),
-            "animation-name" => field!(animation.name, false, first.and_then(animation::animation_name)),
-            "animation-fill-mode" => field!(animation.fill, false, first.and_then(animation::Fill::parse)),
-            "animation-duration" => field!(animation.duration, false, first.and_then(animation::seconds).filter(|time| *time >= 0.0)),
+            "transition-property" => field!(
+                transition.properties,
+                false,
+                transition::list(input, transition::property)
+                    .filter(|names| names.len() == 1 || !names.iter().any(|name| name == "none"))
+            ),
+            "transition-duration" => field!(
+                transition.durations,
+                false,
+                transition::list(input, |v| animation::seconds(v).filter(|v| *v >= 0.0))
+            ),
+            "transition-delay" => field!(
+                transition.delays,
+                false,
+                transition::list(input, animation::seconds)
+            ),
+            "transition-timing-function" => field!(
+                transition.timings,
+                false,
+                transition::list(input, animation::Timing::parse)
+            ),
+            "animation-name" => field!(
+                animation.name,
+                false,
+                first.and_then(animation::animation_name)
+            ),
+            "animation-fill-mode" => field!(
+                animation.fill,
+                false,
+                first.and_then(animation::Fill::parse)
+            ),
+            "animation-duration" => field!(
+                animation.duration,
+                false,
+                first
+                    .and_then(animation::seconds)
+                    .filter(|time| *time >= 0.0)
+            ),
             "animation-delay" => field!(animation.delay, false, first.and_then(animation::seconds)),
-            "animation-iteration-count" => field!(animation.iterations, false, first.and_then(animation::iterations)),
-            "animation-timing-function" => field!(animation.timing, false, first.and_then(animation::Timing::parse)),
-            "animation-direction" => field!(animation.direction, false, first.and_then(animation::Direction::parse)),
-            "animation-play-state" => field!(animation.paused, false, first.and_then(animation::play_state)),
+            "animation-iteration-count" => field!(
+                animation.iterations,
+                false,
+                first.and_then(animation::iterations)
+            ),
+            "animation-timing-function" => field!(
+                animation.timing,
+                false,
+                first.and_then(animation::Timing::parse)
+            ),
+            "animation-direction" => field!(
+                animation.direction,
+                false,
+                first.and_then(animation::Direction::parse)
+            ),
+            "animation-play-state" => field!(
+                animation.paused,
+                false,
+                first.and_then(animation::play_state)
+            ),
             "animation" => field!(animation, false, animation::Animation::shorthand(&values)),
             "content" => field!(
                 content,
@@ -1163,8 +1283,10 @@ impl ComputedStyle {
                 self.radius = value;
                 return true;
             }
-            "border-top-left-radius" | "border-top-right-radius"
-            | "border-bottom-right-radius" | "border-bottom-left-radius" => {
+            "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {
                 let corner = match name {
                     "border-top-left-radius" => 0,
                     "border-top-right-radius" => 1,
@@ -1251,8 +1373,14 @@ impl ComputedStyle {
                 }
             ),
             "text-align" => field!(text_align, true, first.and_then(TextAlign::parse)),
-            "user-select" | "-webkit-user-select" => field!(user_select, true, first.and_then(UserSelect::parse)),
-            "cursor" => field!(cursor, true, first.filter(|_| values.len() == 1).and_then(Cursor::parse)),
+            "user-select" | "-webkit-user-select" => {
+                field!(user_select, true, first.and_then(UserSelect::parse))
+            }
+            "cursor" => field!(
+                cursor,
+                true,
+                first.filter(|_| values.len() == 1).and_then(Cursor::parse)
+            ),
             "line-height" => field!(
                 line_height,
                 true,
@@ -1323,9 +1451,14 @@ impl ComputedStyle {
             "margin" => field!(margin, false, sides(&values, |value| size(value, units))),
             // Logical longhands. Google, GitHub and most modern design
             // systems use `margin-inline-start` to reserve space for icons.
-            "margin-inline-start" | "margin-inline-end" | "margin-block-start"
-            | "margin-block-end" | "padding-inline-start" | "padding-inline-end"
-            | "padding-block-start" | "padding-block-end" => {
+            "margin-inline-start"
+            | "margin-inline-end"
+            | "margin-block-start"
+            | "margin-block-end"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "padding-block-start"
+            | "padding-block-end" => {
                 let indices = logical_edges(
                     self.writing_mode,
                     name.contains("-inline-"),
@@ -1350,7 +1483,11 @@ impl ComputedStyle {
                 }
             }
             "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
-                let indices = logical_edges(self.writing_mode, name.ends_with("-inline"), self.right_to_left);
+                let indices = logical_edges(
+                    self.writing_mode,
+                    name.ends_with("-inline"),
+                    self.right_to_left,
+                );
                 let padding = name.starts_with("padding");
                 if let Some(style) = wide(false) {
                     for i in indices {
@@ -1472,7 +1609,9 @@ impl ComputedStyle {
                             return true;
                         }
                         let colors = match values.as_slice() {
-                            [value] => border_color(value, self.color).map(|color| vec![color, color]),
+                            [value] => {
+                                border_color(value, self.color).map(|color| vec![color, color])
+                            }
                             [start, end] => border_color(start, self.color)
                                 .zip(border_color(end, self.color))
                                 .map(|(start, end)| vec![start, end]),
@@ -1490,7 +1629,11 @@ impl ComputedStyle {
             }
             "inset" => field!(inset, false, sides(&values, |value| size(value, units))),
             "inset-inline" | "inset-block" => {
-                let [start, end] = logical_edges(self.writing_mode, name.ends_with("-inline"), self.right_to_left);
+                let [start, end] = logical_edges(
+                    self.writing_mode,
+                    name.ends_with("-inline"),
+                    self.right_to_left,
+                );
                 if let Some(style) = wide(false) {
                     self.inset[start] = style.inset[start];
                     self.inset[end] = style.inset[end];
@@ -1508,9 +1651,14 @@ impl ComputedStyle {
                 }
             }
             "inset-inline-start" | "inset-inline-end" | "inset-block-start" | "inset-block-end" => {
-                let indices = logical_edges(self.writing_mode, name.starts_with("inset-inline"), self.right_to_left);
+                let indices = logical_edges(
+                    self.writing_mode,
+                    name.starts_with("inset-inline"),
+                    self.right_to_left,
+                );
                 let edge = indices[usize::from(name.ends_with("-end"))];
-                if let Some(offset) = wide(false).map(|style| style.inset[edge])
+                if let Some(offset) = wide(false)
+                    .map(|style| style.inset[edge])
                     .or_else(|| first.and_then(|value| size(value, units)))
                 {
                     self.inset[edge] = offset;
@@ -1644,24 +1792,48 @@ impl ComputedStyle {
                 let row = name == "grid-template-rows";
                 let (tracks, subgrid, names, repeat) = if let Some(style) = wide(false) {
                     if row {
-                        (style.grid_rows.clone(), style.subgrid_rows, style.grid_row_lines.clone(), style.grid_row_repeat.clone())
+                        (
+                            style.grid_rows.clone(),
+                            style.subgrid_rows,
+                            style.grid_row_lines.clone(),
+                            style.grid_row_repeat.clone(),
+                        )
                     } else {
-                        (style.grid_columns.clone(), style.subgrid_columns, style.grid_column_lines.clone(), style.grid_column_repeat.clone())
+                        (
+                            style.grid_columns.clone(),
+                            style.subgrid_columns,
+                            style.grid_column_lines.clone(),
+                            style.grid_column_repeat.clone(),
+                        )
                     }
                 } else if let [value] = values.as_slice()
                     && ident(value).is_some_and(|word| word.eq_ignore_ascii_case("subgrid"))
                 {
                     (Vec::new(), true, Vec::new(), None)
                 } else if let Some((tracks, repeat)) = grid::track_list(&values, units) {
-                    let names = if tracks.is_empty() { Vec::new() } else { grid::line_names(&values) };
+                    let names = if tracks.is_empty() {
+                        Vec::new()
+                    } else {
+                        grid::line_names(&values)
+                    };
                     (tracks, false, names, repeat)
                 } else {
                     return false;
                 };
                 if row {
-                    (self.grid_rows, self.subgrid_rows, self.grid_row_lines, self.grid_row_repeat) = (tracks, subgrid, names, repeat);
+                    (
+                        self.grid_rows,
+                        self.subgrid_rows,
+                        self.grid_row_lines,
+                        self.grid_row_repeat,
+                    ) = (tracks, subgrid, names, repeat);
                 } else {
-                    (self.grid_columns, self.subgrid_columns, self.grid_column_lines, self.grid_column_repeat) = (tracks, subgrid, names, repeat);
+                    (
+                        self.grid_columns,
+                        self.subgrid_columns,
+                        self.grid_column_lines,
+                        self.grid_column_repeat,
+                    ) = (tracks, subgrid, names, repeat);
                 }
                 return true;
             }
@@ -1675,17 +1847,22 @@ impl ComputedStyle {
                     self.grid_row_lines.clone_from(&style.grid_row_lines);
                     self.grid_column_lines.clone_from(&style.grid_column_lines);
                     self.grid_row_repeat.clone_from(&style.grid_row_repeat);
-                    self.grid_column_repeat.clone_from(&style.grid_column_repeat);
+                    self.grid_column_repeat
+                        .clone_from(&style.grid_column_repeat);
                     self.grid_areas.clone_from(&style.grid_areas);
                     return true;
                 }
-                if let [rows, columns] = values.split(|value| matches!(value, Component::Token(Token::Delim('/')))).collect::<Vec<_>>().as_slice()
+                if let [rows, columns] = values
+                    .split(|value| matches!(value, Component::Token(Token::Delim('/'))))
+                    .collect::<Vec<_>>()
+                    .as_slice()
                     && let Some((row_tracks, row_repeat)) = grid::track_list(rows, units)
                     && let Some((column_tracks, column_repeat)) = grid::track_list(columns, units)
                 {
                     self.subgrid_rows = false;
                     self.subgrid_columns = false;
-                    (self.grid_rows, self.grid_columns, self.grid_areas) = (row_tracks, column_tracks, GridAreas::default());
+                    (self.grid_rows, self.grid_columns, self.grid_areas) =
+                        (row_tracks, column_tracks, GridAreas::default());
                     self.grid_row_lines = grid::line_names(rows);
                     self.grid_column_lines = grid::line_names(columns);
                     self.grid_row_repeat = row_repeat;
@@ -1779,9 +1956,10 @@ impl ComputedStyle {
                     }
                     return true;
                 }
-                let (Some(align), Some(justify)) =
-                    (Alignment::parse(align_input), Alignment::parse(justify_input))
-                else {
+                let (Some(align), Some(justify)) = (
+                    Alignment::parse(align_input),
+                    Alignment::parse(justify_input),
+                ) else {
                     return false;
                 };
                 match name {
@@ -1911,11 +2089,15 @@ impl ComputedStyle {
                 }
             }
             other => {
-                if crate::diagnostics::enabled() && !STYLE_NAMES.contains(&other)
-                    && !other.starts_with("--") {
+                if crate::diagnostics::enabled()
+                    && !STYLE_NAMES.contains(&other)
+                    && !other.starts_with("--")
+                {
                     let kind = match first {
                         Some(Component::Function { .. }) => "function",
-                        Some(Component::Token(Token::Number(_) | Token::Percentage(_) | Token::Dimension(..))) => "number",
+                        Some(Component::Token(
+                            Token::Number(_) | Token::Percentage(_) | Token::Dimension(..),
+                        )) => "number",
                         Some(Component::Token(Token::Ident(_))) => "keyword",
                         Some(Component::Token(Token::String(_))) => "string",
                         _ => "list",
@@ -2259,10 +2441,13 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
     let resolved;
     let value = if contains_function(value, "env") {
         resolved = match substitute(value, &HashMap::new(), &mut HashSet::new(), &mut 8192, 0) {
-            Some(value) => value, None => return false,
+            Some(value) => value,
+            None => return false,
         };
         resolved.as_slice()
-    } else { value };
+    } else {
+        value
+    };
     test.apply(name, value, &initial, &initial, units)
 }
 
@@ -2637,7 +2822,8 @@ impl Cascade {
             } else {
                 match non_space(&declaration.value).as_slice() {
                     [value]
-                        if ident(value).is_some_and(|value| value.eq_ignore_ascii_case("initial")) =>
+                        if ident(value)
+                            .is_some_and(|value| value.eq_ignore_ascii_case("initial")) =>
                     {
                         None
                     }
@@ -2698,9 +2884,9 @@ impl Cascade {
             for (name, _) in &raw {
                 let mut stack = HashSet::from([name.clone()]);
                 let mut remaining = 8192;
-                let value = values.get(name).and_then(|raw| {
-                    substitute(raw, &values, &mut stack, &mut remaining, 0)
-                });
+                let value = values
+                    .get(name)
+                    .and_then(|raw| substitute(raw, &values, &mut stack, &mut remaining, 0));
                 computed.push((name.clone(), value));
             }
             let map = Rc::make_mut(&mut values);
@@ -2767,14 +2953,27 @@ fn substitute(
                 });
             }
             Component::Function { name, arguments } if name.eq_ignore_ascii_case("env") => {
-                let mut parts = arguments.splitn(2, |item| matches!(item, Component::Token(Token::Comma)));
+                let mut parts =
+                    arguments.splitn(2, |item| matches!(item, Component::Token(Token::Comma)));
                 let key = non_space(parts.next()?);
                 let [key] = key.as_slice() else { return None };
                 let key = ident(key)?;
-                if matches!(key, "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left") {
+                if matches!(
+                    key,
+                    "safe-area-inset-top"
+                        | "safe-area-inset-right"
+                        | "safe-area-inset-bottom"
+                        | "safe-area-inset-left"
+                ) {
                     result.extend(super::syntax::group("0px"));
                 } else {
-                    result.extend(substitute(parts.next()?, values, stack, remaining, depth + 1)?);
+                    result.extend(substitute(
+                        parts.next()?,
+                        values,
+                        stack,
+                        remaining,
+                        depth + 1,
+                    )?);
                 }
             }
             Component::Function { name, arguments } => result.push(Component::Function {
@@ -2869,7 +3068,9 @@ fn clip_rect(value: &Component, units: Units) -> Option<Option<[Option<Length>; 
 fn contains_var(value: &[Component]) -> bool {
     value.iter().any(|component| match component {
         Component::Function { name, arguments } => {
-            name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env") || contains_var(arguments)
+            name.eq_ignore_ascii_case("var")
+                || name.eq_ignore_ascii_case("env")
+                || contains_var(arguments)
         }
         _ => false,
     })
@@ -2917,13 +3118,22 @@ fn style_signature(document: &Document, node: NodeId, entries: &[Entry<'_>]) -> 
     (low.finish(), high.finish())
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ColorScheme { Normal, Light, Dark, Both, OnlyLight, OnlyDark }
+pub(crate) enum ColorScheme {
+    Normal,
+    Light,
+    Dark,
+    Both,
+    OnlyLight,
+    OnlyDark,
+}
 
 impl ColorScheme {
     fn parse(values: &[&Component]) -> Option<Self> {
-        let names = values.iter().map(|v| ident(v).map(str::to_ascii_lowercase)).collect::<Option<Vec<_>>>()?;
+        let names = values
+            .iter()
+            .map(|v| ident(v).map(str::to_ascii_lowercase))
+            .collect::<Option<Vec<_>>>()?;
         let mut light = false;
         let mut dark = false;
         let mut only = false;
@@ -2950,23 +3160,37 @@ impl ColorScheme {
             || self == Self::Both && super::media::prefers_dark()
     }
     fn as_css(self) -> &'static str {
-        match self { Self::Normal => "normal", Self::Light => "light", Self::Dark => "dark",
-            Self::Both => "light dark", Self::OnlyLight => "only light", Self::OnlyDark => "only dark" }
+        match self {
+            Self::Normal => "normal",
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Both => "light dark",
+            Self::OnlyLight => "only light",
+            Self::OnlyDark => "only dark",
+        }
     }
 }
 
 fn clamp_lines(value: &Component) -> Option<Option<usize>> {
     match value {
         Component::Token(Token::Ident(word)) if word.eq_ignore_ascii_case("none") => Some(None),
-        Component::Token(Token::Number(value)) if value.integer && value.value.is_finite()
-            && value.value >= 1.0 && value.value <= 1_000_000.0 => Some(Some(value.value as usize)),
+        Component::Token(Token::Number(value))
+            if value.integer
+                && value.value.is_finite()
+                && value.value >= 1.0
+                && value.value <= 1_000_000.0 =>
+        {
+            Some(Some(value.value as usize))
+        }
         _ => None,
     }
 }
 
 fn contains_function(input: &[Component], function: &str) -> bool {
     input.iter().any(|value| match value {
-        Component::Function { name, arguments } => name.eq_ignore_ascii_case(function) || contains_function(arguments, function),
+        Component::Function { name, arguments } => {
+            name.eq_ignore_ascii_case(function) || contains_function(arguments, function)
+        }
         Component::Block { values, .. } => contains_function(values, function),
         _ => false,
     })
@@ -2974,20 +3198,32 @@ fn contains_function(input: &[Component], function: &str) -> bool {
 
 fn resolve_light_dark(input: &[Component], dark: bool) -> Option<Vec<Component>> {
     fn resolve(input: &[Component], dark: bool, depth: usize) -> Option<Vec<Component>> {
-        if depth > 32 { return None; }
+        if depth > 32 {
+            return None;
+        }
         let mut output = Vec::with_capacity(input.len());
         for value in input {
             output.push(match value {
-                Component::Function { name, arguments } if name.eq_ignore_ascii_case("light-dark") => {
+                Component::Function { name, arguments }
+                    if name.eq_ignore_ascii_case("light-dark") =>
+                {
                     let arguments = resolve(arguments, dark, depth + 1)?;
                     let values = non_space(&arguments);
-                    let [light, Component::Token(Token::Comma), shade] = values.as_slice() else { return None };
+                    let [light, Component::Token(Token::Comma), shade] = values.as_slice() else {
+                        return None;
+                    };
                     color(light, Color::BLACK)?;
                     color(shade, Color::BLACK)?;
                     (if dark { *shade } else { *light }).clone()
                 }
-                Component::Function { name, arguments } => Component::Function { name: name.clone(), arguments: resolve(arguments, dark, depth + 1)? },
-                Component::Block { open, values } => Component::Block { open: *open, values: resolve(values, dark, depth + 1)? },
+                Component::Function { name, arguments } => Component::Function {
+                    name: name.clone(),
+                    arguments: resolve(arguments, dark, depth + 1)?,
+                },
+                Component::Block { open, values } => Component::Block {
+                    open: *open,
+                    values: resolve(values, dark, depth + 1)?,
+                },
                 value => value.clone(),
             });
         }

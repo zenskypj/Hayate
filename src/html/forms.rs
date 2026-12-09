@@ -1,7 +1,11 @@
-use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-mod validation;
 pub(crate) mod multipart;
+mod validation;
 pub(crate) use validation::{Validity, will_validate};
 
 use super::{Document, Namespace, Node, NodeId};
@@ -25,12 +29,36 @@ pub(crate) fn is_html(node: &Node, name: &str) -> bool {
 
 pub(crate) fn input_type(value: Option<&str>) -> &'static str {
     const TYPES: &[&str] = &[
-        "hidden", "text", "search", "tel", "url", "email", "password", "date", "month",
-        "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio",
-        "file", "submit", "image", "reset", "button",
+        "hidden",
+        "text",
+        "search",
+        "tel",
+        "url",
+        "email",
+        "password",
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "number",
+        "range",
+        "color",
+        "checkbox",
+        "radio",
+        "file",
+        "submit",
+        "image",
+        "reset",
+        "button",
     ];
     value
-        .and_then(|value| TYPES.iter().copied().find(|kind| kind.eq_ignore_ascii_case(value)))
+        .and_then(|value| {
+            TYPES
+                .iter()
+                .copied()
+                .find(|kind| kind.eq_ignore_ascii_case(value))
+        })
         .unwrap_or("text")
 }
 
@@ -322,7 +350,11 @@ pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
 
 impl FormState {
     pub(crate) fn has_unsaved_changes(&self) -> bool {
-        !self.values.is_empty() || !self.checked.is_empty() || !self.selections.is_empty() || !self.files.is_empty() || !self.user_edited.is_empty()
+        !self.values.is_empty()
+            || !self.checked.is_empty()
+            || !self.selections.is_empty()
+            || !self.files.is_empty()
+            || !self.user_edited.is_empty()
     }
 
     pub(crate) fn focused(&self, doc: &Document) -> Option<NodeId> {
@@ -371,8 +403,11 @@ impl FormState {
     pub(crate) fn value<'a>(&'a self, doc: &'a Document, id: NodeId) -> Cow<'a, str> {
         let node = doc.node(id);
         if input(node) == Some(Input::File) {
-            return Cow::Owned(self.files(id).first().map_or_else(String::new,
-                |file| format!("C:\\fakepath\\{}", file.name)));
+            return Cow::Owned(
+                self.files(id)
+                    .first()
+                    .map_or_else(String::new, |file| format!("C:\\fakepath\\{}", file.name)),
+            );
         }
         if let Some(value) = self.values.get(&id) {
             return Cow::Borrowed(value);
@@ -388,7 +423,10 @@ impl FormState {
 
     pub(crate) fn set_value(&mut self, doc: &Document, id: NodeId, mut value: String) {
         if input(doc.node(id)) == Some(Input::File) {
-            if value.is_empty() { self.files.remove(&id); self.revision += 1; }
+            if value.is_empty() {
+                self.files.remove(&id);
+                self.revision += 1;
+            }
             return;
         }
         self.user_edited.remove(&id);
@@ -399,18 +437,15 @@ impl FormState {
         self.revision += 1;
     }
 
-    pub(crate) fn set_input_type(
-        &mut self,
-        doc: &mut Document,
-        id: NodeId,
-        value: Option<String>,
-    ) {
+    pub(crate) fn set_input_type(&mut self, doc: &mut Document, id: NodeId, value: Option<String>) {
         let old_type = input_type(doc.node(id).attribute("type"));
         let new_type = input_type(value.as_deref());
-        let uses_live_value = |kind| !matches!(
-            kind,
-            "hidden" | "submit" | "image" | "reset" | "button" | "checkbox" | "radio" | "file"
-        );
+        let uses_live_value = |kind| {
+            !matches!(
+                kind,
+                "hidden" | "submit" | "image" | "reset" | "button" | "checkbox" | "radio" | "file"
+            )
+        };
         let old_live = uses_live_value(old_type);
         let new_live = uses_live_value(new_type);
         let reflected_value = (old_live && !new_live && new_type != "file")
@@ -502,8 +537,12 @@ impl FormState {
                 if self.files(id).is_empty() {
                     entries.push((name.to_owned(), FormEntry::File(SelectedFile::empty())));
                 } else {
-                    entries.extend(self.files(id).iter().cloned().map(|file|
-                        (name.to_owned(), FormEntry::File(file))));
+                    entries.extend(
+                        self.files(id)
+                            .iter()
+                            .cloned()
+                            .map(|file| (name.to_owned(), FormEntry::File(file))),
+                    );
                 }
                 continue;
             }
@@ -524,7 +563,6 @@ impl FormState {
     }
 }
 
-
 pub(crate) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SELECTED_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SELECTED_FILES: usize = 64;
@@ -540,7 +578,12 @@ pub(crate) struct SelectedFile {
 
 impl SelectedFile {
     pub(crate) fn empty() -> Self {
-        Self { name: String::new(), mime: "application/octet-stream".into(), modified: 0, bytes: Arc::from([]) }
+        Self {
+            name: String::new(),
+            mime: "application/octet-stream".into(),
+            modified: 0,
+            bytes: Arc::from([]),
+        }
     }
 }
 
@@ -556,47 +599,89 @@ mod file_bytes {
         if encoded.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
             return Err(serde::de::Error::custom("selected file exceeds 8 MiB"));
         }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
             .map_err(serde::de::Error::custom)?;
-        if bytes.len() > MAX_FILE_BYTES { return Err(serde::de::Error::custom("selected file exceeds 8 MiB")); }
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(serde::de::Error::custom("selected file exceeds 8 MiB"));
+        }
         Ok(bytes.into())
     }
 }
 
 #[derive(Clone)]
-pub(crate) enum FormEntry { Text(String), File(SelectedFile) }
+pub(crate) enum FormEntry {
+    Text(String),
+    File(SelectedFile),
+}
 
 impl FormState {
     pub(crate) fn files(&self, id: NodeId) -> &[SelectedFile] {
         self.files.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn set_files(&mut self, doc: &Document, id: NodeId, files: Vec<SelectedFile>) -> Result<(), &'static str> {
+    pub(crate) fn set_files(
+        &mut self,
+        doc: &Document,
+        id: NodeId,
+        files: Vec<SelectedFile>,
+    ) -> Result<(), &'static str> {
         if input(doc.node(id)) != Some(Input::File) || disabled(doc, id) {
             return Err("file input is unavailable");
         }
-        if files.len() > MAX_SELECTED_FILES || (files.len() > 1 && doc.node(id).attribute("multiple").is_none()) {
+        if files.len() > MAX_SELECTED_FILES
+            || (files.len() > 1 && doc.node(id).attribute("multiple").is_none())
+        {
             return Err("too many selected files");
         }
-        let mut total = self.files.iter().filter(|(node, _)| **node != id)
-            .flat_map(|(_, files)| files).map(|file| file.bytes.len()).sum::<usize>();
+        let mut total = self
+            .files
+            .iter()
+            .filter(|(node, _)| **node != id)
+            .flat_map(|(_, files)| files)
+            .map(|file| file.bytes.len())
+            .sum::<usize>();
         for file in &files {
-            if file.bytes.len() > MAX_FILE_BYTES || file.name.len() > 4096
-                || file.name.contains(['/', '\\', '\0', '\r', '\n']) || file.mime.len() > 256
-                || !file.mime.bytes().all(|byte| byte.is_ascii() && !byte.is_ascii_control()) {
+            if file.bytes.len() > MAX_FILE_BYTES
+                || file.name.len() > 4096
+                || file.name.contains(['/', '\\', '\0', '\r', '\n'])
+                || file.mime.len() > 256
+                || !file
+                    .mime
+                    .bytes()
+                    .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+            {
                 return Err("invalid or oversized selected file");
             }
             total = total.saturating_add(file.bytes.len());
-            if total > MAX_SELECTED_BYTES { return Err("selected files exceed the 16 MiB tab limit"); }
+            if total > MAX_SELECTED_BYTES {
+                return Err("selected files exceed the 16 MiB tab limit");
+            }
         }
         self.files.insert(id, files);
         self.revision += 1;
         Ok(())
     }
 
-    pub(crate) fn entries(&self, doc: &Document, form: NodeId, submitter: Option<NodeId>, encoding: &str) -> Vec<(String, String)> {
-        self.entry_list(doc, form, submitter, encoding).into_iter().map(|(name, value)| (name,
-            match value { FormEntry::Text(text) => text, FormEntry::File(file) => file.name })).collect()
+    pub(crate) fn entries(
+        &self,
+        doc: &Document,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        encoding: &str,
+    ) -> Vec<(String, String)> {
+        self.entry_list(doc, form, submitter, encoding)
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name,
+                    match value {
+                        FormEntry::Text(text) => text,
+                        FormEntry::File(file) => file.name,
+                    },
+                )
+            })
+            .collect()
     }
 }
 
@@ -606,7 +691,9 @@ mod tests {
 
     #[test]
     fn forms_discard_protection_covers_text_checks_selection_and_files() {
-        let doc = super::super::parse("<input id=t><input id=c type=checkbox><select id=s><option id=o>A</select><input id=f type=file>");
+        let doc = super::super::parse(
+            "<input id=t><input id=c type=checkbox><select id=s><option id=o>A</select><input id=f type=file>",
+        );
         let id = |name| doc.element_by_id(name).unwrap();
         assert!(!FormState::default().has_unsaved_changes());
         let mut text = FormState::default();
@@ -619,24 +706,68 @@ mod tests {
         selected.select(id("s"), vec![id("o")]);
         assert!(selected.has_unsaved_changes());
         let mut files = FormState::default();
-        files.set_files(&doc, id("f"), vec![SelectedFile { name: "draft.txt".into(), mime: "text/plain".into(), modified: 0, bytes: b"draft".as_slice().into() }]).unwrap();
+        files
+            .set_files(
+                &doc,
+                id("f"),
+                vec![SelectedFile {
+                    name: "draft.txt".into(),
+                    mime: "text/plain".into(),
+                    modified: 0,
+                    bytes: b"draft".as_slice().into(),
+                }],
+            )
+            .unwrap();
         assert!(files.has_unsaved_changes());
     }
 
     #[test]
     fn forms_file_rejection_keeps_the_previous_selection_and_enforces_aggregate_budget() {
-        let doc = super::super::parse("<input id=a type=file multiple><input id=b type=file multiple><input id=c type=file>");
+        let doc = super::super::parse(
+            "<input id=a type=file multiple><input id=b type=file multiple><input id=c type=file>",
+        );
         let id = |name| doc.element_by_id(name).unwrap();
-        let make = |name: &str, size| SelectedFile { name: name.into(), mime: "text/plain".into(), modified: 0, bytes: vec![b'a'; size].into() };
+        let make = |name: &str, size| SelectedFile {
+            name: name.into(),
+            mime: "text/plain".into(),
+            modified: 0,
+            bytes: vec![b'a'; size].into(),
+        };
         let mut forms = FormState::default();
-        forms.set_files(&doc, id("a"), vec![make("kept.txt", 5)]).unwrap();
-        assert!(forms.set_files(&doc, id("a"), vec![make("../secret", 1)]).is_err());
-        assert!(forms.set_files(&doc, id("a"), vec![make("large", MAX_FILE_BYTES + 1)]).is_err());
+        forms
+            .set_files(&doc, id("a"), vec![make("kept.txt", 5)])
+            .unwrap();
+        assert!(
+            forms
+                .set_files(&doc, id("a"), vec![make("../secret", 1)])
+                .is_err()
+        );
+        assert!(
+            forms
+                .set_files(&doc, id("a"), vec![make("large", MAX_FILE_BYTES + 1)])
+                .is_err()
+        );
         assert_eq!(forms.files(id("a"))[0].name, "kept.txt");
-        forms.set_files(&doc, id("b"), vec![make("one", MAX_FILE_BYTES), make("two", MAX_FILE_BYTES - 5)]).unwrap();
-        assert!(forms.set_files(&doc, id("c"), vec![make("over", 1)]).is_err());
+        forms
+            .set_files(
+                &doc,
+                id("b"),
+                vec![make("one", MAX_FILE_BYTES), make("two", MAX_FILE_BYTES - 5)],
+            )
+            .unwrap();
+        assert!(
+            forms
+                .set_files(&doc, id("c"), vec![make("over", 1)])
+                .is_err()
+        );
         forms.set_value(&doc, id("a"), String::new());
-        forms.set_files(&doc, id("c"), vec![make("fits", 1)]).unwrap();
-        assert!(forms.set_files(&doc, id("c"), vec![make("one", 1), make("two", 1)]).is_err());
+        forms
+            .set_files(&doc, id("c"), vec![make("fits", 1)])
+            .unwrap();
+        assert!(
+            forms
+                .set_files(&doc, id("c"), vec![make("one", 1), make("two", 1)])
+                .is_err()
+        );
     }
 }

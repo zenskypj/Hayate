@@ -20,8 +20,8 @@ mod supports;
 pub(crate) use supports::{supports_property, supports_text};
 
 pub(crate) use cascade::USER_AGENT_CSS;
-pub use cascade::{Cascade, Viewport};
 pub(crate) use cascade::{CANDIDATES, MATCH_NANOS, ORDERED_CALLS, ORDERED_NANOS, SELECTORS};
+pub use cascade::{Cascade, Viewport};
 pub(crate) use selectors::PseudoElement;
 pub use selectors::{Selector, Specificity, parse_selector_list};
 
@@ -65,18 +65,19 @@ pub fn parse_inline_declaration(name: &str, value: &str) -> Option<Declaration> 
 }
 
 mod computed;
-pub(crate) use computed::{Cursor, TransitionState};
 pub use computed::{
     Alignment, Border, BoxShadow, BoxSizing, Clear, Color, ComputedStyle, Display, FlexDirection,
     FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Length,
     LineHeight, LinearGradient, ListStylePosition, ListStyleType, ObjectFit, Overflow,
-    OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp, WhiteSpace,
-    WordBreak, WritingMode,
+    OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp,
+    WhiteSpace, WordBreak, WritingMode,
 };
+pub(crate) use computed::{Cursor, TransitionState};
 
 pub(crate) use computed::{
-    CaptionSide, ClipPath, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES, canvas_font_needs_source,
-    canvas_letter_spacing, canvas_text_font, css_px, svg_intrinsic_length,
+    CaptionSide, ClipPath, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES,
+    canvas_font_needs_source, canvas_letter_spacing, canvas_text_font, css_px,
+    svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;
 

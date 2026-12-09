@@ -1,27 +1,27 @@
 //! Page loading and the document owned by a browsing context.
 
 mod apps;
-pub(crate) mod cookies;
 mod cache;
-mod https;
+pub(crate) mod cookies;
 pub(crate) mod download;
+mod embed_policy;
 mod encoding;
 pub(crate) mod fetch;
 mod frames;
-mod embed_policy;
-mod inline_frames;
+mod https;
 mod images;
+mod inline_frames;
 mod internal;
 mod paint_resources;
 mod referrer;
+pub(crate) mod script_policy;
 pub mod settings;
 mod social_embeds;
 pub(crate) mod storage;
 pub(crate) mod store;
 mod stylesheets;
-mod web_fonts;
-pub(crate) mod script_policy;
 mod submission;
+mod web_fonts;
 
 pub(crate) use frames::FrameNavigation;
 pub use submission::Submission;
@@ -41,8 +41,8 @@ use std::{
 use cookies::{CookieJar, DocumentCookies, Site};
 use encoding::Media;
 use encoding_rs::{Encoding, UTF_8};
-use settings::{Settings, Theme};
 use script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
+use settings::{Settings, Theme};
 use url::{Host, Url};
 
 use crate::{
@@ -99,7 +99,9 @@ impl fmt::Display for LoadError {
             }
             Self::BlockedFrame => f.write_str("このページはフレーム内に表示できません。"),
             Self::BlockedByExtension => f.write_str("拡張機能がこの接続をブロックしました。"),
-            Self::BlockedScript => f.write_str("スクリプトの読み込みがセキュリティポリシーで拒否されました。"),
+            Self::BlockedScript => {
+                f.write_str("スクリプトの読み込みがセキュリティポリシーで拒否されました。")
+            }
             Self::Budget => f.write_str("読み込みの時間またはサイズが上限に達しました。"),
             Self::Cancelled => f.write_str("読み込みを停止しました。"),
         }
@@ -118,15 +120,14 @@ pub fn address(input: &str) -> Result<Url, LoadError> {
     address_with_search(input, &Settings::default())
 }
 
-pub(crate) fn address_with_search(
-    input: &str,
-    preferences: &Settings,
-) -> Result<Url, LoadError> {
+pub(crate) fn address_with_search(input: &str, preferences: &Settings) -> Result<Url, LoadError> {
     let input = input.trim();
     if input.is_empty() || input == HOME {
         return Ok(home_url());
     }
-    if let Some(query) = input.strip_prefix('?') { return Ok(preferences.search_url(query.trim())); }
+    if let Some(query) = input.strip_prefix('?') {
+        return Ok(preferences.search_url(query.trim()));
+    }
     let lower = input.to_ascii_lowercase();
     if lower.starts_with("kaze:") {
         return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
@@ -173,10 +174,17 @@ fn is_extensions(url: &Url) -> bool {
 }
 
 fn validate(url: Url) -> Result<Url, LoadError> {
-    if url.as_str() == HOME || is_settings(&url) || is_licenses(&url) || is_extensions(&url) || apps::is_manager(&url) {
+    if url.as_str() == HOME
+        || is_settings(&url)
+        || is_licenses(&url)
+        || is_extensions(&url)
+        || apps::is_manager(&url)
+    {
         return Ok(url);
     }
-    if https::internal(&url) { return Ok(url); }
+    if https::internal(&url) {
+        return Ok(url);
+    }
     if !matches!(url.scheme(), "http" | "https") {
         return Err(LoadError::UnsupportedScheme);
     }
@@ -393,7 +401,10 @@ impl Page {
             return frames.layout(viewport, measure);
         }
         let mut layout = self.document.layout_for_paint(
-            viewport, &self.resources, measure, !self.frame_ancestors.is_empty(),
+            viewport,
+            &self.resources,
+            measure,
+            !self.frame_ancestors.is_empty(),
         );
         if let Some(resources) = &self.paint_resources {
             resources.resolve(self.document(), &self.url, &mut layout);
@@ -406,7 +417,9 @@ impl Page {
     }
 
     pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
-        self.document.animation_frame_delay().into_iter()
+        self.document
+            .animation_frame_delay()
+            .into_iter()
             .chain(self.inline_frames.animation_frame_delay())
             .min()
     }
@@ -432,15 +445,21 @@ impl Page {
             return (frames.layout(viewport, measure), false);
         }
         let revision = self.document.document().revision;
-        let (mut layout, retry) =
-            self.document
-                .layout_with_resize_observers(
-                    viewport, &self.resources, measure, scale, !self.frame_ancestors.is_empty(),
-                );
+        let (mut layout, retry) = self.document.layout_with_resize_observers(
+            viewport,
+            &self.resources,
+            measure,
+            scale,
+            !self.frame_ancestors.is_empty(),
+        );
         if let Some(resources) = &self.paint_resources {
             resources.resolve(self.document(), &self.url, &mut layout);
         }
-        let frame_retry = self.inline_frames.paint_for_render(&mut layout, measure, self.document.css_animations_enabled());
+        let frame_retry = self.inline_frames.paint_for_render(
+            &mut layout,
+            measure,
+            self.document.css_animations_enabled(),
+        );
         (
             layout,
             retry || frame_retry || self.document.document().revision != revision,
@@ -491,7 +510,10 @@ impl Page {
         let document = self.document();
         let node = document.node(id);
         if crate::html::forms::is_html(node, "img") {
-            return images::image_address(&document_base(document, self.script_url()), node.attribute("src")?);
+            return images::image_address(
+                &document_base(document, self.script_url()),
+                node.attribute("src")?,
+            );
         }
         None
     }
@@ -570,9 +592,7 @@ impl Default for Network {
             cache: Arc::default(),
             https: Arc::default(),
             fetch_workers: Arc::default(),
-            fetch_budget: Arc::new(fetch::FetchBudget::new(
-                fetch::TAB_FETCH_BODY_LIMIT,
-            )),
+            fetch_budget: Arc::new(fetch::FetchBudget::new(fetch::TAB_FETCH_BODY_LIMIT)),
             local_storage: Arc::default(),
             session_storage: Arc::default(),
             storage_wake: None,
@@ -588,10 +608,14 @@ impl Default for Network {
 
 impl Network {
     pub(crate) fn preferences(&self) -> Arc<Settings> {
-        self.preferences.clone().unwrap_or_else(|| Arc::new(Settings::load()))
+        self.preferences
+            .clone()
+            .unwrap_or_else(|| Arc::new(Settings::load()))
     }
 
-    pub(crate) fn clear_http_cache(&self) { self.cache.clear(); }
+    pub(crate) fn clear_http_cache(&self) {
+        self.cache.clear();
+    }
 
     pub(crate) fn clear_web_storage(&self, since: i64) -> Result<(), storage::Failure> {
         self.local_storage.clear_since(since)?;
@@ -743,16 +767,19 @@ impl Network {
             ..self.clone()
         }
         .load_document(
-            Browse::Frame(url, FrameLoad {
-                source,
-                ancestors: vec![source.clone()],
-                policy: None,
-                secure,
-                deadline,
-                budget: None,
-                inert: false,
-                window: None,
-            }),
+            Browse::Frame(
+                url,
+                FrameLoad {
+                    source,
+                    ancestors: vec![source.clone()],
+                    policy: None,
+                    secure,
+                    deadline,
+                    budget: None,
+                    inert: false,
+                    window: None,
+                },
+            ),
             false,
             None,
             cancel,
@@ -760,7 +787,13 @@ impl Network {
         .map(BrowseResult::page)
     }
 
-    fn inline_frame_network(&self, target: &Url, parent: &Url, viewport: crate::css::Viewport, inert: bool) -> Self {
+    fn inline_frame_network(
+        &self,
+        target: &Url,
+        parent: &Url,
+        viewport: crate::css::Viewport,
+        inert: bool,
+    ) -> Self {
         let mut network = self.with_viewport(viewport);
         network.progressive_images = false;
         if inert || target.origin() != parent.origin() {
@@ -816,7 +849,10 @@ impl Network {
         cancel: &AtomicBool,
     ) -> Result<BrowseResult, LoadError> {
         if self.preferences.is_none() {
-            let network = Self { preferences: Some(self.preferences()), ..self.clone() };
+            let network = Self {
+                preferences: Some(self.preferences()),
+                ..self.clone()
+            };
             return network.load_document(navigation, allow_downloads, history, cancel);
         }
         crate::css::set_prefers_dark(matches!(self.preferences().theme, Theme::Dark));
@@ -830,14 +866,31 @@ impl Network {
                 hint.map(|name| (source.origin(), name)),
                 None,
             ),
-            Browse::Form(form) => (form.url, form.post, form.secure, Some(form.source), None, None),
-            Browse::Frame(url, frame) => {
-                (url, None, frame.secure, Some(frame.source.clone()), None, Some(frame))
-            }
+            Browse::Form(form) => (
+                form.url,
+                form.post,
+                form.secure,
+                Some(form.source),
+                None,
+                None,
+            ),
+            Browse::Frame(url, frame) => (
+                url,
+                None,
+                frame.secure,
+                Some(frame.source.clone()),
+                None,
+                Some(frame),
+            ),
         };
-        if frame.is_none() { crate::diagnostics::set_page_url(&url); }
+        if frame.is_none() {
+            crate::diagnostics::set_page_url(&url);
+        }
         if url.scheme() == "kaze" && url.path() == "https-continue" {
-            let target = self.https.continue_url(&url, initiator.as_ref()).ok_or(LoadError::InvalidAddress)?;
+            let target = self
+                .https
+                .continue_url(&url, initiator.as_ref())
+                .ok_or(LoadError::InvalidAddress)?;
             return self.load_document(Browse::Address(target), allow_downloads, history, cancel);
         }
         if url.as_str() == HOME {
@@ -845,9 +898,15 @@ impl Network {
         }
         if is_settings(&url) {
             if url.query() == Some("clear_data=1") {
-                return Ok(BrowseResult::Page(Page::internal(url, internal::settings_html(&self.preferences()))));
+                return Ok(BrowseResult::Page(Page::internal(
+                    url,
+                    internal::settings_html(&self.preferences()),
+                )));
             }
-            return Ok(BrowseResult::Page(Page::settings(url, initiator.as_ref().is_some_and(is_settings))));
+            return Ok(BrowseResult::Page(Page::settings(
+                url,
+                initiator.as_ref().is_some_and(is_settings),
+            )));
         }
         if is_licenses(&url) {
             return Ok(BrowseResult::Page(Page::internal(
@@ -892,16 +951,28 @@ impl Network {
                 crate::diagnostics::record("load-error", "https-only");
                 return self.https.warning(target, &error).map(BrowseResult::Page);
             }
-            Err(LoadError::Network(error)) if frame.is_none() && attempted.scheme() == "https"
-                && matches!(&error, ureq::Error::Tls(_) | ureq::Error::Rustls(_)) => {
+            Err(LoadError::Network(error))
+                if frame.is_none()
+                    && attempted.scheme() == "https"
+                    && matches!(&error, ureq::Error::Tls(_) | ureq::Error::Rustls(_)) =>
+            {
                 crate::diagnostics::record("load-error", "tls");
-                return Ok(BrowseResult::Page(https::tls_error(&attempted, &error.to_string())));
+                return Ok(BrowseResult::Page(https::tls_error(
+                    &attempted,
+                    &error.to_string(),
+                )));
             }
             Err(error) => {
                 let kind = match &error {
-                    LoadError::Cancelled => "cancelled", LoadError::Budget => "budget", LoadError::MixedContent => "mixed-content",
-                    LoadError::BlockedFrame => "frame-policy", LoadError::BlockedByExtension => "extension", LoadError::BlockedScript => "script-policy",
-                    LoadError::Redirect => "redirect", LoadError::HttpsOnly(..) => "https-only", _ => "network",
+                    LoadError::Cancelled => "cancelled",
+                    LoadError::Budget => "budget",
+                    LoadError::MixedContent => "mixed-content",
+                    LoadError::BlockedFrame => "frame-policy",
+                    LoadError::BlockedByExtension => "extension",
+                    LoadError::BlockedScript => "script-policy",
+                    LoadError::Redirect => "redirect",
+                    LoadError::HttpsOnly(..) => "https-only",
+                    _ => "network",
                 };
                 crate::diagnostics::record("load-error", kind);
                 return Err(error);
@@ -909,7 +980,10 @@ impl Network {
         };
         if frame.as_ref().is_some_and(|frame| {
             !embed_policy::allows_embedding(opened.body.headers(), &opened.url, &frame.ancestors)
-                || opened.body.headers().get("Content-Disposition")
+                || opened
+                    .body
+                    .headers()
+                    .get("Content-Disposition")
                     .and_then(|value| value.to_str().ok())
                     .is_some_and(|value| download::disposition(value).0)
         }) {
@@ -917,7 +991,8 @@ impl Network {
         }
         let frame_sources = embed_policy::FrameSources::from_headers(opened.body.headers());
         let script_policy = ScriptPolicy::from_headers(opened.body.headers());
-        loading.image_referrer = referrer::Policy::from_headers(opened.body.headers()).unwrap_or_default();
+        loading.image_referrer =
+            referrer::Policy::from_headers(opened.body.headers()).unwrap_or_default();
         // The policy applies to the frame navigation, not to its own resources.
         loading.frame = None;
         if allow_downloads
@@ -959,7 +1034,8 @@ impl Network {
         let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
         let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
         let frame_preview = (inert_frame && response.status == 200)
-            .then(|| social_embeds::frame_preview(&mut loading, &url)).flatten();
+            .then(|| social_embeds::frame_preview(&mut loading, &url))
+            .flatten();
         let history = history.map(|mut seed| {
             if seed.url != url {
                 seed.state = Default::default();
@@ -1018,12 +1094,26 @@ impl Network {
             )
         } else if scripted_html && inert_frame {
             let (source, encoding) = frame_preview.map_or_else(
-                || response.media.html(&response.data), |source| (source, UTF_8),
+                || response.media.html(&response.data),
+                |source| (source, UTF_8),
             );
             let document = crate::html::parse(&source);
-            loading.assets(&document, &url, encoding, &mut resources, &mut asset_sources, true, &mut pending_images);
+            loading.assets(
+                &document,
+                &url,
+                encoding,
+                &mut resources,
+                &mut asset_sources,
+                true,
+                &mut pending_images,
+            );
             (
-                ScriptPage::from_document(document, Limits::for_browsing(), None, self.storage_areas(&url)),
+                ScriptPage::from_document(
+                    document,
+                    Limits::for_browsing(),
+                    None,
+                    self.storage_areas(&url),
+                ),
                 encoding,
             )
         } else if scripted_html {
@@ -1108,7 +1198,9 @@ impl Network {
             paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
             frames,
             inline_frames: Default::default(),
-            frame_ancestors: frame.as_ref().map_or_else(Vec::new, |frame| frame.ancestors.clone()),
+            frame_ancestors: frame
+                .as_ref()
+                .map_or_else(Vec::new, |frame| frame.ancestors.clone()),
             frame_sources,
             inert_frame,
             image_referrer: loading.image_referrer,
@@ -1119,9 +1211,13 @@ impl Network {
             inline_frames::refresh(&mut page, self);
             let budget = std::cell::Cell::new(inline_frames::MAX_INLINE_FRAMES);
             let budget = frame.as_ref().map_or(Some(&budget), |frame| frame.budget);
-            if let Some(budget) = budget && !self.progressive_images {
+            if let Some(budget) = budget
+                && !self.progressive_images
+            {
                 let limit = if frame.is_some() { 2 } else { 6 };
-                let deadline = loading.deadline.min(Instant::now() + Duration::from_secs(4));
+                let deadline = loading
+                    .deadline
+                    .min(Instant::now() + Duration::from_secs(4));
                 page.load_pending_frames(limit, deadline, budget, cancel);
             }
         }
@@ -1145,7 +1241,12 @@ impl Network {
                 history: None,
                 frame: None,
             });
-            social_embeds::refresh(&mut page.document, &page.url, &mut loading, &mut page.social_posts);
+            social_embeds::refresh(
+                &mut page.document,
+                &page.url,
+                &mut loading,
+                &mut page.social_posts,
+            );
         }
         loading.assets(
             page.document.document(),
@@ -1237,27 +1338,34 @@ impl ParserResources for PageResources<'_, '_> {
         self.loading.rules.content_scripts(self.url)
     }
 
-    fn attach_request_filter(
-        &mut self,
-        filter: crate::js::ExtensionRequestFilter,
-    ) {
+    fn attach_request_filter(&mut self, filter: crate::js::ExtensionRequestFilter) {
         self.loading.filter = Some(filter);
     }
 
     fn can_load_external_scripts(&self) -> bool {
         self.loading.requests_left != 0
-            && self.loading.deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(100)
+            && self
+                .loading
+                .deadline
+                .saturating_duration_since(Instant::now())
+                >= Duration::from_millis(100)
     }
 
-    fn script(&mut self, document: &Document, src: &str, policy: &ScriptPolicy,
-        attributes: &ScriptAttributes) -> Option<String> {
+    fn script(
+        &mut self,
+        document: &Document,
+        src: &str,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> Option<String> {
         let base = document_base(document, self.url);
         let address = resource_address(&base, src)?;
         let response = self
             .loading
             .fetch_script(address, Kind::Script, self.url, policy, attributes)
             .ok()?;
-        if !(200..300).contains(&response.status) || !javascript_mime(&response.media.mime)
+        if !(200..300).contains(&response.status)
+            || !javascript_mime(&response.media.mime)
             || !script_policy::integrity_matches(attributes.integrity.as_deref(), &response.data)
         {
             return None;
@@ -1274,12 +1382,21 @@ impl ParserResources for PageResources<'_, '_> {
         document_base(document, self.url)
     }
 
-    fn module_allowed(&self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes) -> bool {
+    fn module_allowed(
+        &self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> bool {
         policy.allows_external(self.url, url, attributes)
     }
 
-    fn module(&mut self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes)
-        -> Result<(Url, String, ScriptDigests), String> {
+    fn module(
+        &mut self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> Result<(Url, String, ScriptDigests), String> {
         let response = self
             .loading
             .fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
@@ -1487,10 +1604,22 @@ impl<'a> Load<'a> {
         self.read(opened)
     }
 
-    fn fetch_script(&mut self, url: Url, kind: Kind, document: &Url,
-        policy: &ScriptPolicy, attributes: &ScriptAttributes) -> Result<Response, LoadError> {
-        let opened = self.open(url, kind, document.scheme() == "https", None, false,
-            Some((document, policy, attributes)))?;
+    fn fetch_script(
+        &mut self,
+        url: Url,
+        kind: Kind,
+        document: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> Result<Response, LoadError> {
+        let opened = self.open(
+            url,
+            kind,
+            document.scheme() == "https",
+            None,
+            false,
+            Some((document, policy, attributes)),
+        )?;
         self.read(opened)
     }
 
@@ -1512,9 +1641,7 @@ impl<'a> Load<'a> {
                 return Err(LoadError::Cancelled);
             }
             let method = if post.is_some() { "POST" } else { "GET" };
-            if !navigation
-                && let Some(filter) = &self.filter
-            {
+            if !navigation && let Some(filter) = &self.filter {
                 match filter.decide(&url, kind.web_request_type(), method) {
                     Some(crate::js::RequestDecision::Cancel) => {
                         return Err(LoadError::BlockedByExtension);
@@ -1526,7 +1653,13 @@ impl<'a> Load<'a> {
                     None => {}
                 }
             }
-            let https_original = if navigation || kind == Kind::Frame { self.network.https.upgrade(&mut url, self.preferences.https_only) } else { None };
+            let https_original = if navigation || kind == Kind::Frame {
+                self.network
+                    .https
+                    .upgrade(&mut url, self.preferences.https_only)
+            } else {
+                None
+            };
             let transport_error = |error: ureq::Error| match &https_original {
                 Some(original) => LoadError::HttpsOnly(original.clone(), error.to_string()),
                 None => LoadError::Network(error),
@@ -1544,24 +1677,37 @@ impl<'a> Load<'a> {
                 return Err(LoadError::BlockedScript);
             }
             if !navigation
-                && let Some(source) = self.frame.and_then(|frame| frame.ancestors.first()).or(self.initiator.as_ref())
+                && let Some(source) = self
+                    .frame
+                    .and_then(|frame| frame.ancestors.first())
+                    .or(self.initiator.as_ref())
                 && !social_embeds::permitted(self.preferences.social_embeds, source, &url)
             {
                 return Err(LoadError::BlockedFrame);
             }
             if let Some(frame) = self.frame {
-                if frame.policy.map_or(url.origin() != frame.source.origin(), |policy| {
-                    !policy.allows(frame.ancestors.last().unwrap_or(frame.source), &url)
-                }) || frame.budget.is_some() && frame.ancestors.iter().any(|ancestor| {
-                    ancestor[..url::Position::AfterQuery] == url[..url::Position::AfterQuery]
-                }) {
+                if frame
+                    .policy
+                    .map_or(url.origin() != frame.source.origin(), |policy| {
+                        !policy.allows(frame.ancestors.last().unwrap_or(frame.source), &url)
+                    })
+                    || frame.budget.is_some()
+                        && frame.ancestors.iter().any(|ancestor| {
+                            ancestor[..url::Position::AfterQuery]
+                                == url[..url::Position::AfterQuery]
+                        })
+                {
                     return Err(LoadError::BlockedFrame);
                 }
             }
             same_site &= self.site.as_ref().is_none_or(|site| site.matches(&url));
             if (matches!(kind, Kind::Mask | Kind::Module | Kind::Font)
-                || script.is_some_and(|(_, _, attrs)| attrs.integrity.as_deref()
-                    .is_some_and(|metadata| !metadata.trim().is_empty())))
+                || script.is_some_and(|(_, _, attrs)| {
+                    attrs
+                        .integrity
+                        .as_deref()
+                        .is_some_and(|metadata| !metadata.trim().is_empty())
+                }))
                 && mask_origin.is_none()
                 && let Some(source) = &self.initiator
                 && source.origin() != url.origin()
@@ -1582,11 +1728,18 @@ impl<'a> Load<'a> {
             let fetch_url = &url[..url::Position::AfterQuery];
             let agent = self.network.agent(&url);
             let agent_base = if navigation || kind == Kind::Frame {
-                if post.is_none() { store::user_agent(&url) } else { None }
+                if post.is_none() {
+                    store::user_agent(&url)
+                } else {
+                    None
+                }
             } else {
                 self.initiator.as_ref().and_then(store::user_agent)
             };
-            let identity = self.preferences.platform.identity(agent_base.unwrap_or(USER_AGENT));
+            let identity = self
+                .preferences
+                .platform
+                .identity(agent_base.unwrap_or(USER_AGENT));
             let hints = identity.client_hints(&url);
             let language = self.preferences.accept_language();
             let timeout = Some(duration.min(Duration::from_secs(6)));
@@ -1604,22 +1757,53 @@ impl<'a> Load<'a> {
                     .request_header(&url, same_site, navigation && post.is_none())
             };
             let mut cache_headers = ureq::http::HeaderMap::new();
-            for (name, value) in [("accept", kind.accept()), ("accept-language", language.as_str()),
-                ("user-agent", identity.user_agent.as_str()), ("sec-fetch-site", fetch_site(self.initiator.as_ref(), &url)),
-                ("sec-fetch-mode", kind.fetch_mode()), ("sec-fetch-dest", kind.fetch_dest())] {
-                if let Ok(value) = value.parse() { cache_headers.insert(name, value); }
+            for (name, value) in [
+                ("accept", kind.accept()),
+                ("accept-language", language.as_str()),
+                ("user-agent", identity.user_agent.as_str()),
+                ("sec-fetch-site", fetch_site(self.initiator.as_ref(), &url)),
+                ("sec-fetch-mode", kind.fetch_mode()),
+                ("sec-fetch-dest", kind.fetch_dest()),
+            ] {
+                if let Ok(value) = value.parse() {
+                    cache_headers.insert(name, value);
+                }
             }
-            if !cookies.is_empty() { cache_headers.insert("cookie", cookies.parse().map_err(|_| LoadError::InvalidAddress)?); }
+            if !cookies.is_empty() {
+                cache_headers.insert(
+                    "cookie",
+                    cookies.parse().map_err(|_| LoadError::InvalidAddress)?,
+                );
+            }
             if navigation && self.initiator.is_none() {
                 cache_headers.insert("sec-fetch-user", "?1".parse().unwrap());
                 cache_headers.insert("upgrade-insecure-requests", "1".parse().unwrap());
             }
-            if let Some(origin) = &mask_origin { cache_headers.insert("origin", origin.parse().map_err(|_| LoadError::InvalidAddress)?); }
-            if let Some(hints) = &hints { for (name,value) in hints { cache_headers.insert(*name, value.parse().map_err(|_| LoadError::InvalidAddress)?); } }
-            if kind == Kind::Image && let Some(value) = self.initiator.as_ref().and_then(|from| image_referrer.header(from, &url)) {
-                cache_headers.insert("referer", value.parse().map_err(|_| LoadError::InvalidAddress)?);
+            if let Some(origin) = &mask_origin {
+                cache_headers.insert(
+                    "origin",
+                    origin.parse().map_err(|_| LoadError::InvalidAddress)?,
+                );
             }
-            let cache_request = cache::Request::new(&url, self.initiator.as_ref(), method, cache_headers);
+            if let Some(hints) = &hints {
+                for (name, value) in hints {
+                    cache_headers
+                        .insert(*name, value.parse().map_err(|_| LoadError::InvalidAddress)?);
+                }
+            }
+            if kind == Kind::Image
+                && let Some(value) = self
+                    .initiator
+                    .as_ref()
+                    .and_then(|from| image_referrer.header(from, &url))
+            {
+                cache_headers.insert(
+                    "referer",
+                    value.parse().map_err(|_| LoadError::InvalidAddress)?,
+                );
+            }
+            let cache_request =
+                cache::Request::new(&url, self.initiator.as_ref(), method, cache_headers);
             let cached = self.network.cache.lookup(&cache_request);
             let mut from_cache = matches!(cached, cache::Lookup::Fresh(_));
             let mut response = if let cache::Lookup::Fresh(value) = &cached {
@@ -1655,7 +1839,9 @@ impl<'a> Load<'a> {
                 if !cookies.is_empty() {
                     request = request.header("Cookie", cookies.as_str());
                 }
-                request.send(post.body.as_slice()).map_err(transport_error)?
+                request
+                    .send(post.body.as_slice())
+                    .map_err(transport_error)?
             } else {
                 let mut request = agent
                     .get(fetch_url)
@@ -1690,20 +1876,32 @@ impl<'a> Load<'a> {
                     request = request.header("Origin", origin.as_str());
                 }
                 if kind == Kind::Image
-                    && let Some(value) = self.initiator.as_ref().and_then(|from| image_referrer.header(from, &url))
+                    && let Some(value) = self
+                        .initiator
+                        .as_ref()
+                        .and_then(|from| image_referrer.header(from, &url))
                 {
                     request = request.header("Referer", value.as_str());
                 }
                 if let cache::Lookup::Stale(value) = &cached {
-                    for (name, value) in value.validators() { request = request.header(name, value); }
+                    for (name, value) in value.validators() {
+                        request = request.header(name, value);
+                    }
                 }
                 request.call().map_err(transport_error)?
             };
-            if response.status().as_u16() == 304 && let cache::Lookup::Stale(value) = &cached {
-                response = self.network.cache.revalidated(&cache_request, value, response.headers());
+            if response.status().as_u16() == 304
+                && let cache::Lookup::Stale(value) = &cached
+            {
+                response =
+                    self.network
+                        .cache
+                        .revalidated(&cache_request, value, response.headers());
                 from_cache = true;
             }
-            if post.is_some() && (200..400).contains(&response.status().as_u16()) { self.network.cache.clear(); }
+            if post.is_some() && (200..400).contains(&response.status().as_u16()) {
+                self.network.cache.clear();
+            }
             if let Some(origin) = &mask_origin {
                 if !fetch::cors_allows(response.headers(), origin, false) {
                     return Err(LoadError::InvalidAddress);
@@ -1792,7 +1990,9 @@ impl<'a> Load<'a> {
             data.extend_from_slice(&buffer[..read]);
         }
         if let Some(request) = &opened.cache_request {
-            self.network.cache.store(request, opened.status, &response_headers, &data);
+            self.network
+                .cache
+                .store(request, opened.status, &response_headers, &data);
         }
         Ok(Response {
             url: opened.url,
@@ -1817,18 +2017,24 @@ impl<'a> Load<'a> {
         assets.isolate_images = self.network.isolate_images;
         let base = document_base(document, url);
         let secure = url.scheme() == "https";
-        let referrer = document.walk(Document::ROOT).filter_map(|(_, node)| {
-            (node.name() == Some("meta") && node.attribute("name")?.eq_ignore_ascii_case("referrer"))
+        let referrer = document
+            .walk(Document::ROOT)
+            .filter_map(|(_, node)| {
+                (node.name() == Some("meta")
+                    && node.attribute("name")?.eq_ignore_ascii_case("referrer"))
                 .then(|| node.attribute("content").and_then(referrer::Policy::parse))
                 .flatten()
-        }).last().unwrap_or(self.image_referrer);
+            })
+            .last()
+            .unwrap_or(self.image_referrer);
         let mut stylesheets = 0;
         let mut images = 0;
         let mut pending = document
             .walk(Document::ROOT)
             .chain(document.script_images.iter().filter_map(|&id| {
-                (!crate::html::forms::ancestors(document, id).any(|ancestor| ancestor == Document::ROOT))
-                    .then(|| (id, document.node(id)))
+                (!crate::html::forms::ancestors(document, id)
+                    .any(|ancestor| ancestor == Document::ROOT))
+                .then(|| (id, document.node(id)))
             }))
             .filter_map(|(id, node)| {
                 if node.namespace() != Some(Namespace::Html) {
@@ -1877,7 +2083,8 @@ impl<'a> Load<'a> {
                             return None;
                         }
                         images += 1;
-                        let policy = node.attribute("referrerpolicy")
+                        let policy = node
+                            .attribute("referrerpolicy")
                             .and_then(referrer::Policy::parse)
                             .unwrap_or(referrer);
                         AssetSource::Image(urls, policy)
@@ -2074,16 +2281,34 @@ mod loading_tests {
         });
         let address = address_with_search("猫 & 鳥", &settings).unwrap();
         assert_eq!(address.host_str(), Some("search.example"));
-        assert_eq!(address.query_pairs().last().unwrap(), ("query".into(), "猫 & 鳥".into()));
+        assert_eq!(
+            address.query_pairs().last().unwrap(),
+            ("query".into(), "猫 & 鳥".into())
+        );
         assert_eq!(address, settings.search_url("猫 & 鳥"));
         let mut home = Page::home(settings.clone());
-        let form = home.document().walk(Document::ROOT)
+        let form = home
+            .document()
+            .walk(Document::ROOT)
             .find(|(_, node)| crate::html::forms::is_html(node, "form"))
-            .unwrap().0;
-        home.scripts().evaluate("document.querySelector('input').value = '猫 & 鳥'").unwrap();
-        assert_eq!(home.form_submission(form, None).unwrap().unwrap().url(), &address);
-        for input in ["https://example.org/path", "http://localhost:8765/", "kaze:settings"] {
-            assert_eq!(address_with_search(input, &settings).unwrap().as_str(), input);
+            .unwrap()
+            .0;
+        home.scripts()
+            .evaluate("document.querySelector('input').value = '猫 & 鳥'")
+            .unwrap();
+        assert_eq!(
+            home.form_submission(form, None).unwrap().unwrap().url(),
+            &address
+        );
+        for input in [
+            "https://example.org/path",
+            "http://localhost:8765/",
+            "kaze:settings",
+        ] {
+            assert_eq!(
+                address_with_search(input, &settings).unwrap().as_str(),
+                input
+            );
         }
         assert_eq!(address_with_search("", &settings).unwrap().as_str(), HOME);
     }
@@ -2101,26 +2326,49 @@ mod loading_tests {
             (Ecosia, "www.ecosia.org", "q"),
             (Wikipedia, "ja.wikipedia.org", "search"),
         ] {
-            let settings = Arc::new(Settings { search_engine: engine, ..Settings::default() });
+            let settings = Arc::new(Settings {
+                search_engine: engine,
+                ..Settings::default()
+            });
             let address = address_with_search("猫 & 鳥", &settings).unwrap();
             assert_eq!(address.host_str(), Some(host));
-            assert_eq!(address.query_pairs().next().unwrap(), (key.into(), "猫 & 鳥".into()));
+            assert_eq!(
+                address.query_pairs().next().unwrap(),
+                (key.into(), "猫 & 鳥".into())
+            );
 
             let mut home = Page::home(settings);
-            let form = home.document().walk(Document::ROOT)
+            let form = home
+                .document()
+                .walk(Document::ROOT)
                 .find(|(_, node)| crate::html::forms::is_html(node, "form"))
-                .unwrap().0;
-            home.scripts().evaluate("document.querySelector('input').value = '猫 & 鳥'").unwrap();
-            assert_eq!(home.form_submission(form, None).unwrap().unwrap().url(), &address);
-            home.scripts().evaluate("document.querySelector('input').value = 'http://localhost:8765/'").unwrap();
-            assert_eq!(home.form_submission(form, None).unwrap().unwrap().url().as_str(), "http://localhost:8765/");
+                .unwrap()
+                .0;
+            home.scripts()
+                .evaluate("document.querySelector('input').value = '猫 & 鳥'")
+                .unwrap();
+            assert_eq!(
+                home.form_submission(form, None).unwrap().unwrap().url(),
+                &address
+            );
+            home.scripts()
+                .evaluate("document.querySelector('input').value = 'http://localhost:8765/'")
+                .unwrap();
+            assert_eq!(
+                home.form_submission(form, None)
+                    .unwrap()
+                    .unwrap()
+                    .url()
+                    .as_str(),
+                "http://localhost:8765/"
+            );
         }
     }
 
     #[test]
     fn profile_identity_reaches_http_dom_and_workers_with_dst() {
-        use std::{io::Write, net::TcpListener};
         use crate::js::Value;
+        use std::{io::Write, net::TcpListener};
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -2132,7 +2380,9 @@ mod loading_tests {
                 "echo",
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     let mut byte = [0];
@@ -2140,7 +2390,10 @@ mod loading_tests {
                     request.extend(byte);
                 }
                 let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
-                assert!(request.contains("\r\naccept-language: ja-jp,ja;q=0.9\r\n"), "{request}");
+                assert!(
+                    request.contains("\r\naccept-language: ja-jp,ja;q=0.9\r\n"),
+                    "{request}"
+                );
                 assert!(request.contains(&expected_header), "{request}");
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
@@ -2151,13 +2404,19 @@ mod loading_tests {
             platform: settings::Platform::Windows,
             ..Default::default()
         };
-        let network = Network { preferences: Some(Arc::new(settings)), ..Default::default() };
+        let network = Network {
+            preferences: Some(Arc::new(settings)),
+            ..Default::default()
+        };
         let mut page = network.load(address, &AtomicBool::new(false)).unwrap();
         assert_eq!(
             page.scripts().evaluate("navigator.userAgent").unwrap(),
             Value::String(user_agent.as_str().into()),
         );
-        assert_eq!(page.scripts().evaluate(r#"
+        assert_eq!(
+            page.scripts()
+                .evaluate(
+                    r#"
             const jan = new Date('2024-01-01T00:00:00Z');
             const jul = new Date('2024-07-01T00:00:00Z');
             const options = Intl.DateTimeFormat().resolvedOptions();
@@ -2171,7 +2430,11 @@ mod loading_tests {
             options.locale === 'ja-JP' && options.timeZone === 'America/New_York' &&
             Intl.DateTimeFormat().format(jul) === '2024/6/30' &&
             Intl.DateTimeFormat(undefined, {timeZone:'UTC'}).format(jul) === '2024/7/1'
-        "#).unwrap(), Value::Boolean(true));
+        "#
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
         page.scripts().evaluate(r#"
             var workerIdentity;
             const worker = new Worker(URL.createObjectURL(new Blob([
@@ -2183,7 +2446,14 @@ mod loading_tests {
         loop {
             page.scripts().poll_timer();
             page.scripts().poll_fetch();
-            if page.scripts().evaluate("typeof echo !== 'undefined' && workerIdentity === 'ja-JP/Win32/Windows/300'").unwrap() == Value::Boolean(true) {
+            if page
+                .scripts()
+                .evaluate(
+                    "typeof echo !== 'undefined' && workerIdentity === 'ja-JP/Win32/Windows/300'",
+                )
+                .unwrap()
+                == Value::Boolean(true)
+            {
                 break;
             }
             assert!(Instant::now() < deadline, "{:?}", page.scripts().errors());

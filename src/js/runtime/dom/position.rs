@@ -159,7 +159,8 @@ fn equal_node_kinds(a: &NodeKind, b: &NodeKind) -> (bool, usize) {
             name: b_name,
             attributes: b_attributes,
         },
-    ) = (a, b) else {
+    ) = (a, b)
+    else {
         return (a == b, 0);
     };
     if a_ns != b_ns || a_name != b_name || a_attributes.len() != b_attributes.len() {
@@ -170,7 +171,10 @@ fn equal_node_kinds(a: &NodeKind, b: &NodeKind) -> (bool, usize) {
     }
     fn key(attribute: &crate::html::Attribute) -> (Option<&str>, &str, &str) {
         (
-            attribute.namespace.as_ref().map(|namespace| namespace.uri()),
+            attribute
+                .namespace
+                .as_ref()
+                .map(|namespace| namespace.uri()),
             attribute.local_name(),
             &attribute.value,
         )

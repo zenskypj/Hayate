@@ -263,14 +263,8 @@ fn challenge_responses_are_classified_separately_from_browser_failures() {
         external_block_reason("anomalyDetectionBlock", false),
         Some("DuckDuckGo anomalyDetectionBlock response")
     );
-    assert_eq!(
-        external_block_reason("", false),
-        None
-    );
-    assert_eq!(
-        external_block_reason("webassembly.org", false),
-        None
-    );
+    assert_eq!(external_block_reason("", false), None);
+    assert_eq!(external_block_reason("webassembly.org", false), None);
 }
 
 fn assert_sites_render(sites: &[Site]) {
@@ -626,22 +620,39 @@ fn check_sitemap_and_search(site: &str) {
             layout.node_at(bounds.x + 8.0, bounds.y + bounds.height / 2.0),
             Some(input)
         );
-        home.scripts()
-            .edit_control(input, "Rust".into())
-            .unwrap();
-        assert!(home.scripts().click(submitter).unwrap(), "submit button click was canceled");
-        let mut results = if let Some(submission) = home.form_submission(form, Some(submitter)).unwrap() {
-            assert!(submission.url().query_pairs().any(|(key, value)| key == "q" && value == "Rust"));
-            network.submit(submission, &cancel).unwrap()
-        } else {
-            settle(&mut home, &network, &cancel);
-            let destination = home.scripts().take_navigation()
-                .and_then(|target| home.url().join(&target).ok())
-                .unwrap_or_else(|| { home.sync_script_url(); home.url().clone() });
-            assert!(destination.query_pairs().any(|(key, value)| key == "q" && value == "Rust"),
-                "Search did not navigate: {destination}; script errors: {:?}", home.scripts().errors());
-            network.load(destination, &cancel).unwrap()
-        };
+        home.scripts().edit_control(input, "Rust".into()).unwrap();
+        assert!(
+            home.scripts().click(submitter).unwrap(),
+            "submit button click was canceled"
+        );
+        let mut results =
+            if let Some(submission) = home.form_submission(form, Some(submitter)).unwrap() {
+                assert!(
+                    submission
+                        .url()
+                        .query_pairs()
+                        .any(|(key, value)| key == "q" && value == "Rust")
+                );
+                network.submit(submission, &cancel).unwrap()
+            } else {
+                settle(&mut home, &network, &cancel);
+                let destination = home
+                    .scripts()
+                    .take_navigation()
+                    .and_then(|target| home.url().join(&target).ok())
+                    .unwrap_or_else(|| {
+                        home.sync_script_url();
+                        home.url().clone()
+                    });
+                assert!(
+                    destination
+                        .query_pairs()
+                        .any(|(key, value)| key == "q" && value == "Rust"),
+                    "Search did not navigate: {destination}; script errors: {:?}",
+                    home.scripts().errors()
+                );
+                network.load(destination, &cancel).unwrap()
+            };
         settle(&mut results, &network, &cancel);
         assert_eq!(results.status(), Some(200));
         assert!(results.title().contains("Rust"), "{}", results.title());

@@ -51,7 +51,10 @@ enum Request {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Reply {
-    Cookie { id: u64, operation: crate::browser::cookies::Operation },
+    Cookie {
+        id: u64,
+        operation: crate::browser::cookies::Operation,
+    },
     Ready {
         protocol: u32,
         pid: u32,
@@ -174,15 +177,27 @@ struct ProcessLifetime {
 }
 
 impl ProcessLifetime {
-    fn id(&self) -> u32 { self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id() }
+    fn id(&self) -> u32 {
+        self.child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .id()
+    }
     fn stop(&self) {
-        let mut child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = child.kill();
         let _ = child.wait();
     }
 }
 
-impl Drop for ProcessLifetime { fn drop(&mut self) { self.stop(); } }
+impl Drop for ProcessLifetime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 impl Client {
     pub(super) fn stop(&self) {
@@ -190,21 +205,41 @@ impl Client {
         self.process.stop();
     }
 
-    pub(super) fn pid(&self) -> u32 { self.process.id() }
+    pub(super) fn pid(&self) -> u32 {
+        self.process.id()
+    }
 
     pub(super) fn is_closed(&self) -> bool {
         self.connection.mail.lock().map_or(true, |mail| mail.closed)
     }
 
     pub(super) fn start(profile: Option<&Path>) -> io::Result<Self> {
-        Self::launch(std::env::current_exe()?.as_os_str(), profile, Arc::default(), true)
+        Self::launch(
+            std::env::current_exe()?.as_os_str(),
+            profile,
+            Arc::default(),
+            true,
+        )
     }
 
-    pub(super) fn start_with_cookies(profile: Option<&Path>, cookies: Arc<crate::browser::cookies::CookieJar>) -> io::Result<Self> {
-        Self::launch(std::env::current_exe()?.as_os_str(), profile, cookies, false)
+    pub(super) fn start_with_cookies(
+        profile: Option<&Path>,
+        cookies: Arc<crate::browser::cookies::CookieJar>,
+    ) -> io::Result<Self> {
+        Self::launch(
+            std::env::current_exe()?.as_os_str(),
+            profile,
+            cookies,
+            false,
+        )
     }
 
-    fn launch(binary: &std::ffi::OsStr, profile: Option<&Path>, cookies: Arc<crate::browser::cookies::CookieJar>, wait_ready: bool) -> io::Result<Self> {
+    fn launch(
+        binary: &std::ffi::OsStr,
+        profile: Option<&Path>,
+        cookies: Arc<crate::browser::cookies::CookieJar>,
+        wait_ready: bool,
+    ) -> io::Result<Self> {
         #[cfg(windows)]
         let (child, stdout, stdin) = crate::sandbox::start_page_worker(Path::new(binary), profile)?;
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -284,7 +319,8 @@ impl Client {
             })?;
         let expected_pid = client.process.id();
         if wait_ready {
-            if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid) {
+            if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid)
+            {
                 return Err(io::Error::other("ページ処理プロセスを起動できません。"));
             }
         } else {
@@ -336,12 +372,20 @@ pub(super) struct CommandSender {
 
 impl CommandSender {
     pub(super) fn send(&self, command: Command) -> io::Result<()> {
-        self.connection.send(Request::Action { tab: self.tab, command })
+        self.connection.send(Request::Action {
+            tab: self.tab,
+            command,
+        })
     }
 }
 
 impl Tab {
-    pub(super) fn sender(&self) -> CommandSender { CommandSender { tab: self.tab, connection: Arc::clone(&self.connection) } }
+    pub(super) fn sender(&self) -> CommandSender {
+        CommandSender {
+            tab: self.tab,
+            connection: Arc::clone(&self.connection),
+        }
+    }
 
     pub(super) fn send(&self, command: Command) -> io::Result<()> {
         self.connection.send(Request::Action {
@@ -648,10 +692,26 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     let cookies = crate::browser::cookies::CookieJar::remote(move |operation| {
         let id = next_cookie.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
-        if let Ok(mut mail) = remote_mail.lock() { mail.insert(id, sender); } else { return String::new(); }
-        let sent = reply(&cookie_output, Reply::Cookie { id, operation }, COMMAND_LIMIT);
-        let result = if sent.is_ok() { receiver.recv_timeout(Duration::from_secs(10)).unwrap_or_default() } else { String::new() };
-        if let Ok(mut mail) = remote_mail.lock() { mail.remove(&id); }
+        if let Ok(mut mail) = remote_mail.lock() {
+            mail.insert(id, sender);
+        } else {
+            return String::new();
+        }
+        let sent = reply(
+            &cookie_output,
+            Reply::Cookie { id, operation },
+            COMMAND_LIMIT,
+        );
+        let result = if sent.is_ok() {
+            receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if let Ok(mut mail) = remote_mail.lock() {
+            mail.remove(&id);
+        }
         result
     });
     let network = match arguments {
@@ -683,7 +743,11 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     while let Some(request) = read_packet(&mut input, COMMAND_LIMIT)? {
         match request {
             Request::CookieResult { id, value } => {
-                if let Ok(mut mail) = cookie_mail.lock() && let Some(sender) = mail.remove(&id) { let _ = sender.send(value); }
+                if let Ok(mut mail) = cookie_mail.lock()
+                    && let Some(sender) = mail.remove(&id)
+                {
+                    let _ = sender.send(value);
+                }
             }
             Request::Open { tab, zoom } if !assigned => {
                 assigned = true;
@@ -850,22 +914,58 @@ mod tests {
         use crate::browser::cookies::{CookieJar, Operation};
         let connection = |cookies: Arc<CookieJar>| {
             let (requests, replies) = mpsc::channel();
-            (Arc::new(Connection { requests, mail: Mutex::default(), cookies }), replies)
+            (
+                Arc::new(Connection {
+                    requests,
+                    mail: Mutex::default(),
+                    cookies,
+                }),
+                replies,
+            )
         };
         let normal = Arc::new(CookieJar::default());
         let (first, first_replies) = connection(normal.clone());
         let (second, second_replies) = connection(normal);
         let (private, private_replies) = connection(Arc::default());
         let url = url::Url::parse("https://example.test/").unwrap();
-        dispatch(&first, &Weak::new(), Reply::Cookie { id: 1, operation: Operation::Set {
-            url: url.clone(), values: vec!["session=normal; Secure; HttpOnly; Path=/".into()], script: false, first_party: true,
-        }});
-        assert!(matches!(first_replies.try_recv().unwrap(), Request::CookieResult { id:1, .. }));
-        for (client, replies, script, expected) in [(&second, &second_replies, false, "session=normal"), (&second, &second_replies, true, ""), (&private, &private_replies, false, "")] {
-            dispatch(client, &Weak::new(), Reply::Cookie { id:2, operation: Operation::Get {
-                url: url.clone(), script, same_site:true, safe_navigation:true,
-            }});
-            let Request::CookieResult { id:2, value } = replies.try_recv().unwrap() else { panic!("cookie response") };
+        dispatch(
+            &first,
+            &Weak::new(),
+            Reply::Cookie {
+                id: 1,
+                operation: Operation::Set {
+                    url: url.clone(),
+                    values: vec!["session=normal; Secure; HttpOnly; Path=/".into()],
+                    script: false,
+                    first_party: true,
+                },
+            },
+        );
+        assert!(matches!(
+            first_replies.try_recv().unwrap(),
+            Request::CookieResult { id: 1, .. }
+        ));
+        for (client, replies, script, expected) in [
+            (&second, &second_replies, false, "session=normal"),
+            (&second, &second_replies, true, ""),
+            (&private, &private_replies, false, ""),
+        ] {
+            dispatch(
+                client,
+                &Weak::new(),
+                Reply::Cookie {
+                    id: 2,
+                    operation: Operation::Get {
+                        url: url.clone(),
+                        script,
+                        same_site: true,
+                        safe_navigation: true,
+                    },
+                },
+            );
+            let Request::CookieResult { id: 2, value } = replies.try_recv().unwrap() else {
+                panic!("cookie response")
+            };
             assert_eq!(value, expected);
         }
     }
@@ -878,7 +978,8 @@ mod tests {
         let release = directory.path().join("release");
         let received = directory.path().join("received.json");
         let worker = directory.path().join("worker.py");
-        let source = format!(r#"#!/usr/bin/env python3
+        let source = format!(
+            r#"#!/usr/bin/env python3
 import json, os, struct, sys, time
 release = {release}
 received = {received}
@@ -892,9 +993,9 @@ packet = sys.stdin.buffer.read(size)
 with open(received,'wb') as output:
     output.write(packet)
 "#,
-            release=serde_json::to_string(&release).unwrap(),
-            received=serde_json::to_string(&received).unwrap(),
-            protocol=PROTOCOL,
+            release = serde_json::to_string(&release).unwrap(),
+            received = serde_json::to_string(&received).unwrap(),
+            protocol = PROTOCOL,
         );
         std::fs::write(&worker, source).unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -907,7 +1008,10 @@ with open(received,'wb') as output:
             thread::sleep(Duration::from_millis(10));
         }
         let packet = std::fs::read(received).unwrap();
-        assert!(matches!(serde_json::from_slice::<Request>(&packet).unwrap(), Request::Open{tab:1,zoom:125}));
+        assert!(matches!(
+            serde_json::from_slice::<Request>(&packet).unwrap(),
+            Request::Open { tab: 1, zoom: 125 }
+        ));
     }
 
     #[test]

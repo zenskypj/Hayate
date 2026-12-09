@@ -3,7 +3,9 @@ use kaze::js::{ErrorKind, JsString, Limits, Realm, ScriptPage, Value};
 #[test]
 fn own_property_descriptors_preserve_symbols_accessors_and_proxy_order() {
     let mut realm = Realm::new(Limits::default());
-    let value = realm.evaluate(r#"
+    let value = realm
+        .evaluate(
+            r#"
         const symbol = Symbol("test");
         let reads = 0;
         const getter = () => ++reads;
@@ -26,14 +28,18 @@ fn own_property_descriptors_preserve_symbols_accessors_and_proxy_order() {
             all.accessor.get === getter && reads === 0 && !Object.hasOwn(all, "vanished") &&
             seen[0] === symbol && seen.slice(1).join() === "accessor,__proto__,vanished" &&
             boxed["0"].value === "a" && boxed.length.value === 1 && !boxed.length.enumerable;
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn legacy_regexp_numeric_escapes_distinguish_backreferences_from_octal() {
     let mut realm = Realm::new(Limits::default());
-    let value = realm.evaluate(r#"
+    let value = realm
+        .evaluate(
+            r#"
         let unicode = false;
         try { new RegExp("(.)\\2", "u"); } catch (error) { unicode = error.name === "SyntaxError"; }
         /(.)\2/.test("x\x02") && /(.)\1/.test("xx") &&
@@ -41,14 +47,18 @@ fn legacy_regexp_numeric_escapes_distinguish_backreferences_from_octal() {
             /[\1\8]/.test("\x01") && /[\1\8]/.test("8") &&
             /\400/.test(" 0") && /\377/.test("\xFF") &&
             /(?:\()(\w)\1/.test("(aa") && unicode;
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn regexp_search_dispatches_symbol_and_exec_without_losing_last_index() {
     let mut realm = Realm::new(Limits::default());
-    let value = realm.evaluate(r#"
+    let value = realm
+        .evaluate(
+            r#"
         const receiver = {toString() { throw new Error("unexpected coercion"); }};
         const pattern = {[Symbol.search](input) { return this === pattern && input === receiver; }};
         const custom = {
@@ -72,7 +82,9 @@ fn regexp_search_dispatches_symbol_and_exec_without_losing_last_index() {
             "ba".search(sticky) === -1 && sticky.lastIndex === 3 &&
             "a".search(sticky) === 0 && sticky.lastIndex === 3 &&
             "a".search(override) === -1 && "ba".search("a") === 1 && rejected;
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
@@ -104,23 +116,32 @@ fn document_images_is_a_live_collection_of_html_images() {
 #[test]
 fn html_element_dir_reflects_known_direction_keywords() {
     let mut page = ScriptPage::parse("<input id=field>", Limits::default());
-    let value = page.evaluate(r#"
+    let value = page
+        .evaluate(
+            r#"
         const field = document.getElementById("field");
         const initial = field.dir === "";
         field.dir = "RTL";
         const known = field.dir === "rtl" && field.getAttribute("dir") === "RTL";
         field.setAttribute("dir", "sideways");
         initial && known && field.dir === "";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn documents_without_a_referrer_expose_an_empty_read_only_string() {
-    let mut page = ScriptPage::parse(r#"
+    let mut page = ScriptPage::parse(
+        r#"
         <script>const initialReferrer = document.referrer;</script>
-    "#, Limits::default());
-    let result = page.evaluate(r#"
+    "#,
+        Limits::default(),
+    );
+    let result = page
+        .evaluate(
+            r#"
         const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, "referrer");
         const synthetic = document.implementation.createHTMLDocument("");
         let invalidReceiver = false;
@@ -131,7 +152,9 @@ fn documents_without_a_referrer_expose_an_empty_read_only_string() {
             descriptor.get.call(document) === "" && descriptor.set === undefined &&
             descriptor.enumerable && descriptor.configurable && invalidReceiver &&
             document.referrer.indexOf("http") === -1;
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
 
@@ -2645,7 +2668,10 @@ fn element_animate_interpolates_and_finishes() {
     let Value::Number(opacity) = opacity else {
         panic!("opacity is not a number: {opacity:?}")
     };
-    assert!(opacity > 0.05 && opacity < 0.95, "opacity mid-flight {opacity}");
+    assert!(
+        opacity > 0.05 && opacity < 0.95,
+        "opacity mid-flight {opacity}"
+    );
     // The finish timeout flips the animation and resolves `finished`.
     std::thread::sleep(std::time::Duration::from_millis(320));
     for round in 0..6 {
@@ -2653,7 +2679,10 @@ fn element_animate_interpolates_and_finishes() {
         let state = page
             .evaluate("document.getElementById('a').getAnimations()[0].playState")
             .ok();
-        eprintln!("round={round} polled={polled} state={state:?} errors={:?}", page.errors());
+        eprintln!(
+            "round={round} polled={polled} state={state:?} errors={:?}",
+            page.errors()
+        );
         if !polled {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -3081,14 +3110,16 @@ fn custom_elements_upgrade_in_place_and_receive_dom_reactions() {
     );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(
-        page.evaluate("document.body.getAttribute('data-custom')").unwrap(),
+        page.evaluate("document.body.getAttribute('data-custom')")
+            .unwrap(),
         Value::String("PASS".into())
     );
 }
 
 #[test]
 fn report_error_dispatches_a_cancelable_error_event_without_throwing() {
-    let mut page = ScriptPage::parse(r#"
+    let mut page = ScriptPage::parse(
+        r#"
         <!doctype html><body><script>
         const problem = new TypeError('reported from a callback');
         const event = new ErrorEvent('custom', {message: 'custom', filename: 'fixture.js', lineno: 2, colno: 3, error: problem});
@@ -3109,11 +3140,14 @@ fn report_error_dispatches_a_cancelable_error_event_without_throwing() {
         reportError(new Error('uncanceled report'));
         document.body.dataset.reportError = 'PASS';
         </script>
-        "#, Limits::default());
+        "#,
+        Limits::default(),
+    );
     assert_eq!(page.errors().len(), 1, "{:?}", page.errors());
     assert!(page.errors()[0].message.contains("uncanceled report"));
     assert_eq!(
-        page.evaluate("document.body.getAttribute('data-report-error')").unwrap(),
+        page.evaluate("document.body.getAttribute('data-report-error')")
+            .unwrap(),
         Value::String("PASS".into())
     );
 }
@@ -3122,7 +3156,10 @@ fn report_error_dispatches_a_cancelable_error_event_without_throwing() {
 fn intersection_observers_deliver_crossings_after_layout_in_a_separate_task() {
     use kaze::{css::Viewport, raster::RasterMeasurer};
 
-    let viewport = Viewport { width: 320.0, height: 200.0 };
+    let viewport = Viewport {
+        width: 320.0,
+        height: 200.0,
+    };
     let mut page = ScriptPage::parse_at_viewport(
         r#"
         <!doctype html><style>
@@ -3176,7 +3213,8 @@ fn intersection_observers_deliver_crossings_after_layout_in_a_separate_task() {
     }
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(
-        page.evaluate("document.body.getAttribute('data-intersection')").unwrap(),
+        page.evaluate("document.body.getAttribute('data-intersection')")
+            .unwrap(),
         Value::String("PASS".into())
     );
 }
@@ -4035,7 +4073,9 @@ fn dialog_submission_closes_the_modal_and_reports_the_submitter_value() {
 #[test]
 fn number_to_string_uses_the_radix_on_primitives_and_wrappers() {
     let mut realm = Realm::default();
-    let result = realm.evaluate(r#"
+    let result = realm
+        .evaluate(
+            r#"
         const bytes = [195, 132, 7, 194, 181, 194, 184, 121];
         const uri = bytes.map(byte => "%" + ("00" + byte.toString(16)).slice(-2)).join("");
         let invalidRadix = false;
@@ -4050,35 +4090,54 @@ fn number_to_string_uses_the_radix_on_primitives_and_wrappers() {
             (-0).toString(36) === "0" && (35).toString("36") === "z" &&
             (42).toString() === "42" && Infinity.toString(16) === "Infinity" &&
             invalidRadix && invalidReceiver;
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
 
 #[test]
 fn legacy_uri_escapes_preserve_utf16_units() {
     let mut realm = Realm::default();
-    assert_eq!(realm.evaluate(r#"
+    assert_eq!(
+        realm
+            .evaluate(
+                r#"
         const text = "@*_+-./ é😀\ud800";
         escape(text) === "@*_+-./%20%E9%uD83D%uDE00%uD800" &&
         unescape(escape(text)) === text &&
         unescape("%zz%u0x00%4") === "%zz%u0x00%4" &&
         unescape("%C3%A9") === "Ã©" && unescape() === "undefined";
-    "#).unwrap(), Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn global_identifier_lookup_includes_inherited_properties() {
     let mut realm = Realm::default();
-    assert_eq!(realm.evaluate(r#"
+    assert_eq!(
+        realm
+            .evaluate(
+                r#"
         const receiver = { posted: true };
         typeof hasOwnProperty === "function" && hasOwnProperty.call(receiver, "posted") &&
         !hasOwnProperty.call(receiver, "missing") && !Object.hasOwn(globalThis, "hasOwnProperty")
-    "#).unwrap(), Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn inline_cssom_rules_are_live_and_apply_without_changing_dom_text() {
-    let mut page = ScriptPage::parse("<style id=s>p { color: red }</style><p id=p>sample</p>", Limits::default());
+    let mut page = ScriptPage::parse(
+        "<style id=s>p { color: red }</style><p id=p>sample</p>",
+        Limits::default(),
+    );
     let result = page.evaluate(r#"
         const style = document.getElementById("s");
         const sheet = style.sheet;
@@ -4099,17 +4158,25 @@ fn inline_cssom_rules_are_live_and_apply_without_changing_dom_text() {
 #[test]
 fn legacy_regexp_captures_follow_the_last_successful_match() {
     let mut realm = Realm::default();
-    assert_eq!(realm.evaluate(r#"
+    assert_eq!(
+        realm
+            .evaluate(
+                r#"
         /^(x)(😀)(optional)?$/u.test("x😀") &&
         RegExp.$1 === "x" && RegExp.$2 === "😀" && RegExp.$3 === "" &&
         !/missing/.test("other") && RegExp.$2 === "😀" &&
         /(new)/.exec("new")[1] === RegExp.$1 && RegExp.$2 === ""
-    "#).unwrap(), Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn zero_percent_flex_basis_uses_content_in_an_indefinite_column() {
-    let mut page = ScriptPage::parse(r#"
+    let mut page = ScriptPage::parse(
+        r#"
         <style>
         .column { display: flex; flex-direction: column }
         .item { min-height: 0; overflow: hidden }
@@ -4121,16 +4188,27 @@ fn zero_percent_flex_basis_uses_content_in_an_indefinite_column() {
         <div class=column><div class=item id=shorthand><div class=content></div></div></div>
         <div class=column><div class=item id=percent><div class=content></div></div></div>
         <div class=column><div class=item id=pixels><div class=content></div></div></div>
-    "#, Limits::default());
-    assert_eq!(page.evaluate(r#"
+    "#,
+        Limits::default(),
+    );
+    assert_eq!(
+        page.evaluate(
+            r#"
         const height = id => document.getElementById(id).getBoundingClientRect().height;
         height("shorthand") === 80 && height("percent") === 80 && height("pixels") === 0
-    "#).unwrap(), Value::Boolean(true));
+    "#
+        )
+        .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn constructable_stylesheets_cascade_and_can_be_replaced_or_disabled() {
-    let mut page = ScriptPage::parse("<style>p { color: red }</style><p>text</p>", Limits::default());
+    let mut page = ScriptPage::parse(
+        "<style>p { color: red }</style><p>text</p>",
+        Limits::default(),
+    );
     let state = page.evaluate(r#"
         const text = document.querySelector("p");
         const sheet = new CSSStyleSheet();
@@ -4154,7 +4232,10 @@ fn constructable_stylesheets_cascade_and_can_be_replaced_or_disabled() {
         adopted.length = 0;
         [before, enabled, replaced, getComputedStyle(text).color].join("|");
     "#).unwrap();
-    assert_eq!(state, Value::String("rgb(0, 0, 255)|rgb(0, 128, 0)|rgb(128, 0, 128)|rgb(255, 0, 0)".into()));
+    assert_eq!(
+        state,
+        Value::String("rgb(0, 0, 255)|rgb(0, 128, 0)|rgb(128, 0, 128)|rgb(255, 0, 0)".into())
+    );
 }
 
 #[test]
@@ -4167,7 +4248,10 @@ fn date_setters_normalize_the_calendar_and_keep_the_time() {
         local.setDate(0);
         utc.toISOString() + "|" + [local.getFullYear(), local.getMonth(), local.getDate(), local.getHours()].join();
     "#).unwrap();
-    assert_eq!(state, Value::String("2024-02-29T04:05:06.123Z|2024,1,29,11".into()));
+    assert_eq!(
+        state,
+        Value::String("2024-02-29T04:05:06.123Z|2024,1,29,11".into())
+    );
 }
 
 #[test]
@@ -4246,19 +4330,28 @@ fn container_queries_recompute_after_inline_size_changes() {
         </style><main><span>text</span></main>"#,
         Limits::default(),
     );
-    let result = page.evaluate(r#"
+    let result = page
+        .evaluate(
+            r#"
         const child = document.querySelector("span");
         const before = getComputedStyle(child).color;
         document.querySelector("main").style.width = "160px";
         [before, getComputedStyle(child).color, getComputedStyle(child).color].join("|");
-    "#).unwrap();
-    assert_eq!(result, Value::String("rgb(0, 0, 255)|rgb(255, 0, 0)|rgb(255, 0, 0)".into()));
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Value::String("rgb(0, 0, 255)|rgb(255, 0, 0)|rgb(255, 0, 0)".into())
+    );
 }
 
 #[test]
 fn webassembly_links_imported_memory_and_syncs_both_directions() {
     let mut realm = Realm::new(Limits::default());
-    let value = realm.evaluate(r#"
+    let value = realm
+        .evaluate(
+            r#"
         const bytes = new Uint8Array([0,97,115,109,1,0,0,0,
             1,8,2,96,0,0,96,0,1,127,
             2,15,1,3,101,110,118,6,109,101,109,111,114,121,2,0,1,
@@ -4274,14 +4367,18 @@ fn webassembly_links_imported_memory_and_syncs_both_directions() {
         writes && reads && instance.exports.memory === memory &&
             memory.buffer.byteLength === 65536 &&
             Object.prototype.toString.call(memory) === "[object WebAssembly.Memory]";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn webassembly_exports_memory_and_globals_as_interface_objects() {
     let mut realm = Realm::new(Limits::default());
-    let value = realm.evaluate(r#"
+    let value = realm
+        .evaluate(
+            r#"
         const bytes = new Uint8Array([0,97,115,109,1,0,0,0,
             5,3,1,0,1,
             6,6,1,127,0,65,5,11,
@@ -4292,14 +4389,18 @@ fn webassembly_exports_memory_and_globals_as_interface_objects() {
             instance.exports.mem.buffer.byteLength === 65536 &&
             instance.exports.g.value === 5 && instance.exports.g.valueOf() === 5 &&
             Object.prototype.toString.call(instance.exports.g) === "[object WebAssembly.Global]";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn form_data_keeps_order_supports_iteration_and_serialises_entries() {
     let mut page = ScriptPage::parse("<!doctype html><p></p>", Limits::default());
-    let value = page.evaluate(r#"
+    let value = page
+        .evaluate(
+            r#"
         const form = new FormData();
         form.append("x", "1");
         form.append("y", "2");
@@ -4321,14 +4422,18 @@ fn form_data_keeps_order_supports_iteration_and_serialises_entries() {
             form.get("file").size === 5 && form.get("file").type === "text/plain" &&
             Object.prototype.toString.call(form) === "[object FormData]" &&
             typeof form[Symbol.iterator] === "function";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn file_reader_delivers_text_and_data_urls_asynchronously() {
     let mut page = ScriptPage::parse("<!doctype html><p></p>", Limits::default());
-    let value = page.evaluate(r#"
+    let value = page
+        .evaluate(
+            r#"
         const blob = new Blob(["hi"], {type: "text/plain"});
         const reader = new FileReader();
         reader.onload = () => {};
@@ -4337,14 +4442,18 @@ fn file_reader_delivers_text_and_data_urls_asynchronously() {
         const states = [reader.EMPTY, reader.LOADING, reader.DONE].join();
         loading && states === "0,1,2" &&
             Object.prototype.toString.call(reader) === "[object FileReader]";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 #[test]
 fn misc_web_apis_construct_and_expose_their_interface() {
     let mut page = ScriptPage::parse("<!doctype html><p></p>", Limits::default());
-    let value = page.evaluate(r#"
+    let value = page
+        .evaluate(
+            r#"
         let delivered = 0;
         const observer = new PerformanceObserver(() => {});
         const channel = new BroadcastChannel("room");
@@ -4361,12 +4470,20 @@ fn misc_web_apis_construct_and_expose_their_interface() {
             Object.prototype.toString.call(observer) === "[object PerformanceObserver]" &&
             Object.prototype.toString.call(channel) === "[object BroadcastChannel]" &&
             Object.prototype.toString.call(notification) === "[object Notification]";
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(value, Value::Boolean(true));
 }
 
 fn sha1_digest(message: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
     let mut data = message.to_vec();
     let bit_length = (message.len() as u64) * 8;
     data.push(0x80);
@@ -4385,8 +4502,7 @@ fn sha1_digest(message: &[u8]) -> [u8; 20] {
             ]);
         }
         for index in 16..80 {
-            w[index] = (w[index - 3] ^ w[index - 8] ^ w[index - 14] ^ w[index - 16])
-                .rotate_left(1);
+            w[index] = (w[index - 3] ^ w[index - 8] ^ w[index - 14] ^ w[index - 16]).rotate_left(1);
         }
         let [mut a, mut b, mut c, mut d, mut e] = h;
         for (index, word) in w.iter().enumerate() {
@@ -4579,9 +4695,7 @@ fn websocket_handshake_send_receive_and_close() {
 #[test]
 fn garbage_collection_reclaims_unreachable_objects_and_keeps_globals() {
     let mut realm = Realm::default();
-    realm
-        .evaluate("var kept = { value: 42 };")
-        .unwrap();
+    realm.evaluate("var kept = { value: 42 };").unwrap();
     let baseline = realm.live_objects();
     realm
         .evaluate(
@@ -4654,7 +4768,8 @@ fn garbage_collection_keeps_event_listener_closures_alive() {
     )
     .unwrap();
     page.collect_garbage();
-    page.evaluate("document.getElementById('b').click()").unwrap();
+    page.evaluate("document.getElementById('b').click()")
+        .unwrap();
     assert_eq!(page.evaluate("hits").unwrap(), Value::Number(3.0));
 }
 

@@ -17,7 +17,8 @@ impl Media {
             self.mime.as_str(),
             "" | "text/html"
                 | "text/plain"
-                | "application/xhtml+xml" | "application/pdf"
+                | "application/xhtml+xml"
+                | "application/pdf"
                 | "image/png"
                 | "image/jpeg"
                 | "image/gif"

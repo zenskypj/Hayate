@@ -13,8 +13,8 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use crate::{
     css::{
-        BoxSizing, Cascade, ClipPath, Color, ComputedStyle, Display, FlexDirection, FlexWrap, Float,
-        ListStylePosition, Overflow, Position, PseudoElement, Size, Viewport, WhiteSpace,
+        BoxSizing, Cascade, ClipPath, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
+        Float, ListStylePosition, Overflow, Position, PseudoElement, Size, Viewport, WhiteSpace,
         WritingMode,
     },
     html::{
@@ -28,8 +28,8 @@ pub use geometry::{
     BoxPaint, Fragment, FragmentKind, ImagePaint, LayoutPage, Rect, TextMeasurer, TextMetrics,
     TextPaint,
 };
-pub(crate) use svg::Images as SvgImages;
 pub(crate) use geometry::{CssImagePaint, TextAlignment, box_matrix, fit_rect};
+pub(crate) use svg::Images as SvgImages;
 
 const MAX_LAYOUT_DEPTH: usize = 256;
 const SCROLLBAR_HEIGHT: f64 = 15.0;
@@ -141,7 +141,11 @@ fn positioned_start(
         let remaining = from_end - start - start_margin;
         return match (margin_start, margin_end) {
             (None, None) if inline_axis && remaining < 0.0 => {
-                if end_wins { from_end } else { start }
+                if end_wins {
+                    from_end
+                } else {
+                    start
+                }
             }
             (None, None) => start + remaining / 2.0,
             (None, Some(_)) => from_end,
@@ -198,7 +202,18 @@ pub(crate) fn layout_document(
     script_failed: bool,
     transparent_canvas: bool,
 ) -> LayoutPage {
-    layout_document_at(document, resources, forms, viewport, measure, script_failed, transparent_canvas, None, None).0
+    layout_document_at(
+        document,
+        resources,
+        forms,
+        viewport,
+        measure,
+        script_failed,
+        transparent_canvas,
+        None,
+        None,
+    )
+    .0
 }
 
 pub(crate) fn layout_document_at(
@@ -219,10 +234,23 @@ pub(crate) fn layout_document_at(
     let mut cascade = Cascade::for_viewport_with_styles(document, viewport, resources);
     cascade.animation_time = animation_time;
     cascade.transitions = transitions;
-    if let Some(state) = &cascade.transitions { state.borrow_mut().begin_frame(); }
+    if let Some(state) = &cascade.transitions {
+        state.borrow_mut().begin_frame();
+    }
     cascade.add_user_agent_css(crate::css::USER_AGENT_CSS);
-    let layout = layout_with_cascade(document, resources, forms, viewport, measure, &mut cascade, script_failed, transparent_canvas);
-    if let Some(state) = &cascade.transitions { state.borrow_mut().end_frame(); }
+    let layout = layout_with_cascade(
+        document,
+        resources,
+        forms,
+        viewport,
+        measure,
+        &mut cascade,
+        script_failed,
+        transparent_canvas,
+    );
+    if let Some(state) = &cascade.transitions {
+        state.borrow_mut().end_frame();
+    }
     (layout, cascade.pending_animation.get())
 }
 
@@ -255,7 +283,16 @@ pub(crate) fn layout_with_cascade(
         if cascade.has_container_queries {
             cascade.clear_style_cache();
         }
-        let (page, boxes) = layout_pass(document, resources, forms, viewport, measure, cascade, script_failed, transparent_canvas);
+        let (page, boxes) = layout_pass(
+            document,
+            resources,
+            forms,
+            viewport,
+            measure,
+            cascade,
+            script_failed,
+            transparent_canvas,
+        );
         result = Some(page);
         if cascade.containers == boxes {
             break;
@@ -412,8 +449,11 @@ fn reveal_document_heading(document: &Document, styles: &mut HashMap<NodeId, Rc<
     };
     let Some((heading, _)) = document.walk(Document::ROOT).find(|(id, node)| {
         node.name() == Some("h1")
-            && styles.get(id).is_some_and(|style| style.visible && style.display != Display::None)
-            && std::iter::successors(node.parent, |&parent| document.dom_parent(parent)).any(is_main)
+            && styles
+                .get(id)
+                .is_some_and(|style| style.visible && style.display != Display::None)
+            && std::iter::successors(node.parent, |&parent| document.dom_parent(parent))
+                .any(is_main)
     }) else {
         return;
     };
@@ -423,18 +463,28 @@ fn reveal_document_heading(document: &Document, styles: &mut HashMap<NodeId, Rc<
         let Some(style) = styles.get(&id) else {
             return;
         };
-        if style.display == Display::None || !style.visible || style.clip_path.is_some()
+        if style.display == Display::None
+            || !style.visible
+            || style.clip_path.is_some()
             || matches!(style.position, Position::Absolute | Position::Fixed)
             || matches!(node.name(), Some("dialog" | "details" | "template"))
-            || ["hidden", "inert", "popover"].iter().any(|name| node.attribute(name).is_some())
-            || node.attribute("aria-hidden").is_some_and(|value| value.eq_ignore_ascii_case("true"))
-            || matches!(node.attribute("role"), Some("dialog" | "alertdialog" | "tabpanel" | "menu"))
+            || ["hidden", "inert", "popover"]
+                .iter()
+                .any(|name| node.attribute(name).is_some())
+            || node
+                .attribute("aria-hidden")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            || matches!(
+                node.attribute("role"),
+                Some("dialog" | "alertdialog" | "tabpanel" | "menu")
+            )
         {
             return;
         }
         if style.opacity == 0.0 {
             let inline = node.attribute("style").unwrap_or_default();
-            let opacity = crate::css::parse_inline_declarations(inline).into_iter()
+            let opacity = crate::css::parse_inline_declarations(inline)
+                .into_iter()
                 .rfind(|declaration| declaration.name == "opacity");
             let authored_start = opacity.is_some_and(|declaration| {
                 !declaration.important && matches!(
@@ -488,10 +538,20 @@ fn layout_styles(
         if node.parent == Some(Document::ROOT) && node.name() == Some("html") {
             root_size = computed.font.size;
         }
-        if cascade.has_placeholder_rules && node.attribute("placeholder").is_some()
-            && matches!(forms::input(node), Some(Input::Text | Input::Password | Input::Textarea))
+        if cascade.has_placeholder_rules
+            && node.attribute("placeholder").is_some()
+            && matches!(
+                forms::input(node),
+                Some(Input::Text | Input::Password | Input::Textarea)
+            )
             && let Some(mut style) = cascade.computed_pseudo(
-                document, id, &computed, root_size, viewport, forms, PseudoElement::Placeholder,
+                document,
+                id,
+                &computed,
+                root_size,
+                viewport,
+                forms,
+                PseudoElement::Placeholder,
             )
         {
             style.color.3 = (f64::from(style.color.3) * style.opacity).round() as u8;
@@ -606,7 +666,10 @@ fn overflow_edge(fragment: &Fragment, offset: f64, horizontal: bool) -> f64 {
         .fold(end, f64::max)
 }
 
-fn canvas_background(document: &Document, styles: &HashMap<NodeId, Rc<ComputedStyle>>) -> Option<Color> {
+fn canvas_background(
+    document: &Document,
+    styles: &HashMap<NodeId, Rc<ComputedStyle>>,
+) -> Option<Color> {
     let html = document
         .node(Document::ROOT)
         .children
@@ -668,7 +731,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         node: &crate::html::Node,
         style: &ComputedStyle,
     ) -> svg::IntrinsicSize {
-        let root = self.document
+        let root = self
+            .document
             .document_element(Document::ROOT)
             .and_then(|id| self.styles.get(&id))
             .map_or(16.0, |style| style.font.size);
@@ -744,7 +808,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             {
                 self.flex_intrinsic_width(id, &style, depth + 1)
             }
-            NodeKind::Element { .. } if matches!(style.display, Display::Grid | Display::InlineGrid) => {
+            NodeKind::Element { .. }
+                if matches!(style.display, Display::Grid | Display::InlineGrid) =>
+            {
                 self.grid_intrinsic_width(id, &style, depth + 1)
             }
             NodeKind::Element { .. } if style.display == Display::Ruby => {
@@ -759,16 +825,22 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 for child in self.children(id) {
                     let child_style = self.style(child);
                     let element = self.document.node(child).name().is_some();
-                    if child_style.display != Display::None && forms::is_html(self.document.node(child), "br") {
+                    if child_style.display != Display::None
+                        && forms::is_html(self.document.node(child), "br")
+                    {
                         widest = widest.max(row);
                         row = 0.0;
                         trailing_space = false;
                         continue;
                     }
-                    if element && matches!(child_style.position, Position::Absolute | Position::Fixed) {
+                    if element
+                        && matches!(child_style.position, Position::Absolute | Position::Fixed)
+                    {
                         continue;
                     }
-                    let block = element && block_level(child_style.display) && child_style.float == Float::None;
+                    let block = element
+                        && block_level(child_style.display)
+                        && child_style.float == Float::None;
                     if child_style.float != Float::None
                         && child_style.clear != crate::css::Clear::None
                     {
@@ -847,7 +919,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 result.min = width - frame;
                 result.max = width - frame;
             }
-            let replaced = matches!(node.name(), Some("img" | "canvas" | "iframe")) || svg::is_root(node);
+            let replaced =
+                matches!(node.name(), Some("img" | "canvas" | "iframe")) || svg::is_root(node);
             if (replaced || text_input)
                 && let Some(width) = box_dimension(style.width, Some(0.0), frame, style.box_sizing)
             {
@@ -1072,7 +1145,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let (left, right) = (left.resolve(space.width), right.resolve(space.width));
         let (top, bottom) = (top.definite(space.height), bottom.definite(space.height));
         let node = self.document.node(id);
-        let replaced = node.name() == Some("img") || forms::is_html(node, "iframe") || svg::is_root(node);
+        let replaced =
+            node.name() == Some("img") || forms::is_html(node, "iframe") || svg::is_root(node);
         let width = if style.width == Size::Auto && !replaced {
             left.zip(right).map(|(left, right)| {
                 constrain(
@@ -1206,13 +1280,34 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     self.style(parent).writing_mode == WritingMode::HorizontalTb
                 });
         let (width, height) = if iframe {
-            let width = box_dimension(style.width, Some(space.width), edges.horizontal(), style.box_sizing)
-                .unwrap_or(300.0 + edges.horizontal());
-            let height = box_dimension(style.height, space.height, edges.vertical(), style.box_sizing)
-                .unwrap_or(150.0 + edges.vertical());
+            let width = box_dimension(
+                style.width,
+                Some(space.width),
+                edges.horizontal(),
+                style.box_sizing,
+            )
+            .unwrap_or(300.0 + edges.horizontal());
+            let height = box_dimension(
+                style.height,
+                space.height,
+                edges.vertical(),
+                style.box_sizing,
+            )
+            .unwrap_or(150.0 + edges.vertical());
             (
-                force.width.unwrap_or_else(|| constrain(width, style.min_width, style.max_width,
-                    Some(space.width), edges.horizontal(), style.box_sizing)).max(edges.horizontal()),
+                force
+                    .width
+                    .unwrap_or_else(|| {
+                        constrain(
+                            width,
+                            style.min_width,
+                            style.max_width,
+                            Some(space.width),
+                            edges.horizontal(),
+                            style.box_sizing,
+                        )
+                    })
+                    .max(edges.horizontal()),
                 force.height.or(Some(height)),
             )
         } else if let Some((natural, ratio)) = image_dimensions {
@@ -1280,9 +1375,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
         });
         let contents = Space {
             width: (width - edges.horizontal()).max(0.0),
-            height: height.map(|height| (height - edges.vertical()).max(0.0)).or_else(|| {
-                (style.container_type == crate::css::ContainerType::Size).then_some(0.0)
-            }),
+            height: height
+                .map(|height| (height - edges.vertical()).max(0.0))
+                .or_else(|| {
+                    (style.container_type == crate::css::ContainerType::Size).then_some(0.0)
+                }),
         };
         if inline_svg && style.visible {
             let mut cache = self
@@ -1337,12 +1434,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
             forms::input(self.document.node(id)).filter(|kind| *kind != Input::Other)
         {
             self.control_contents(id, kind, &style, contents)
-        } else if forms::is_html(self.document.node(id), "select") && !forms::is_dropdown(self.document.node(id)) {
+        } else if forms::is_html(self.document.node(id), "select")
+            && !forms::is_dropdown(self.document.node(id))
+        {
             let options = forms::select_options(self.document, id);
             let selected = self.forms.selection(self.document, id, &options);
-            let label = options.iter().take(64).map(|option| format!("{} {}",
-                if selected.contains(option) { "✓" } else { "  " }, forms::option_label(self.document, *option)))
-                .collect::<Vec<_>>().join("\n");
+            let label = options
+                .iter()
+                .take(64)
+                .map(|option| {
+                    format!(
+                        "{} {}",
+                        if selected.contains(option) {
+                            "✓"
+                        } else {
+                            "  "
+                        },
+                        forms::option_label(self.document, *option)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             self.control_text(id, &label, &style, contents)
         } else if forms::is_dropdown(self.document.node(id)) {
             let options = forms::select_options(self.document, id);
@@ -1376,11 +1488,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let layout = self.grid(id, contents, &style, depth + 1);
             if contents.height.is_none() {
                 let constrained = constrain(
-                    layout.height + edges.vertical(), style.min_height, style.max_height,
-                    space.height, edges.vertical(), style.box_sizing,
+                    layout.height + edges.vertical(),
+                    style.min_height,
+                    style.max_height,
+                    space.height,
+                    edges.vertical(),
+                    style.box_sizing,
                 ) - edges.vertical();
                 if (layout.height - constrained).abs() > LAYOUT_EPSILON {
-                    self.grid(id, Space { height: Some(constrained), ..contents }, &style, depth + 1)
+                    self.grid(
+                        id,
+                        Space {
+                            height: Some(constrained),
+                            ..contents
+                        },
+                        &style,
+                        depth + 1,
+                    )
                 } else {
                     layout
                 }
@@ -1483,8 +1607,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             borders,
             edges.border,
             text_color,
-            style.clips_overflow() || iframe || style.line_clamp.is_some()
-                || (style.legacy_box && style.legacy_box_vertical && style.legacy_line_clamp.is_some()),
+            style.clips_overflow()
+                || iframe
+                || style.line_clamp.is_some()
+                || (style.legacy_box
+                    && style.legacy_box_vertical
+                    && style.legacy_line_clamp.is_some()),
         );
         paint.padding = edges.padding;
         paint.text_alignment = self.text_alignment(id, &style);
@@ -1504,7 +1632,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if let Some(path) = style.clip_path {
             let path = clip_path_rect(path, width, height);
             paint.clip_rect = Some(
-                paint.clip_rect.map_or(path, |clip| clip.intersection(path).unwrap_or_default())
+                paint
+                    .clip_rect
+                    .map_or(path, |clip| clip.intersection(path).unwrap_or_default()),
             );
         }
         paint.opacity = style.opacity;
@@ -1539,20 +1669,30 @@ impl<M: TextMeasurer> Engine<'_, M> {
         {
             paint.stack_level = style.z_index;
         }
-        if matches!(style.position, Position::Fixed | Position::Sticky) && paint.stack_level.is_none() {
+        if matches!(style.position, Position::Fixed | Position::Sticky)
+            && paint.stack_level.is_none()
+        {
             paint.stack_level = Some(0);
         }
         if style.position == Position::Sticky {
             let ancestors = crate::html::forms::ancestors(self.document, id).collect::<Vec<_>>();
             let containing = ancestors.iter().copied().find(|ancestor| {
-                !matches!(self.style(*ancestor).display, Display::Inline | Display::Contents)
+                !matches!(
+                    self.style(*ancestor).display,
+                    Display::Inline | Display::Contents
+                )
             });
             let scroller = ancestors.iter().copied().find(|ancestor| {
                 self.style(*ancestor).scrolls_content()
                     && !matches!(self.document.node(*ancestor).name(), Some("html" | "body"))
             });
-            paint.sticky = Some(geometry::StickyPosition { ancestors, containing, scroller,
-                inset: style.inset, applied: [0.0; 2] });
+            paint.sticky = Some(geometry::StickyPosition {
+                ancestors,
+                containing,
+                scroller,
+                inset: style.inset,
+                applied: [0.0; 2],
+            });
         }
         // The root element is the document's scroll box even though the UA
         // sheet gives it `height: 100%`; its scrollable overflow must include
@@ -1572,8 +1712,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .map(|fragment| overflow_edge(fragment, 0.0, false))
                 .fold(0.0, f64::max);
             paint.scroll_max[0] = (extent_x + edges.padding[1] + edges.border[1] - width).max(0.0);
-            vertical_scroll_max =
-                (extent_y + edges.padding[2] + edges.border[2] - height).max(0.0);
+            vertical_scroll_max = (extent_y + edges.padding[2] + edges.border[2] - height).max(0.0);
         } else {
             paint.scroll_max[0] = horizontal_scroll_max;
         }
@@ -1628,12 +1767,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
     ) -> Content {
         let node = self.document.node(id);
         let value = self.forms.value(self.document, id);
-        if value.is_empty()
-            && matches!(kind, Input::Text | Input::Password | Input::Textarea)
-        {
+        if value.is_empty() && matches!(kind, Input::Text | Input::Password | Input::Textarea) {
             let placeholder = node.attribute("placeholder").unwrap_or("");
             let placeholder_style = self.placeholders.get(&id).cloned();
-            return self.control_text(id, placeholder, placeholder_style.as_ref().unwrap_or(style), space);
+            return self.control_text(
+                id,
+                placeholder,
+                placeholder_style.as_ref().unwrap_or(style),
+                space,
+            );
         }
         let text = match kind {
             Input::Checkbox | Input::Radio if self.forms.checked(self.document, id) => {
@@ -1644,8 +1786,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
             Input::Submit => node.attribute("value").unwrap_or("送信").to_owned(),
             Input::File => {
                 let files = self.forms.files(id);
-                let label = if files.is_empty() { "選択されていません".into() }
-                    else { files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ") };
+                let label = if files.is_empty() {
+                    "選択されていません".into()
+                } else {
+                    files
+                        .iter()
+                        .map(|file| file.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
                 format!("ファイルを選択  {label}")
             }
             _ if value.is_empty() => node.attribute("placeholder").unwrap_or("").to_owned(),
@@ -1655,13 +1804,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn text_alignment(&self, id: NodeId, style: &ComputedStyle) -> TextAlignment {
-        self.forms.text_alignments.get(&id).copied().unwrap_or_else(|| {
-            match style.physical_text_alignment() {
+        self.forms
+            .text_alignments
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| match style.physical_text_alignment() {
                 crate::css::TextAlign::Center => TextAlignment::Center,
                 crate::css::TextAlign::Right => TextAlignment::Right,
                 _ => TextAlignment::Left,
-            }
-        })
+            })
     }
 
     fn control_text(
@@ -1750,9 +1901,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .height
             .or_else(|| box_dimension(style.height, space.height, frame_y, style.box_sizing));
         let initial_width = explicit_width.unwrap_or_else(|| {
-            explicit_height.zip(ratio).map_or(natural_width, |(height, ratio)| {
-                (height - frame_y).max(0.0) * ratio
-            }) + frame_x
+            explicit_height
+                .zip(ratio)
+                .map_or(natural_width, |(height, ratio)| {
+                    (height - frame_y).max(0.0) * ratio
+                })
+                + frame_x
         });
         let width = if force.width.is_some() {
             initial_width.max(frame_x)
@@ -1783,7 +1937,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         };
         let auto_width = explicit_width.is_none();
         let auto_height = explicit_height.is_none();
-        let width = if auto_width && auto_height && (height - initial_height).abs() > 0.0001
+        let width = if auto_width
+            && auto_height
+            && (height - initial_height).abs() > 0.0001
             && let Some(ratio) = ratio
         {
             constrain(
@@ -1842,7 +1998,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 baseline,
                 underline: false,
                 searchable: false,
-                        selectable: false,
+                selectable: false,
                 search_space_before: false,
             }),
             children: Vec::new(),
@@ -1962,15 +2118,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn inline_contains_block(&mut self, node: NodeId, depth: usize) -> bool {
-        depth < MAX_LAYOUT_DEPTH && self.children(node).iter().any(|&child| {
-            let style = self.style(child);
-            if matches!(style.position, Position::Absolute | Position::Fixed) {
-                return false;
-            }
-            style.float != Float::None
-                || block_level(style.display) && self.document.node(child).name().is_some()
-                || self.inline_can_split(child) && self.inline_contains_block(child, depth + 1)
-        })
+        depth < MAX_LAYOUT_DEPTH
+            && self.children(node).iter().any(|&child| {
+                let style = self.style(child);
+                if matches!(style.position, Position::Absolute | Position::Fixed) {
+                    return false;
+                }
+                style.float != Float::None
+                    || block_level(style.display) && self.document.node(child).name().is_some()
+                    || self.inline_can_split(child) && self.inline_contains_block(child, depth + 1)
+            })
     }
 
     fn split_inline_at_blocks(&mut self, node: NodeId, depth: usize, output: &mut Vec<NodeId>) {
@@ -2166,7 +2323,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         fragments.push(child.fragment);
                     }
                 }
-                NodeKind::Element { .. } => self.inline_children(id, &mut line, space, &mut positioned, depth + 1),
+                NodeKind::Element { .. } => {
+                    self.inline_children(id, &mut line, space, &mut positioned, depth + 1)
+                }
                 _ => {}
             }
         }
@@ -2310,7 +2469,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             for child in children {
                 match &self.document.node(child).kind {
                     NodeKind::Text(text) => line.text(child, text, Rc::clone(&style), self.measure),
-                    NodeKind::Element { .. } => self.inline_children(child, line, space, positioned, depth + 1),
+                    NodeKind::Element { .. } => {
+                        self.inline_children(child, line, space, positioned, depth + 1)
+                    }
                     _ => {}
                 }
             }
@@ -2363,7 +2524,10 @@ fn block_level(display: Display) -> bool {
 }
 
 fn raster_dimensions((width, height): (f64, f64)) -> ((f64, f64), Option<f64>) {
-    ((width, height), (width > 0.0 && height > 0.0).then(|| width / height))
+    (
+        (width, height),
+        (width > 0.0 && height > 0.0).then(|| width / height),
+    )
 }
 
 fn box_dimension(size: Size, base: Option<f64>, frame: f64, box_sizing: BoxSizing) -> Option<f64> {

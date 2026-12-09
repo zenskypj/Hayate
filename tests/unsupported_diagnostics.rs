@@ -87,8 +87,14 @@ fn cli_syntax_records_use_offsets_and_token_classes() {
     );
     run("const secret = 'PRIVATE PAGE TEXT", &path, true, false);
     let data = std::fs::read_to_string(path).unwrap();
-    let records = data.lines().map(|line| serde_json::from_str::<kaze::diagnostics::Record>(line).unwrap()).collect::<Vec<_>>();
-    assert!(records.len() >= 2, "parser and lexer failures must both be collected");
+    let records = data
+        .lines()
+        .map(|line| serde_json::from_str::<kaze::diagnostics::Record>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        records.len() >= 2,
+        "parser and lexer failures must both be collected"
+    );
     for record in records {
         assert_eq!(record.kind, "js-syntax");
         assert!(record.name.contains("byte:") && record.name.contains(":token:"));

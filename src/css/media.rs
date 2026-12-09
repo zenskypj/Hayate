@@ -14,8 +14,10 @@ pub(super) fn prefers_dark() -> bool {
 
 pub(super) fn prefers_reduced_motion() -> bool {
     static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCED.get_or_init(|| std::env::var("KAZE_REDUCED_MOTION")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "reduce")))
+    *REDUCED.get_or_init(|| {
+        std::env::var("KAZE_REDUCED_MOTION")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "reduce"))
+    })
 }
 
 #[derive(Debug)]

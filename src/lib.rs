@@ -8,7 +8,7 @@ pub mod fonts;
 pub mod html;
 pub mod js;
 pub mod layout;
-pub mod raster;
 pub mod pdf;
+pub mod raster;
 pub mod resources;
 pub mod sandbox;

@@ -117,8 +117,22 @@ unsafe extern "C" {
         y3: c_double,
     );
     fn cairo_close_path(context: *mut CairoContext);
-    fn cairo_arc(context: *mut CairoContext, x: c_double, y: c_double, radius: c_double, start: c_double, end: c_double);
-    fn cairo_arc_negative(context: *mut CairoContext, x: c_double, y: c_double, radius: c_double, start: c_double, end: c_double);
+    fn cairo_arc(
+        context: *mut CairoContext,
+        x: c_double,
+        y: c_double,
+        radius: c_double,
+        start: c_double,
+        end: c_double,
+    );
+    fn cairo_arc_negative(
+        context: *mut CairoContext,
+        x: c_double,
+        y: c_double,
+        radius: c_double,
+        start: c_double,
+        end: c_double,
+    );
     fn cairo_set_operator(context: *mut CairoContext, operator: c_int);
     fn cairo_stroke(context: *mut CairoContext);
     fn cairo_set_line_width(context: *mut CairoContext, width: c_double);
@@ -134,7 +148,12 @@ unsafe extern "C" {
     fn cairo_push_group(context: *mut CairoContext);
     fn cairo_pop_group_to_source(context: *mut CairoContext);
     fn cairo_mask(context: *mut CairoContext, pattern: *mut c_void);
-    fn cairo_mask_surface(context: *mut CairoContext, mask: *mut CairoSurface, x: c_double, y: c_double);
+    fn cairo_mask_surface(
+        context: *mut CairoContext,
+        mask: *mut CairoSurface,
+        x: c_double,
+        y: c_double,
+    );
     fn cairo_paint_with_alpha(context: *mut CairoContext, alpha: c_double);
     fn cairo_set_source(context: *mut CairoContext, pattern: *mut c_void);
     fn cairo_pattern_create_for_surface(surface: *mut CairoSurface) -> *mut c_void;
@@ -226,8 +245,13 @@ unsafe extern "C" {
     fn pango_layout_set_text(layout: *mut PangoLayout, text: *const c_char, length: c_int);
     fn pango_layout_set_single_paragraph_mode(layout: *mut PangoLayout, setting: c_int);
     fn pango_layout_get_size(layout: *mut PangoLayout, width: *mut c_int, height: *mut c_int);
-    fn pango_layout_xy_to_index(layout: *mut PangoLayout, x: c_int, y: c_int,
-                                index: *mut c_int, trailing: *mut c_int) -> c_int;
+    fn pango_layout_xy_to_index(
+        layout: *mut PangoLayout,
+        x: c_int,
+        y: c_int,
+        index: *mut c_int,
+        trailing: *mut c_int,
+    ) -> c_int;
     fn pango_layout_get_baseline(layout: *mut PangoLayout) -> c_int;
     fn pango_layout_get_extents(
         layout: *mut PangoLayout,
@@ -434,7 +458,10 @@ pub(crate) fn draw_canvas(
 
     let surface = unsafe {
         cairo_image_surface_create_for_data(
-            bitmap.pixels.as_mut_ptr(), ARGB32, bitmap.width as i32, bitmap.height as i32,
+            bitmap.pixels.as_mut_ptr(),
+            ARGB32,
+            bitmap.width as i32,
+            bitmap.height as i32,
             bitmap.width as i32 * 4,
         )
     };
@@ -457,7 +484,11 @@ pub(crate) fn draw_canvas(
         CanvasDraw::Rect(_, op) => matches!(op, RectOp::Stroke),
         CanvasDraw::Image { .. } => false,
     };
-    set_source(&context, if stroke { style.stroke } else { style.fill }, alpha);
+    set_source(
+        &context,
+        if stroke { style.stroke } else { style.fill },
+        alpha,
+    );
     if stroke {
         unsafe {
             cairo_set_line_width(cairo, style.line_width);
@@ -477,11 +508,14 @@ pub(crate) fn draw_canvas(
                     _ => 0,
                 },
             );
-            cairo_set_miter_limit(cairo, if style.miter_limit > 0.0 {
-                style.miter_limit
-            } else {
-                10.0
-            });
+            cairo_set_miter_limit(
+                cairo,
+                if style.miter_limit > 0.0 {
+                    style.miter_limit
+                } else {
+                    10.0
+                },
+            );
             if !style.dash.is_empty() && style.dash.iter().any(|value| *value > 0.0) {
                 let dashes = style
                     .dash
@@ -662,10 +696,18 @@ fn trace_path(cairo: *mut CairoContext, parts: &[crate::html::canvas::PathPart])
                 use std::f64::consts::TAU;
                 let delta = end - start;
                 if reverse {
-                    let length = if -delta >= TAU { TAU } else { (-delta).rem_euclid(TAU) };
+                    let length = if -delta >= TAU {
+                        TAU
+                    } else {
+                        (-delta).rem_euclid(TAU)
+                    };
                     unsafe { cairo_arc_negative(cairo, x, y, r, start, start - length) };
                 } else {
-                    let length = if delta >= TAU { TAU } else { delta.rem_euclid(TAU) };
+                    let length = if delta >= TAU {
+                        TAU
+                    } else {
+                        delta.rem_euclid(TAU)
+                    };
                     unsafe { cairo_arc(cairo, x, y, r, start, start + length) };
                 }
             }
@@ -738,7 +780,12 @@ impl Shaper {
         // a document font, so ordinary tiles do not rebuild the font database.
         let layout = NonNull::new(create_text_layout(context)).ok_or_else(allocation)?;
         unsafe { pango_layout_set_single_paragraph_mode(layout.as_ptr(), 1) };
-        Ok(Self { layout, font: None, web_fonts: None, font_map: None })
+        Ok(Self {
+            layout,
+            font: None,
+            web_fonts: None,
+            font_map: None,
+        })
     }
 
     fn configure(&mut self, font: &Font, text: &str) {
@@ -748,19 +795,25 @@ impl Shaper {
             if self.font.as_ref().and_then(|font| font.web_context) != font.web_context {
                 let web_fonts = font.web_context.and_then(crate::fonts::WebFonts::lookup);
                 if self.font_map.is_none() && web_fonts.is_some() {
-                    self.font_map = NonNull::new(unsafe { pango_cairo_font_map_new_for_font_type(1) });
+                    self.font_map =
+                        NonNull::new(unsafe { pango_cairo_font_map_new_for_font_type(1) });
                 }
                 if let Some(map) = self.font_map {
                     unsafe {
-                        pango_fc_font_map_set_config(map.as_ptr(), web_fonts.as_ref().map_or(std::ptr::null_mut(), |fonts| fonts.config()));
+                        pango_fc_font_map_set_config(
+                            map.as_ptr(),
+                            web_fonts
+                                .as_ref()
+                                .map_or(std::ptr::null_mut(), |fonts| fonts.config()),
+                        );
                         pango_context_set_font_map(pango_layout_get_context(layout), map.as_ptr());
                         pango_layout_context_changed(layout);
                     }
                 }
                 self.web_fonts = web_fonts;
             }
-            let family = CString::new(text_font_families(font))
-                .unwrap_or_else(|_| CString::from(c"serif"));
+            let family =
+                CString::new(text_font_families(font)).unwrap_or_else(|_| CString::from(c"serif"));
             unsafe {
                 if self
                     .font
@@ -830,8 +883,17 @@ fn text_font_families(font: &Font) -> String {
         .and_then(|tag| tag.split('-').next())
         .is_some_and(|language| language.eq_ignore_ascii_case("ja"));
     let context = font.web_context.and_then(crate::fonts::WebFonts::lookup);
-    let resolved = font.family.split(',').map(|family| context.as_ref()
-        .and_then(|context| context.family(family)).unwrap_or(family)).collect::<Vec<_>>().join(",");
+    let resolved = font
+        .family
+        .split(',')
+        .map(|family| {
+            context
+                .as_ref()
+                .and_then(|context| context.family(family))
+                .unwrap_or(family)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let families = resolved
         .split(',')
         .map(str::trim)
@@ -840,8 +902,15 @@ fn text_font_families(font: &Font) -> String {
             let lower = family.to_ascii_lowercase();
             // Pango prioritizes explicit emoji families for keycap bases, including
             // ordinary digits and spaces. Keep a trailing emoji face in system fallback.
-            if index != 0 && matches!(lower.as_str(), "emoji" | "apple color emoji"
-                | "segoe ui emoji" | "noto color emoji" | "twemoji mozilla")
+            if index != 0
+                && matches!(
+                    lower.as_str(),
+                    "emoji"
+                        | "apple color emoji"
+                        | "segoe ui emoji"
+                        | "noto color emoji"
+                        | "twemoji mozilla"
+                )
             {
                 return None;
             }
@@ -877,7 +946,9 @@ impl Drop for Shaper {
     fn drop(&mut self) {
         unsafe {
             g_object_unref(self.layout.as_ptr().cast());
-            if let Some(map) = self.font_map { g_object_unref(map.as_ptr()); }
+            if let Some(map) = self.font_map {
+                g_object_unref(map.as_ptr());
+            }
         }
     }
 }
@@ -887,8 +958,10 @@ pub struct RasterMeasurer {
     _context: Context,
     /// Text metrics are pure functions of the font and string, and layout
     /// measures the same runs many times while resolving intrinsic sizes.
-    metrics_cache:
-        std::collections::HashMap<(String, u64, i32, bool, Option<String>, Option<u64>, String), crate::layout::TextMetrics>,
+    metrics_cache: std::collections::HashMap<
+        (String, u64, i32, bool, Option<String>, Option<u64>, String),
+        crate::layout::TextMetrics,
+    >,
 }
 
 impl RasterMeasurer {
@@ -960,22 +1033,38 @@ impl RasterMeasurer {
         self.shaper.configure(font, text);
         let (mut byte, mut trailing) = (0, 0);
         unsafe {
-            pango_layout_xy_to_index(self.shaper.layout.as_ptr(), (x * Shaper::SCALE).round() as c_int,
-                                      0, &mut byte, &mut trailing);
+            pango_layout_xy_to_index(
+                self.shaper.layout.as_ptr(),
+                (x * Shaper::SCALE).round() as c_int,
+                0,
+                &mut byte,
+                &mut trailing,
+            );
         }
         let mut index = byte.max(0) as usize;
         if text.contains('\0') {
             let mut shaped = 0;
-            index = text.char_indices().find_map(|(index, character)| {
-                let previous = shaped;
-                shaped += if character == '\0' { 3 } else { character.len_utf8() };
-                (previous <= byte as usize && (byte as usize) < shaped).then_some(index)
-            }).unwrap_or(text.len());
+            index = text
+                .char_indices()
+                .find_map(|(index, character)| {
+                    let previous = shaped;
+                    shaped += if character == '\0' {
+                        3
+                    } else {
+                        character.len_utf8()
+                    };
+                    (previous <= byte as usize && (byte as usize) < shaped).then_some(index)
+                })
+                .unwrap_or(text.len());
         }
         let index = index.min(text.len());
-        text.get(index..).and_then(|rest| {
-            rest.char_indices().nth(trailing.max(0) as usize).map(|(offset, _)| index + offset)
-        }).unwrap_or(text.len())
+        text.get(index..)
+            .and_then(|rest| {
+                rest.char_indices()
+                    .nth(trailing.max(0) as usize)
+                    .map(|(offset, _)| index + offset)
+            })
+            .unwrap_or(text.len())
     }
 }
 
@@ -990,12 +1079,15 @@ pub(crate) unsafe fn draw_symbol(
     let context = context.cast();
     unsafe {
         // A8 uses one byte per pixel and requires a stride aligned to four bytes.
-        let surface = cairo_image_surface_create_for_data(
-            mask.as_ptr().cast_mut(), A8, size, size, size,
-        );
+        let surface =
+            cairo_image_surface_create_for_data(mask.as_ptr().cast_mut(), A8, size, size, size);
         cairo_save(context);
         cairo_translate(context, rect.x, rect.y);
-        cairo_scale(context, rect.width / f64::from(size), rect.height / f64::from(size));
+        cairo_scale(
+            context,
+            rect.width / f64::from(size),
+            rect.height / f64::from(size),
+        );
         cairo_set_source_rgba(context, red, green, blue, alpha);
         cairo_mask_surface(context, surface, 0.0, 0.0);
         cairo_restore(context);
@@ -1003,12 +1095,23 @@ pub(crate) unsafe fn draw_symbol(
     }
 }
 
-pub(crate) unsafe fn draw_selection(context: *mut c_void, rects: &[Rect],
-                                   scale: f64, scroll: f64, viewport: Rect) {
+pub(crate) unsafe fn draw_selection(
+    context: *mut c_void,
+    rects: &[Rect],
+    scale: f64,
+    scroll: f64,
+    viewport: Rect,
+) {
     let context: *mut CairoContext = context.cast();
     unsafe {
         cairo_save(context);
-        cairo_rectangle(context, viewport.x, viewport.y, viewport.width, viewport.height);
+        cairo_rectangle(
+            context,
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+        );
         cairo_clip(context);
         cairo_translate(context, 0.0, -scroll);
         cairo_scale(context, scale, scale);
@@ -1363,14 +1466,23 @@ impl Frame {
 }
 
 impl Frame {
-    pub(crate) fn agent_png(&self, width: f64, height: f64, top: f64) -> Result<Vec<u8>, RasterError> {
+    pub(crate) fn agent_png(
+        &self,
+        width: f64,
+        height: f64,
+        top: f64,
+    ) -> Result<Vec<u8>, RasterError> {
         use image::ImageEncoder;
         if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
             return Err(RasterError("invalid screenshot dimensions".into()));
         }
         let scale = (960.0 / width.max(height)).clamp(0.5, 1.0);
-        let tile = self.tile((width * scale).ceil().min(960.0) as i32,
-            (height * scale).ceil().min(960.0) as i32, scale, top * scale)?;
+        let tile = self.tile(
+            (width * scale).ceil().min(960.0) as i32,
+            (height * scale).ceil().min(960.0) as i32,
+            scale,
+            top * scale,
+        )?;
         let mut rgb = Vec::with_capacity(tile.pixels.len() / 4 * 3);
         for pixel in tile.pixels.chunks_exact(4) {
             let [_, red, green, blue] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
@@ -1378,7 +1490,12 @@ impl Frame {
         }
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(&rgb, tile.width as u32, tile.height as u32, image::ExtendedColorType::Rgb8)
+            .write_image(
+                &rgb,
+                tile.width as u32,
+                tile.height as u32,
+                image::ExtendedColorType::Rgb8,
+            )
             .map_err(|error| RasterError(error.to_string()))?;
         Ok(png)
     }
@@ -1576,7 +1693,11 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                     let outer_radii = corner_radii(rect, style.radius);
                     let radii = std::array::from_fn(|corner| {
                         let (x, y) = outer_radii[corner];
-                        let horizontal = if corner == 0 || corner == 3 { left } else { right };
+                        let horizontal = if corner == 0 || corner == 3 {
+                            left
+                        } else {
+                            right
+                        };
                         let vertical = if corner < 2 { top } else { bottom };
                         ((x - horizontal).max(0.0), (y - vertical).max(0.0))
                     });
@@ -1637,7 +1758,8 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             }
         }
         FragmentKind::Image(paint) => {
-            if paint.visible && rect.width > 0.0 && rect.height > 0.0 && !outside_clip(cairo, rect) {
+            if paint.visible && rect.width > 0.0 && rect.height > 0.0 && !outside_clip(cairo, rect)
+            {
                 let image = &paint.image;
                 let natural = (f64::from(image.width), f64::from(image.height));
                 let mut destination = crate::layout::fit_rect(rect, natural, paint.fit);
@@ -1966,7 +2088,10 @@ fn corner_radii(rect: Rect, values: [[crate::css::Length; 2]; 4]) -> [(f64, f64)
     let width = rect.width.max(0.0);
     let height = rect.height.max(0.0);
     let mut radii = values.map(|[horizontal, vertical]| {
-        (horizontal.resolve(width).max(0.0), vertical.resolve(height).max(0.0))
+        (
+            horizontal.resolve(width).max(0.0),
+            vertical.resolve(height).max(0.0),
+        )
     });
     let horizontal = ((radii[0].0 + radii[1].0) / width.max(1.0))
         .max((radii[2].0 + radii[3].0) / width.max(1.0));
@@ -2104,9 +2229,16 @@ mod viewport_tests {
     fn document_font_aliases_shape_and_do_not_reuse_system_metric_cache_entries() {
         crate::fonts::initialize();
         let data = std::fs::read("packaging/fonts/NotoSansJP-Regular.otf").unwrap();
-        let file = crate::fonts::FontFile::new(crate::fonts::FontFace {
-            family: "Private Downloaded Face".into(), weight: 400, italic: false, ranges: vec![],
-        }, &data).unwrap();
+        let file = crate::fonts::FontFile::new(
+            crate::fonts::FontFace {
+                family: "Private Downloaded Face".into(),
+                weight: 400,
+                italic: false,
+                ranges: vec![],
+            },
+            &data,
+        )
+        .unwrap();
         let fonts = crate::fonts::WebFonts::new(vec![file]).unwrap();
         let mut font = crate::css::ComputedStyle::default().font;
         font.family = "Private Downloaded Face".into();
@@ -2117,16 +2249,28 @@ mod viewport_tests {
         font.web_context = Some(fonts.id);
         let downloaded = measure.measure(&font, "iiiiWWWW 日本語").advance;
         assert!(measure.shaper.font_map.is_some());
-        assert_eq!(unsafe { pango_layout_get_unknown_glyphs_count(measure.shaper.layout.as_ptr()) }, 0);
-        let mut named = font.clone(); named.family = "Noto Sans JP".into(); named.web_context = None;
-        assert_eq!(downloaded, measure.measure(&named, "iiiiWWWW 日本語").advance);
+        assert_eq!(
+            unsafe { pango_layout_get_unknown_glyphs_count(measure.shaper.layout.as_ptr()) },
+            0
+        );
+        let mut named = font.clone();
+        named.family = "Noto Sans JP".into();
+        named.web_context = None;
+        assert_eq!(
+            downloaded,
+            measure.measure(&named, "iiiiWWWW 日本語").advance
+        );
         font.web_context = None;
         assert_eq!(fallback, measure.measure(&font, "iiiiWWWW 日本語").advance);
         assert_eq!(measure.metrics_cache.len(), 3);
         // The same context switch also preserves the fractional canvas path.
         font.web_context = Some(fonts.id);
-        let width = canvas_text_metrics(&font, "iii", false, 0.0, 0.0).unwrap().width;
-        let expected = canvas_text_metrics(&named, "iii", false, 0.0, 0.0).unwrap().width;
+        let width = canvas_text_metrics(&font, "iii", false, 0.0, 0.0)
+            .unwrap()
+            .width;
+        let expected = canvas_text_metrics(&named, "iii", false, 0.0, 0.0)
+            .unwrap()
+            .width;
         assert!((width - expected).abs() < 0.01);
         assert!(width.fract().abs() > 0.01);
     }
@@ -2138,7 +2282,10 @@ mod viewport_tests {
              #hidden {transform:scale(0);background:red} #visible {background:lime}</style>\
              <div id=hidden></div><div id=visible></div>",
         );
-        let viewport = crate::css::Viewport { width: 40.0, height: 50.0 };
+        let viewport = crate::css::Viewport {
+            width: 40.0,
+            height: 50.0,
+        };
         let mut measure = RasterMeasurer::new().unwrap();
         let page = crate::layout::layout(&document, viewport, &mut measure);
         let scratch = tempfile::tempdir().unwrap();
@@ -2263,7 +2410,11 @@ mod viewport_tests {
     }
 }
 
-
-#[cfg_attr(not(windows), link(name="libpangoft2-1.0.so.0",kind="dylib",modifiers="+verbatim"))]
-#[cfg_attr(windows, link(name="libpangoft2-1.0-0",kind="raw-dylib"))]
-unsafe extern "C" { fn pango_fc_font_map_set_config(map: *mut c_void, config: *mut c_void); }
+#[cfg_attr(
+    not(windows),
+    link(name = "libpangoft2-1.0.so.0", kind = "dylib", modifiers = "+verbatim")
+)]
+#[cfg_attr(windows, link(name = "libpangoft2-1.0-0", kind = "raw-dylib"))]
+unsafe extern "C" {
+    fn pango_fc_font_map_set_config(map: *mut c_void, config: *mut c_void);
+}

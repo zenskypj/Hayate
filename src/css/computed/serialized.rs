@@ -750,8 +750,21 @@ fn radius(values: [[Length; 2]; 4]) -> String {
     let vertical = values.map(|corner| corner[1]);
     let serialize = |axis: [Length; 4]| {
         let [tl, tr, br, bl] = axis;
-        let count = if tr != bl { 4 } else if tl != br { 3 } else if tl != tr { 2 } else { 1 };
-        axis[..count].iter().copied().map(length).collect::<Vec<_>>().join(" ")
+        let count = if tr != bl {
+            4
+        } else if tl != br {
+            3
+        } else if tl != tr {
+            2
+        } else {
+            1
+        };
+        axis[..count]
+            .iter()
+            .copied()
+            .map(length)
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     if horizontal == vertical {
         serialize(horizontal)
@@ -894,10 +907,19 @@ fn box_shadow(shadow: &BoxShadow) -> String {
     )
 }
 
-
 fn timing(value: animation::Timing) -> String {
     match value {
-        animation::Timing::Bezier([x1, y1, x2, y2]) => format!("cubic-bezier({}, {}, {}, {})", number(x1), number(y1), number(x2), number(y2)),
-        animation::Timing::Steps(count, start) => format!("steps({}, {})", number(count), if start { "start" } else { "end" }),
+        animation::Timing::Bezier([x1, y1, x2, y2]) => format!(
+            "cubic-bezier({}, {}, {}, {})",
+            number(x1),
+            number(y1),
+            number(x2),
+            number(y2)
+        ),
+        animation::Timing::Steps(count, start) => format!(
+            "steps({}, {})",
+            number(count),
+            if start { "start" } else { "end" }
+        ),
     }
 }
