@@ -181,6 +181,25 @@ impl HttpCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Entries::default();
     }
 
+    pub(super) fn remove_origin(&self, origin: &str) {
+        let mut entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let keys = entries
+            .rows
+            .keys()
+            .filter(|(partition, _)| partition == origin)
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in keys {
+            if let Some(rows) = entries.rows.remove(&key) {
+                let freed: usize = rows.iter().map(|row| row.size).sum();
+                entries.bytes = entries.bytes.saturating_sub(freed);
+            }
+        }
+    }
+
     pub(super) fn lookup(&self, request: &Request) -> Lookup {
         if !request.eligible {
             return Lookup::Miss;

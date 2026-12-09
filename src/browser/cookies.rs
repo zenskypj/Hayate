@@ -229,6 +229,23 @@ impl CookieJar {
         }
     }
 
+    /// Removes every cookie of the registrable domain the URL belongs to.
+    pub(crate) fn clear_site(&self, url: &Url) -> std::io::Result<()> {
+        let site = match Site::of(url) {
+            Site::Http { domain, .. } => domain,
+            Site::Opaque => return Ok(()),
+        };
+        let mut contents = self.contents();
+        contents.cookies.retain(|entry| entry.site != site);
+        if let Some(database) = &self.persistence {
+            database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .save(&contents)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn clear_since(&self, since: i64) -> std::io::Result<()> {
         // The jar lock serializes clear with network and document.cookie writes.
         let mut contents = self.contents();
@@ -474,5 +491,42 @@ impl Contents {
             entry.visited = self.sequence;
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod site_clear_tests {
+    use super::*;
+
+    fn set(jar: &CookieJar, url: &str, value: &str) {
+        jar.execute(Operation::Set {
+            url: Url::parse(url).unwrap(),
+            values: vec![format!("token={value}")],
+            script: false,
+            first_party: true,
+        });
+    }
+
+    fn get(jar: &CookieJar, url: &str) -> String {
+        jar.execute(Operation::Get {
+            url: Url::parse(url).unwrap(),
+            script: false,
+            same_site: true,
+            safe_navigation: true,
+        })
+    }
+
+    #[test]
+    fn clearing_a_site_keeps_other_sites_and_subdomains_are_included() {
+        let jar = CookieJar::default();
+        set(&jar, "https://www.example.com/", "example");
+        set(&jar, "https://shop.example.com/", "shop");
+        set(&jar, "https://other.test/", "other");
+        assert!(get(&jar, "https://www.example.com/").contains("example"));
+        jar.clear_site(&Url::parse("https://www.example.com/").unwrap())
+            .unwrap();
+        assert!(!get(&jar, "https://www.example.com/").contains("example"));
+        assert!(!get(&jar, "https://shop.example.com/").contains("shop"));
+        assert!(get(&jar, "https://other.test/").contains("other"));
     }
 }

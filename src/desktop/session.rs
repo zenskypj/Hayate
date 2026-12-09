@@ -69,6 +69,12 @@ pub(super) enum Command {
         storage: bool,
         cache: bool,
     },
+    ClearSiteData {
+        origin: String,
+        cookies: bool,
+        storage: bool,
+        cache: bool,
+    },
     ConfirmExtension {
         version: u64,
         approved: bool,
@@ -753,6 +759,38 @@ impl Session {
                     session.network.clear_http_cache();
                 }
                 session.data_cleared = Some((request, error));
+                session.emit(None, None, false);
+            }
+            Command::ClearSiteData {
+                origin,
+                cookies,
+                storage,
+                cache,
+            } => {
+                let mut labels = Vec::new();
+                if cookies {
+                    labels.push("Cookie");
+                }
+                if storage {
+                    labels.push("サイトデータ");
+                }
+                if cache {
+                    labels.push("キャッシュ");
+                }
+                if (cookies || storage)
+                    && session
+                        .network
+                        .clear_site_data(&origin, cookies, storage)
+                        .is_err()
+                {
+                    session.status = "サイトのデータを削除できませんでした。".into();
+                    session.emit(None, None, false);
+                    return;
+                }
+                if cache {
+                    session.network.clear_site_cache(&origin);
+                }
+                session.status = format!("{} を削除しました。", labels.join("と"));
                 session.emit(None, None, false);
             }
             Command::ViewportOffset { scroll, version } => {

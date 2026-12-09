@@ -150,6 +150,34 @@ impl Store {
         Ok(conn)
     }
 
+    pub(crate) fn clear_origin(&self, origin: &str) -> StorageResult<()> {
+        self.delete("DELETE FROM web_storage WHERE origin = ?1", origin)
+    }
+
+    fn delete(&self, sql: &str, origin: &str) -> StorageResult<()> {
+        let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
+        if guard.is_none() {
+            *guard = Some(self.connect()?);
+        }
+        let connection = guard.as_mut().unwrap();
+        connection.execute(sql, [origin])?;
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.retain(|listener| {
+                let Some(listener) = listener.upgrade() else {
+                    return false;
+                };
+                listener.enqueue(&Arc::new(Change {
+                    key: None,
+                    old_value: None,
+                    new_value: None,
+                    source: Arc::from(""),
+                }));
+                true
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn clear_since(&self, since: i64) -> StorageResult<()> {
         let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
         if guard.is_none() {

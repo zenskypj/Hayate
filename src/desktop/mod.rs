@@ -734,6 +734,12 @@ struct State {
     discard_after_minutes: u16,
     window: *mut Widget,
     connection: *mut Widget,
+    connection_button: *mut Widget,
+    site_popover: *mut Widget,
+    site_title: *mut Widget,
+    site_detail: *mut Widget,
+    site_cert: *mut Widget,
+    site_permissions: *mut Widget,
     notebook: *mut Widget,
     strip: *mut Widget,
     address: *mut Widget,
@@ -1776,6 +1782,48 @@ impl State {
         }
     }
 
+    fn show_site_panel(&mut self) {
+        let Some(index) = self.current() else {
+            return;
+        };
+        let detail = self.tabs[index].connection_detail.clone();
+        let host = url::Url::parse(&self.tabs[index].address)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| self.tabs[index].address.clone());
+        let cert = if detail.starts_with("HTTPS") {
+            "証明書: 有効（TLS で検証済み）"
+        } else if detail.contains("保護されて") {
+            "証明書: なし（保護されていない通信）"
+        } else {
+            "証明書: 内部ページ"
+        };
+        let permissions = "権限: Cookie は有効。通知・位置情報・カメラ・マイクは未対応です。";
+        unsafe {
+            gtk_label_set_text(self.site_title, ctext(&host).as_ptr());
+            gtk_label_set_text(self.site_detail, ctext(&detail).as_ptr());
+            gtk_label_set_text(self.site_cert, ctext(cert).as_ptr());
+            gtk_label_set_text(self.site_permissions, ctext(permissions).as_ptr());
+            gtk_popover_popup(self.site_popover);
+        }
+    }
+
+    fn clear_site(&mut self, cookies: bool, storage: bool, cache: bool) {
+        let Some(index) = self.current() else {
+            return;
+        };
+        let Ok(url) = url::Url::parse(&self.tabs[index].address) else {
+            return;
+        };
+        let _ = self.tabs[index].commands.send(Command::ClearSiteData {
+            origin: url.origin().ascii_serialization(),
+            cookies,
+            storage,
+            cache,
+        });
+        unsafe { gtk_popover_popdown(self.site_popover) };
+    }
+
     fn dismiss_outside_panels(&mut self, target: *mut Widget) {
         for panel in [
             self.library_widgets.popover,
@@ -1783,6 +1831,7 @@ impl State {
             self.downloads.panel,
             self.menu_widgets.popover,
             self.tab_search.popover,
+            self.site_popover,
         ] {
             unsafe {
                 if panel.is_null() || gtk_widget_get_visible(panel) == 0 {
@@ -1808,6 +1857,7 @@ impl State {
             self.downloads.popdown();
             self.menu_widgets.popdown();
             self.tab_search.popdown();
+            gtk_popover_popdown(self.site_popover);
         }
         self.dismiss_context_menus();
     }
@@ -2009,6 +2059,34 @@ fn callback(data: *mut c_void, action: impl FnOnce(&mut State) -> c_int) -> c_in
             0
         }
     }
+}
+
+extern "C" fn show_site_panel(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.show_site_panel();
+        0
+    });
+}
+
+extern "C" fn clear_site_cookies(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.clear_site(true, false, false);
+        0
+    });
+}
+
+extern "C" fn clear_site_storage(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.clear_site(true, true, false);
+        0
+    });
+}
+
+extern "C" fn clear_site_cache(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.clear_site(false, false, true);
+        0
+    });
 }
 
 extern "C" fn delete_event(
@@ -2825,7 +2903,28 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             style_class(widget, c"kaze-tool-button");
             gtk_box_pack_start(toolbar, widget, 0, 0, 0);
         }
-        gtk_box_pack_start(toolbar, connection, 0, 0, 0);
+        let connection_button = gtk_button_new();
+        style_class(connection_button, c"flat");
+        gtk_widget_set_tooltip_text(connection_button, c"接続とサイト情報".as_ptr());
+        gtk_container_add(connection_button, connection);
+        gtk_box_pack_start(toolbar, connection_button, 0, 0, 0);
+        let site_popover = gtk_popover_new(connection_button);
+        let site_box = gtk_box_new(BOX_VERTICAL, 6);
+        let site_title = gtk_label_new(c"".as_ptr());
+        let site_detail = gtk_label_new(c"".as_ptr());
+        let site_cert = gtk_label_new(c"".as_ptr());
+        let site_permissions = gtk_label_new(c"".as_ptr());
+        for label in [site_title, site_detail, site_cert, site_permissions] {
+            gtk_label_set_xalign(label, 0.0);
+            gtk_box_pack_start(site_box, label, 0, 0, 0);
+        }
+        let clear_cookies = gtk_button_new_with_label(c"Cookie を削除".as_ptr());
+        let clear_storage = gtk_button_new_with_label(c"サイトデータを削除".as_ptr());
+        let clear_cache = gtk_button_new_with_label(c"キャッシュを削除".as_ptr());
+        for button in [clear_cookies, clear_storage, clear_cache] {
+            gtk_box_pack_start(site_box, button, 0, 0, 0);
+        }
+        gtk_container_add(site_popover, site_box);
         gtk_container_add(omnibox, entry);
         gtk_box_pack_start(toolbar, omnibox, 1, 1, 0);
         let find_widgets = find_ui::Widgets::new();
@@ -2886,6 +2985,12 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             discard_after_minutes: settings.discard_after_minutes,
             window,
             connection,
+            connection_button,
+            site_popover,
+            site_title,
+            site_detail,
+            site_cert,
+            site_permissions,
             notebook,
             strip,
             address: entry,
@@ -2956,6 +3061,22 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             (back_button, c"clicked", dismiss as *const c_void),
             (forward_button, c"clicked", forward as *const c_void),
             (forward_button, c"clicked", dismiss as *const c_void),
+            (
+                connection_button,
+                c"clicked",
+                show_site_panel as *const c_void,
+            ),
+            (
+                clear_cookies,
+                c"clicked",
+                clear_site_cookies as *const c_void,
+            ),
+            (
+                clear_storage,
+                c"clicked",
+                clear_site_storage as *const c_void,
+            ),
+            (clear_cache, c"clicked", clear_site_cache as *const c_void),
             (reload_button, c"clicked", reload as *const c_void),
             (reload_button, c"clicked", dismiss as *const c_void),
             (add_button, c"clicked", new_tab as *const c_void),

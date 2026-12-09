@@ -617,6 +617,26 @@ impl Network {
         self.cache.clear();
     }
 
+    pub(crate) fn clear_site_data(
+        &self,
+        origin: &str,
+        cookies: bool,
+        storage: bool,
+    ) -> Result<(), storage::Failure> {
+        if cookies && let Ok(url) = Url::parse(origin) {
+            let _ = self.cookies.clear_site(&url);
+        }
+        if storage {
+            self.local_storage.clear_origin(origin)?;
+            self.session_storage.clear_origin(origin)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_site_cache(&self, origin: &str) {
+        self.cache.remove_origin(origin);
+    }
+
     pub(crate) fn clear_web_storage(&self, since: i64) -> Result<(), storage::Failure> {
         self.local_storage.clear_since(since)?;
         self.session_storage.clear_since(since)
