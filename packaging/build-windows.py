@@ -178,16 +178,24 @@ Section "Install"
   SetOutPath "$INSTDIR\\bin"
   DetailPrint "CSS サンドボックスを確認しています..."
   Delete "$INSTDIR\\css-sandbox-install.log"
+  StrCpy $2 0
+sandbox_attempt:
   ClearErrors
   ExecWait '"$INSTDIR\\bin\\kaze.exe" --prepare-installed-worker' $0
   IfErrors sandbox_launch_failed
   StrCmp $0 0 sandbox_ready
-  DetailPrint "CSS サンドボックスの確認に失敗しました (終了コード $0)。"
-  Goto sandbox_warning
+  IntOp $2 $2 + 1
+  StrCmp $2 1 sandbox_attempt
+  DetailPrint "サンドボックスの準備に失敗しました (終了コード $0)。"
+  ClearErrors
+  FileOpen $3 "$INSTDIR\\css-sandbox-install.log" r
+  IfErrors sandbox_ready
+  FileReadUTF16LE $3 $4
+  FileClose $3
+  DetailPrint "$4"
+  Goto sandbox_ready
 sandbox_launch_failed:
   DetailPrint "セットアップ確認プログラムを起動できませんでした。"
-sandbox_warning:
-  StrCpy $1 10
 sandbox_ready:
   ClearErrors
   CreateShortCut "$SMPROGRAMS\\Kaze Browser.lnk" "$INSTDIR\\bin\\kaze.exe"
