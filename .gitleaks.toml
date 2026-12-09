@@ -1,0 +1,36 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Verified SHA-256 checksums of benchmark source files"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/)docs/benchmarks/javascript-baseline-input-sha256\.json$''',
+  '''(^|/)docs/benchmarks/javascript-candidate-input-sha256\.json$''',
+  '''(^|/)docs/benchmarks/javascript-execution\.json$''',
+]
+regexes = [
+  '^13f72ea72ca3adfb899f3a23e68c410c2b9167c9e9b58a48abf938fcc9e03ec4$',
+  '^2d1ee282c55ecac380bff5938d57f4bee6dc30bedea3104e969783972e5944c1$',
+  '^3f6363636ce60fe6c5e8afab72df0e9dba0c51ab2c41bc5796a115388d838ac9$',
+  '^4d844fc993643c8848ac697d06628dc5e2ab13767f5c362818ec5fd148b778cc$',
+  '^639b7f635eef18ad16bb859ba0669713128f02321c487567cdeab99cea5f8292$',
+  '^64ebe16ea063a312a1daae29f9e7c248cae030cbe30ade723e9a7a5f6a93b7c4$',
+  '^70817d302091dc2516475e5739bcd8f5b78ff563549af0527733797a79198c17$',
+  '^738c868542851e77c3424e2fc9e4ba9aafd853e4a4272ebf5d2c044a794650d8$',
+  '^e53536874b7cf95040a8a4177fa5d464569ff000e5f8e1335f2143f1a760886f$',
+  '^f63b3f94ee8034167e947409b1d2353ba450fab6f64562560e355d2202a43a9e$',
+]
+
+[[allowlists]]
+description = "Verified SHA-256 checksums of pinned Test262 files"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(^|/)tools/test262-subset\.json$''',
+]
+regexes = [
+  '^4f6c1a5c1b106316b299e898991b79aaa97bf5c7b8f6871aa2ec9409feb61ba1$',
+  '^a18f277edc65866a6587ec87b8f7ba34f435d27ced066689a528a72a036704ad$',
+]
