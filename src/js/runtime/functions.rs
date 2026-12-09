@@ -99,10 +99,24 @@ impl Realm {
                 Error::new(ErrorKind::Type, "Function.bind receiver is not callable").into(),
             );
         }
+        // BoundFunctionCreate gets the target's [[Prototype]] before bind
+        // observes its own length descriptor, length, or name. A Proxy's
+        // stored prototype is not the result of its [[GetPrototypeOf]].
+        let prototype = if let Some((inner, handler)) = self.proxy_parts(id) {
+            match self.proxy_get_prototype(inner, handler)? {
+                Value::Object(prototype) => Some(prototype),
+                Value::Null => None,
+                _ => unreachable!("proxy_get_prototype validates its result"),
+            }
+        } else {
+            self.objects[id.0].prototype
+        };
         let mut arguments = arguments.into_iter();
         let receiver = arguments.next().unwrap_or(Value::Undefined);
         self.charge_arguments(arguments.len())?;
-        let length = if self.own_attributes(id, &"length".into()).is_some()
+        let length = if self
+            .own_property_enumerability(id, &"length".into())?
+            .is_some()
             && let Value::Number(length) = self.read_property(&target, &"length".into())?
         {
             (length.trunc() - arguments.len() as f64).max(0.0)
@@ -125,7 +139,7 @@ impl Realm {
             receiver,
             arguments: arguments.collect(),
         })))?;
-        self.objects[function.0].prototype = self.objects[id.0].prototype;
+        self.objects[function.0].prototype = prototype;
         self.function_metadata(function, JsString::from_units(name), length);
         Ok(Value::Object(function))
     }
@@ -134,26 +148,66 @@ impl Realm {
         &mut self,
         mut target: Value,
         mut receiver: Option<Value>,
-        mut arguments: Vec<Value>,
+        arguments: Vec<Value>,
+        mut new_target: Option<&mut ObjectId>,
     ) -> RuntimeResult<(Value, Option<Value>, Vec<Value>)> {
+        let first = target.clone();
+        let mut count = arguments.len();
+        let mut layers = 0;
         while let Value::Object(id) = target
             && let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind
         {
-            let count = arguments.len().saturating_add(bound.arguments.len());
+            count = count.saturating_add(bound.arguments.len());
+            // Preserve the previous per-layer budget, even though the actual
+            // copies below are now linear in the final argument count.
             self.charge_arguments(count)?;
             let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind else {
                 unreachable!()
             };
-            let mut combined = Vec::with_capacity(count);
-            combined.extend(bound.arguments.iter().cloned());
-            combined.extend(arguments);
-            arguments = combined;
+            if let Some(new_target) = new_target.as_deref_mut()
+                && *new_target == id
+                && let Value::Object(next) = &bound.target
+            {
+                *new_target = *next;
+            }
             target = bound.target.clone();
             if receiver.is_some() {
                 receiver = Some(bound.receiver.clone());
             }
+            layers += 1;
         }
-        Ok((target, receiver, arguments))
+
+        let prefix = count - arguments.len();
+        if prefix == 0 {
+            return Ok((target, receiver, arguments));
+        }
+        let mut combined = Vec::with_capacity(count);
+        if layers == 1 {
+            let Value::Object(id) = first else {
+                unreachable!()
+            };
+            let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind else {
+                unreachable!()
+            };
+            combined.extend(bound.arguments.iter().cloned());
+        } else {
+            // Walking outer to inner and filling backwards gives the final
+            // inner -> outer -> call ordering without a temporary chain Vec.
+            combined.resize(prefix, Value::Undefined);
+            let mut end = prefix;
+            let mut current = first;
+            while let Value::Object(id) = current
+                && let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind
+            {
+                let start = end - bound.arguments.len();
+                combined[start..end].clone_from_slice(&bound.arguments);
+                end = start;
+                current = bound.target.clone();
+            }
+            debug_assert_eq!(end, 0);
+        }
+        combined.extend(arguments);
+        Ok((target, receiver, combined))
     }
 
     fn charge_arguments(&mut self, count: usize) -> RuntimeResult<()> {

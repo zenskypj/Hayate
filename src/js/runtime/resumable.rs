@@ -255,9 +255,16 @@ impl Reference {
         match self {
             Self::Binding(scope, _) => mark.scope(*scope),
             Self::Unresolved(_, scope) => mark.scope(*scope),
-            Self::Property(value, _) | Self::Super(value, _, _) | Self::Private(value, _) => {
-                mark.value(value)
+            Self::Property(value, key) => {
+                mark.value(value);
+                mark.property_key(key);
             }
+            Self::Super(value, base, key) => {
+                mark.value(value);
+                mark.object(*base);
+                mark.property_key(key);
+            }
+            Self::Private(value, _) => mark.value(value),
         }
     }
 }

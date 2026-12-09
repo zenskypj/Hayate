@@ -76,8 +76,8 @@ impl Realm {
             object.properties.insert(
                 "length".into(),
                 Value::Number(match method {
-                    Slice | Splice => 2.0,
-                    Shift | Reverse | Flat | ToSorted | ToReversed | ToSpliced => 0.0,
+                    Slice | Splice | ToSpliced => 2.0,
+                    Shift | Reverse | Flat | ToReversed => 0.0,
                     With => 2.0,
                     _ => 1.0,
                 }),
@@ -558,71 +558,110 @@ impl Realm {
         receiver: Value,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
-        use Method::{ToReversed, ToSorted, With};
+        use Method::{ToReversed, ToSorted, ToSpliced, With};
+        // toSorted validates the comparator before ToObject/LengthOfArrayLike.
+        let first = args.first().cloned().unwrap_or(Value::Undefined);
+        if matches!(method, ToSorted) && first != Value::Undefined && !self.callable(&first) {
+            return Err(Error::new(ErrorKind::Type, "array comparator is not callable").into());
+        }
         let object = self.to_object(receiver)?;
         let receiver = Value::Object(object);
-        let length = self.array_like_length(object)?.max(0);
-        self.charge(usize::try_from(length).unwrap_or(usize::MAX))?;
-        let mut present = Vec::new();
-        for index in 0..length {
-            let key = index_key(index);
-            if self.property_owner(object, &key)?.is_some() {
-                present.push(self.read_property(&receiver, &key)?);
-            }
-        }
+        let length = self.array_like_length(object)?;
         match method {
             ToSorted => {
-                let compare = args.into_iter().next().unwrap_or(Value::Undefined);
-                let sorted = self.sorted_values(present, compare)?;
-                let mut values = sorted;
-                values.resize(length as usize, Value::Undefined);
-                self.array_from_values(values)
+                let result = self.copying_array_result(length)?;
+                let mut values = Vec::new();
+                for index in 0..length {
+                    // SortIndexedProperties uses read-through-holes here.
+                    values.push(self.read_property(&receiver, &index_key(index))?);
+                }
+                let sorted = self.sorted_values(values, first)?;
+                for (index, value) in (0..).zip(sorted) {
+                    self.create_data_property(result, index_key(index), value)?;
+                }
+                Ok(Value::Object(result))
             }
             ToReversed => {
-                present.reverse();
-                let mut values = present;
-                values.resize(length as usize, Value::Undefined);
-                self.array_from_values(values)
+                let result = self.copying_array_result(length)?;
+                for index in 0..length {
+                    let value = self.read_property(&receiver, &index_key(length - index - 1))?;
+                    self.create_data_property(result, index_key(index), value)?;
+                }
+                Ok(Value::Object(result))
             }
             With => {
-                let target = self
-                    .array_slice_index(args.first().cloned().unwrap_or(Value::Undefined), length)?;
-                if target < 0 || target >= length {
+                let relative = integer_or_zero(self.as_number(first)?);
+                let target = relative_index(relative, length);
+                if !(0.0..length as f64).contains(&target) {
                     return Err(Error::new(
                         ErrorKind::Range,
                         "the index passed to with is out of range",
                     )
                     .into());
                 }
-                let value = args.get(1).cloned().unwrap_or(Value::Undefined);
-                let target = target as usize;
-                let mut values = vec![Value::Undefined; length as usize];
-                for (index, item) in present.into_iter().enumerate() {
-                    values[index] = item;
+                let result = self.copying_array_result(length)?;
+                let target = target as i64;
+                let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
+                for index in 0..length {
+                    let value = if index == target {
+                        replacement.clone()
+                    } else {
+                        self.read_property(&receiver, &index_key(index))?
+                    };
+                    self.create_data_property(result, index_key(index), value)?;
                 }
-                values[target] = value;
-                self.array_from_values(values)
+                Ok(Value::Object(result))
             }
-            _ => {
-                let mut args = args.into_iter();
-                let start = args.next().unwrap_or(Value::Undefined);
-                let start = relative_index(integer_or_zero(self.as_number(start)?), length)
-                    .clamp(0.0, length as f64) as usize;
-                let delete = match args.next() {
-                    None | Some(Value::Undefined) => length as usize - start,
-                    Some(value) => {
-                        let count = integer_or_zero(self.as_number(value)?);
-                        count.clamp(0.0, (length as usize - start) as f64) as usize
+            ToSpliced => {
+                let start = self.array_slice_index(first, length)?;
+                let delete = match args.len() {
+                    0 => 0,
+                    1 => length - start,
+                    _ => {
+                        let count = integer_or_zero(self.as_number(args[1].clone())?);
+                        count.clamp(0.0, (length - start) as f64) as i64
                     }
                 };
-                let items: Vec<Value> = args.collect();
-                let mut values = Vec::with_capacity(length as usize - delete + items.len());
-                values.extend(present[..start].iter().cloned());
-                values.extend(items);
-                values.extend(present[start + delete..].iter().cloned());
-                self.array_from_values(values)
+                let inserted = args.len().saturating_sub(2) as i64;
+                let new_length = length - delete + inserted;
+                if new_length > 9_007_199_254_740_991 {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "array-like length exceeds the safe integer limit",
+                    )
+                    .into());
+                }
+                let result = self.copying_array_result(new_length)?;
+                let mut target = 0;
+                for source in 0..start {
+                    let value = self.read_property(&receiver, &index_key(source))?;
+                    self.create_data_property(result, index_key(target), value)?;
+                    target += 1;
+                }
+                for value in args.into_iter().skip(2) {
+                    self.create_data_property(result, index_key(target), value)?;
+                    target += 1;
+                }
+                // Deleted indices are never read, even for a generic receiver
+                // whose original length is larger than an Array can represent.
+                for source in start + delete..length {
+                    let value = self.read_property(&receiver, &index_key(source))?;
+                    self.create_data_property(result, index_key(target), value)?;
+                    target += 1;
+                }
+                Ok(Value::Object(result))
             }
+            _ => unreachable!(),
         }
+    }
+
+    fn copying_array_result(&mut self, length: i64) -> RuntimeResult<ObjectId> {
+        // ArrayCreate checks its length before any source index is observed.
+        let length = u32::try_from(length)
+            .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
+        let result = self.object(ObjectKind::Array(length))?;
+        self.charge(length as usize)?;
+        Ok(result)
     }
 
     fn sorted_values(&mut self, values: Vec<Value>, compare: Value) -> RuntimeResult<Vec<Value>> {

@@ -8,8 +8,8 @@
 //! `Realm::gc_roots`.
 
 use super::{
-    Native, Object, ObjectId, ObjectKind, Realm, Reference, ScopeId, Value,
-    properties::AttributeKind,
+    Native, Object, ObjectId, ObjectKind, PropertyKey, Realm, ScopeId, Value,
+    properties::AttributeKind, weak_refs::Target,
 };
 
 /// Mark state for one collection cycle.
@@ -18,6 +18,9 @@ pub(super) struct Mark {
     scopes: Vec<bool>,
     pending_objects: Vec<ObjectId>,
     pending_scopes: Vec<ScopeId>,
+    symbols: std::collections::HashSet<u64>,
+    ephemerons: std::collections::HashMap<Target, Vec<Value>>,
+    pending_values: Vec<Value>,
     /// target -> [(listener callback, abort signal)] collected once per cycle.
     listeners: std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>>,
 }
@@ -29,6 +32,9 @@ impl Mark {
             scopes: vec![false; scopes],
             pending_objects: Vec::new(),
             pending_scopes: Vec::new(),
+            symbols: std::collections::HashSet::new(),
+            ephemerons: std::collections::HashMap::new(),
+            pending_values: Vec::new(),
             listeners: std::collections::HashMap::new(),
         }
     }
@@ -39,12 +45,53 @@ impl Mark {
         {
             *slot = true;
             self.pending_objects.push(id);
+            self.activate(Target::Object(id));
         }
     }
 
     pub(super) fn value(&mut self, value: &Value) {
-        if let Value::Object(id) = value {
-            self.object(*id);
+        match value {
+            Value::Object(id) => self.object(*id),
+            Value::Symbol(symbol) => self.symbol(symbol.id),
+            _ => {}
+        }
+    }
+
+    pub(super) fn symbol(&mut self, id: u64) {
+        if self.symbols.insert(id) {
+            self.activate(Target::Symbol(id));
+        }
+    }
+
+    pub(super) fn property_key(&mut self, key: &PropertyKey) {
+        if let PropertyKey::Symbol(symbol) = key {
+            self.symbol(symbol.id);
+        }
+    }
+
+    pub(super) fn live_object(&self, id: ObjectId) -> bool {
+        self.objects.get(id.0).copied().unwrap_or(false)
+    }
+
+    pub(super) fn live_value(&self, value: &Value) -> bool {
+        match Target::from_value(value) {
+            Some(Target::Object(id)) => self.live_object(id),
+            Some(Target::Symbol(id)) => self.symbols.contains(&id),
+            None => false,
+        }
+    }
+
+    pub(super) fn ephemeron(&mut self, key: &Value, value: &Value) {
+        if self.live_value(key) {
+            self.value(value);
+        } else if let Some(key) = Target::from_value(key) {
+            self.ephemerons.entry(key).or_default().push(value.clone());
+        }
+    }
+
+    fn activate(&mut self, key: Target) {
+        if let Some(values) = self.ephemerons.remove(&key) {
+            self.pending_values.extend(values);
         }
     }
 
@@ -72,7 +119,18 @@ impl Realm {
                 cost += 1 + scope.bindings.len();
             }
         }
-        cost
+        cost += self
+            .objects
+            .iter()
+            .filter_map(|object| {
+                if let ObjectKind::Collection(collection) = &object.kind {
+                    Some(collection.heap_cost())
+                } else {
+                    None
+                }
+            })
+            .sum::<usize>();
+        cost + self.weak_refs.heap_cost()
     }
 
     pub(super) fn gc_root_mark(&self) -> usize {
@@ -113,6 +171,10 @@ impl Realm {
             }
             while let Some(id) = mark.pending_scopes.pop() {
                 self.trace_scope(id, &mut mark);
+                progress = true;
+            }
+            while let Some(value) = mark.pending_values.pop() {
+                mark.value(&value);
                 progress = true;
             }
             if !progress {
@@ -230,12 +292,6 @@ impl Realm {
             mark.object(prototypes.webgl);
             mark.object(prototypes.webgl2);
         }
-        for &id in self.classes.keys() {
-            mark.object(id);
-        }
-        for &id in self.private_elements.objects() {
-            mark.object(id);
-        }
         for &id in self.message_ports.keys() {
             mark.object(id);
         }
@@ -254,6 +310,8 @@ impl Realm {
         }
 
         super::extensions_api::trace(&self.extension_events, mark);
+        self.symbols.trace(mark);
+        self.weak_refs.trace_roots(mark);
         self.promises.trace(mark);
         self.modules.trace(mark);
         self.timers.trace(mark);
@@ -277,10 +335,12 @@ impl Realm {
         if let Some(prototype) = object.prototype {
             mark.object(prototype);
         }
-        for value in object.properties.values() {
+        for (key, value) in &object.properties {
+            mark.property_key(key);
             mark.value(value);
         }
-        for attributes in object.descriptors.values() {
+        for (key, attributes) in &object.descriptors {
+            mark.property_key(key);
             if let AttributeKind::Accessor { get, set } = &attributes.kind {
                 mark.value(get);
                 mark.value(set);
@@ -293,6 +353,7 @@ impl Realm {
             constructor.trace(mark);
         }
         self.private_elements.trace_object(id, mark);
+        self.weak_refs.trace_object(id, mark);
         let listeners = mark.listeners.get(&id).cloned();
         if let Some(listeners) = listeners {
             for (callback, signal) in listeners {
@@ -463,19 +524,6 @@ impl Realm {
         if let Some(method) = &scope.method {
             method.trace(mark);
         }
-        for reference in scope.resolve_cache.values() {
-            self.trace_reference(reference, mark);
-        }
-    }
-
-    fn trace_reference(&self, reference: &Reference, mark: &mut Mark) {
-        match reference {
-            Reference::Binding(scope, _) => mark.scope(*scope),
-            Reference::Unresolved(_, scope) => mark.scope(*scope),
-            Reference::Property(value, _)
-            | Reference::Super(value, _, _)
-            | Reference::Private(value, _) => mark.value(value),
-        }
     }
 
     /// `KAZE_GC_VERIFY=1` walks every live reference and rejects a pointer to a
@@ -538,6 +586,15 @@ impl Realm {
     }
 
     fn sweep(&mut self, mark: Mark) {
+        // Clear weak targets before any arena index can become reusable.
+        self.weak_refs.sweep(&mark);
+        for (index, object) in self.objects.iter_mut().enumerate() {
+            if mark.objects[index]
+                && let ObjectKind::Collection(collection) = &mut object.kind
+            {
+                collection.sweep_weak(&mark);
+            }
+        }
         let mut free_object = vec![false; self.objects.len()];
         for &id in &self.free_objects {
             free_object[id.0] = true;
@@ -566,7 +623,6 @@ impl Realm {
             scope.method = None;
             scope.object = None;
             scope.captured = false;
-            scope.resolve_cache.clear();
             self.free_scopes.push(index);
         }
         self.fetch_bodies.collect(&mark.objects);

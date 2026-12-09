@@ -53,6 +53,7 @@ previous artifacts have expired. Artifacts are retained for 90 days.
 Local use after checking out the pinned corpora:
 
 ```sh
+cargo build --locked --bins --example test262
 python3 tools/nightly_conformance.py --wpt /path/to/wpt --test262 /path/to/test262 \
   --binary target/debug/kaze --output /tmp/kaze-conformance
 python3 tools/nightly_conformance.py --wpt /path/to/wpt --test262 /path/to/test262 \

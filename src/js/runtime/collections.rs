@@ -127,14 +127,31 @@ impl Collection {
     }
 
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
-        for key in self.indices.keys() {
-            if let Key::Object(id) = key {
-                mark.object(*id);
+        for (key, value) in self.entries.iter().flatten() {
+            match self.kind {
+                Kind::WeakSet => {}
+                Kind::WeakMap => mark.ephemeron(key, value),
+                Kind::Map | Kind::Set => {
+                    mark.value(key);
+                    mark.value(value);
+                }
             }
         }
-        for entry in self.entries.iter().flatten() {
-            mark.value(&entry.0);
-            mark.value(&entry.1);
+    }
+
+    pub(super) fn heap_cost(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn sweep_weak(&mut self, mark: &super::gc::Mark) {
+        if !self.kind.is_weak() {
+            return;
+        }
+        self.entries
+            .retain(|entry| entry.as_ref().is_some_and(|(key, _)| mark.live_value(key)));
+        self.indices.clear();
+        for (index, (key, _)) in self.entries.iter().flatten().enumerate() {
+            self.indices.insert(Key::from(key), index);
         }
     }
 }
@@ -408,7 +425,7 @@ impl Realm {
                                 if let Some(Some((moved, _))) = collection.entries.get(index) {
                                     collection.indices.insert(Key::from(moved), index);
                                 }
-                                self.allocations -= 1;
+                                self.allocations = self.allocations.saturating_sub(1);
                             } else {
                                 collection.entries[index] = None;
                             }

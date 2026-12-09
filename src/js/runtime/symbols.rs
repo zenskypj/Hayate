@@ -71,6 +71,17 @@ struct Registered {
     keys: HashMap<Symbol, JsString>,
 }
 
+impl Registry {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for symbol in &self.well_known {
+            mark.symbol(symbol.id);
+        }
+        for symbol in self.registered.borrow().by_key.values() {
+            mark.symbol(symbol.id);
+        }
+    }
+}
+
 impl Default for Registry {
     fn default() -> Self {
         // Page and extension realms on the same JavaScript thread share an

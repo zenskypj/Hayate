@@ -24,7 +24,7 @@ pub(super) enum Method {
     AggregateError,
     Settle(ObjectId, bool),
     Capture(ObjectId),
-    FinallyHandler(ObjectId, bool),
+    FinallyHandler(ObjectId, ObjectId, bool),
     Forward(ObjectId),
     Collect(ObjectId, bool),
 }
@@ -93,11 +93,13 @@ pub(super) struct Host {
 impl Method {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         match self {
-            Self::Settle(id, _)
-            | Self::Capture(id)
-            | Self::FinallyHandler(id, _)
-            | Self::Forward(id)
-            | Self::Collect(id, _) => mark.object(*id),
+            Self::Settle(id, _) | Self::Capture(id) | Self::Forward(id) | Self::Collect(id, _) => {
+                mark.object(*id)
+            }
+            Self::FinallyHandler(handler, constructor, _) => {
+                mark.object(*handler);
+                mark.object(*constructor);
+            }
             _ => {}
         }
     }
@@ -520,6 +522,7 @@ impl Realm {
     pub(super) fn discard_microtasks(&mut self) {
         self.reset_mutation_observer_notification();
         self.promises.queue.clear();
+        self.weak_refs.discard_jobs();
     }
 
     pub(super) fn microtask_checkpoint(&mut self) -> Vec<Error> {
@@ -535,8 +538,18 @@ impl Realm {
         }
         self.promises.running = true;
         let mut errors = Vec::new();
-        while let Some(job) = self.promises.queue.pop_front() {
-            if let Err(fault) = self.charge(1).and_then(|()| self.run_job(job)) {
+        loop {
+            // Cleanup is deferred past collection and behind ordinary promise
+            // jobs, including jobs enqueued by another cleanup callback.
+            let result = if let Some(job) = self.promises.queue.pop_front() {
+                self.charge(1).and_then(|()| self.run_job(job))
+            } else if let Some(id) = self.weak_refs.pending.pop_front() {
+                self.charge(1)
+                    .and_then(|()| self.run_finalization_cleanup(id))
+            } else {
+                break;
+            };
+            if let Err(fault) = result {
                 let error = self.public_error(fault);
                 let abort = error.kind == ErrorKind::Limit;
                 errors.push(error);
@@ -547,6 +560,7 @@ impl Realm {
             }
         }
         self.promises.running = false;
+        self.weak_refs.clear_kept();
         self.maybe_collect();
         errors
     }
@@ -634,7 +648,14 @@ impl Realm {
                 &self.symbol_key(super::symbols::WellKnown::Species),
             )?;
             if !species.nullish() {
-                return Ok(species);
+                if let Value::Object(id) = species
+                    && self.is_constructible(id)?
+                {
+                    return Ok(species);
+                }
+                return Err(
+                    Error::new(ErrorKind::Type, "Promise species must be a constructor").into(),
+                );
             }
         }
         Ok(Value::Object(self.promises.constructor.unwrap()))
@@ -694,12 +715,14 @@ impl Realm {
                     )
                     .into());
                 }
-                self.promise_species(&receiver)?;
+                let Value::Object(constructor) = self.promise_species(&receiver)? else {
+                    unreachable!()
+                };
                 let handler = first();
                 let callbacks = match handler {
                     Value::Object(id) if self.callable(&handler) => vec![
-                        self.promise_function(Method::FinallyHandler(id, false))?,
-                        self.promise_function(Method::FinallyHandler(id, true))?,
+                        self.promise_function(Method::FinallyHandler(id, constructor, false))?,
+                        self.promise_function(Method::FinallyHandler(id, constructor, true))?,
                     ],
                     _ => vec![handler.clone(), handler],
                 };
@@ -794,10 +817,9 @@ impl Realm {
                 *slot = Some((first(), second()));
                 Ok(Value::Undefined)
             }
-            Method::FinallyHandler(handler, rejected) => {
+            Method::FinallyHandler(handler, constructor, rejected) => {
                 let value = self.call(Value::Object(handler), Value::Undefined, vec![])?;
-                let wait =
-                    self.promise_resolve(Value::Object(self.promises.constructor.unwrap()), value)?;
+                let wait = self.promise_resolve(Value::Object(constructor), value)?;
                 let forward = self.object(ObjectKind::PromiseInternal(Internal::Forward {
                     value: first(),
                     rejected,
@@ -839,49 +861,69 @@ impl Realm {
                 );
             }
             let mut items = self.iterate(input)?;
-            if matches!(method, Method::Race) {
-                while let Some(item) = items.next(self)? {
-                    let promise = self.call(resolve.clone(), constructor.clone(), vec![item])?;
-                    self.invoke_then(
-                        promise,
-                        vec![capability.resolve.clone(), capability.reject.clone()],
-                    )?;
+            let mut done = false;
+            let performed: RuntimeResult<()> = (|| {
+                if matches!(method, Method::Race) {
+                    while let Some(item) = items.next(self).inspect_err(|_| done = true)? {
+                        let promise =
+                            self.call(resolve.clone(), constructor.clone(), vec![item])?;
+                        self.invoke_then(
+                            promise,
+                            vec![capability.resolve.clone(), capability.reject.clone()],
+                        )?;
+                    }
+                    done = true;
+                    return Ok(());
                 }
-                return Ok(());
+                let output = self.object(ObjectKind::Array(0))?;
+                let collection =
+                    self.object(ObjectKind::PromiseInternal(Internal::Collection {
+                        mode: method,
+                        output,
+                        remaining: 1,
+                        capability: capability.clone(),
+                    }))?;
+                let mut index = 0;
+                while let Some(item) = items.next(self).inspect_err(|_| done = true)? {
+                    let promise = self.call(resolve.clone(), constructor.clone(), vec![item])?;
+                    let slot = self.object(ObjectKind::PromiseInternal(Internal::Item(Some((
+                        collection, index,
+                    )))))?;
+                    let ObjectKind::PromiseInternal(Internal::Collection { remaining, .. }) =
+                        &mut self.objects[collection.0].kind
+                    else {
+                        unreachable!()
+                    };
+                    *remaining += 1;
+                    index += 1;
+                    let fulfilled = if matches!(method, Method::Any) {
+                        capability.resolve.clone()
+                    } else {
+                        self.promise_function(Method::Collect(slot, false))?
+                    };
+                    let rejected = if matches!(method, Method::All) {
+                        capability.reject.clone()
+                    } else {
+                        self.promise_function(Method::Collect(slot, true))?
+                    };
+                    self.invoke_then(promise, vec![fulfilled, rejected])?;
+                }
+                done = true;
+                self.collection_item_finished(collection)
+            })();
+            if performed.is_err() && !done {
+                // IteratorClose preserves the original JavaScript exception,
+                // even if getting/calling return throws. IteratorStepValue
+                // failures have already marked the iterator done above. Host
+                // resource limits must still abort execution rather than
+                // become an ordinary promise rejection.
+                if let Err(Fault::Error(error)) = items.close(self)
+                    && error.kind == ErrorKind::Limit
+                {
+                    return Err(Fault::Error(error));
+                }
             }
-            let output = self.object(ObjectKind::Array(0))?;
-            let collection = self.object(ObjectKind::PromiseInternal(Internal::Collection {
-                mode: method,
-                output,
-                remaining: 1,
-                capability: capability.clone(),
-            }))?;
-            let mut index = 0;
-            while let Some(item) = items.next(self)? {
-                let promise = self.call(resolve.clone(), constructor.clone(), vec![item])?;
-                let slot = self.object(ObjectKind::PromiseInternal(Internal::Item(Some((
-                    collection, index,
-                )))))?;
-                let ObjectKind::PromiseInternal(Internal::Collection { remaining, .. }) =
-                    &mut self.objects[collection.0].kind
-                else {
-                    unreachable!()
-                };
-                *remaining += 1;
-                index += 1;
-                let fulfilled = if matches!(method, Method::Any) {
-                    capability.resolve.clone()
-                } else {
-                    self.promise_function(Method::Collect(slot, false))?
-                };
-                let rejected = if matches!(method, Method::All) {
-                    capability.reject.clone()
-                } else {
-                    self.promise_function(Method::Collect(slot, true))?
-                };
-                self.invoke_then(promise, vec![fulfilled, rejected])?;
-            }
-            self.collection_item_finished(collection)
+            performed
         })();
         if let Err(fault) = registered {
             let reason = self.rejection_reason(fault)?;

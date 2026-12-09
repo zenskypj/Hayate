@@ -1,0 +1,2924 @@
+{
+  "schema_version": 1,
+  "test262_revision": "2e72a642e5e17e8d8a96387ff7e21a1352ab19e4",
+  "pinned_files_verified": true,
+  "adapter": "/workspace/scratch/c13ea2d71629/validation/js/bin/test262-candidate",
+  "manifest_sha256": "8fb05a753c24090f6cd37737cd3e07f4c03e8d1acaaff0444b1ddf96dd9410df",
+  "runner_sha256": "82950ea5465bdf9ce6bd567ab85afc8cbcf719a9f197ea7ea29ba8c347842a21",
+  "adapter_sha256": "a03c456128129b7171972e0b861cc61f200e7adf2d502b32067211ddce682384",
+  "capabilities": {
+    "async": "promise-jobs",
+    "host_bindings": [
+      "print"
+    ],
+    "module": false,
+    "name": "kaze-test262",
+    "protocol": 1,
+    "script": true,
+    "thrown_constructor": false
+  },
+  "run_async": true,
+  "timeout_seconds": 5,
+  "selected_files": 88,
+  "variants": 167,
+  "excluded_fixtures": 0,
+  "duplicate_selections": 0,
+  "counts": {
+    "passed": 156,
+    "failed": 9,
+    "unsupported": 2,
+    "harness_error": 0,
+    "runner_error": 0,
+    "timeout": 0,
+    "limit": 0,
+    "crash": 0
+  },
+  "results": [
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/get-descending-order.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/get-descending-order.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/holes-not-preserved.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/holes-not-preserved.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/ignores-species.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/ignores-species.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-decreased-while-iterating.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-decreased-while-iterating.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-exceeding-array-length-limit.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-exceeding-array-length-limit.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-increased-while-iterating.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toReversed/length-increased-while-iterating.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-called-after-get-elements.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-called-after-get-elements.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-not-a-function.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-not-a-function.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-stop-after-error.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/comparefn-stop-after-error.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/holes-not-preserved.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/holes-not-preserved.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/length-exceeding-array-length-limit.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSorted/length-exceeding-array-length-limit.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/deleteCount-missing.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/deleteCount-missing.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/deleteCount-undefined.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/deleteCount-undefined.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/discarded-element-not-read.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/discarded-element-not-read.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/elements-read-in-order.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/elements-read-in-order.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/holes-not-preserved.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/holes-not-preserved.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/length-exceeding-array-length-limit.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/length-exceeding-array-length-limit.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/start-and-deleteCount-missing.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/start-and-deleteCount-missing.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/start-neg-infinity-is-zero.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/toSpliced/start-neg-infinity-is-zero.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/holes-not-preserved.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/holes-not-preserved.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-bigger-or-eq-than-length.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-bigger-or-eq-than-length.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-negative.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-negative.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-smaller-than-minus-length.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/index-smaller-than-minus-length.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/length-decreased-while-iterating.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/length-decreased-while-iterating.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/length-exceeding-array-length-limit.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/length-exceeding-array-length-limit.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy",
+        "exponentiation"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/no-get-replaced-index.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Array/prototype/with/no-get-replaced-index.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "change-array-by-copy"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/heldValue-same-as-target.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/heldValue-same-as-target.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/return-undefined-register-symbol.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/return-undefined-register-symbol.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/this-does-not-have-internal-target-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/this-does-not-have-internal-target-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/throws-when-target-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/throws-when-target-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/throws-when-unregisterToken-not-undefined-and-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/register/throws-when-unregisterToken-not-undefined-and-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/this-does-not-have-internal-cells-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/this-does-not-have-internal-cells-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/this-not-object-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/this-not-object-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/throws-when-unregisterToken-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/throws-when-unregisterToken-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/unregister-symbol-token.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/prototype/unregister/unregister-symbol-token.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "Symbol",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/returns-new-object-from-constructor.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "for-of"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/returns-new-object-from-constructor.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "for-of"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/target-not-callable-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/target-not-callable-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry",
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/undefined-newtarget-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/FinalizationRegistry/undefined-newtarget-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Map/valid-keys.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "BigInt",
+        "Symbol",
+        "TypedArray",
+        "WeakRef",
+        "exponentiation"
+      ],
+      "actual": {
+        "error_type": "ReferenceError",
+        "harness": null,
+        "message": "ReferenceError: BigInt64Array is not defined",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: ReferenceError: BigInt64Array is not defined"
+    },
+    {
+      "path": "test/built-ins/Map/valid-keys.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "BigInt",
+        "Symbol",
+        "TypedArray",
+        "WeakRef",
+        "exponentiation"
+      ],
+      "actual": {
+        "error_type": "ReferenceError",
+        "harness": null,
+        "message": "ReferenceError: BigInt64Array is not defined",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: ReferenceError: BigInt64Array is not defined"
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-resolve-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-resolve-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-then-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-then-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-then-get-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/invoke-then-get-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/iter-next-val-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/iter-next-val-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/iter-step-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/all/iter-step-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-resolve-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-resolve-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-then-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-then-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-then-get-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/invoke-then-get-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/iter-next-val-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/iter-next-val-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/iter-step-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/allSettled/iter-step-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.allSettled",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-resolve-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "computed-property-names",
+        "Symbol",
+        "arrow-function"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-resolve-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "computed-property-names",
+        "Symbol",
+        "arrow-function"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-then-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "arrow-function",
+        "computed-property-names",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-then-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "arrow-function",
+        "computed-property-names",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-then-get-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "arrow-function",
+        "computed-property-names",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/invoke-then-get-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "arrow-function",
+        "computed-property-names",
+        "Symbol"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/iter-next-val-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/iter-next-val-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/iter-step-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "computed-property-names",
+        "Symbol",
+        "arrow-function"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/any/iter-step-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.any",
+        "Symbol.iterator",
+        "computed-property-names",
+        "Symbol",
+        "arrow-function"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/rejected-observable-then-calls-PromiseResolve.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/rejected-observable-then-calls-PromiseResolve.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/resolved-observable-then-calls-PromiseResolve.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/resolved-observable-then-calls-PromiseResolve.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/species-constructor-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise",
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/species-constructor-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise",
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/species-constructor.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/species-constructor.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [
+        "async"
+      ],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [
+          "Test262:AsyncTestComplete"
+        ],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/subclass-species-constructor-reject-count.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/subclass-species-constructor-reject-count.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/subclass-species-constructor-resolve-count.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/prototype/finally/subclass-species-constructor-resolve-count.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Promise.prototype.finally"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-resolve-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-resolve-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-then-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-then-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-then-get-error-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/invoke-then-get-error-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/iter-next-val-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/iter-next-val-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/iter-step-err-no-close.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/Promise/race/iter-step-err-no-close.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol.iterator"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakMap/prototype/set/adds-symbol-element.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakMap",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakMap/prototype/set/adds-symbol-element.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakMap",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakMap/prototype/set/throw-if-key-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakMap"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakMap/prototype/set/throw-if-key-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakMap"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/proto-from-ctor-realm.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef",
+        "cross-realm",
+        "Reflect",
+        "Symbol"
+      ],
+      "status": "unsupported",
+      "reason": "runner does not provide the required $262 host binding"
+    },
+    {
+      "path": "test/built-ins/WeakRef/proto-from-ctor-realm.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef",
+        "cross-realm",
+        "Reflect",
+        "Symbol"
+      ],
+      "status": "unsupported",
+      "reason": "runner does not provide the required $262 host binding"
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/return-object-target.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/return-object-target.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/return-symbol-target.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakRef",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/return-symbol-target.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakRef",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/this-does-not-have-internal-target-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "WeakRef",
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/this-does-not-have-internal-target-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakSet",
+        "WeakMap",
+        "WeakRef",
+        "FinalizationRegistry"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/this-not-object-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/prototype/deref/this-not-object-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/returns-new-object-from-constructor-with-object-target.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/returns-new-object-from-constructor-with-object-target.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/returns-new-object-from-constructor-with-symbol-target.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakRef",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/returns-new-object-from-constructor-with-symbol-target.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakRef",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/throws-when-target-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/throws-when-target-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/undefined-newtarget-throws.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakRef/undefined-newtarget-throws.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "WeakRef"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakSet/prototype/add/adds-symbol-element.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakSet",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakSet/prototype/add/adds-symbol-element.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakSet",
+        "symbols-as-weakmap-keys"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakSet/prototype/add/throw-when-value-cannot-be-held-weakly.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakSet"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/built-ins/WeakSet/prototype/add/throw-when-value-cannot-be-held-weakly.js",
+      "variant": "strict",
+      "negative": null,
+      "flags": [],
+      "features": [
+        "Symbol",
+        "WeakSet"
+      ],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-no-semi-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": null,
+        "harness": null,
+        "message": "Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-not-first-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-parse.js",
+      "variant": "sloppy",
+      "negative": {
+        "phase": "parse",
+        "type": "SyntaxError"
+      },
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": "SyntaxError",
+        "harness": null,
+        "message": "SyntaxError at byte 456: expected an identifier",
+        "output": [],
+        "phase": "parse",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": null,
+        "harness": null,
+        "message": "Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-no-semi-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": null,
+        "harness": null,
+        "message": "Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-not-first-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-parse.js",
+      "variant": "sloppy",
+      "negative": {
+        "phase": "parse",
+        "type": "SyntaxError"
+      },
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": "SyntaxError",
+        "harness": null,
+        "message": "SyntaxError at byte 453: expected an identifier",
+        "output": [],
+        "phase": "parse",
+        "protocol": 1
+      },
+      "status": "passed",
+      "reason": ""
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-runtime.js",
+      "variant": "sloppy",
+      "negative": null,
+      "flags": [
+        "noStrict"
+      ],
+      "features": [],
+      "actual": {
+        "error_type": null,
+        "harness": null,
+        "message": "Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all",
+        "output": [],
+        "phase": "runtime",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/statements/if/if-const-no-else.js",
+      "variant": "sloppy",
+      "negative": {
+        "phase": "parse",
+        "type": "SyntaxError"
+      },
+      "flags": [],
+      "features": [],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    },
+    {
+      "path": "test/language/statements/if/if-const-no-else.js",
+      "variant": "strict",
+      "negative": {
+        "phase": "parse",
+        "type": "SyntaxError"
+      },
+      "flags": [],
+      "features": [],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    },
+    {
+      "path": "test/language/statements/if/if-decl-no-else-strict.js",
+      "variant": "strict",
+      "negative": {
+        "phase": "parse",
+        "type": "SyntaxError"
+      },
+      "flags": [
+        "onlyStrict"
+      ],
+      "features": [],
+      "actual": {
+        "output": [],
+        "phase": "complete",
+        "protocol": 1
+      },
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    }
+  ],
+  "regression_gate": null
+}

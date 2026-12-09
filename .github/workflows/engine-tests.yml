@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
@@ -24,13 +25,17 @@ jobs:
       - name: Install rendering runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential libgtk-3-0t64 libpulse0 fonts-noto-cjk
+          sudo apt-get install --yes build-essential libgtk-3-0t64 libpulse0 fonts-noto-cjk python3-yaml
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
+      - name: Build the Test262 process adapter
+        run: cargo build --locked --offline --example test262
       - name: Test the conformance regression gate
-        run: python3 -m unittest discover -s tools -p 'test_*.py'
+        env:
+          KAZE_TEST262_ADAPTER: ${{ github.workspace }}/target/debug/examples/test262
+        run: /usr/bin/python3 -m unittest discover -s tools -p 'test_*.py'
       - name: Run unit and local integration tests
         shell: bash
         run: |
@@ -47,3 +52,19 @@ jobs:
           cargo test --locked --offline --no-fail-fast "${args[@]}"
       - name: Test public-site challenge classification locally
         run: cargo test --locked --offline --test live_sites challenge_responses_are_classified_separately_from_browser_failures -- --exact
+      - name: Fetch the pinned Test262 subset
+        run: /usr/bin/python3 tools/fetch_test262.py target/test262-subset
+      - name: Check Test262 outcomes against the documented baseline
+        run: |
+          /usr/bin/python3 tools/check_js.py target/test262-subset \
+            --adapter target/debug/examples/test262 \
+            --manifest tools/test262-subset.json --run-async \
+            --expectations tools/test262-expectations.json \
+            --json target/test262-results.json
+      - name: Save Test262 results including known failures and unsupported cases
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test262-results
+          path: target/test262-results.json
+          if-no-files-found: ignore

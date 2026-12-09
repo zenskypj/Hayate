@@ -83,7 +83,7 @@ Google 検索結果のカード形状は、`MjjYud` カードと `Intl.NumberFor
 
 Google News など Google の別サービスが 429 や確認応答を返す場合は、Web 検索結果の代替として数えません。
 
-JavaScript の配列は `at`、`includes`、`indexOf`、`find`、`findIndex`、`findLast`、`findLastIndex`、`forEach`、`some`、`every`、`map`、`filter`、`reduce`、`reduceRight`、`sort` に対応します。
+JavaScript の配列は `at`、`includes`、`indexOf`、`find`、`findIndex`、`findLast`、`findLastIndex`、`forEach`、`some`、`every`、`map`、`filter`、`reduce`、`reduceRight`、`sort` に対応します。元の配列を変更しない `toReversed`、`toSorted`、`toSpliced`、`with` では、疎配列の穴、getter の読み取り順序、削除・置換する要素を読み取らない動作も検証しています。
 
 関数とアロー関数の既定引数、ラベル付き `break`／`continue`、`do…while` に対応します。正規表現リテラルと `RegExp` は `test()`、`exec()`、キャプチャ、`lastIndex` の基本操作のほか、作業量の上限付きで先読み、固定長の後読み、後方参照を扱います。Unicode 集合とマッチ範囲配列は未対応です。
 
@@ -151,6 +151,10 @@ Web Storage はオリジンごとに管理します。GTK 版の `localStorage` 
 URL を指定せずに起動すると、前回のタブと選択状態、ズーム、スクロール位置を復元します。タブの状態はプロファイルの `session.sqlite3` に保存します。POST の結果は新しいタブとして復元します。URL を明示して起動したウィンドウは保存済みのセッションから独立して開きます。
 
 JavaScript の `Set` と `Map` は、挿入順を保ち、NaN と符号付きゼロを SameValueZero で比較します。基本操作、`size`、`forEach()`、`keys()`、`values()`、`entries()`、`for…of`、スプレッドに加え、Set の `union/intersection/difference/symmetricDifference/isSubsetOf/isSupersetOf/isDisjointFrom` と Map/WeakMap の `getOrInsert/getOrInsertComputed` に対応します。`RegExp.escape`、Uint8Array の Base64/hex 変換、`Math.sumPrecise`、DOM のライブ Range/NodeIterator/Selection、document 環境の Writable/Transform/Encoding Stream も追加しています。追加 API と制約は [Web プラットフォーム拡張](docs/web-platform-expansion.md) を参照してください。
+
+`WeakMap` と `WeakSet` は、到達不能になったキーを GC 時に解放します。オブジェクトと未登録の Symbol を弱参照の対象にできます。`WeakRef` は対象の回収後に `deref()` が `undefined` を返し、`FinalizationRegistry` は登録・解除と、回収後の後続 checkpoint での cleanup を実装しています。回収や cleanup の実行時期は保証しません。
+
+JavaScript 実行系は AST を評価する構成です。関数の宣言情報の再利用、名前アクセスの確保削減、多段 `bind` の引数コピー削減を実装しています。strict mode の一部、一部の early error、BigInt 系 TypedArray などには不足が残ります。[実装・性能測定・仕様差分と次の計画](docs/javascript-engine-review-ja.md)に検証範囲と残件を記録しています。
 
 ### 拡張機能のダウンロードと開発
 
@@ -231,21 +235,24 @@ python3 tools/check_html.py /path/to/wpt/html/syntax/parsing/resources \
   --binary target/release/kaze --run-scripted
 ```
 
-HTML テストはツリー構造を比較します。`--run-scripted` を付けると、スクリプトを実行した結果も照合します。[Test262](https://github.com/tc39/test262) はローカルのチェックアウトを使い、指定したディレクトリを非 strict モードで検証できます。テストのメタデータ読み取りには PyYAML が必要です。
+HTML テストはツリー構造を比較します。`--run-scripted` を付けると、スクリプトを実行した結果も照合します。[Test262](https://github.com/tc39/test262) は専用 adapter を使い、metadata に従って sloppy / strict の各 variant を別プロセスで検証します。harness と本体を別 Script として評価し、解析段階と実行段階の例外を区別します。metadata の読み取りには PyYAML が必要です。
 
 ```sh
-python3 tools/check_js.py /path/to/test262 --binary target/release/kaze \
+cargo build --locked --release --example test262
+python3 tools/check_js.py /path/to/test262 --adapter target/release/examples/test262 \
   test/language/expressions/addition test/language/expressions/coalesce \
   test/language/expressions/logical-and test/language/expressions/strict-equals \
   test/language/literals/numeric test/language/literals/string
-python3 tools/check_js.py /path/to/test262 --binary target/release/kaze \
+python3 tools/check_js.py /path/to/test262 --adapter target/release/examples/test262 \
   --run-async test/built-ins/Promise
-python3 tools/check_js.py /path/to/test262 --binary target/release/kaze test/built-ins/JSON
-python3 tools/check_js.py /path/to/test262 --binary target/release/kaze \
+python3 tools/check_js.py /path/to/test262 --adapter target/release/examples/test262 test/built-ins/JSON
+python3 tools/check_js.py /path/to/test262 --adapter target/release/examples/test262 \
   test/language/expressions/template-literal test/language/expressions/tagged-template test/built-ins/String/raw
 ```
 
-`--run-async` は Test262 の `$DONE` が成功を報告するまでを検証します。実行系はスクリプト評価とマイクロタスクを処理した時点で終了します。
+`--run-async` は Script と Promise job を処理し、`$DONE` の成功報告が一度だけあり、後続の失敗もないことを検証します。module resolver や `$262.createRealm` など、adapter が扱えない条件は `unsupported` として分けます。旧 `--binary` 構文は同じ profile の `examples/test262` の位置を探す手掛かりとして受け付けます。nightly のテキスト manifest と `--json-output` の形式も維持します。
+
+[公式 subset の manifest](tools/test262-subset.json) はリビジョンとファイルの SHA-256 を固定します。CI は既知の失敗・未対応を明記した結果集合との一致を検査し、raw 件数を artifact に残します。CI の成功は ECMAScript 全体への準拠を意味しません。[取得・再実行・結果の読み方](docs/javascript-engine-review-ja.md)を参照してください。
 
 固定した WPT リビジョン `57bdb7f88a` に対し、マニフェストに記載した63件の画像比較とJavaScriptによるレイアウト検証を実行できます。実行には Pillow が必要です。ループバック上の一時 HTTP サーバーから HTML・XHTML、外部CSS、インポートしたCSSを読み込みます。描画参照もテストハーネスもないケースや、ハーネスが完了を報告しないケースは失敗として報告します。WPT の Ahem フォントがチェックアウトにあれば、テストのプロセスに登録します。
 

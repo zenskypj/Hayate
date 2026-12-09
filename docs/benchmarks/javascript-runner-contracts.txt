@@ -1,0 +1,51 @@
+test_adapter_crash_and_invalid_protocol_are_distinct (test_check_js.Classification.test_adapter_crash_and_invalid_protocol_are_distinct) ... ok
+test_async_requires_exactly_one_success_and_no_failure (test_check_js.Classification.test_async_requires_exactly_one_success_and_no_failure) ... ok
+test_execution_limit_is_never_a_negative_success (test_check_js.Classification.test_execution_limit_is_never_a_negative_success) ... ok
+test_harness_failure_never_satisfies_negative (test_check_js.Classification.test_harness_failure_never_satisfies_negative) ... ok
+test_negative_phase_and_exception_type_both_match (test_check_js.Classification.test_negative_phase_and_exception_type_both_match) ... ok
+test_thrown_display_does_not_claim_exception_constructor (test_check_js.Classification.test_thrown_display_does_not_claim_exception_constructor) ... ok
+test_improvement_requires_review (test_check_js.Expectations.test_improvement_requires_review) ... ok
+test_infrastructure_statuses_can_never_be_expected (test_check_js.Expectations.test_infrastructure_statuses_can_never_be_expected) ... ok
+test_matching_gate_does_not_mutate_raw_results (test_check_js.Expectations.test_matching_gate_does_not_mutate_raw_results) ... ok
+test_missing_or_duplicate_pass_cannot_hide_behind_same_known_gaps (test_check_js.Expectations.test_missing_or_duplicate_pass_cannot_hide_behind_same_known_gaps) ... ok
+test_new_failure_or_unsupported_requires_review (test_check_js.Expectations.test_new_failure_or_unsupported_requires_review) ... ok
+test_pin_revision_and_selection_count_are_verified (test_check_js.Expectations.test_pin_revision_and_selection_count_are_verified) ... ok
+test_status_or_reason_changes_fail (test_check_js.Expectations.test_status_or_reason_changes_fail) ... ok
+test_unknown_and_duplicate_expected_variants_are_invalid (test_check_js.Expectations.test_unknown_and_duplicate_expected_variants_are_invalid) ... ok
+test_async_harness_precedes_includes_in_declared_order (test_check_js.Interpretation.test_async_harness_precedes_includes_in_declared_order) ... ok
+test_async_negative_is_explicitly_unsupported (test_check_js.Interpretation.test_async_negative_is_explicitly_unsupported) ... ok
+test_default_and_flag_variants (test_check_js.Interpretation.test_default_and_flag_variants) ... ok
+test_fixture_anywhere_in_name_and_duplicate_groups (test_check_js.Interpretation.test_fixture_anywhere_in_name_and_duplicate_groups) ... ok
+test_harness_paths_cannot_escape_checkout (test_check_js.Interpretation.test_harness_paths_cannot_escape_checkout) ... ok
+test_host_alias_and_reflect_get_cannot_false_pass_reference_negative (test_check_js.Interpretation.test_host_alias_and_reflect_get_cannot_false_pass_reference_negative) ... ok
+test_host_requirements_in_includes_are_detected (test_check_js.Interpretation.test_host_requirements_in_includes_are_detected) ... ok
+test_metadata_errors_are_explicit (test_check_js.Interpretation.test_metadata_errors_are_explicit) ... ok
+test_missing_harness_is_not_an_engine_negative_pass (test_check_js.Interpretation.test_missing_harness_is_not_an_engine_negative_pass) ... ok
+test_parse_negative_never_loads_harness (test_check_js.Interpretation.test_parse_negative_never_loads_harness) ... ok
+test_pinned_default_harness_must_be_listed (test_check_js.Interpretation.test_pinned_default_harness_must_be_listed) ... ok
+test_pinned_includes_must_be_listed_but_legacy_is_unchanged (test_check_js.Interpretation.test_pinned_includes_must_be_listed_but_legacy_is_unchanged) ... ok
+test_raw_preserves_crlf_and_ignores_harness (test_check_js.Interpretation.test_raw_preserves_crlf_and_ignores_harness) ... ok
+test_strict_directive_is_in_body_and_harness_stays_separate (test_check_js.Interpretation.test_strict_directive_is_in_body_and_harness_stays_separate) ... ok
+test_unsupported_conditions_never_invoke_adapter (test_check_js.Interpretation.test_unsupported_conditions_never_invoke_adapter) ... ok
+test_digest_tampering_is_rejected (test_check_js.Pinning.test_digest_tampering_is_rejected) ... ok
+test_invalid_download_never_overwrites_existing_file (test_check_js.Pinning.test_invalid_download_never_overwrites_existing_file) ... ok
+test_manifest_requires_revision_license_and_bounded_paths (test_check_js.Pinning.test_manifest_requires_revision_license_and_bounded_paths) ... ok
+test_offline_verifies_cache_and_never_fetches (test_check_js.Pinning.test_offline_verifies_cache_and_never_fetches) ... ok
+test_expectations_require_pinned_json_manifest (test_check_js.ProcessAndCompatibility.test_expectations_require_pinned_json_manifest) ... ok
+test_legacy_manifest_binary_and_json_output_work_together (test_check_js.ProcessAndCompatibility.test_legacy_manifest_binary_and_json_output_work_together) ... ok
+test_nightly_infrastructure_failure_cannot_establish_baseline (test_check_js.ProcessAndCompatibility.test_nightly_infrastructure_failure_cannot_establish_baseline) ... ok
+test_shared_report_retains_file_id_and_requires_all_variants (test_check_js.ProcessAndCompatibility.test_shared_report_retains_file_id_and_requires_all_variants) ... ok
+test_timeout_is_reported_for_each_variant (test_check_js.ProcessAndCompatibility.test_timeout_is_reported_for_each_variant) ... ok
+test_harness_and_body_are_separate_global_scripts (test_check_js.RealAdapter.test_harness_and_body_are_separate_global_scripts) ... ok
+test_harness_failure_is_reported_as_harness (test_check_js.RealAdapter.test_harness_failure_is_reported_as_harness) ... ok
+test_host_print_has_test262_property_attributes (test_check_js.RealAdapter.test_host_print_has_test262_property_attributes) ... ok
+test_jobs_continue_after_sync_done_marker (test_check_js.RealAdapter.test_jobs_continue_after_sync_done_marker) ... ok
+test_parse_only_does_not_execute_body_or_harness (test_check_js.RealAdapter.test_parse_only_does_not_execute_body_or_harness) ... ok
+test_parse_phase_precedes_harness_initialization (test_check_js.RealAdapter.test_parse_phase_precedes_harness_initialization) ... ok
+test_primitive_throw_does_not_fake_typeerror_constructor (test_check_js.RealAdapter.test_primitive_throw_does_not_fake_typeerror_constructor) ... ok
+test_runtime_native_error_preserves_type (test_check_js.RealAdapter.test_runtime_native_error_preserves_type) ... ok
+
+----------------------------------------------------------------------
+Ran 46 tests in 0.754s
+
+OK
