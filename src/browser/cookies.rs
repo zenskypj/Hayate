@@ -529,4 +529,55 @@ mod site_clear_tests {
         assert!(!get(&jar, "https://shop.example.com/").contains("shop"));
         assert!(get(&jar, "https://other.test/").contains("other"));
     }
+    fn site_domain(url: &str) -> Option<String> {
+        match Site::of(&Url::parse(url).unwrap()) {
+            Site::Http { domain, .. } => Some(domain),
+            Site::Opaque => None,
+        }
+    }
+
+    #[test]
+    fn clearing_uses_the_registrable_domain_not_a_public_suffix() {
+        // A public suffix must never become the deletion scope: clearing
+        // www.example.co.jp has to keep every other co.jp site.
+        assert_eq!(
+            site_domain("https://www.example.co.jp/").as_deref(),
+            Some("example.co.jp")
+        );
+        assert_eq!(
+            site_domain("https://a.b.example.co.jp/").as_deref(),
+            Some("example.co.jp")
+        );
+        assert_eq!(
+            site_domain("https://foo.github.io/").as_deref(),
+            Some("foo.github.io")
+        );
+        assert_eq!(
+            site_domain("https://a.foo.github.io/").as_deref(),
+            Some("foo.github.io")
+        );
+        assert_eq!(
+            site_domain("https://www.city.tokyo.jp/").as_deref(),
+            Some("city.tokyo.jp")
+        );
+        // A bare public suffix has no registrable domain, so the scope falls
+        // back to the host itself.
+        assert_eq!(site_domain("https://co.jp/").as_deref(), Some("co.jp"));
+        assert_eq!(
+            site_domain("https://example.com/").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            site_domain("http://127.0.0.1/").as_deref(),
+            Some("127.0.0.1")
+        );
+
+        let jar = CookieJar::default();
+        set(&jar, "https://www.example.co.jp/", "a");
+        set(&jar, "https://other.co.jp/", "b");
+        jar.clear_site(&Url::parse("https://www.example.co.jp/").unwrap())
+            .unwrap();
+        assert!(!get(&jar, "https://www.example.co.jp/").contains("a"));
+        assert!(get(&jar, "https://other.co.jp/").contains("b"));
+    }
 }
