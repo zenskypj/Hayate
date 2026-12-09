@@ -129,6 +129,9 @@ fn viewport(dimensions: &[std::ffi::OsString]) -> Result<Viewport, Box<dyn std::
 fn probe_url(
     url: &str,
     seconds: u64,
+    clicks: &[(f64, f64)],
+    shot: Option<&OsStr>,
+    pre_script: Option<&OsStr>,
     script: Option<&OsStr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     kaze::fonts::initialize();
@@ -150,6 +153,32 @@ fn probe_url(
         std::time::Duration::from_secs(seconds),
     );
     report_page(page.scripts());
+    if let Some(path) = pre_script {
+        let source = read_input(path)?;
+        match page.scripts().evaluate(&source) {
+            Ok(value) => println!("Pre-evaluated to {value:?}"),
+            Err(error) => println!("Pre-evaluation failed: {error}"),
+        }
+        pump_page(
+            &network,
+            &mut page,
+            viewport,
+            std::time::Duration::from_millis(600),
+        );
+        report_page(page.scripts());
+    }
+    for (index, &point) in clicks.iter().enumerate() {
+        let mut measure = RasterMeasurer::new()?;
+        page.click_at(&network, viewport, point, &cancel, &mut measure)?;
+        println!("Clicked {index} at {} × {}", point.0, point.1);
+        pump_page(
+            &network,
+            &mut page,
+            viewport,
+            std::time::Duration::from_secs(seconds),
+        );
+        report_page(page.scripts());
+    }
     if let Some(path) = script {
         let source = read_input(path)?;
         match page.scripts().evaluate(&source) {
@@ -163,6 +192,12 @@ fn probe_url(
             std::time::Duration::from_secs(seconds),
         );
         report_page(page.scripts());
+    }
+    if let Some(path) = shot {
+        let mut measure = RasterMeasurer::new()?;
+        let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);
+        let (width, height) = write_png(&layout, std::path::Path::new(path))?;
+        println!("Wrote {width} × {height} PNG from {}", page.url());
     }
     Ok(())
 }
@@ -832,6 +867,9 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
     if arguments.first().is_some_and(|flag| flag == "--probe-url") {
         let mut url = None;
         let mut seconds = 5;
+        let mut clicks = Vec::new();
+        let mut shot = None;
+        let mut pre_script = None;
         let mut script = None;
         let mut rest = arguments[1..].iter();
         while let Some(argument) = rest.next() {
@@ -843,7 +881,20 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(seconds);
                 }
+                Some("--click") => {
+                    if let Some((x, y)) = rest
+                        .next()
+                        .and_then(|value| value.to_str())
+                        .and_then(|value| value.split_once(','))
+                    {
+                        if let (Ok(x), Ok(y)) = (x.trim().parse(), y.trim().parse()) {
+                            clicks.push((x, y));
+                        }
+                    }
+                }
+                Some("--eval-before") => pre_script = rest.next(),
                 Some("--eval") => script = rest.next(),
+                Some("--shot") => shot = rest.next(),
                 _ => url = argument.to_str(),
             }
         }
@@ -851,7 +902,14 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             eprintln!("Kaze: expected an address for --probe-url");
             return ExitCode::FAILURE;
         };
-        return match probe_url(url, seconds, script.map(|path| path.as_os_str())) {
+        return match probe_url(
+            url,
+            seconds,
+            &clicks,
+            shot.map(|path| path.as_os_str()),
+            pre_script.map(|path| path.as_os_str()),
+            script.map(|path| path.as_os_str()),
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Kaze: {error}");

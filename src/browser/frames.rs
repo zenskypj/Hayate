@@ -216,6 +216,37 @@ impl Page {
         self.link(node).map(|url| (url, self.script_url().clone()))
     }
 
+    /// Dispatches one pointer click at a viewport coordinate for the headless
+    /// drivers, descending into inline and grid frames like the desktop shell.
+    pub fn click_at(
+        &mut self,
+        network: &Network,
+        viewport: Viewport,
+        point: (f64, f64),
+        cancel: &AtomicBool,
+        measure: &mut impl TextMeasurer,
+    ) -> Result<(), LoadError> {
+        let (layout, _) = self.render_layout(viewport, measure, 1.0);
+        let mut handled = false;
+        if self.has_frames() {
+            handled = self
+                .activate_frame(
+                    network,
+                    &layout,
+                    viewport,
+                    point,
+                    PointerClick::default(),
+                    cancel,
+                    measure,
+                )?
+                .is_some();
+        }
+        if !handled && let Some(id) = layout.node_at(point.0, point.1) {
+            let _ = self.scripts().click(id);
+        }
+        Ok(())
+    }
+
     pub(crate) fn activate_frame(
         &mut self,
         network: &Network,

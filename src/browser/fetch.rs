@@ -275,6 +275,11 @@ impl FetchContext {
                 );
                 // Network/CORS failures invalidate previously granted permissions. Clearing
                 // the document's cache is deliberately more conservative than URL-only eviction.
+                if let Err(error) = &result
+                    && std::env::var_os("KAZE_TRACE").is_some()
+                {
+                    eprintln!("KAZE_FETCH error {error}");
+                }
                 if result.is_err() {
                     preflight_cache.clear();
                 }
@@ -538,6 +543,14 @@ fn exchange(
             return Err("CORS response denied");
         }
         let status = response.status();
+        if std::env::var_os("KAZE_TRACE").is_some() {
+            eprintln!(
+                "KAZE_FETCH {} {} {}",
+                request.method,
+                status.as_u16(),
+                url[..url::Position::AfterQuery].to_owned()
+            );
+        }
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = response.headers().get("location")
         {

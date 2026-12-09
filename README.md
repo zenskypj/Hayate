@@ -43,7 +43,11 @@ printf '<p id="out"></p><script>document.getElementById("out").textContent = "Ka
   | target/release/kaze --run-html -
 target/release/kaze --render-html ./example.html /tmp/kaze-page.png 800 600
 target/release/kaze --render-url https://example.org/ /tmp/kaze-site.png 800 600
+target/release/kaze --probe-url https://example.org/ --seconds 3 \
+  --eval-before setup.js --click 40,30 --shot /tmp/kaze-probe.png --eval check.js
 ```
+
+`--probe-url` はページを読み込んで指定秒数だけタスクを回し、`--click X,Y` でビューポート座標をクリック（インラインフレームの中まで届きます）、`--shot` でその時点の PNG を保存します。`--eval-before` はクリック前に、`--eval` はクリック後にスクリプトを実行するので、メニューを開く・チェックボックスを押すといった操作の前後を1回の実行で調べられます。
 
 HTML 文書と断片の解析から、CSS のセレクター照合、値計算、レイアウト、PNG 描画までを Rust で処理します。CSS の継承、カスタムプロパティ、`calc()`、基本的なメディアクエリを利用できます。ブロック、インライン、Flexbox、Grid、表は部分対応です。文字のシェーピングは Pango、描画は Cairo を使います。日本語フォント（Noto Sans JP、SIL OFL 1.1）を同梱して起動時に fontconfig へ登録し、Windows では `C:/Windows/Fonts` も fontconfig の対象にします。文字コードの宣言がないページは UTF-8 を優先し、不正なバイト列では Shift_JIS / EUC-JP を自動判定します。HTTP(S) のページ、外部スタイルシート、PNG・JPEG・GIF・WebP の静止画を読み込めます。GTK 3 のウィンドウにはアドレスバー、タブ、戻る・進む、再読み込み、停止があります。
 
