@@ -1,6 +1,6 @@
 //! Markup for bundled browser pages.
 
-use super::settings::{Settings, Theme, ZOOM_STEPS};
+use super::settings::{Settings, TabBarPosition, Theme, ZOOM_STEPS};
 use crate::extensions::registry::{Entry, Registry};
 use std::{fmt::Write, path::Path};
 use url::Url;
@@ -116,6 +116,17 @@ svg {{ display:block }}
 }
 
 pub(super) fn settings_html(settings: &Settings) -> String {
+    let tab_bar_options = TabBarPosition::OPTIONS
+        .iter()
+        .map(|(position, value, label)| {
+            let selected = if settings.tab_bar_position == *position {
+                " selected"
+            } else {
+                ""
+            };
+            format!(r#"<a class="option{selected}" href="kaze:settings?tab_bar_position={value}">{label}</a>"#)
+        })
+        .collect::<String>();
     let bookmark_options = super::settings::BookmarksBar::OPTIONS.iter()
         .map(|(mode, value, label)| {
             let selected = if settings.bookmarks_bar == *mode { " selected" } else { "" };
@@ -296,6 +307,8 @@ button:hover {{ color:{accent}; background:{selected} }}
 <h2>外観</h2>
 <p>ブラウザの配色を選択します。</p>
 <div class="options">{light}{dark}</div>
+<h3>タブバーの位置</h3>
+<div class="options">{tab_bar_options}</div>
 </section>
 <section>
 <h2>既定のズーム</h2>

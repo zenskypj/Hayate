@@ -328,8 +328,10 @@ unsafe extern "C" {
     pub(super) fn gtk_window_unfullscreen(window: *mut Widget);
     pub(super) fn gtk_window_set_default_icon(icon: *mut c_void);
     pub(super) fn gtk_container_add(container: *mut Widget, child: *mut Widget);
+    pub(super) fn gtk_container_remove(container: *mut Widget, child: *mut Widget);
     pub(super) fn gtk_bin_get_child(bin: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_box_new(orientation: c_int, spacing: c_int) -> *mut Widget;
+    pub(super) fn gtk_orientable_set_orientation(widget: *mut Widget, orientation: c_int);
     pub(super) fn gtk_box_pack_start(
         container: *mut Widget,
         child: *mut Widget,
@@ -489,6 +491,7 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libgobject-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub(super) fn g_type_from_name(name: *const c_char) -> usize;
+    pub(super) fn g_object_ref(object: *mut c_void) -> *mut c_void;
     pub(super) fn g_object_unref(object: *mut c_void);
     pub(super) fn g_signal_emit_by_name(instance: *mut Widget, signal: *const c_char, ...);
     pub(super) fn g_object_get(object: *mut Widget, property: *const c_char, ...);

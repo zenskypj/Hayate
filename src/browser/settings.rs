@@ -16,6 +16,7 @@ pub enum Theme {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub tab_bar_position: TabBarPosition,
     pub zoom: u16,
     pub language: Option<String>,
     pub time_zone: Option<String>,
@@ -30,6 +31,23 @@ pub struct Settings {
     pub bookmark_label_width: u16,
     pub search_engine: SearchEngine,
     pub custom_search_url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPosition {
+    #[default]
+    Top,
+    Left,
+    Right,
+}
+
+impl TabBarPosition {
+    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 3] = [
+        (Self::Top, "top", "上（横置き）"),
+        (Self::Left, "left", "左（縦置き）"),
+        (Self::Right, "right", "右（縦置き）"),
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -313,6 +331,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Light,
+            tab_bar_position: TabBarPosition::Top,
             zoom: 100,
             language: None,
             time_zone: None,
@@ -375,6 +394,14 @@ impl Settings {
                         _ => continue,
                     };
                     self.theme = theme;
+                }
+                "tab_bar_position" => {
+                    if let Some((position, _, _)) = TabBarPosition::OPTIONS
+                        .iter()
+                        .find(|(_, key, _)| *key == value)
+                    {
+                        self.tab_bar_position = *position;
+                    }
                 }
                 "zoom" => {
                     let Ok(zoom) = value.parse::<u16>() else {
@@ -700,6 +727,21 @@ mod tests {
         settings.apply_query(&search_query("https://search.example/?q=%s"));
         assert!(settings.apply_query("reset=1"));
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn tab_bar_position_defaults_to_top_and_persists_both_sides() {
+        let mut settings: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(settings.tab_bar_position, TabBarPosition::Top);
+        for (position, value, _) in TabBarPosition::OPTIONS.into_iter().skip(1) {
+            assert!(settings.apply_query(&format!("tab_bar_position={value}")));
+            let saved = serde_json::to_string(&settings).unwrap();
+            let restored: Settings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.tab_bar_position, position);
+        }
+        assert!(!settings.apply_query("tab_bar_position=invalid"));
+        assert!(settings.apply_query("tab_bar_position=top"));
+        assert_eq!(settings.tab_bar_position, TabBarPosition::Top);
     }
 
     #[test]

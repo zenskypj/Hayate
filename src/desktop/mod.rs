@@ -28,6 +28,7 @@ mod profile;
 mod restore;
 mod select_ui;
 mod session;
+mod tab_bar;
 mod tab_menu;
 mod tab_search;
 
@@ -741,7 +742,7 @@ struct State {
     site_cert: *mut Widget,
     site_permissions: *mut Widget,
     notebook: *mut Widget,
-    strip: *mut Widget,
+    tab_bar: tab_bar::Widgets,
     address: *mut Widget,
     status: *mut Widget,
     back: *mut Widget,
@@ -831,7 +832,7 @@ impl State {
         let tab = self.tabs.remove(index);
         unsafe {
             gtk_notebook_reorder_child(self.notebook, tab.surface, target as c_int);
-            gtk_box_reorder_child(self.strip, tab.header, target as c_int);
+            gtk_box_reorder_child(self.tab_bar.strip, tab.header, target as c_int);
         }
         self.tabs.insert(target, tab);
         self.select_tab(target);
@@ -923,8 +924,8 @@ impl State {
             gtk_container_add(selector, label);
             gtk_box_pack_start(header, selector, 1, 1, 0);
             gtk_box_pack_start(header, closer, 0, 0, 0);
-            gtk_box_pack_start(self.strip, header, 0, 0, 0);
-            gtk_box_reorder_child(self.strip, header, self.tabs.len() as c_int);
+            gtk_box_pack_start(self.tab_bar.strip, header, 0, 0, 0);
+            gtk_box_reorder_child(self.tab_bar.strip, header, self.tabs.len() as c_int);
             connect(
                 selector,
                 c"clicked",
@@ -1880,6 +1881,11 @@ impl State {
         }
         self.settings_stamp = stamp;
         let settings = Settings::load();
+        if settings.tab_bar_position != self.tab_bar.position() {
+            self.tab_search.popdown();
+            self.dismiss_context_menus();
+            self.tab_bar.set_position(settings.tab_bar_position);
+        }
         self.agent
             .set_enabled(settings.ai_sidebar && !is_private(), &self.tabs);
         self.default_zoom = settings.zoom;
@@ -2870,20 +2876,11 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         let window = gtk_window_new(TOPLEVEL);
         gtk_window_set_default_size(window, 1080, 760);
         let layout = gtk_box_new(BOX_VERTICAL, 0);
-        let bar = gtk_box_new(BOX_HORIZONTAL, 0);
-        let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-        let strip = gtk_box_new(BOX_HORIZONTAL, 0);
-        let add_button = Icon::Add.button(c"新しいタブ (Ctrl+T)");
-        let tab_search_button = Icon::Next.button(c"タブを検索 (Ctrl+Shift+A)");
-        gtk_widget_set_name(bar, c"kaze-tabs".as_ptr());
-        gtk_widget_set_name(scroll, c"kaze-tab-strip".as_ptr());
-        gtk_widget_set_name(add_button, c"kaze-new-tab".as_ptr());
-        gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
-        gtk_box_pack_start(strip, add_button, 0, 0, 0);
-        gtk_container_add(scroll, strip);
-        gtk_box_pack_start(bar, scroll, 1, 1, 0);
-        style_class(tab_search_button, c"kaze-tool-button");
-        gtk_box_pack_start(bar, tab_search_button, 0, 0, 0);
+        let titlebar = gtk_header_bar_new();
+        let content = gtk_box_new(BOX_HORIZONTAL, 0);
+        let mut tab_bar = tab_bar::Widgets::new(titlebar, content);
+        let add_button = tab_bar.add_button;
+        let tab_search_button = tab_bar.search_button;
 
         let toolbar = gtk_box_new(BOX_HORIZONTAL, 6);
         gtk_widget_set_name(toolbar, c"kaze-toolbar".as_ptr());
@@ -2955,25 +2952,19 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_overlay_add_overlay(surface, status);
         gtk_overlay_set_overlay_pass_through(surface, status, 1);
         {
-            let titlebar = gtk_header_bar_new();
             gtk_widget_set_name(titlebar, c"kaze-window-titlebar".as_ptr());
             gtk_header_bar_set_has_subtitle(titlebar, 0);
             gtk_header_bar_set_show_close_button(titlebar, 1);
             #[cfg(windows)]
             gtk_header_bar_set_decoration_layout(titlebar, c":minimize,maximize,close".as_ptr());
-            gtk_widget_set_hexpand(bar, 1);
-            let drag_space = gtk_label_new(c"".as_ptr());
-            gtk_widget_set_size_request(drag_space, 42, -1);
-            gtk_box_pack_start(bar, drag_space, 0, 0, 0);
-            gtk_header_bar_set_custom_title(titlebar, bar);
             gtk_window_set_titlebar(window, titlebar);
         }
         gtk_box_pack_start(layout, toolbar, 0, 0, 0);
         gtk_box_pack_start(layout, library_widgets.bar(), 0, 0, 0);
         gtk_box_pack_start(layout, find_widgets.bar, 0, 0, 0);
-        let content = gtk_box_new(BOX_HORIZONTAL, 0);
         gtk_box_pack_start(content, surface, 1, 1, 0);
         gtk_box_pack_start(content, agent.root, 0, 0, 0);
+        tab_bar.set_position(settings.tab_bar_position);
         gtk_box_pack_start(layout, content, 1, 1, 0);
         gtk_container_add(window, layout);
         let state = Box::new(RefCell::new(State {
@@ -2992,7 +2983,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             site_cert,
             site_permissions,
             notebook,
-            strip,
+            tab_bar,
             address: entry,
             status,
             back: back_button,
@@ -3045,7 +3036,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             state.tab_search.connect(data);
             state.find_widgets.connect(data);
             state.downloads.connect(data);
-            drag_ui::connect_tabs(strip, data);
+            drag_ui::connect_tabs(state.tab_bar.strip, data);
             state
                 .library_widgets
                 .set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);

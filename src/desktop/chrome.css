@@ -44,6 +44,15 @@
 .kaze-tool-button:disabled { color: #bdc1c6; }
 .kaze-tool-button { font-size: 15px; }
 #kaze-new-tab { font-size: 19px; font-weight: 500; margin-left: 4px; }
+#kaze-tabs.vertical-tabs {
+  min-width: 184px;
+  padding: 6px 8px;
+}
+.vertical-tabs .kaze-tab {
+  border-radius: 8px;
+  margin: 0 0 2px;
+}
+.vertical-tabs #kaze-new-tab { margin: 0 0 4px; }
 #kaze-toolbar {
   background-color: #ffffff;
   border-bottom: 1px solid #e8eaed;

@@ -47,7 +47,11 @@ pub(super) extern "C" fn press(
                     state.tabs.len() > 1,
                 ),
                 (
-                    "右側のタブを閉じる",
+                    if state.tab_bar.position() == crate::browser::settings::TabBarPosition::Top {
+                        "右側のタブを閉じる"
+                    } else {
+                        "下側のタブを閉じる"
+                    },
                     close_right as Handler,
                     index + 1 < state.tabs.len(),
                 ),
@@ -97,7 +101,7 @@ extern "C" fn duplicate(_: *mut Widget, data: *mut c_void) {
             let duplicate = state.tabs.pop().unwrap();
             unsafe {
                 gtk_notebook_reorder_child(state.notebook, duplicate.surface, (index + 1) as c_int);
-                gtk_box_reorder_child(state.strip, duplicate.header, (index + 1) as c_int);
+                gtk_box_reorder_child(state.tab_bar.strip, duplicate.header, (index + 1) as c_int);
             }
             state.tabs.insert(index + 1, duplicate);
             state.select_tab(index + 1);
