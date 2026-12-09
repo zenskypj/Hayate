@@ -32,6 +32,26 @@ fn bounds(page: &LayoutPage, document: &Document, id: &str) -> Rect {
 }
 
 #[test]
+fn nested_layout_retains_child_geometry_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let source = format!(
+                "<style>article {{ display: flex; width: 120px }}</style>{}<article><div id=child style='width:40px;height:24px'>Title</div></article>{}",
+                "<section>".repeat(28),
+                "</section>".repeat(28),
+            );
+            let document = parse(&source);
+            let page = calculate(&document, 640.0);
+            let child = bounds(&page, &document, "child");
+            assert_eq!((child.width, child.height), (40.0, 24.0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn svg_viewbox_provides_a_ratio_without_inventing_intrinsic_dimensions() {
     let document = parse(
         r#"

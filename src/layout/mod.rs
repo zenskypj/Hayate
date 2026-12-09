@@ -35,6 +35,11 @@ const MAX_LAYOUT_DEPTH: usize = 256;
 const SCROLLBAR_HEIGHT: f64 = 15.0;
 const LAYOUT_EPSILON: f64 = 1e-5;
 
+fn with_layout_stack<T>(layout: impl FnOnce() -> T) -> T {
+    // Geometry reads can start layout on a stack already in use by JavaScript.
+    stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, layout)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Space {
     pub(crate) width: f64,
@@ -283,16 +288,18 @@ pub(crate) fn layout_with_cascade(
         if cascade.has_container_queries {
             cascade.clear_style_cache();
         }
-        let (page, boxes) = layout_pass(
-            document,
-            resources,
-            forms,
-            viewport,
-            measure,
-            cascade,
-            script_failed,
-            transparent_canvas,
-        );
+        let (page, boxes) = with_layout_stack(|| {
+            layout_pass(
+                document,
+                resources,
+                forms,
+                viewport,
+                measure,
+                cascade,
+                script_failed,
+                transparent_canvas,
+            )
+        });
         result = Some(page);
         if cascade.containers == boxes {
             break;
@@ -319,6 +326,7 @@ pub(crate) fn layout_with_cascade(
     page
 }
 
+#[inline(never)]
 fn layout_pass(
     document: &Document,
     resources: &Resources,
@@ -740,6 +748,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn intrinsic(&mut self, id: NodeId, depth: usize) -> Intrinsic {
+        with_layout_stack(|| self.compute_intrinsic(id, depth))
+    }
+
+    #[inline(never)]
+    fn compute_intrinsic(&mut self, id: NodeId, depth: usize) -> Intrinsic {
         if let Some(value) = self.intrinsic.get(&id).copied() {
             return value;
         }
@@ -1225,6 +1238,18 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn element_with_floats(
+        &mut self,
+        id: NodeId,
+        space: Space,
+        force: Override,
+        depth: usize,
+        shared: Option<FloatContext<'_>>,
+    ) -> Option<ElementBox> {
+        with_layout_stack(|| self.layout_element(id, space, force, depth, shared))
+    }
+
+    #[inline(never)]
+    fn layout_element(
         &mut self,
         id: NodeId,
         space: Space,
@@ -2405,6 +2430,18 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn inline_children(
+        &mut self,
+        id: NodeId,
+        line: &mut inline::Inline,
+        space: Space,
+        positioned: &mut Vec<(NodeId, f64)>,
+        depth: usize,
+    ) {
+        with_layout_stack(|| self.layout_inline_children(id, line, space, positioned, depth));
+    }
+
+    #[inline(never)]
+    fn layout_inline_children(
         &mut self,
         id: NodeId,
         line: &mut inline::Inline,
