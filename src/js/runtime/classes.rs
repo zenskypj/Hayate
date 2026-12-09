@@ -19,6 +19,11 @@ pub(super) struct Constructor {
 impl Constructor {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         mark.object(self.prototype);
+        for field in self.fields.iter() {
+            if let Initialization::Field(ClassKey::Public(key), _) = field {
+                mark.property_key(key);
+            }
+        }
         for (_, element) in self.private_methods.iter() {
             element.trace(mark);
         }
@@ -69,10 +74,6 @@ pub(super) struct PrivateElements {
 }
 
 impl PrivateElements {
-    pub(super) fn objects(&self) -> impl Iterator<Item = &ObjectId> {
-        self.elements.keys()
-    }
-
     pub(super) fn trace_object(&self, id: ObjectId, mark: &mut super::gc::Mark) {
         if let Some(elements) = self.elements.get(&id) {
             for element in elements.values() {

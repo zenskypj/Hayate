@@ -10,14 +10,14 @@ use super::{
 pub(in crate::js::runtime) enum Method {
     StructuredClone,
     WeakRef,
+    WeakDeref,
+    FinalizationRegistry,
     FinalizationRegister,
     FinalizationUnregister,
     GroupBy,
     MapGroupBy(ObjectId),
     WithResolvers,
 }
-
-const WEAK_TARGET: &str = "\u{0}weak-target";
 
 impl Realm {
     pub(super) fn install_modern(&mut self) -> RuntimeResult<()> {
@@ -48,25 +48,7 @@ impl Realm {
         );
         self.define_global("structuredClone", clone);
 
-        let weak_ref_prototype = self.builtin(ObjectKind::Ordinary);
-        let weak_ref = self.function_builtin("WeakRef", 1, Native::Modern(Method::WeakRef));
-        self.link_constructor(weak_ref, weak_ref_prototype);
-        let deref = self.function_builtin("deref", 0, Native::Modern(Method::WeakRef));
-        self.install_builtin_method(weak_ref_prototype, "deref", deref);
-        self.define_global("WeakRef", weak_ref);
-
-        let registry_prototype = self.builtin(ObjectKind::Ordinary);
-        let registry =
-            self.function_builtin("FinalizationRegistry", 1, Native::Modern(Method::WeakRef));
-        self.link_constructor(registry, registry_prototype);
-        for (name, method) in [
-            ("register", Method::FinalizationRegister),
-            ("unregister", Method::FinalizationUnregister),
-        ] {
-            let function = self.function_builtin(name, 2, Native::Modern(method));
-            self.install_builtin_method(registry_prototype, name, function);
-        }
-        self.define_global("FinalizationRegistry", registry);
+        self.install_weak_references();
 
         let global = Value::Object(ObjectId(0));
         let object = self.read_property(&global, &"Object".into())?;
@@ -94,47 +76,22 @@ impl Realm {
         Ok(())
     }
 
-    pub(super) fn construct_weak_ref(
-        &mut self,
-        constructor: ObjectId,
-        arguments: Vec<Value>,
-    ) -> RuntimeResult<Value> {
-        let target = arguments.into_iter().next().unwrap_or(Value::Undefined);
-        let target = callable_target(&target)?;
-        let object = self.object(ObjectKind::Ordinary)?;
-        if let Some(Value::Object(prototype)) =
-            self.object_property(constructor, &"prototype".into())
-        {
-            self.objects[object.0].prototype = Some(prototype);
-        }
-        self.set_property(object, WEAK_TARGET.into(), target)?;
-        Ok(Value::Object(object))
-    }
-
     pub(in crate::js::runtime) fn modern_native(
         &mut self,
         method: Method,
         receiver: Value,
         arguments: Vec<Value>,
-        construct: bool,
+        _construct: bool,
     ) -> RuntimeResult<Value> {
         let argument = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
             Method::StructuredClone => self.structured_clone(argument(0), argument(1)),
-            Method::WeakRef if construct => {
-                self.construct_weak_ref(receiver_object(&receiver), arguments)
+            Method::WeakRef | Method::FinalizationRegistry => {
+                Err(Error::new(ErrorKind::Type, "weak reference constructors require new").into())
             }
-            Method::WeakRef => {
-                let Value::Object(id) = receiver else {
-                    return Err(Error::new(ErrorKind::Type, "WeakRef receiver required").into());
-                };
-                Ok(self.objects[id.0]
-                    .properties
-                    .get(&PropertyKey::from(WEAK_TARGET))
-                    .cloned()
-                    .unwrap_or(Value::Undefined))
+            Method::WeakDeref | Method::FinalizationRegister | Method::FinalizationUnregister => {
+                self.weak_reference_native(method, receiver, arguments)
             }
-            Method::FinalizationRegister | Method::FinalizationUnregister => Ok(Value::Undefined),
             Method::GroupBy | Method::MapGroupBy(_) => {
                 self.group_by(argument(0), argument(1), method)
             }
@@ -228,19 +185,5 @@ impl Realm {
             self.create_data_property(result, key, Value::Object(group))?;
         }
         Ok(Value::Object(result))
-    }
-}
-
-fn receiver_object(receiver: &Value) -> ObjectId {
-    match receiver {
-        Value::Object(id) => *id,
-        _ => ObjectId(0),
-    }
-}
-
-fn callable_target(value: &Value) -> RuntimeResult<Value> {
-    match value {
-        Value::Object(_) => Ok(value.clone()),
-        _ => Err(Error::new(ErrorKind::Type, "WeakRef target must be an object").into()),
     }
 }

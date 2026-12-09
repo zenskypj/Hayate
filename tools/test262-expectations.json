@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "test262_revision": "2e72a642e5e17e8d8a96387ff7e21a1352ab19e4",
+  "manifest_sha256": "8fb05a753c24090f6cd37737cd3e07f4c03e8d1acaaff0444b1ddf96dd9410df",
+  "file_count": 88,
+  "variant_count": 167,
+  "note": "Recovery selection: 88 files / 167 variants fixed before execution. These 9 failed and 2 unsupported variants remain non-passing in reports. This is a regression gate, not ECMAScript conformance. Any changed result, including an improvement, requires explicit review and expectations update.",
+  "non_pass": [
+    {
+      "path": "test/built-ins/Map/valid-keys.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "runtime: ReferenceError: BigInt64Array is not defined"
+    },
+    {
+      "path": "test/built-ins/Map/valid-keys.js",
+      "variant": "strict",
+      "status": "failed",
+      "reason": "runtime: ReferenceError: BigInt64Array is not defined"
+    },
+    {
+      "path": "test/built-ins/WeakRef/proto-from-ctor-realm.js",
+      "variant": "sloppy",
+      "status": "unsupported",
+      "reason": "runner does not provide the required $262 host binding"
+    },
+    {
+      "path": "test/built-ins/WeakRef/proto-from-ctor-realm.js",
+      "variant": "strict",
+      "status": "unsupported",
+      "reason": "runner does not provide the required $262 host binding"
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-no-semi-runtime.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-decl-runtime.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-no-semi-runtime.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/directive-prologue/func-expr-runtime.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "runtime: Uncaught: Expected a ReferenceError to be thrown but no exception was thrown at all"
+    },
+    {
+      "path": "test/language/statements/if/if-const-no-else.js",
+      "variant": "sloppy",
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    },
+    {
+      "path": "test/language/statements/if/if-const-no-else.js",
+      "variant": "strict",
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    },
+    {
+      "path": "test/language/statements/if/if-decl-no-else-strict.js",
+      "variant": "strict",
+      "status": "failed",
+      "reason": "expected parse error, observed complete: "
+    }
+  ]
+}

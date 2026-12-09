@@ -9,6 +9,7 @@ mod crypto;
 mod date;
 pub(crate) mod dom;
 mod events;
+mod execution_plan;
 mod extensions_api;
 mod fetch;
 mod for_in;
@@ -49,6 +50,7 @@ mod tokens;
 mod uri;
 mod url_api;
 mod wasm;
+mod weak_refs;
 mod webgl;
 mod websocket;
 pub(crate) mod windows;
@@ -163,9 +165,6 @@ struct Scope {
     /// The binding object of a `with` statement, consulted before declarations.
     object: Option<ObjectId>,
     captured: bool,
-    /// Per-scope identifier resolution cache. Scopes are per call, so entries
-    /// cannot go stale across calls; structural binding changes clear it.
-    resolve_cache: std::collections::HashMap<String, Reference>,
 }
 
 #[derive(Clone, Debug)]
@@ -538,6 +537,7 @@ pub struct Realm {
     script_policy: crate::browser::script_policy::ScriptPolicy,
     trace_enabled: bool,
     expression_depth: usize,
+    function_plans: execution_plan::FunctionPlans,
     scopes: Vec<Scope>,
     free_scopes: Vec<ScopeId>,
     call_scopes: Vec<ScopeId>,
@@ -550,6 +550,7 @@ pub struct Realm {
     free_objects: Vec<ObjectId>,
     /// Values that must survive a collection at the current safe point.
     gc_roots: Vec<Value>,
+    weak_refs: weak_refs::State,
     /// Allocation count at which the next collection runs.
     next_gc: usize,
     /// `KAZE_GC_TRIGGER` test hook: forces a collection at this allocation
@@ -658,6 +659,7 @@ impl Realm {
             script_policy: Default::default(),
             trace_enabled: std::env::var_os("KAZE_TRACE").is_some(),
             expression_depth: 0,
+            function_plans: execution_plan::FunctionPlans::default(),
             scopes: vec![Scope {
                 outer: None,
                 variable_scope: 0,
@@ -667,7 +669,6 @@ impl Realm {
                 method: None,
                 object: None,
                 captured: true,
-                resolve_cache: std::collections::HashMap::new(),
             }],
             free_scopes: Vec::new(),
             call_scopes: Vec::new(),
@@ -678,6 +679,7 @@ impl Realm {
             objects: vec![Object::new(ObjectKind::Global)],
             free_objects: Vec::new(),
             gc_roots: Vec::new(),
+            weak_refs: weak_refs::State::default(),
             next_gc: (limits.allocations / 8).clamp(256, 200_000),
             gc_trigger: std::env::var("KAZE_GC_TRIGGER")
                 .ok()
@@ -1362,7 +1364,6 @@ impl Realm {
             method: None,
             object: None,
             captured: false,
-            resolve_cache: std::collections::HashMap::new(),
         };
         if id == self.scopes.len() {
             self.scopes.push(entry);
@@ -1400,29 +1401,14 @@ impl Realm {
                 if self.property_owner(object, &key)?.is_some() {
                     return Ok(Some(Reference::Property(Value::Object(object), key)));
                 }
-            } else if let Some(reference) = self.scopes[scope].resolve_cache.get(name) {
-                return Ok(Some(reference.clone()));
             }
             if let Some(index) = self.scopes[scope].bindings.get_index_of(name) {
-                let reference = Reference::Binding(scope, index);
-                if self.scopes[scope].object.is_none() {
-                    self.scopes[scope]
-                        .resolve_cache
-                        .insert(name.to_string(), reference.clone());
-                }
-                return Ok(Some(reference));
+                return Ok(Some(Reference::Binding(scope, index)));
             }
             match self.scopes[scope].outer {
                 Some(outer) => scope = outer,
                 None => return Ok(None),
             }
-        }
-    }
-
-    /// Binding indices are positional; any removal shifts them.
-    fn clear_resolve_caches(&mut self) {
-        for scope in &mut self.scopes {
-            scope.resolve_cache.clear();
         }
     }
 
@@ -2135,19 +2121,13 @@ impl Realm {
     fn set(&mut self, reference: Reference, value: Value) -> RuntimeResult<()> {
         match reference {
             Reference::Binding(scope, index) => {
-                let name = self.scopes[scope]
+                let (name, binding) = self.scopes[scope]
                     .bindings
-                    .get_index(index)
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_default();
+                    .get_index_mut(index)
+                    .ok_or_else(|| Error::new(ErrorKind::Reference, "invalid binding"))?;
                 if scope == 0 && name == "location" && self.dom.is_some() {
                     return self.navigate_location(value);
                 }
-                let binding = self.scopes[scope]
-                    .bindings
-                    .get_index_mut(index)
-                    .map(|(_, binding)| binding)
-                    .ok_or_else(|| Error::new(ErrorKind::Reference, "invalid binding"))?;
                 if binding.value.is_none() {
                     return Err(Error::new(
                         ErrorKind::Reference,
@@ -2180,7 +2160,6 @@ impl Realm {
                         enumerable: true,
                     },
                 );
-                self.clear_resolve_caches();
             }
             Reference::Property(Value::Object(id), name) => {
                 self.assign_property(id, name, value)?
@@ -2454,7 +2433,6 @@ impl Realm {
                     .is_some_and(|(_, binding)| binding.deletable);
                 if deletable {
                     self.scopes[scope].bindings.shift_remove_index(index);
-                    self.clear_resolve_caches();
                     if scope != 0 {
                         self.allocations -= 1;
                     }
@@ -3305,7 +3283,8 @@ impl Realm {
         direct_eval_scope: Option<ScopeId>,
     ) -> RuntimeResult<Value> {
         self.schedule_mutation_observers()?;
-        let (function, receiver, arguments) = self.unbind(function, Some(receiver), arguments)?;
+        let (function, receiver, arguments) =
+            self.unbind(function, Some(receiver), arguments, None)?;
         let receiver = receiver.expect("call always has a receiver");
         self.charge(1)?;
         if self.call_depth >= self.limits.call_depth {
@@ -3477,17 +3456,16 @@ impl Realm {
         if self.classes.contains_key(&id) {
             return Ok(true);
         }
-        if let Some((target, handler)) = self.proxy_parts(id) {
-            let trap = self.read_property(&handler, &"construct".into())?;
-            if !trap.nullish() {
-                return Ok(true);
-            }
+        // Proxy [[Construct]] capability comes from its target, including on a
+        // revoked proxy. Inspecting it must not observe a handler getter.
+        if let ObjectKind::Proxy { target, .. } = &self.objects[id.0].kind {
+            let target = *target;
             return self.is_constructible(target);
         }
         enum Shape {
             Function(bool),
             Bound(Value),
-            Native { prototype: bool },
+            Native { constructible: bool },
             Other,
         }
         let has_prototype = self.objects[id.0]
@@ -3496,8 +3474,14 @@ impl Realm {
         let shape = match &self.objects[id.0].kind {
             ObjectKind::Function(closure) => Shape::Function(closure.function.constructible),
             ObjectKind::BoundFunction(bound) => Shape::Bound(bound.target.clone()),
-            ObjectKind::Native(_) => Shape::Native {
-                prototype: has_prototype,
+            ObjectKind::Native(native) => Shape::Native {
+                // Proxy is constructible without an own prototype. Symbol
+                // and BigInt are constructors too, although their bodies
+                // throw when invoked with a non-undefined NewTarget.
+                constructible: match native {
+                    Native::Proxy(proxy::Method::Construct) => true,
+                    _ => has_prototype,
+                },
             },
             _ => Shape::Other,
         };
@@ -3505,7 +3489,7 @@ impl Realm {
             Shape::Function(constructible) => constructible,
             Shape::Bound(Value::Object(target)) => self.is_constructible(target)?,
             Shape::Bound(_) => false,
-            Shape::Native { prototype } => prototype,
+            Shape::Native { constructible } => constructible,
             Shape::Other => false,
         })
     }
@@ -3514,9 +3498,10 @@ impl Realm {
         &mut self,
         function: Value,
         arguments: Vec<Value>,
-        new_target: Option<ObjectId>,
+        mut new_target: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
-        let (function, _, arguments) = self.unbind(function, None, arguments)?;
+        let (function, _, arguments) =
+            self.unbind(function, None, arguments, new_target.as_mut())?;
         let Value::Object(id) = function else {
             if self.trace_enabled {
                 eprintln!("KAZE_CONSTRUCT primitive={function:?}");
@@ -3565,6 +3550,12 @@ impl Realm {
             )
         {
             return self.construct_custom_html_element(id, target);
+        }
+        if let ObjectKind::Native(Native::Modern(
+            method @ (modern::Method::WeakRef | modern::Method::FinalizationRegistry),
+        )) = &self.objects[id.0].kind
+        {
+            return self.construct_weak_reference(*method, new_target.unwrap_or(id), arguments);
         }
         if let Some(target) = new_target
             && matches!(self.objects[id.0].kind, ObjectKind::Native(_))
@@ -3716,11 +3707,6 @@ impl Realm {
             }
             ObjectKind::Native(Native::Proxy(proxy::Method::Construct)) => {
                 return self.construct_proxy(arguments);
-            }
-            ObjectKind::Native(Native::Modern(
-                modern::Method::WeakRef | modern::Method::FinalizationRegister,
-            )) => {
-                return self.construct_weak_ref(id, arguments);
             }
             ObjectKind::Native(Native::Event(events::Method::Constructor(kind))) => {
                 return self.construct_event(*kind, arguments);
@@ -3911,6 +3897,7 @@ impl Realm {
         promise: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
         let function = &closure.function;
+        let plan = self.function_plans.prepare(function);
         let this = if function.arrow {
             None
         } else if receiver.nullish() && method.is_none() {
@@ -3926,28 +3913,12 @@ impl Realm {
                 Some(new_target.map_or(Value::Undefined, Value::Object));
         }
         let parameter_scope = scope;
-        let mut parameter_names = Vec::new();
-        for parameter in &function.parameters {
-            parameter.collect_names(&mut parameter_names);
-        }
-        if let Some(rest) = &function.rest {
-            rest.collect_names(&mut parameter_names);
-        }
-        let defaults = function
-            .parameters
-            .iter()
-            .any(|parameter| !parameter.is_simple())
-            || function
-                .rest
-                .as_ref()
-                .is_some_and(|rest| !matches!(rest, ParameterPattern::Name(_)));
-        if defaults {
-            for &name in &parameter_names {
+        if plan.defaults {
+            for name in &plan.parameter_names {
                 self.bind(scope, name, BindingKind::Var, None)?;
             }
         }
-        let arguments_object = function.needs_arguments && !parameter_names.contains(&"arguments");
-        if defaults && arguments_object {
+        if plan.defaults && plan.arguments_object {
             let array = self.array_values(arguments.iter().cloned())?;
             self.install_arguments_callee(&array, callee)?;
             self.bind(scope, "arguments", BindingKind::Var, Some(array))?;
@@ -3961,18 +3932,16 @@ impl Realm {
                 self.array_values(arguments.iter().skip(function.parameters.len()).cloned())?;
             self.bind_pattern(scope, scope, BindingKind::Var, pattern, rest)?;
         }
-        if !defaults && arguments_object {
+        if !plan.defaults && plan.arguments_object {
             let array = self.array_values(arguments.into_iter())?;
             self.install_arguments_callee(&array, callee)?;
             self.bind(scope, "arguments", BindingKind::Var, Some(array))?;
         }
-        if defaults {
+        if plan.defaults {
             let parameters = scope;
             scope = self.scope(parameters, None)?;
             self.scopes[scope].variable_scope = scope;
-            let mut variables = Vec::new();
-            parser::collect_var_names(&function.body, &mut variables);
-            for name in variables {
+            for name in &plan.variables {
                 if let Some(value) = self.scopes[parameters]
                     .bindings
                     .get(name)
@@ -3983,7 +3952,7 @@ impl Realm {
                 }
             }
         }
-        self.instantiate(scope, &function.body, true)?;
+        self.instantiate_function(scope, function, &plan)?;
         if function.kind != parser::FunctionKind::Ordinary {
             return self.start_resumable(scope, function, promise);
         }
