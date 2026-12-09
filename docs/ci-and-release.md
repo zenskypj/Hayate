@@ -83,6 +83,11 @@ checksums. The action versions are pinned; the runtime packages are obtained
 from signed distribution repositories, so their version manifest must be
 reviewed for each release. They are not a permanently frozen binary runtime.
 
+After starting a release, `packaging/wait-release.sh <version> [seconds]`
+polls GitHub until the draft is published and re-verifies `SHA256SUMS`, then
+prints the URL. Use it instead of `pgrep -f release.sh` loops: a pattern that
+appears in the watcher's own command line matches itself and never exits.
+
 `packaging/publish-release.sh [--check] [changes.md]` wraps the local release
 path: it finds the cross compiler, `cargo-about`, `appimagetool` and the MSYS
 runtime under `/tmp` (or `KAZE_TOOLS_DIR`), generates `NATIVE_SOURCES.md` from
