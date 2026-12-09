@@ -2284,31 +2284,6 @@ impl Realm {
                 return Some(Value::Number(0.0));
             }
             ObjectKind::TypedArray(view) => {
-                let attached = self.buffer_attached(view.buffer);
-                if is_ascii(property, "length") {
-                    return Some(Value::Number(if attached {
-                        view.length as f64
-                    } else {
-                        0.0
-                    }));
-                }
-                if is_ascii(property, "byteLength") {
-                    return Some(Value::Number(if attached {
-                        view.byte_length() as f64
-                    } else {
-                        0.0
-                    }));
-                }
-                if is_ascii(property, "byteOffset") {
-                    return Some(Value::Number(if attached {
-                        view.offset as f64
-                    } else {
-                        0.0
-                    }));
-                }
-                if is_ascii(property, "buffer") {
-                    return Some(Value::Object(view.buffer));
-                }
                 if let Some(index) = array_index(property) {
                     return self
                         .typed_element(id, *view, index as usize)

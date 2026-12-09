@@ -10,6 +10,10 @@ pub(super) struct View {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
+    Buffer,
+    ByteLength,
+    ByteOffset,
+    Length,
     IndexOf,
     Set,
     Subarray,
@@ -134,6 +138,20 @@ impl Realm {
         self.install_data_view();
 
         let prototype = self.builtin(ObjectKind::Ordinary);
+        for (name, method) in [
+            ("buffer", Method::Buffer),
+            ("byteLength", Method::ByteLength),
+            ("byteOffset", Method::ByteOffset),
+            ("length", Method::Length),
+        ] {
+            let getter =
+                self.function_builtin(&format!("get {name}"), 0, Native::TypedArray(method));
+            let mut attributes = super::properties::Attributes::getter(Value::Object(getter));
+            attributes.enumerable = false;
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), attributes);
+        }
         for (name, element) in Element::TYPES {
             let specific = self.builtin(ObjectKind::Ordinary);
             self.objects[specific.0].prototype = Some(prototype);
@@ -580,9 +598,35 @@ impl Realm {
         let ObjectKind::TypedArray(view) = self.objects[array.0].kind else {
             return Err(Error::new(ErrorKind::Type, "typed array receiver required").into());
         };
+        let attached = self.buffer_attached(view.buffer);
+        let metadata = match method {
+            Method::Buffer => Some(Value::Object(view.buffer)),
+            Method::ByteLength => Some(Value::Number(if attached {
+                view.byte_length() as f64
+            } else {
+                0.0
+            })),
+            Method::ByteOffset => Some(Value::Number(if attached {
+                view.offset as f64
+            } else {
+                0.0
+            })),
+            Method::Length => Some(Value::Number(if attached {
+                view.length as f64
+            } else {
+                0.0
+            })),
+            _ => None,
+        };
+        if let Some(value) = metadata {
+            return Ok(value);
+        }
         self.require_attached_buffer(view.buffer)?;
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
+            Method::Buffer | Method::ByteLength | Method::ByteOffset | Method::Length => {
+                unreachable!("metadata getters are handled before the detached-buffer check")
+            }
             Method::IndexOf => {
                 let start = relative(self.as_number(arg(1))?, view.length);
                 self.require_attached_buffer(view.buffer)?;
@@ -674,4 +718,56 @@ fn source_has_length(kind: &ObjectKind) -> bool {
             | ObjectKind::Function(_)
             | ObjectKind::BoundFunction(_)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::Limits;
+
+    #[test]
+    fn typed_array_metadata_uses_branded_intrinsic_accessors() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(realm.evaluate(r#"
+            const prototype = Object.getPrototypeOf(Uint8Array.prototype);
+            const buffer = new ArrayBuffer(16);
+            const view = new Uint16Array(buffer, 4, 3);
+            const values = {buffer, byteLength:6, byteOffset:4, length:3};
+            let passed = Object.getPrototypeOf(Uint16Array.prototype) === prototype;
+            for (const name of ["buffer", "byteLength", "byteOffset", "length"]) {
+                const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+                passed = passed && descriptor.get.name === "get " + name && descriptor.get.length === 0 &&
+                    descriptor.set === undefined && descriptor.configurable && !descriptor.enumerable &&
+                    !Object.hasOwn(view, name) && view[name] === values[name] &&
+                    descriptor.get.call(view) === values[name];
+                for (const invalid of [undefined, null, {}, prototype, new DataView(buffer), new Proxy(view,{})]) {
+                    let rejected = false;
+                    try { descriptor.get.call(invalid); } catch (error) { rejected = error.name === "TypeError"; }
+                    passed = passed && rejected;
+                }
+            }
+            view.length = 9;
+            const unchanged = view.length === 3 && !Object.hasOwn(view, "length");
+            const getter = Object.getOwnPropertyDescriptor(prototype, "length").get;
+            Object.defineProperty(view, "length", {value:99, configurable:true});
+            passed && unchanged && view.length === 99 && getter.call(view) === 3;
+        "#).unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn typed_array_metadata_accessors_handle_detachment_without_losing_the_buffer() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(realm.evaluate(r#"
+            const buffer = new ArrayBuffer(16);
+            const view = new Uint16Array(buffer, 4, 3);
+            const prototype = Object.getPrototypeOf(Uint16Array.prototype);
+            const copy = structuredClone(view, {transfer:[buffer]});
+            let passed = view.buffer === buffer && copy.length === 3 && copy.byteLength === 6 && copy.byteOffset === 4;
+            for (const name of ["length", "byteLength", "byteOffset"]) {
+                const getter = Object.getOwnPropertyDescriptor(prototype, name).get;
+                passed = passed && view[name] === 0 && getter.call(view) === 0;
+            }
+            passed && Object.getOwnPropertyDescriptor(prototype, "buffer").get.call(view) === buffer;
+        "#).unwrap(), Value::Boolean(true));
+    }
 }
