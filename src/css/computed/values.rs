@@ -341,6 +341,11 @@ impl Color {
 }
 
 pub(super) fn color(value: &Component, current: Color) -> Option<Color> {
+    color_at_depth(value, current, 0)
+}
+
+fn color_at_depth(value: &Component, current: Color, depth: usize) -> Option<Color> {
+    if depth > 32 { return None; }
     match value {
         Component::Token(Token::Hash { value, .. }) => hex_color(value),
         Component::Token(Token::Ident(word)) => match word.to_ascii_lowercase().as_str() {
@@ -359,8 +364,62 @@ pub(super) fn color(value: &Component, current: Color) -> Option<Color> {
         {
             rgb_color(arguments)
         }
+        Component::Function { name, arguments } if name.eq_ignore_ascii_case("color-mix") => {
+            mix_color(arguments, current, depth + 1)
+        }
+        Component::Function { name, arguments } if name.eq_ignore_ascii_case("light-dark") => {
+            let values = non_space(arguments);
+            let [light, Component::Token(Token::Comma), dark] = values.as_slice() else { return None };
+            let light = color_at_depth(light, current, depth + 1)?;
+            color_at_depth(dark, current, depth + 1)?;
+            // Element styles resolve the used color scheme before color parsing.
+            // Canvas / CSS.supports have no element color scheme, so use light.
+            Some(light)
+        }
         _ => None,
     }
+}
+
+/// CSS Color 5: sRGB interpolation uses premultiplied alpha, normalized
+/// percentages, and a separate alpha multiplier when their sum is below 100%.
+fn mix_color(arguments: &[Component], current: Color, depth: usize) -> Option<Color> {
+    let values = non_space(arguments);
+    let parts = values.split(|part| matches!(part, Component::Token(Token::Comma))).collect::<Vec<_>>();
+    let [method, first, second] = parts.as_slice() else { return None };
+    if !matches!(*method, [a, b] if ident(a).is_some_and(|v| v.eq_ignore_ascii_case("in"))
+        && ident(b).is_some_and(|v| v.eq_ignore_ascii_case("srgb"))) { return None; }
+    let percentage = |value: &Component| match value {
+        Component::Token(Token::Percentage(value)) if value.value.is_finite()
+            && (0.0..=100.0).contains(&value.value) => Some(value.value / 100.0),
+        _ => None,
+    };
+    let stop = |values: &[&Component]| -> Option<(Color, Option<f64>)> {
+        match values {
+            [value] => Some((color_at_depth(value, current, depth)?, None)),
+            [value, weight] if percentage(weight).is_some() =>
+                Some((color_at_depth(value, current, depth)?, percentage(weight))),
+            [weight, value] => Some((color_at_depth(value, current, depth)?, Some(percentage(weight)?))),
+            _ => None,
+        }
+    };
+    let (first, p) = stop(first)?;
+    let (second, q) = stop(second)?;
+    let (p, q) = match (p, q) {
+        (None, None) => (0.5, 0.5),
+        (Some(p), None) => (p, 1.0 - p),
+        (None, Some(q)) => (1.0 - q, q),
+        (Some(p), Some(q)) => (p, q),
+    };
+    let sum = p + q;
+    if sum <= 0.0 { return None; }
+    let p = p / sum;
+    let q = q / sum;
+    let alpha = first.3 as f64 / 255.0 * p + second.3 as f64 / 255.0 * q;
+    if alpha == 0.0 { return Some(Color::TRANSPARENT); }
+    let channel = |a: u8, b: u8| ((a as f64 * first.3 as f64 / 255.0 * p
+        + b as f64 * second.3 as f64 / 255.0 * q) / alpha).round().clamp(0.0, 255.0) as u8;
+    Some(Color(channel(first.0, second.0), channel(first.1, second.1), channel(first.2, second.2),
+        (alpha * sum.min(1.0) * 255.0).round().clamp(0.0, 255.0) as u8))
 }
 
 fn hex_color(value: &str) -> Option<Color> {

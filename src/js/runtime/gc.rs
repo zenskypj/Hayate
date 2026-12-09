@@ -200,6 +200,9 @@ impl Realm {
         for id in self.primitive_prototypes.into_iter().flatten() {
             mark.object(id);
         }
+        for &id in self.clone_prototypes.values() {
+            mark.object(id);
+        }
         for id in self.binary_prototypes.into_iter().flatten() {
             mark.object(id);
         }
@@ -421,6 +424,7 @@ impl Realm {
             | ObjectKind::TextEncoder
             | ObjectKind::TextDecoder(_)
             | ObjectKind::ArrayBuffer(_)
+            | ObjectKind::DetachedArrayBuffer
             | ObjectKind::WasmModule(_)
             | ObjectKind::FormData(_)
             | ObjectKind::FileReader
@@ -560,6 +564,7 @@ impl Realm {
             scope.resolve_cache.clear();
             self.free_scopes.push(index);
         }
+        self.fetch_bodies.collect(&mark.objects);
         self.method_homes.retain(|id, _| mark.objects[id.0]);
         self.classes.retain(|id, _| mark.objects[id.0]);
         self.private_elements.retain(&mark.objects, &mark.scopes);

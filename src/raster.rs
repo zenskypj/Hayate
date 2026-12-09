@@ -180,7 +180,6 @@ unsafe extern "C" {
     fn pango_cairo_create_layout(context: *mut CairoContext) -> *mut PangoLayout;
     fn pango_cairo_show_layout(context: *mut CairoContext, layout: *mut PangoLayout);
     fn pango_cairo_layout_path(context: *mut CairoContext, layout: *mut PangoLayout);
-    #[cfg(windows)]
     fn pango_cairo_font_map_new_for_font_type(kind: c_int) -> *mut c_void;
     #[cfg(windows)]
     fn pango_cairo_update_context(cairo: *mut CairoContext, context: *mut c_void);
@@ -260,6 +259,7 @@ unsafe extern "C" {
     fn pango_context_set_language(context: *mut c_void, language: *mut c_void);
     #[cfg(windows)]
     fn pango_font_map_create_context(map: *mut c_void) -> *mut c_void;
+    fn pango_context_set_font_map(context: *mut c_void, map: *mut c_void);
     #[cfg(windows)]
     fn pango_layout_new(context: *mut c_void) -> *mut PangoLayout;
     #[cfg(test)]
@@ -690,6 +690,8 @@ fn set_source(context: &Context, value: Color, alpha: f64) {
 struct Shaper {
     layout: NonNull<PangoLayout>,
     font: Option<Font>,
+    web_fonts: Option<std::sync::Arc<crate::fonts::WebFonts>>,
+    font_map: Option<NonNull<c_void>>,
 }
 
 #[cfg(windows)]
@@ -731,16 +733,32 @@ impl Shaper {
     const SCALE: f64 = 1024.0;
 
     fn new(context: &Context) -> Result<Self, RasterError> {
-        let layout = create_text_layout(context);
-        let layout = NonNull::new(layout).ok_or_else(allocation)?;
+        // Pages without @font-face keep the shared system map and its glyph
+        // caches. A private map is allocated lazily when this shaper first sees
+        // a document font, so ordinary tiles do not rebuild the font database.
+        let layout = NonNull::new(create_text_layout(context)).ok_or_else(allocation)?;
         unsafe { pango_layout_set_single_paragraph_mode(layout.as_ptr(), 1) };
-        Ok(Self { layout, font: None })
+        Ok(Self { layout, font: None, web_fonts: None, font_map: None })
     }
 
     fn configure(&mut self, font: &Font, text: &str) {
         // Pango consumes valid UTF-8 and copies both the font description and text.
         let layout = self.layout.as_ptr();
         if self.font.as_ref() != Some(font) {
+            if self.font.as_ref().and_then(|font| font.web_context) != font.web_context {
+                let web_fonts = font.web_context.and_then(crate::fonts::WebFonts::lookup);
+                if self.font_map.is_none() && web_fonts.is_some() {
+                    self.font_map = NonNull::new(unsafe { pango_cairo_font_map_new_for_font_type(1) });
+                }
+                if let Some(map) = self.font_map {
+                    unsafe {
+                        pango_fc_font_map_set_config(map.as_ptr(), web_fonts.as_ref().map_or(std::ptr::null_mut(), |fonts| fonts.config()));
+                        pango_context_set_font_map(pango_layout_get_context(layout), map.as_ptr());
+                        pango_layout_context_changed(layout);
+                    }
+                }
+                self.web_fonts = web_fonts;
+            }
             let family = CString::new(text_font_families(font))
                 .unwrap_or_else(|_| CString::from(c"serif"));
             unsafe {
@@ -811,8 +829,10 @@ fn text_font_families(font: &Font) -> String {
         .as_deref()
         .and_then(|tag| tag.split('-').next())
         .is_some_and(|language| language.eq_ignore_ascii_case("ja"));
-    let families = font
-        .family
+    let context = font.web_context.and_then(crate::fonts::WebFonts::lookup);
+    let resolved = font.family.split(',').map(|family| context.as_ref()
+        .and_then(|context| context.family(family)).unwrap_or(family)).collect::<Vec<_>>().join(",");
+    let families = resolved
         .split(',')
         .map(str::trim)
         .enumerate()
@@ -855,7 +875,10 @@ fn text_font_families(font: &Font) -> String {
 
 impl Drop for Shaper {
     fn drop(&mut self) {
-        unsafe { g_object_unref(self.layout.as_ptr().cast()) }
+        unsafe {
+            g_object_unref(self.layout.as_ptr().cast());
+            if let Some(map) = self.font_map { g_object_unref(map.as_ptr()); }
+        }
     }
 }
 
@@ -865,7 +888,7 @@ pub struct RasterMeasurer {
     /// Text metrics are pure functions of the font and string, and layout
     /// measures the same runs many times while resolving intrinsic sizes.
     metrics_cache:
-        std::collections::HashMap<(String, u64, i32, bool, Option<String>, String), crate::layout::TextMetrics>,
+        std::collections::HashMap<(String, u64, i32, bool, Option<String>, Option<u64>, String), crate::layout::TextMetrics>,
 }
 
 impl RasterMeasurer {
@@ -1054,6 +1077,7 @@ impl TextMeasurer for RasterMeasurer {
             font.weight,
             font.italic,
             font.language.clone(),
+            font.web_context,
             text.to_string(),
         );
         if let Some(metrics) = self.metrics_cache.get(&key) {
@@ -2077,6 +2101,37 @@ mod viewport_tests {
     use super::*;
 
     #[test]
+    fn document_font_aliases_shape_and_do_not_reuse_system_metric_cache_entries() {
+        crate::fonts::initialize();
+        let data = std::fs::read("packaging/fonts/NotoSansJP-Regular.otf").unwrap();
+        let file = crate::fonts::FontFile::new(crate::fonts::FontFace {
+            family: "Private Downloaded Face".into(), weight: 400, italic: false, ranges: vec![],
+        }, &data).unwrap();
+        let fonts = crate::fonts::WebFonts::new(vec![file]).unwrap();
+        let mut font = crate::css::ComputedStyle::default().font;
+        font.family = "Private Downloaded Face".into();
+        font.size = 13.25;
+        let mut measure = RasterMeasurer::new().unwrap();
+        let fallback = measure.measure(&font, "iiiiWWWW 日本語").advance;
+        assert!(measure.shaper.font_map.is_none());
+        font.web_context = Some(fonts.id);
+        let downloaded = measure.measure(&font, "iiiiWWWW 日本語").advance;
+        assert!(measure.shaper.font_map.is_some());
+        assert_eq!(unsafe { pango_layout_get_unknown_glyphs_count(measure.shaper.layout.as_ptr()) }, 0);
+        let mut named = font.clone(); named.family = "Noto Sans JP".into(); named.web_context = None;
+        assert_eq!(downloaded, measure.measure(&named, "iiiiWWWW 日本語").advance);
+        font.web_context = None;
+        assert_eq!(fallback, measure.measure(&font, "iiiiWWWW 日本語").advance);
+        assert_eq!(measure.metrics_cache.len(), 3);
+        // The same context switch also preserves the fractional canvas path.
+        font.web_context = Some(fonts.id);
+        let width = canvas_text_metrics(&font, "iii", false, 0.0, 0.0).unwrap().width;
+        let expected = canvas_text_metrics(&named, "iii", false, 0.0, 0.0).unwrap().width;
+        assert!((width - expected).abs() < 0.01);
+        assert!(width.fract().abs() > 0.01);
+    }
+
+    #[test]
     fn singular_transforms_leave_other_fragments_paintable() {
         let document = crate::html::parse(
             "<style>body {margin:0} div {width:20px;height:20px} \
@@ -2207,3 +2262,8 @@ mod viewport_tests {
         assert_eq!(image.get_pixel(10, 195).0, [220, 40, 80]);
     }
 }
+
+
+#[cfg_attr(not(windows), link(name="libpangoft2-1.0.so.0",kind="dylib",modifiers="+verbatim"))]
+#[cfg_attr(windows, link(name="libpangoft2-1.0-0",kind="raw-dylib"))]
+unsafe extern "C" { fn pango_fc_font_map_set_config(map: *mut c_void, config: *mut c_void); }

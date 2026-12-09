@@ -123,7 +123,7 @@ impl Store {
     }
 
     fn connect(&self) -> StorageResult<Connection> {
-        let conn = if let Some(path) = &self.path {
+        let mut conn = if let Some(path) = &self.path {
             open_profile(path).map_err(|_| Failure::Unavailable)?;
             Connection::open(path)?
         } else {
@@ -138,7 +138,26 @@ impl Store {
                 UNIQUE (origin, name)
             );",
         )?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_time: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('web_storage') WHERE name='modified_at')", [], |row| row.get(0))?;
+        if !has_time { tx.execute("ALTER TABLE web_storage ADD COLUMN modified_at INTEGER NOT NULL DEFAULT 0", [])?; }
+        tx.commit()?;
         Ok(conn)
+    }
+
+    pub(crate) fn clear_since(&self, since: i64) -> StorageResult<()> {
+        let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
+        if guard.is_none() { *guard = Some(self.connect()?); }
+        let connection = guard.as_mut().unwrap();
+        connection.execute("DELETE FROM web_storage WHERE modified_at >= ?1", [since])?;
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.retain(|listener| {
+                let Some(listener) = listener.upgrade() else { return false };
+                listener.enqueue(&Arc::new(Change { key: None, old_value: None, new_value: None, source: Arc::from("") }));
+                true
+            });
+        }
+        Ok(())
     }
 }
 
@@ -301,8 +320,8 @@ impl Area {
             }
             let old_value = existing.map(decode).transpose()?;
             transaction.execute(
-                "INSERT INTO web_storage(origin,name,value) VALUES(?1,?2,?3)
-                 ON CONFLICT(origin,name) DO UPDATE SET value=excluded.value",
+                "INSERT INTO web_storage(origin,name,value,modified_at) VALUES(?1,?2,?3,CAST(strftime('%s','now') AS INTEGER))
+                 ON CONFLICT(origin,name) DO UPDATE SET value=excluded.value,modified_at=excluded.modified_at",
                 params![origin, encoded_name, encoded_value],
             )?;
             transaction.commit()?;
@@ -366,6 +385,45 @@ fn decode(bytes: Vec<u8>) -> StorageResult<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_by_time_updates_live_areas_and_keeps_older_entries() {
+        let store = Arc::new(Store::default());
+        let origin: Arc<str> = Arc::from("https://example.test");
+        let first = Area::new(store.clone(), origin.clone(), origin.clone(), None);
+        let second = Area::new(store.clone(), origin.clone(), origin, None);
+        first.set(&[1], &[10]).unwrap();
+        first.set(&[2], &[20]).unwrap();
+        store.connection.lock().unwrap().as_mut().unwrap()
+            .execute("UPDATE web_storage SET modified_at=1 WHERE name=?1", [encode(&[1])]).unwrap();
+        second.take_changes();
+        store.clear_since(2).unwrap();
+        assert_eq!(first.get(&[1]).unwrap(), Some(vec![10]));
+        assert_eq!(second.get(&[2]).unwrap(), None);
+        let changes = second.take_changes();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].key.is_none());
+        store.clear_since(0).unwrap();
+        assert_eq!(first.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn old_storage_schema_is_migrated_without_deleting_existing_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("storage.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE web_storage(origin TEXT NOT NULL,name BLOB NOT NULL,value BLOB NOT NULL,UNIQUE(origin,name));").unwrap();
+        connection.execute("INSERT INTO web_storage VALUES(?1,?2,?3)", params!["https://example.test",encode(&[1]),encode(&[10])]).unwrap();
+        drop(connection);
+        let store = Arc::new(Store::persistent(path));
+        let origin: Arc<str> = Arc::from("https://example.test");
+        let area = Area::new(store.clone(), origin.clone(), origin, None);
+        assert_eq!(area.get(&[1]).unwrap(), Some(vec![10]));
+        store.clear_since(1).unwrap();
+        assert_eq!(area.get(&[1]).unwrap(), Some(vec![10]));
+        store.clear_since(0).unwrap();
+        assert_eq!(area.len().unwrap(), 0);
+    }
 
     #[test]
     fn quota_failure_preserves_the_existing_items() {

@@ -17,7 +17,7 @@ pub struct Submission {
 }
 
 pub(super) struct Post {
-    pub content_type: &'static str,
+    pub content_type: String,
     pub body: Vec<u8>,
 }
 
@@ -54,6 +54,9 @@ impl Page {
                     || forms::owner(doc, id) != Some(form)
             })
         {
+            return Ok(None);
+        }
+        if !self.document.validate_form(form, submitter).unwrap_or(false) {
             return Ok(None);
         }
         if !self.document.submit(form, submitter).unwrap_or(false) {
@@ -104,9 +107,7 @@ impl Page {
         let method = attribute("formmethod", "method").unwrap_or("");
         let posting = method.eq_ignore_ascii_case("post");
         let enctype = attribute("formenctype", "enctype").unwrap_or("");
-        if posting && enctype.eq_ignore_ascii_case("multipart/form-data") {
-            return Err(LoadError::UnsupportedForm);
-        }
+        let multipart = posting && enctype.eq_ignore_ascii_case("multipart/form-data");
         let plain = posting && enctype.eq_ignore_ascii_case("text/plain");
         let encoding = node
             .attribute("accept-charset")
@@ -138,6 +139,12 @@ impl Page {
                 source: source.clone(),
             }));
         }
+        if multipart {
+            let entries = self.document.forms().entry_list(doc, form, submitter, encoding.name());
+            let (body, content_type) = forms::multipart::encode(&entries, encoding)
+                .map_err(|_| LoadError::Budget)?;
+            return Ok(Some(Submission { url, post: Some(Post { body, content_type }), secure, source: source.clone() }));
+        }
         let body = serialize(
             entries,
             encoding,
@@ -150,7 +157,7 @@ impl Page {
                     "text/plain"
                 } else {
                     "application/x-www-form-urlencoded"
-                },
+                }.into(),
                 body,
             })
         } else {
@@ -227,4 +234,31 @@ fn normalize(value: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_multipart_submission_preserves_binary_files_and_checks_validity_before_submit() {
+        let mut page = Page::internal(Url::parse("https://example.test/form").unwrap(),
+            r#"<form id=f method=post enctype=multipart/form-data action=/upload><input id=t name=text required><input id=u name=upload type=file></form><script>let submitted=0;document.getElementById('f').addEventListener('submit',()=>submitted++);</script>"#.into());
+        let form = page.document().element_by_id("f").unwrap();
+        assert!(page.form_submission(form, None).unwrap().is_none());
+        assert_eq!(page.scripts().evaluate("submitted").unwrap(), crate::js::Value::Number(0.0));
+        let text = page.document().element_by_id("t").unwrap();
+        let upload = page.document().element_by_id("u").unwrap();
+        page.scripts().edit_control(text, "hello".into()).unwrap();
+        page.scripts().select_files(upload, vec![forms::SelectedFile {
+            name: "data.bin".into(), mime: "application/octet-stream".into(), modified: 0, bytes: vec![0, 255, 32].into(),
+        }]).unwrap();
+        let submission = page.form_submission(form, None).unwrap().unwrap();
+        assert_eq!(submission.url.as_str(), "https://example.test/upload");
+        let post = submission.post.unwrap();
+        assert!(post.content_type.starts_with("multipart/form-data; boundary="));
+        assert!(post.body.windows(3).any(|bytes| bytes == [0, 255, 32]));
+        assert!(String::from_utf8_lossy(&post.body).contains("filename=\"data.bin\""));
+        assert_eq!(page.scripts().evaluate("submitted").unwrap(), crate::js::Value::Number(1.0));
+    }
 }

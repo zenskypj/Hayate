@@ -29,6 +29,19 @@ pub(super) struct TreeIter {
     data: [*mut c_void; 3],
 }
 
+#[repr(C)]
+pub(super) struct GList {
+    pub data: *mut c_void,
+    pub next: *mut GList,
+    pub prev: *mut GList,
+}
+
+#[repr(C)]
+pub(super) struct SList {
+    pub data: *mut c_void,
+    pub next: *mut SList,
+}
+
 pub(super) const BOX_HORIZONTAL: c_int = 0;
 pub(super) const BOX_VERTICAL: c_int = 1;
 pub(super) const ALIGN_START: c_int = 1;
@@ -114,6 +127,7 @@ unsafe extern "C" {
     pub(super) fn gtk_dialog_run(dialog: *mut Widget) -> c_int;
     pub(super) fn gtk_window_set_modal(window: *mut Widget, modal: c_int);
     pub(super) fn gtk_window_set_transient_for(window: *mut Widget, parent: *mut Widget);
+    pub(super) fn gtk_window_get_transient_for(window: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_entry_set_activates_default(entry: *mut Widget, setting: c_int);
     pub(super) fn gtk_entry_set_input_purpose(entry: *mut Widget, purpose: c_int);
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
@@ -172,6 +186,14 @@ unsafe extern "C" {
         confirm: c_int,
     );
     pub(super) fn gtk_file_chooser_get_file(chooser: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_file_chooser_get_files(chooser: *mut Widget) -> *mut SList;
+    pub(super) fn gtk_file_chooser_set_select_multiple(chooser: *mut Widget, multiple: c_int);
+    pub(super) fn gtk_file_chooser_set_local_only(chooser: *mut Widget, local: c_int);
+    pub(super) fn gtk_file_chooser_add_filter(chooser: *mut Widget, filter: *mut Widget);
+    pub(super) fn gtk_file_filter_new() -> *mut Widget;
+    pub(super) fn gtk_file_filter_set_name(filter: *mut Widget, name: *const c_char);
+    pub(super) fn gtk_file_filter_add_pattern(filter: *mut Widget, pattern: *const c_char);
+    pub(super) fn gtk_file_filter_add_mime_type(filter: *mut Widget, mime: *const c_char);
     pub(super) fn gtk_file_chooser_set_current_folder_file(
         chooser: *mut Widget,
         file: *mut Widget,
@@ -191,6 +213,8 @@ unsafe extern "C" {
     pub(super) fn gtk_list_box_insert(list: *mut Widget, child: *mut Widget, position: c_int);
     pub(super) fn gtk_list_box_select_row(list: *mut Widget, row: *mut Widget);
     pub(super) fn gtk_list_box_get_selected_row(list: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_list_box_get_selected_rows(list: *mut Widget) -> *mut GList;
+    pub(super) fn gtk_list_box_set_selection_mode(list: *mut Widget, mode: c_int);
     pub(super) fn gtk_popover_popdown(popover: *mut Widget);
     pub(super) fn gtk_popover_set_pointing_to(popover: *mut Widget, rect: *const GdkRectangle);
     pub(super) fn gtk_clipboard_get_for_display(display: *mut Widget, selection: *mut c_void) -> *mut Widget;
@@ -236,6 +260,7 @@ unsafe extern "C" {
     pub(super) fn gtk_main();
     pub(super) fn gtk_main_quit();
     pub(super) fn gtk_window_new(kind: c_int) -> *mut Widget;
+    pub(super) fn gtk_window_present(window: *mut Widget);
     pub(super) fn gtk_window_set_titlebar(window: *mut Widget, titlebar: *mut Widget);
     pub(super) fn gtk_header_bar_new() -> *mut Widget;
     pub(super) fn gtk_header_bar_set_custom_title(header: *mut Widget, title: *mut Widget);
@@ -350,6 +375,7 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_set_margin_start(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_set_margin_end(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_set_margin_top(widget: *mut Widget, margin: c_int);
+    pub(super) fn gtk_widget_set_margin_bottom(widget: *mut Widget, margin: c_int);
     pub(super) fn gtk_widget_get_allocated_width(widget: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_get_allocated_height(widget: *mut Widget) -> c_int;
 }
@@ -424,6 +450,8 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libglib-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub(super) fn g_free(data: *mut c_void);
+    pub(super) fn g_slist_free(list: *mut SList);
+    pub(super) fn g_list_free(list: *mut GList);
     pub(super) fn g_strfreev(strings: *mut *mut c_char);
     pub(super) fn g_get_user_special_dir(directory: c_int) -> *const c_char;
     pub(super) fn g_timeout_add(

@@ -30,9 +30,9 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 4;
+const PROTOCOL: u32 = 5;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
-const COMMAND_LIMIT: usize = 1024 * 1024;
+const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOADS: usize = 16;
 
@@ -46,10 +46,12 @@ enum Request {
     Paint { tab: u64, request: PaintRequest },
     ReadDownload { id: u64, bytes: usize },
     DropDownload { id: u64 },
+    CookieResult { id: u64, value: String },
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Reply {
+    Cookie { id: u64, operation: crate::browser::cookies::Operation },
     Ready {
         protocol: u32,
         pid: u32,
@@ -135,6 +137,7 @@ struct Mailboxes {
 struct Connection {
     requests: mpsc::Sender<Request>,
     mail: Mutex<Mailboxes>,
+    cookies: Arc<crate::browser::cookies::CookieJar>,
 }
 
 fn unavailable() -> io::Error {
@@ -165,28 +168,43 @@ pub(super) struct Client {
 }
 
 struct ProcessLifetime {
-    child: Child,
+    child: Mutex<Child>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     _temporary: tempfile::TempDir,
 }
 
-impl Drop for ProcessLifetime {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+impl ProcessLifetime {
+    fn id(&self) -> u32 { self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id() }
+    fn stop(&self) {
+        let mut child = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
+impl Drop for ProcessLifetime { fn drop(&mut self) { self.stop(); } }
+
 impl Client {
+    pub(super) fn stop(&self) {
+        self.connection.close();
+        self.process.stop();
+    }
+
+    pub(super) fn pid(&self) -> u32 { self.process.id() }
+
     pub(super) fn is_closed(&self) -> bool {
         self.connection.mail.lock().map_or(true, |mail| mail.closed)
     }
 
     pub(super) fn start(profile: Option<&Path>) -> io::Result<Self> {
-        Self::launch(std::env::current_exe()?.as_os_str(), profile)
+        Self::launch(std::env::current_exe()?.as_os_str(), profile, Arc::default(), true)
     }
 
-    fn launch(binary: &std::ffi::OsStr, profile: Option<&Path>) -> io::Result<Self> {
+    pub(super) fn start_with_cookies(profile: Option<&Path>, cookies: Arc<crate::browser::cookies::CookieJar>) -> io::Result<Self> {
+        Self::launch(std::env::current_exe()?.as_os_str(), profile, cookies, false)
+    }
+
+    fn launch(binary: &std::ffi::OsStr, profile: Option<&Path>, cookies: Arc<crate::browser::cookies::CookieJar>, wait_ready: bool) -> io::Result<Self> {
         #[cfg(windows)]
         let (child, stdout, stdin) = crate::sandbox::start_page_worker(Path::new(binary), profile)?;
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -204,6 +222,8 @@ impl Client {
                 .stdout(Stdio::piped());
             if let Some(profile) = profile {
                 process.arg(profile);
+            } else {
+                process.env("KAZE_PRIVATE", "1");
             }
             let mut child = process.spawn()?;
             let stdout = child.stdout.take().expect("worker stdout is piped");
@@ -216,11 +236,12 @@ impl Client {
         let connection = Arc::new(Connection {
             requests,
             mail: Mutex::new(Mailboxes::default()),
+            cookies,
         });
         let client = Self {
             connection,
             process: Arc::new(ProcessLifetime {
-                child,
+                child: Mutex::new(child),
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 _temporary: temporary,
             }),
@@ -261,9 +282,20 @@ impl Client {
                     }
                 }
             })?;
-        if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == client.process.child.id())
-        {
-            return Err(io::Error::other("ページ処理プロセスを起動できません。"));
+        let expected_pid = client.process.id();
+        if wait_ready {
+            if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid) {
+                return Err(io::Error::other("ページ処理プロセスを起動できません。"));
+            }
+        } else {
+            let process = Arc::downgrade(&client.process);
+            let connection = Arc::downgrade(&client.connection);
+            thread::Builder::new().name("kaze-engine-startup".into()).spawn(move || {
+                if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid) {
+                    if let Some(connection) = connection.upgrade() { connection.close(); }
+                    if let Some(process) = process.upgrade() { process.stop(); }
+                }
+            })?;
         }
         Ok(client)
     }
@@ -296,7 +328,21 @@ pub(super) struct Tab {
     connection: Arc<Connection>,
 }
 
+#[derive(Clone)]
+pub(super) struct CommandSender {
+    tab: u64,
+    connection: Arc<Connection>,
+}
+
+impl CommandSender {
+    pub(super) fn send(&self, command: Command) -> io::Result<()> {
+        self.connection.send(Request::Action { tab: self.tab, command })
+    }
+}
+
 impl Tab {
+    pub(super) fn sender(&self) -> CommandSender { CommandSender { tab: self.tab, connection: Arc::clone(&self.connection) } }
+
     pub(super) fn send(&self, command: Command) -> io::Result<()> {
         self.connection.send(Request::Action {
             tab: self.tab,
@@ -334,11 +380,18 @@ impl Drop for Tab {
 
 fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply: Reply) {
     match reply {
+        Reply::Cookie { id, operation } => {
+            let value = connection.cookies.execute(operation);
+            let _ = connection.send(Request::CookieResult { id, value });
+        }
         Reply::View {
             tab,
             mut view,
             download,
         } => {
+            if let Err(error) = crate::diagnostics::append(&std::mem::take(&mut view.diagnostics)) {
+                eprintln!("Kaze diagnostic log: {error}");
+            }
             let sender = connection
                 .mail
                 .lock()
@@ -569,6 +622,10 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     let arguments = crate::sandbox::initialize_page_worker(arguments)?;
     #[cfg(windows)]
     crate::sandbox::set_page_worker_directory(arguments.first().map(Path::new))?;
+    if arguments.is_empty() {
+        super::PRIVATE_MODE.store(true, Ordering::Relaxed);
+        crate::diagnostics::disable_for_private();
+    }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -583,6 +640,20 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
         let temporary = std::env::var_os("KAZE_ENGINE_TEMP");
         crate::sandbox::page_engine::restrict(profile, temporary.as_deref().map(Path::new))?;
     }
+    let output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
+    let cookie_mail = Arc::new(Mutex::new(HashMap::<u64, mpsc::SyncSender<String>>::new()));
+    let remote_mail = Arc::clone(&cookie_mail);
+    let cookie_output = Arc::clone(&output);
+    let next_cookie = AtomicU64::new(1);
+    let cookies = crate::browser::cookies::CookieJar::remote(move |operation| {
+        let id = next_cookie.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        if let Ok(mut mail) = remote_mail.lock() { mail.insert(id, sender); } else { return String::new(); }
+        let sent = reply(&cookie_output, Reply::Cookie { id, operation }, COMMAND_LIMIT);
+        let result = if sent.is_ok() { receiver.recv_timeout(Duration::from_secs(10)).unwrap_or_default() } else { String::new() };
+        if let Ok(mut mail) = remote_mail.lock() { mail.remove(&id); }
+        result
+    });
     let network = match arguments {
         [] => Network::default(),
         [profile] => {
@@ -593,9 +664,9 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
         _ => return Err(invalid("invalid page engine arguments")),
     }
     .with_isolated_processing()
-    .with_progressive_images();
+    .with_progressive_images()
+    .with_cookies(Arc::new(cookies));
     crate::fonts::initialize();
-    let output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
     reply(
         &output,
         Reply::Ready {
@@ -611,6 +682,9 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     while let Some(request) = read_packet(&mut input, COMMAND_LIMIT)? {
         match request {
+            Request::CookieResult { id, value } => {
+                if let Ok(mut mail) = cookie_mail.lock() && let Some(sender) = mail.remove(&id) { let _ = sender.send(value); }
+            }
             Request::Open { tab, zoom } if !assigned => {
                 assigned = true;
                 let (actions, views) = session::start(network.new_tab(), zoom)?;
@@ -772,11 +846,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cookie_broker_shares_normal_tabs_and_keeps_private_tabs_separate() {
+        use crate::browser::cookies::{CookieJar, Operation};
+        let connection = |cookies: Arc<CookieJar>| {
+            let (requests, replies) = mpsc::channel();
+            (Arc::new(Connection { requests, mail: Mutex::default(), cookies }), replies)
+        };
+        let normal = Arc::new(CookieJar::default());
+        let (first, first_replies) = connection(normal.clone());
+        let (second, second_replies) = connection(normal);
+        let (private, private_replies) = connection(Arc::default());
+        let url = url::Url::parse("https://example.test/").unwrap();
+        dispatch(&first, &Weak::new(), Reply::Cookie { id: 1, operation: Operation::Set {
+            url: url.clone(), values: vec!["session=normal; Secure; HttpOnly; Path=/".into()], script: false, first_party: true,
+        }});
+        assert!(matches!(first_replies.try_recv().unwrap(), Request::CookieResult { id:1, .. }));
+        for (client, replies, script, expected) in [(&second, &second_replies, false, "session=normal"), (&second, &second_replies, true, ""), (&private, &private_replies, false, "")] {
+            dispatch(client, &Weak::new(), Reply::Cookie { id:2, operation: Operation::Get {
+                url: url.clone(), script, same_site:true, safe_navigation:true,
+            }});
+            let Request::CookieResult { id:2, value } = replies.try_recv().unwrap() else { panic!("cookie response") };
+            assert_eq!(value, expected);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn asynchronous_start_returns_before_ready_and_queues_the_first_tab() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let release = directory.path().join("release");
+        let received = directory.path().join("received.json");
+        let worker = directory.path().join("worker.py");
+        let source = format!(r#"#!/usr/bin/env python3
+import json, os, struct, sys, time
+release = {release}
+received = {received}
+while not os.path.exists(release):
+    time.sleep(0.01)
+packet = json.dumps({{'Ready':{{'protocol':{protocol},'pid':os.getpid()}}}}).encode()
+sys.stdout.buffer.write(struct.pack('<I',len(packet)) + packet)
+sys.stdout.buffer.flush()
+size = struct.unpack('<I',sys.stdin.buffer.read(4))[0]
+packet = sys.stdin.buffer.read(size)
+with open(received,'wb') as output:
+    output.write(packet)
+"#,
+            release=serde_json::to_string(&release).unwrap(),
+            received=serde_json::to_string(&received).unwrap(),
+            protocol=PROTOCOL,
+        );
+        std::fs::write(&worker, source).unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = Client::launch(worker.as_os_str(), None, Arc::default(), false).unwrap();
+        let (_tab, _views) = client.open(125).unwrap();
+        assert!(!received.exists(), "the worker has not sent Ready yet");
+        std::fs::write(&release, b"ready").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !client.is_closed() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let packet = std::fs::read(received).unwrap();
+        assert!(matches!(serde_json::from_slice::<Request>(&packet).unwrap(), Request::Open{tab:1,zoom:125}));
+    }
+
+    #[test]
     fn streams_download_to_the_ui_without_copying_the_whole_body_at_once() {
         let (requests, incoming) = mpsc::channel();
         let connection = Arc::new(Connection {
             requests,
             mail: Mutex::new(Mailboxes::default()),
+            cookies: Arc::default(),
         });
         let receiver = Arc::clone(&connection);
         let transport = thread::spawn(move || {

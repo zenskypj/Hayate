@@ -2,6 +2,8 @@
 
 mod apps;
 pub(crate) mod cookies;
+mod cache;
+mod https;
 pub(crate) mod download;
 mod encoding;
 pub(crate) mod fetch;
@@ -17,6 +19,7 @@ mod social_embeds;
 pub(crate) mod storage;
 pub(crate) mod store;
 mod stylesheets;
+mod web_fonts;
 pub(crate) mod script_policy;
 mod submission;
 
@@ -66,6 +69,7 @@ pub enum LoadError {
     UnsupportedMedia(String),
     InvalidXhtml(String),
     Network(ureq::Error),
+    HttpsOnly(Url, String),
     Redirect,
     UnsupportedForm,
     Extension(String),
@@ -85,6 +89,7 @@ impl fmt::Display for LoadError {
             Self::UnsupportedMedia(media) => write!(f, "この形式は表示できません。{media}"),
             Self::InvalidXhtml(message) | Self::Extension(message) => f.write_str(message),
             Self::Network(error) => write!(f, "接続に失敗しました。{error}"),
+            Self::HttpsOnly(_, error) => write!(f, "HTTPS で接続できません。{error}"),
             Self::Redirect => f.write_str("リダイレクトに失敗しました。"),
             Self::UnsupportedForm => {
                 f.write_str("このフォームの形式または送信先には対応していません。")
@@ -121,6 +126,7 @@ pub(crate) fn address_with_search(
     if input.is_empty() || input == HOME {
         return Ok(home_url());
     }
+    if let Some(query) = input.strip_prefix('?') { return Ok(preferences.search_url(query.trim())); }
     let lower = input.to_ascii_lowercase();
     if lower.starts_with("kaze:") {
         return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
@@ -170,6 +176,7 @@ fn validate(url: Url) -> Result<Url, LoadError> {
     if url.as_str() == HOME || is_settings(&url) || is_licenses(&url) || is_extensions(&url) || apps::is_manager(&url) {
         return Ok(url);
     }
+    if https::internal(&url) { return Ok(url); }
     if !matches!(url.scheme(), "http" | "https") {
         return Err(LoadError::UnsupportedScheme);
     }
@@ -532,6 +539,8 @@ pub struct Network {
     agent: ureq::Agent,
     direct: ureq::Agent,
     cookies: Arc<CookieJar>,
+    cache: Arc<cache::HttpCache>,
+    https: Arc<https::Policy>,
     fetch_workers: Arc<AtomicUsize>,
     fetch_budget: Arc<fetch::FetchBudget>,
     local_storage: Arc<storage::Store>,
@@ -558,6 +567,8 @@ impl Default for Network {
             agent: config().build().into(),
             direct: config().proxy(None).build().into(),
             cookies: Arc::default(),
+            cache: Arc::default(),
+            https: Arc::default(),
             fetch_workers: Arc::default(),
             fetch_budget: Arc::new(fetch::FetchBudget::new(
                 fetch::TAB_FETCH_BODY_LIMIT,
@@ -578,6 +589,18 @@ impl Default for Network {
 impl Network {
     pub(crate) fn preferences(&self) -> Arc<Settings> {
         self.preferences.clone().unwrap_or_else(|| Arc::new(Settings::load()))
+    }
+
+    pub(crate) fn clear_http_cache(&self) { self.cache.clear(); }
+
+    pub(crate) fn clear_web_storage(&self, since: i64) -> Result<(), storage::Failure> {
+        self.local_storage.clear_since(since)?;
+        self.session_storage.clear_since(since)
+    }
+
+    pub(crate) fn with_cookies(mut self, cookies: Arc<CookieJar>) -> Self {
+        self.cookies = cookies;
+        self
     }
 
     pub fn with_storage_profile(path: std::path::PathBuf) -> Self {
@@ -652,6 +675,7 @@ impl Network {
     pub fn new_tab(&self) -> Self {
         Self {
             session_storage: Arc::default(),
+            https: Arc::default(),
             ..self.clone()
         }
     }
@@ -811,10 +835,18 @@ impl Network {
                 (url, None, frame.secure, Some(frame.source.clone()), None, Some(frame))
             }
         };
+        if frame.is_none() { crate::diagnostics::set_page_url(&url); }
+        if url.scheme() == "kaze" && url.path() == "https-continue" {
+            let target = self.https.continue_url(&url, initiator.as_ref()).ok_or(LoadError::InvalidAddress)?;
+            return self.load_document(Browse::Address(target), allow_downloads, history, cancel);
+        }
         if url.as_str() == HOME {
             return Ok(BrowseResult::Page(Page::home(self.preferences())));
         }
         if is_settings(&url) {
+            if url.query() == Some("clear_data=1") {
+                return Ok(BrowseResult::Page(Page::internal(url, internal::settings_html(&self.preferences()))));
+            }
             return Ok(BrowseResult::Page(Page::settings(url, initiator.as_ref().is_some_and(is_settings))));
         }
         if is_licenses(&url) {
@@ -853,7 +885,28 @@ impl Network {
         } else {
             Kind::Document
         };
-        let opened = loading.open(url, kind, secure, post, allow_downloads, None)?;
+        let attempted = url.clone();
+        let opened = match loading.open(url, kind, secure, post, allow_downloads, None) {
+            Ok(opened) => opened,
+            Err(LoadError::HttpsOnly(target, error)) if frame.is_none() => {
+                crate::diagnostics::record("load-error", "https-only");
+                return self.https.warning(target, &error).map(BrowseResult::Page);
+            }
+            Err(LoadError::Network(error)) if frame.is_none() && attempted.scheme() == "https"
+                && matches!(&error, ureq::Error::Tls(_) | ureq::Error::Rustls(_)) => {
+                crate::diagnostics::record("load-error", "tls");
+                return Ok(BrowseResult::Page(https::tls_error(&attempted, &error.to_string())));
+            }
+            Err(error) => {
+                let kind = match &error {
+                    LoadError::Cancelled => "cancelled", LoadError::Budget => "budget", LoadError::MixedContent => "mixed-content",
+                    LoadError::BlockedFrame => "frame-policy", LoadError::BlockedByExtension => "extension", LoadError::BlockedScript => "script-policy",
+                    LoadError::Redirect => "redirect", LoadError::HttpsOnly(..) => "https-only", _ => "network",
+                };
+                crate::diagnostics::record("load-error", kind);
+                return Err(error);
+            }
+        };
         if frame.as_ref().is_some_and(|frame| {
             !embed_policy::allows_embedding(opened.body.headers(), &opened.url, &frame.ancestors)
                 || opened.body.headers().get("Content-Disposition")
@@ -914,7 +967,11 @@ impl Network {
             }
             seed
         });
-        let (mut document, encoding) = if response.media.mime.starts_with("image/") {
+        let (mut document, encoding) = if response.media.mime == "application/pdf" {
+            let document = crate::pdf::open(&response.data, &mut resources)
+                .map_err(|error| LoadError::UnsupportedMedia(format!("PDF: {error}")))?;
+            (document, UTF_8)
+        } else if response.media.mime.starts_with("image/") {
             let image = self
                 .decode_image(&response.data)
                 .ok_or_else(|| LoadError::UnsupportedMedia(response.media.mime.clone()))?;
@@ -1273,6 +1330,7 @@ enum Kind {
     Image,
     Mask,
     Manifest,
+    Font,
 }
 
 /// `Sec-Fetch-Site`: how the initiator relates to the target origin.
@@ -1298,6 +1356,7 @@ impl Kind {
             Self::Script | Self::Module => RuleKind::Script,
             Self::Image | Self::Mask => RuleKind::Image,
             Self::Manifest => RuleKind::Unsupported,
+            Self::Font => RuleKind::Font,
         }
     }
 
@@ -1309,6 +1368,7 @@ impl Kind {
             Self::Script | Self::Module => "script",
             Self::Image | Self::Mask => "image",
             Self::Manifest => "other",
+            Self::Font => "font",
         }
     }
 
@@ -1321,6 +1381,7 @@ impl Kind {
             Self::Script | Self::Module => "script",
             Self::Image | Self::Mask => "image",
             Self::Manifest => "manifest",
+            Self::Font => "font",
         }
     }
 
@@ -1328,7 +1389,7 @@ impl Kind {
     fn fetch_mode(self) -> &'static str {
         match self {
             Self::Document | Self::Frame => "navigate",
-            Self::Module | Self::Mask => "cors",
+            Self::Module | Self::Mask | Self::Font => "cors",
             _ => "no-cors",
         }
     }
@@ -1341,6 +1402,7 @@ impl Kind {
             Self::Stylesheet => "text/css,*/*;q=0.1",
             Self::Script | Self::Module => "*/*",
             Self::Manifest => "application/manifest+json,application/json;q=0.9",
+            Self::Font => "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1",
             Self::Image | Self::Mask => {
                 "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
             }
@@ -1354,6 +1416,7 @@ struct Opened {
     media: Media,
     body: ureq::http::Response<ureq::Body>,
     posted: bool,
+    cache_request: Option<cache::Request>,
 }
 
 struct Response {
@@ -1463,6 +1526,11 @@ impl<'a> Load<'a> {
                     None => {}
                 }
             }
+            let https_original = if navigation || kind == Kind::Frame { self.network.https.upgrade(&mut url, self.preferences.https_only) } else { None };
+            let transport_error = |error: ureq::Error| match &https_original {
+                Some(original) => LoadError::HttpsOnly(original.clone(), error.to_string()),
+                None => LoadError::Network(error),
+            };
             apply_extension_rules(
                 &self.rules,
                 &mut url,
@@ -1491,7 +1559,7 @@ impl<'a> Load<'a> {
                 }
             }
             same_site &= self.site.as_ref().is_none_or(|site| site.matches(&url));
-            if (matches!(kind, Kind::Mask | Kind::Module)
+            if (matches!(kind, Kind::Mask | Kind::Module | Kind::Font)
                 || script.is_some_and(|(_, _, attrs)| attrs.integrity.as_deref()
                     .is_some_and(|metadata| !metadata.trim().is_empty())))
                 && mask_origin.is_none()
@@ -1535,7 +1603,28 @@ impl<'a> Load<'a> {
                     .cookies
                     .request_header(&url, same_site, navigation && post.is_none())
             };
-            let response = if let Some(post) = &post {
+            let mut cache_headers = ureq::http::HeaderMap::new();
+            for (name, value) in [("accept", kind.accept()), ("accept-language", language.as_str()),
+                ("user-agent", identity.user_agent.as_str()), ("sec-fetch-site", fetch_site(self.initiator.as_ref(), &url)),
+                ("sec-fetch-mode", kind.fetch_mode()), ("sec-fetch-dest", kind.fetch_dest())] {
+                if let Ok(value) = value.parse() { cache_headers.insert(name, value); }
+            }
+            if !cookies.is_empty() { cache_headers.insert("cookie", cookies.parse().map_err(|_| LoadError::InvalidAddress)?); }
+            if navigation && self.initiator.is_none() {
+                cache_headers.insert("sec-fetch-user", "?1".parse().unwrap());
+                cache_headers.insert("upgrade-insecure-requests", "1".parse().unwrap());
+            }
+            if let Some(origin) = &mask_origin { cache_headers.insert("origin", origin.parse().map_err(|_| LoadError::InvalidAddress)?); }
+            if let Some(hints) = &hints { for (name,value) in hints { cache_headers.insert(*name, value.parse().map_err(|_| LoadError::InvalidAddress)?); } }
+            if kind == Kind::Image && let Some(value) = self.initiator.as_ref().and_then(|from| image_referrer.header(from, &url)) {
+                cache_headers.insert("referer", value.parse().map_err(|_| LoadError::InvalidAddress)?);
+            }
+            let cache_request = cache::Request::new(&url, self.initiator.as_ref(), method, cache_headers);
+            let cached = self.network.cache.lookup(&cache_request);
+            let mut from_cache = matches!(cached, cache::Lookup::Fresh(_));
+            let mut response = if let cache::Lookup::Fresh(value) = &cached {
+                value.response()
+            } else if let Some(post) = &post {
                 let mut request = agent
                     .post(fetch_url)
                     .config()
@@ -1552,7 +1641,7 @@ impl<'a> Load<'a> {
                     .header("Sec-Fetch-Site", fetch_site(self.initiator.as_ref(), &url))
                     .header("Sec-Fetch-Mode", kind.fetch_mode())
                     .header("Sec-Fetch-Dest", kind.fetch_dest())
-                    .header("Content-Type", post.content_type);
+                    .header("Content-Type", post.content_type.as_str());
                 if let Some(hints) = &hints {
                     for (name, value) in hints {
                         request = request.header(*name, value.as_str());
@@ -1566,7 +1655,7 @@ impl<'a> Load<'a> {
                 if !cookies.is_empty() {
                     request = request.header("Cookie", cookies.as_str());
                 }
-                request.send(post.body.as_slice())?
+                request.send(post.body.as_slice()).map_err(transport_error)?
             } else {
                 let mut request = agent
                     .get(fetch_url)
@@ -1605,8 +1694,16 @@ impl<'a> Load<'a> {
                 {
                     request = request.header("Referer", value.as_str());
                 }
-                request.call()?
+                if let cache::Lookup::Stale(value) = &cached {
+                    for (name, value) in value.validators() { request = request.header(name, value); }
+                }
+                request.call().map_err(transport_error)?
             };
+            if response.status().as_u16() == 304 && let cache::Lookup::Stale(value) = &cached {
+                response = self.network.cache.revalidated(&cache_request, value, response.headers());
+                from_cache = true;
+            }
+            if post.is_some() && (200..400).contains(&response.status().as_u16()) { self.network.cache.clear(); }
             if let Some(origin) = &mask_origin {
                 if !fetch::cors_allows(response.headers(), origin, false) {
                     return Err(LoadError::InvalidAddress);
@@ -1664,6 +1761,7 @@ impl<'a> Load<'a> {
                 media,
                 body: response,
                 posted: post.is_some(),
+                cache_request: (!from_cache && post.is_none()).then_some(cache_request),
             });
         }
         Err(LoadError::Redirect)
@@ -1671,6 +1769,7 @@ impl<'a> Load<'a> {
 
     fn read(&self, mut opened: Opened) -> Result<Response, LoadError> {
         const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+        let response_headers = opened.body.headers().clone();
         let mut reader = opened.body.body_mut().as_reader();
         let mut data = Vec::new();
         let mut buffer = [0; 16 * 1024];
@@ -1691,6 +1790,9 @@ impl<'a> Load<'a> {
             data.try_reserve(read)
                 .map_err(|error| ureq::Error::Io(std::io::Error::other(error)))?;
             data.extend_from_slice(&buffer[..read]);
+        }
+        if let Some(request) = &opened.cache_request {
+            self.network.cache.store(request, opened.status, &response_headers, &data);
         }
         Ok(Response {
             url: opened.url,
@@ -1856,6 +1958,7 @@ impl<'a> Load<'a> {
                 _ => {}
             }
         }
+        self.font_assets(document, url, assets);
         if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
             *pending_images = None;
             if let Some(batch) = self.image_assets(pending, assets, secure) {
@@ -2147,6 +2250,7 @@ mod loading_tests {
             media: Media::parse("text/html"),
             body: ureq::http::Response::new(ureq::Body::builder().data(data)),
             posted: false,
+            cache_request: None,
         };
         let response = load.read(opened).unwrap();
         assert_eq!(response.data.len(), size);
@@ -2166,6 +2270,7 @@ mod loading_tests {
             media: Media::parse("text/html"),
             body: ureq::http::Response::new(body),
             posted: false,
+            cache_request: None,
         });
         assert!(matches!(response, Err(LoadError::Budget)));
     }

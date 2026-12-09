@@ -65,12 +65,12 @@ pub fn parse_inline_declaration(name: &str, value: &str) -> Option<Declaration> 
 }
 
 mod computed;
-pub(crate) use computed::Cursor;
+pub(crate) use computed::{Cursor, TransitionState};
 pub use computed::{
     Alignment, Border, BoxShadow, BoxSizing, Clear, Color, ComputedStyle, Display, FlexDirection,
     FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Length,
     LineHeight, LinearGradient, ListStylePosition, ListStyleType, ObjectFit, Overflow,
-    OverflowWrap, Position, Size, TextAlign, Track, TrackBreadth, TransformOp, WhiteSpace,
+    OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp, WhiteSpace,
     WordBreak, WritingMode,
 };
 

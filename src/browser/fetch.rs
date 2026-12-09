@@ -69,6 +69,13 @@ pub(crate) struct FetchBudgetGuard {
 }
 
 impl FetchBudgetGuard {
+    fn grow(&mut self, bytes: usize) -> Result<(), &'static str> {
+        let mut additional = self.budget.reserve(bytes).ok_or("Fetch memory limit exceeded")?;
+        self.reserved += bytes;
+        additional.reserved = 0;
+        Ok(())
+    }
+
     pub(crate) fn empty() -> Self {
         Self {
             budget: Arc::new(FetchBudget::new(0)),
@@ -474,11 +481,23 @@ fn exchange(
         }
         cancel.check()?;
         let timeout = time_left(deadline)?;
-        let mut response = match request.body.clone() {
+        let cache_request = super::cache::Request::new(&url, Some(source), request.method.as_str(), builder.headers_ref().cloned().unwrap_or_default());
+        let cached = network.cache.lookup(&cache_request);
+        let mut from_cache = matches!(cached, super::cache::Lookup::Fresh(_));
+        if let super::cache::Lookup::Stale(value) = &cached {
+            for (name, value) in value.validators() { builder = builder.header(name, value); }
+        }
+        let mut response = if let super::cache::Lookup::Fresh(value) = &cached { value.response() }
+        else { match request.body.clone() {
             Some(body) => send(agent, builder.body(body), timeout),
             None => send(agent, builder.body(()), timeout),
+        }.map_err(|_| NETWORK_ERROR)? };
+        if response.status().as_u16() == 304 && let super::cache::Lookup::Stale(value) = &cached {
+            response = network.cache.revalidated(&cache_request, value, response.headers());
+            from_cache = true;
         }
-        .map_err(|_| NETWORK_ERROR)?;
+        if request.method != Method::GET && request.method != Method::HEAD
+            && (200..400).contains(&response.status().as_u16()) { network.cache.clear(); }
 
         cancel.check()?;
         if credentials {
@@ -550,12 +569,14 @@ fn exchange(
             url = target;
             continue;
         }
-        let mut headers = response.headers().clone();
+        let response_headers = response.headers().clone();
+        let mut headers = response_headers.clone();
         headers.remove("set-cookie");
         headers.remove("set-cookie2");
         if cors {
             cors::filter(&mut headers, include);
         }
+        let mut budget = network.fetch_budget.reserve(0).ok_or("Fetch memory limit exceeded")?;
         let body = if request.method == Method::HEAD
             || matches!(status.as_u16(), 101 | 103 | 204 | 205 | 304)
         {
@@ -571,18 +592,15 @@ fn exchange(
                 if count == 0 {
                     break;
                 }
+                budget.grow(count)?;
                 append_body(&mut bytes, &chunk[..count], FETCH_BODY_LIMIT)?;
             }
             Some(bytes)
         };
         cancel.check()?;
-        let budget = match &body {
-            Some(bytes) => network
-                .fetch_budget
-                .reserve(bytes.len())
-                .ok_or("Fetch memory limit exceeded")?,
-            None => FetchBudgetGuard::empty(),
-        };
+        if !from_cache && let Some(bytes) = &body {
+            network.cache.store(&cache_request, status.as_u16(), &response_headers, bytes);
+        }
         return Ok(FetchResponse {
             url: url[..url::Position::AfterQuery].to_owned(),
             status: status.as_u16(),

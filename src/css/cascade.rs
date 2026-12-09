@@ -48,11 +48,13 @@ pub struct Cascade {
     pub(crate) has_container_queries: bool,
     pub(crate) containers: HashMap<NodeId, QueryContainer>,
     viewport: Option<Viewport>,
+    pub(super) web_font_context: Option<u64>,
     layers: [Layers; 2],
     pub(crate) has_generated_rules: bool,
     pub(crate) has_placeholder_rules: bool,
     pub(super) keyframes: HashMap<String, Vec<(f64, Declaration)>>,
     pub(crate) animation_time: Option<f64>,
+    pub(crate) transitions: Option<Rc<RefCell<super::TransitionState>>>,
     pub(crate) pending_animation: Cell<bool>,
     /// Custom-property maps shared between siblings that declare the same
     /// values on top of the same parent style.
@@ -371,6 +373,7 @@ impl Cascade {
     ) -> Self {
         let mut cascade = Self {
             viewport: Some(viewport),
+            web_font_context: resources.web_fonts.as_ref().map(|fonts| fonts.id),
             share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
             trace: std::env::var_os("KAZE_TRACE").is_some(),
             ..Self::default()
@@ -576,6 +579,10 @@ impl Cascade {
                         && super::supports::matches(prelude)) =>
                 {
                     self.collect(&rules_from_components(block.clone()), origin, parent);
+                }
+                Rule::At { name, .. } if !["media", "supports", "container", "layer", "keyframes", "font-face", "import", "charset"].iter()
+                    .any(|known| name.eq_ignore_ascii_case(known)) => {
+                    crate::diagnostics::record("css-at-rule", name);
                 }
                 _ => {}
             }

@@ -609,7 +609,7 @@ impl Realm {
             ObjectKind::Boxed(Value::String(text)) => text.units().len(),
             ObjectKind::DomTokenList(node) => self.token_count(*node),
             ObjectKind::DomCollection(super::dom::Collection::Static(nodes)) => nodes.len(),
-            ObjectKind::TypedArray(view) => view.length,
+            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
             _ => 0,
         };
         keys.extend((0..indexed).map(|index| PropertyKey::from(index.to_string().as_str())));
@@ -672,7 +672,7 @@ impl Realm {
         }
         let frozen = matches!(method, Method::Freeze);
         let typed_length = match self.objects[id.0].kind {
-            ObjectKind::TypedArray(view) => view.length,
+            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
             _ => 0,
         };
         if frozen && typed_length > 0 {
@@ -705,7 +705,7 @@ impl Realm {
             return Ok(Value::Boolean(false));
         }
         let typed_length = match self.objects[id.0].kind {
-            ObjectKind::TypedArray(view) => view.length,
+            ObjectKind::TypedArray(view) => if self.buffer_attached(view.buffer) { view.length } else { 0 },
             _ => 0,
         };
         if frozen && typed_length > 0 {

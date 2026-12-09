@@ -141,7 +141,7 @@ impl Direction {
 }
 
 impl Timing {
-    const EASE: Self = Self::Bezier([0.25, 0.1, 0.25, 1.0]);
+    pub(super) const EASE: Self = Self::Bezier([0.25, 0.1, 0.25, 1.0]);
     pub(super) fn parse(value: &Component) -> Option<Self> {
         if let Some(name) = ident(value) {
             return Some(match name.to_ascii_lowercase().as_str() {
@@ -188,6 +188,7 @@ impl Timing {
                 (((steps * position).floor() + f64::from(start)) / steps).min(1.0)
             }
             Self::Bezier(_) if position <= 0.0 || position >= 1.0 => position,
+            Self::Bezier([x1, y1, x2, y2]) if x1 == y1 && x2 == y2 => position,
             Self::Bezier([x1, y1, x2, y2]) => {
                 let cubic = |t: f64, a: f64, b: f64| {
                     3.0 * (1.0 - t).powi(2) * t * a + 3.0 * (1.0 - t) * t * t * b + t.powi(3)
@@ -237,7 +238,7 @@ pub(super) fn play_state(value: &Component) -> Option<bool> {
     }
 }
 
-pub(super) const PROPERTIES: &[&str] = &["opacity", "transform", "width", "height"];
+pub(super) const PROPERTIES: &[&str] = &["opacity", "transform", "width", "height", "color", "background-color"];
 
 pub(super) fn interpolate(target: &mut ComputedStyle, name: &str, start: &ComputedStyle,
                           end: &ComputedStyle, position: f64) {
@@ -252,6 +253,16 @@ pub(super) fn interpolate(target: &mut ComputedStyle, name: &str, start: &Comput
         _ => b,
     };
     match name {
+        "color" | "background-color" => {
+            let (a, b) = if name == "color" { (start.color, end.color) } else { (start.background, end.background) };
+            let alpha = scalar(a.3 as f64, b.3 as f64).clamp(0.0, 255.0);
+            let channel = |a_channel: u8, b_channel: u8| if alpha == 0.0 { 0 } else {
+                (scalar(a_channel as f64 * a.3 as f64, b_channel as f64 * b.3 as f64) / alpha)
+                    .round().clamp(0.0, 255.0) as u8
+            };
+            let color = super::Color(channel(a.0, b.0), channel(a.1, b.1), channel(a.2, b.2), alpha.round() as u8);
+            if name == "color" { target.color = color; } else { target.background = color; }
+        }
         "opacity" => target.opacity = scalar(start.opacity, end.opacity).clamp(0.0, 1.0),
         "width" => target.width = size(start.width, end.width),
         "height" => target.height = size(start.height, end.height),

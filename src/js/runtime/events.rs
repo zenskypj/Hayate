@@ -1469,7 +1469,7 @@ impl Realm {
             let id = self.new_event(interface, event_type)?;
             let event = self.event_state_mut(id);
             event.bubbles = bubbles;
-            event.cancelable = matches!(name, "click" | "auxclick" | "submit");
+            event.cancelable = matches!(name, "click" | "auxclick" | "submit" | "invalid");
             event.trusted = host;
             for (key, value) in extra {
                 if let Some(mouse) = self.event_state_mut(id).mouse.as_mut()

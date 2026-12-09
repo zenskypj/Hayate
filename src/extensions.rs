@@ -4,6 +4,7 @@ pub(crate) mod content_scripts;
 pub(crate) mod crx;
 pub(crate) mod network_rules;
 pub mod registry;
+pub mod permissions;
 pub(crate) mod storage;
 pub(crate) mod xpi;
 

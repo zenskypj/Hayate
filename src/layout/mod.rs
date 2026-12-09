@@ -198,7 +198,7 @@ pub(crate) fn layout_document(
     script_failed: bool,
     transparent_canvas: bool,
 ) -> LayoutPage {
-    layout_document_at(document, resources, forms, viewport, measure, script_failed, transparent_canvas, None).0
+    layout_document_at(document, resources, forms, viewport, measure, script_failed, transparent_canvas, None, None).0
 }
 
 pub(crate) fn layout_document_at(
@@ -210,6 +210,7 @@ pub(crate) fn layout_document_at(
     script_failed: bool,
     transparent_canvas: bool,
     animation_time: Option<f64>,
+    transitions: Option<std::rc::Rc<std::cell::RefCell<crate::css::TransitionState>>>,
 ) -> (LayoutPage, bool) {
     let viewport = Viewport {
         width: finite_viewport(viewport.width),
@@ -217,8 +218,11 @@ pub(crate) fn layout_document_at(
     };
     let mut cascade = Cascade::for_viewport_with_styles(document, viewport, resources);
     cascade.animation_time = animation_time;
+    cascade.transitions = transitions;
+    if let Some(state) = &cascade.transitions { state.borrow_mut().begin_frame(); }
     cascade.add_user_agent_css(crate::css::USER_AGENT_CSS);
     let layout = layout_with_cascade(document, resources, forms, viewport, measure, &mut cascade, script_failed, transparent_canvas);
+    if let Some(state) = &cascade.transitions { state.borrow_mut().end_frame(); }
     (layout, cascade.pending_animation.get())
 }
 
@@ -1333,6 +1337,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             forms::input(self.document.node(id)).filter(|kind| *kind != Input::Other)
         {
             self.control_contents(id, kind, &style, contents)
+        } else if forms::is_html(self.document.node(id), "select") && !forms::is_dropdown(self.document.node(id)) {
+            let options = forms::select_options(self.document, id);
+            let selected = self.forms.selection(self.document, id, &options);
+            let label = options.iter().take(64).map(|option| format!("{} {}",
+                if selected.contains(option) { "✓" } else { "  " }, forms::option_label(self.document, *option)))
+                .collect::<Vec<_>>().join("\n");
+            self.control_text(id, &label, &style, contents)
         } else if forms::is_dropdown(self.document.node(id)) {
             let options = forms::select_options(self.document, id);
             let label = self
@@ -1472,7 +1483,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
             borders,
             edges.border,
             text_color,
-            style.clips_overflow() || iframe,
+            style.clips_overflow() || iframe || style.line_clamp.is_some()
+                || (style.legacy_box && style.legacy_box_vertical && style.legacy_line_clamp.is_some()),
         );
         paint.padding = edges.padding;
         paint.text_alignment = self.text_alignment(id, &style);
@@ -1527,8 +1539,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
         {
             paint.stack_level = style.z_index;
         }
-        if style.position == Position::Fixed && paint.stack_level.is_none() {
+        if matches!(style.position, Position::Fixed | Position::Sticky) && paint.stack_level.is_none() {
             paint.stack_level = Some(0);
+        }
+        if style.position == Position::Sticky {
+            let ancestors = crate::html::forms::ancestors(self.document, id).collect::<Vec<_>>();
+            let containing = ancestors.iter().copied().find(|ancestor| {
+                !matches!(self.style(*ancestor).display, Display::Inline | Display::Contents)
+            });
+            let scroller = ancestors.iter().copied().find(|ancestor| {
+                self.style(*ancestor).scrolls_content()
+                    && !matches!(self.document.node(*ancestor).name(), Some("html" | "body"))
+            });
+            paint.sticky = Some(geometry::StickyPosition { ancestors, containing, scroller,
+                inset: style.inset, applied: [0.0; 2] });
         }
         // The root element is the document's scroll box even though the UA
         // sheet gives it `height: 100%`; its scrollable overflow must include
@@ -1618,6 +1642,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             Input::Checkbox | Input::Radio | Input::Hidden => String::new(),
             Input::Password if !value.is_empty() => "•".repeat(value.chars().take(2048).count()),
             Input::Submit => node.attribute("value").unwrap_or("送信").to_owned(),
+            Input::File => {
+                let files = self.forms.files(id);
+                let label = if files.is_empty() { "選択されていません".into() }
+                    else { files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>().join(", ") };
+                format!("ファイルを選択  {label}")
+            }
             _ if value.is_empty() => node.attribute("placeholder").unwrap_or("").to_owned(),
             _ => value.chars().take(2048).collect(),
         };

@@ -184,6 +184,9 @@ pub(super) fn settings_html(settings: &Settings) -> String {
     let preferred_language = escape_markup(&settings.preferred_language());
     let time_zone = escape_markup(settings.time_zone.as_deref().unwrap_or(""));
     let custom_search_url = escape_markup(settings.custom_search_url.as_deref().unwrap_or(""));
+    let https_options = format!("{}{}",choice("0", "無効", !settings.https_only),choice("1", "有効", settings.https_only));
+    let discard_options = [(0,"無効"),(5,"5 分"),(15,"15 分"),(30,"30 分"),(60,"60 分")].iter().map(|(minutes,label)| choice(&minutes.to_string(),label,settings.discard_after_minutes==*minutes)).collect::<String>();
+    let tab_options = [12,32,64,128,256].iter().map(|limit| choice(&limit.to_string(),&limit.to_string(),settings.tab_limit==*limit)).collect::<String>();
     let allow = choice("1", "許可する", settings.social_embeds);
     let block = choice("0", "許可しない", !settings.social_embeds);
     format!(
@@ -229,8 +232,14 @@ button:hover {{ color:{accent}; background:{selected} }}
 </style></head><body><main>
 <header>
 <h1>設定</h1>
+<p><a href="kaze:settings?clear_data=1">閲覧データを消去（Ctrl+Shift+Delete）</a></p>
 <p class="lead">Kaze Browser の動作と表示を調整します。</p>
 </header>
+<section><h2>接続とメモリ</h2><form action="kaze:settings" method="get">
+<div class="field"><label>HTTPS のみモード</label><select name="https_only">{https_options}</select></div>
+<div class="field"><label>背景タブを休止するまで</label><select name="discard_after_minutes">{discard_options}</select></div>
+<div class="field"><label>タブ数の上限</label><select name="tab_limit">{tab_options}</select></div>
+<p>フォームを編集中・音声再生中・通信中・POST のタブは休止しません。</p><button type="submit">保存</button></form></section>
 <div class="quick-settings">
 <section>
 <h2>外観</h2>

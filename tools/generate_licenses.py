@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "OPEN_SOURCE_LICENSES.html"
 
 ASSETS = (
+    ("PDFium Foxit fallback PDF fonts (hayro-font)", "BSD-3-Clause", "LICENSES/PDFium-Foxit-Fonts-BSD-3-Clause.txt"),
+    ("Adobe PDF CMaps (hayro-cmap)", "BSD-3-Clause", "LICENSES/Adobe-CMaps-BSD-3-Clause.txt"),
+    ("PDF / JPEG 2000 color profiles (hayro)", "CC0-1.0", "LICENSES/Hayro-Color-Profiles-CC0-1.0.txt"),
     ("Material Symbols", "Apache-2.0", "LICENSES/Material-Symbols-Apache-2.0.txt"),
     ("Unicode character data", "Unicode-3.0", "LICENSES/Unicode-v3.txt"),
     ("WHATWG HTML named character references", "BSD-3-Clause", "LICENSES/WHATWG-BSD-3-Clause.txt"),
@@ -20,6 +23,7 @@ ASSETS = (
 
 # cargo-about otherwise substitutes generic SPDX text for these crate versions.
 SUPPLEMENTAL = {
+    ("ab_glyph_rasterizer", "0.1.10"): ("Apache-2.0", "ab_glyph_rasterizer-Apache-2.0.txt"),
     ("alloc-stdlib", "0.2.4"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
     ("brotli-decompressor", "5.0.3"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
     ("cms", "0.2.3"): ("Apache-2.0", "Apache-2.0.txt"),

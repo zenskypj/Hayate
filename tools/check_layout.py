@@ -17,6 +17,8 @@ from xml.sax.saxutils import escape
 
 from PIL import Image, ImageChops
 
+from conformance_results import write_results
+
 
 DOCUMENTS = {".html", ".htm", ".xht", ".xhtml"}
 IMAGES = {".gif", ".jpeg", ".jpg", ".png", ".webp"}
@@ -258,6 +260,7 @@ def main():
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("manifest", type=Path, help="one fixture path relative to the WPT root per line")
     parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"))
+    parser.add_argument("--json-output", type=Path, help="write every case outcome, including skips")
     args = parser.parse_args()
     binary = args.binary.resolve()
     root = args.fixtures.resolve()
@@ -270,6 +273,7 @@ def main():
     if not paths:
         parser.error("the fixture manifest is empty")
     counts = Counter()
+    records = []
     handler = partial(FixtureHandler, directory=str(root))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.reports = {}
@@ -303,11 +307,13 @@ def main():
                     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                         outcome, reason = "failed", str(error)
                     counts[outcome] += 1
+                    records.append({"id": path, "status": outcome, "reason": reason})
                     print(f"{outcome:7} {path}" + (f" ({reason})" if reason else ""))
         finally:
             server.shutdown()
             worker.join()
     print(f"Total: {counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped")
+    write_results(args.json_output, "layout", records)
     return int(bool(counts["failed"] or counts["skipped"] or not counts["passed"]))
 
 

@@ -23,6 +23,7 @@ mod json;
 mod math;
 mod media;
 mod modern;
+mod structured_clone;
 mod modules;
 mod numbers;
 mod promises;
@@ -396,6 +397,7 @@ enum ObjectKind {
     TextEncoder,
     TextDecoder(text_encoding::Decoder),
     ArrayBuffer(Vec<u8>),
+    DetachedArrayBuffer,
     DataView(binary::View),
     TypedArray(binary::View),
     WasmModule(wasmi::Module),
@@ -593,6 +595,7 @@ pub struct Realm {
     promises: promises::Host,
     modules: modules::Modules,
     fetch: Option<fetch::Host>,
+    fetch_bodies: fetch::RetainedBodies,
     storage_wrappers: Option<[ObjectId; 2]>,
     timers: timers::Timers,
     workers: worker::Workers,
@@ -605,6 +608,7 @@ pub struct Realm {
     wasm: Option<wasmi::Store<wasmi::StoreLimits>>,
     wasm_constructors: Option<[ObjectId; 5]>,
     binary_prototypes: [Option<ObjectId>; 10],
+    clone_prototypes: HashMap<&'static str, ObjectId>,
     data_view_prototype: Option<ObjectId>,
     extension: Option<(JsString, JsString)>,
     extension_storage: Option<crate::extensions::storage::Local>,
@@ -717,6 +721,7 @@ impl Realm {
             promises: promises::Host::default(),
             modules: modules::Modules::default(),
             fetch: None,
+            fetch_bodies: Default::default(),
             storage_wrappers: None,
             timers: timers::Timers::default(),
             workers: Default::default(),
@@ -729,6 +734,7 @@ impl Realm {
             wasm: None,
             wasm_constructors: None,
             binary_prototypes: [None; 10],
+            clone_prototypes: HashMap::new(),
             data_view_prototype: None,
             extension: None,
             extension_storage: None,
@@ -1120,6 +1126,9 @@ impl Realm {
     }
 
     pub fn evaluate(&mut self, source: &str) -> Result<Value, Error> {
+        if crate::diagnostics::enabled() && let Some(dom) = &self.dom {
+            crate::diagnostics::set_page_url(&dom.location);
+        }
         self.reset_budget();
         self.evaluate_with_budget(source)
     }
@@ -2252,15 +2261,19 @@ impl Realm {
             ObjectKind::ArrayBuffer(bytes) if is_ascii(property, "byteLength") => {
                 return Some(Value::Number(bytes.len() as f64));
             }
+            ObjectKind::DetachedArrayBuffer if is_ascii(property, "byteLength") => {
+                return Some(Value::Number(0.0));
+            }
             ObjectKind::TypedArray(view) => {
+                let attached = self.buffer_attached(view.buffer);
                 if is_ascii(property, "length") {
-                    return Some(Value::Number(view.length as f64));
+                    return Some(Value::Number(if attached { view.length as f64 } else { 0.0 }));
                 }
                 if is_ascii(property, "byteLength") {
-                    return Some(Value::Number(view.byte_length() as f64));
+                    return Some(Value::Number(if attached { view.byte_length() as f64 } else { 0.0 }));
                 }
                 if is_ascii(property, "byteOffset") {
-                    return Some(Value::Number(view.offset as f64));
+                    return Some(Value::Number(if attached { view.offset as f64 } else { 0.0 }));
                 }
                 if is_ascii(property, "buffer") {
                     return Some(Value::Object(view.buffer));
@@ -4489,7 +4502,7 @@ impl Realm {
                             ObjectKind::Math => "[object Math]",
                             ObjectKind::Date(_) => "[object Date]",
                             ObjectKind::RegExp(_) => "[object RegExp]",
-                            ObjectKind::ArrayBuffer(_) => "[object ArrayBuffer]",
+                            ObjectKind::ArrayBuffer(_) | ObjectKind::DetachedArrayBuffer => "[object ArrayBuffer]",
                             ObjectKind::DataView(_) => "[object DataView]",
                             ObjectKind::TypedArray(view) => view.element.tag(),
                             ObjectKind::Boxed(Value::Number(_)) => "[object Number]",

@@ -1,9 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use url::Url;
 
 use super::{
-    Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
     dom::ScriptPage, properties::Attributes,
 };
 
@@ -11,7 +11,7 @@ pub(crate) const CAPACITY: usize = 128;
 const STATE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Default)]
-pub(crate) struct HistoryState(Option<Arc<Snapshot>>);
+pub(crate) struct HistoryState(Option<Arc<super::structured_clone::Graph>>);
 
 pub(crate) struct Seed {
     pub(crate) url: Url,
@@ -55,146 +55,17 @@ pub(super) enum Method {
     SetScrollRestoration,
 }
 
-struct Snapshot {
-    root: StateValue,
-    objects: Vec<StateObject>,
-}
-
-struct StateObject {
-    length: Option<u32>,
-    properties: Vec<(Vec<u16>, StateValue)>,
-}
-
-enum StateValue {
-    Null,
-    Undefined,
-    Boolean(bool),
-    Number(f64),
-    String(Vec<u16>),
-    Object(usize),
-}
-
-impl StateValue {
-    fn restore(&self, objects: &[ObjectId]) -> Value {
-        match self {
-            Self::Null => Value::Null,
-            Self::Undefined => Value::Undefined,
-            Self::Boolean(value) => Value::Boolean(*value),
-            Self::Number(value) => Value::Number(*value),
-            Self::String(units) => Value::String(JsString::from_units(units.clone())),
-            Self::Object(index) => Value::Object(objects[*index]),
-        }
-    }
-}
-
-#[derive(Default)]
-struct SnapshotBuilder {
-    bytes: usize,
-    ids: HashMap<ObjectId, usize>,
-    objects: Vec<StateObject>,
-}
-
-impl SnapshotBuilder {
-    fn charge(&mut self, realm: &mut Realm, bytes: usize) -> RuntimeResult<()> {
-        self.bytes = self.bytes.saturating_add(bytes);
-        if self.bytes > STATE_BYTES {
-            return Err(realm.history_error("DataCloneError", "history state is too large")?);
-        }
-        realm.charge(1 + bytes / 16)
-    }
-
-    fn copy(&mut self, realm: &mut Realm, value: Value, depth: usize) -> RuntimeResult<StateValue> {
-        self.charge(realm, 24)?;
-        Ok(match value {
-            Value::Null => StateValue::Null,
-            Value::Undefined => StateValue::Undefined,
-            Value::Boolean(value) => StateValue::Boolean(value),
-            Value::Number(value) => StateValue::Number(value),
-            Value::String(value) => {
-                self.charge(realm, value.units().len() * 2)?;
-                StateValue::String(value.units().to_vec())
-            }
-            Value::Object(object) => {
-                if let Some(&index) = self.ids.get(&object) {
-                    return Ok(StateValue::Object(index));
-                }
-                if depth == 48 {
-                    return Err(realm
-                        .history_error("DataCloneError", "history state is nested too deeply")?);
-                }
-                let length = match realm.objects[object.0].kind {
-                    ObjectKind::Array(length) => Some(length),
-                    ObjectKind::Ordinary => None,
-                    _ => {
-                        return Err(realm.history_error(
-                            "DataCloneError",
-                            "unsupported object in history state",
-                        )?);
-                    }
-                };
-                let index = self.objects.len();
-                self.ids.insert(object, index);
-                self.objects.push(StateObject {
-                    length,
-                    properties: Vec::new(),
-                });
-                let mut properties = Vec::new();
-                for key in realm.enumerable_own_keys(object) {
-                    self.charge(realm, 24 + key.units().len() * 2)?;
-                    let value = realm.read_property(&Value::Object(object), &key.clone().into())?;
-                    properties.push((key.units().to_vec(), self.copy(realm, value, depth + 1)?));
-                }
-                self.objects[index].properties = properties;
-                StateValue::Object(index)
-            }
-            _ => {
-                return Err(realm.history_error(
-                    "DataCloneError",
-                    "value cannot be cloned into history state",
-                )?);
-            }
-        })
-    }
-}
-
 impl HistoryState {
     fn capture(realm: &mut Realm, value: Value) -> RuntimeResult<Self> {
-        if value == Value::Null {
-            return Ok(Self::default());
-        }
-        let mut builder = SnapshotBuilder::default();
-        let root = builder.copy(realm, value, 0)?;
-        Ok(Self(Some(Arc::new(Snapshot {
-            root,
-            objects: builder.objects,
-        }))))
+        if value == Value::Null { return Ok(Self::default()); }
+        Ok(Self(Some(Arc::new(super::structured_clone::Graph::capture(realm, value, STATE_BYTES)?))))
     }
 
     fn restore(&self, realm: &mut Realm) -> RuntimeResult<Value> {
-        let Some(snapshot) = &self.0 else {
-            return Ok(Value::Null);
-        };
-        let objects = snapshot
-            .objects
-            .iter()
-            .map(|object| {
-                realm.object(
-                    object
-                        .length
-                        .map_or(ObjectKind::Ordinary, ObjectKind::Array),
-                )
-            })
-            .collect::<RuntimeResult<Vec<_>>>()?;
-        for (id, object) in objects.iter().zip(&snapshot.objects) {
-            for (key, value) in &object.properties {
-                realm.create_data_property(
-                    *id,
-                    JsString::from_units(key.clone()).into(),
-                    value.restore(&objects),
-                )?;
-            }
+        match &self.0 {
+            Some(snapshot) => snapshot.restore(realm),
+            None => Ok(Value::Null),
         }
-        Ok(snapshot.root.restore(&objects))
     }
 }
 

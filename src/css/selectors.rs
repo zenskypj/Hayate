@@ -68,6 +68,7 @@ enum Simple {
     Modal,
     Disabled(bool),
     Required(bool),
+    Valid(bool),
     Focus,
     FocusWithin,
     PlaceholderShown,
@@ -309,6 +310,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "enabled" => Some(Simple::Disabled(false)),
             "required" => Some(Simple::Required(true)),
             "optional" => Some(Simple::Required(false)),
+            "valid" => Some(Simple::Valid(true)),
+            "invalid" => Some(Simple::Valid(false)),
             "focus" => Some(Simple::Focus),
             "focus-within" => Some(Simple::FocusWithin),
             "placeholder-shown" => Some(Simple::PlaceholderShown),
@@ -863,6 +866,15 @@ impl Simple {
                     _ => return false,
                 };
                 disabled == *expected
+            }
+            Self::Valid(expected) => {
+                let default_state = FormState::default();
+                let state = forms.unwrap_or(&default_state);
+                if forms::is_html(node, "form") {
+                    state.invalid_controls(document, id).is_empty() == *expected
+                } else {
+                    forms::will_validate(document, id) && state.validity(document, id).valid() == *expected
+                }
             }
             Self::Required(expected) => {
                 if node.namespace() != Some(Namespace::Html) {

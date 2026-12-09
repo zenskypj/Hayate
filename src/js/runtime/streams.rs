@@ -178,9 +178,22 @@ impl Realm {
         bytes: Vec<u8>,
         signal: Option<ObjectId>,
     ) -> RuntimeResult<ObjectId> {
+        self.buffered_stream_with_budget(bytes, signal, None)
+    }
+
+    pub(super) fn buffered_stream_with_budget(
+        &mut self,
+        bytes: Vec<u8>,
+        signal: Option<ObjectId>,
+        budget: Option<super::fetch::BodyLease>,
+    ) -> RuntimeResult<ObjectId> {
         let mut queue = VecDeque::new();
         if !bytes.is_empty() {
-            queue.push_back(self.byte_array(bytes)?);
+            let value = self.byte_array(bytes)?;
+            if let Some(budget) = budget {
+                self.retain_fetch_value(&value, budget);
+            }
+            queue.push_back(value);
         }
         let status = if queue.is_empty() {
             Status::Closed
@@ -210,7 +223,10 @@ impl Realm {
         matches!(&self.objects[stream.0].kind, ObjectKind::Stream(state) if state.disturbed)
     }
 
-    pub(super) fn take_buffered_body(&mut self, stream: ObjectId) -> RuntimeResult<Vec<u8>> {
+    pub(super) fn take_buffered_body(
+        &mut self,
+        stream: ObjectId,
+    ) -> RuntimeResult<super::fetch::BodyBytes> {
         let state = self.stream(stream);
         if state.disturbed || state.reader.is_some() {
             return Err(Error::new(
@@ -227,12 +243,25 @@ impl Realm {
         }
         let state = self.stream(stream);
         let mut queue = std::mem::take(&mut state.queue);
-        let bytes = match queue.pop_front() {
-            Some(Value::Object(id)) => self.buffer_source(id).unwrap().to_vec(),
-            _ => Vec::new(),
+        let body = match queue.pop_front() {
+            Some(Value::Object(id)) => {
+                // Buffered responses own this view until a reader is acquired.
+                // Move the body instead of allocating another full-size copy.
+                let ObjectKind::TypedArray(view) = self.objects[id.0].kind else {
+                    unreachable!()
+                };
+                let ObjectKind::ArrayBuffer(bytes) = &mut self.objects[view.buffer.0].kind else {
+                    unreachable!()
+                };
+                let bytes = std::mem::take(bytes);
+                let budget = self.fetch_bodies.objects.remove(&view.buffer);
+                self.fetch_bodies.objects.remove(&id);
+                super::fetch::BodyBytes { bytes, budget }
+            }
+            _ => super::fetch::BodyBytes::default(),
         };
         self.close_stream(stream)?;
-        Ok(bytes)
+        Ok(body)
     }
 
     fn stream_option(&mut self, value: &Value, name: &str) -> RuntimeResult<Value> {

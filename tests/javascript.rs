@@ -4317,7 +4317,8 @@ fn form_data_keeps_order_supports_iteration_and_serialises_entries() {
             pairs.join("&") === "x=9&y=2" &&
             iterated === '[[\"x\",\"9\"],[\"y\",\"2\"]]' &&
             form.has("file") && !form.has("y") &&
-            form.get("file") === "[object File]" &&
+            form.get("file") instanceof File && form.get("file").name === "note.txt" &&
+            form.get("file").size === 5 && form.get("file").type === "text/plain" &&
             Object.prototype.toString.call(form) === "[object FormData]" &&
             typeof form[Symbol.iterator] === "function";
     "#).unwrap();

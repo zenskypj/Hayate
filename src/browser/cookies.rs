@@ -1,5 +1,7 @@
 //! Cookie policy shared by navigations, subresources, and the document's script API.
 
+mod persistence;
+
 use std::{
     cmp::Reverse,
     sync::{Arc, Mutex, MutexGuard},
@@ -92,7 +94,19 @@ fn effective_same_site(cookie: &Cookie<'_>) -> SameSite {
 }
 
 #[derive(Default)]
-pub(crate) struct CookieJar(Mutex<Contents>);
+pub(crate) struct CookieJar {
+    contents: Mutex<Contents>,
+    persistence: Option<Mutex<persistence::Database>>,
+    remote: Option<Arc<dyn Fn(Operation) -> String + Send + Sync>>,
+}
+
+/// Cookie messages cross the renderer boundary; only the desktop owns the jar
+/// and its database. Session cookies never enter the persistent representation.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Operation {
+    Get { url: Url, script: bool, same_site: bool, safe_navigation: bool },
+    Set { url: Url, values: Vec<String>, script: bool, first_party: bool },
+}
 
 #[derive(Default)]
 struct Contents {
@@ -100,16 +114,19 @@ struct Contents {
     cookies: Vec<Stored>,
 }
 
+#[derive(Clone)]
 struct Stored {
     cookie: Cookie<'static>,
     site: String,
     created: u64,
     visited: u64,
+    created_at: i64,
+    origin: Url,
 }
 
 impl CookieJar {
     fn contents(&self) -> MutexGuard<'_, Contents> {
-        self.0
+        self.contents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -120,8 +137,7 @@ impl CookieJar {
         same_site: bool,
         safe_navigation: bool,
     ) -> String {
-        self.contents()
-            .serialize(url, false, same_site, safe_navigation)
+        self.execute(Operation::Get { url: url.clone(), script: false, same_site, safe_navigation })
     }
 
     pub(super) fn receive(
@@ -131,10 +147,68 @@ impl CookieJar {
         same_site: bool,
         navigation: bool,
     ) {
+        self.execute(Operation::Set {
+            url: url.clone(), values: values.take(256).map(|value| value.as_ref().to_owned()).collect(),
+            script: false, first_party: same_site || navigation,
+        });
+    }
+
+    pub(crate) fn remote(callback: impl Fn(Operation) -> String + Send + Sync + 'static) -> Self {
+        Self { remote: Some(Arc::new(callback)), contents: Mutex::default(), persistence: None }
+    }
+
+    pub(crate) fn persistent(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
+        let (database, contents) = persistence::Database::open(path)?;
+        let jar = Arc::new(Self {
+            contents: Mutex::new(contents), persistence: Some(Mutex::new(database)), remote: None,
+        });
+        let weak = Arc::downgrade(&jar);
+        std::thread::Builder::new().name("kaze-cookie-save".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let Some(jar) = weak.upgrade() else { break };
+            if let Err(error) = jar.flush() { eprintln!("Kaze Cookie save: {error}"); }
+        })?;
+        Ok(jar)
+    }
+
+    pub(crate) fn execute(&self, operation: Operation) -> String {
+        if let Some(remote) = &self.remote { return remote(operation); }
         let mut contents = self.contents();
-        for value in values {
-            contents.store(url, value.as_ref(), false, same_site || navigation);
+        match operation {
+            Operation::Get { url, script, same_site, safe_navigation } => {
+                contents.serialize(&url, script, same_site, safe_navigation)
+            }
+            Operation::Set { url, values, script, first_party } => {
+                for value in values.into_iter().take(256) {
+                    contents.store(&url, &value, script, first_party);
+                }
+                String::new()
+            }
         }
+    }
+
+    pub(crate) fn clear_since(&self, since: i64) -> std::io::Result<()> {
+        // The jar lock serializes clear with network and document.cookie writes.
+        let mut contents = self.contents();
+        contents.cookies.retain(|entry| entry.created_at < since);
+        if let Some(database) = &self.persistence {
+            database.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(&contents)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush(&self) -> std::io::Result<()> {
+        if let Some(database) = &self.persistence {
+            let contents = self.contents();
+            database.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save(&contents)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CookieJar {
+    fn drop(&mut self) {
+        if let Err(error) = self.flush() { eprintln!("Kaze Cookie save: {error}"); }
     }
 }
 
@@ -146,11 +220,11 @@ pub(crate) struct DocumentCookies {
 
 impl DocumentCookies {
     pub(crate) fn get(&self) -> String {
-        self.jar.contents().serialize(&self.url, true, true, false)
+        self.jar.execute(Operation::Get { url: self.url.clone(), script: true, same_site: true, safe_navigation: false })
     }
 
     pub(crate) fn set(&self, value: &str) {
-        self.jar.contents().store(&self.url, value, true, true);
+        self.jar.execute(Operation::Set { url: self.url.clone(), values: vec![value.to_owned()], script: true, first_party: true });
     }
 }
 
@@ -227,7 +301,10 @@ impl Contents {
             return;
         }
         let existing = self.cookies.iter().position(|entry| {
-            entry.cookie.domain == cookie.domain
+            // RFC 6265 storage identity is name/domain/path. An explicit
+            // Domain attribute replaces the host-only flag on the same key,
+            // just as replacing it with a host-only cookie does in reverse.
+            host(&entry.cookie) == host(&cookie)
                 && entry.cookie.path.as_ref() == cookie.path.as_ref()
                 && entry.cookie.name() == cookie.name()
         });
@@ -247,6 +324,7 @@ impl Contents {
         if let Some(index) = existing {
             self.cookies[index].cookie = cookie.into_owned();
             self.cookies[index].visited = self.sequence;
+            self.cookies[index].origin = url.clone();
             return;
         }
         let site = match url.host() {
@@ -270,6 +348,8 @@ impl Contents {
             site,
             created: self.sequence,
             visited: self.sequence,
+            created_at: now.unix_timestamp(),
+            origin: url.clone(),
         });
     }
 

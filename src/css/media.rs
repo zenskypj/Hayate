@@ -8,8 +8,14 @@ pub(crate) fn set_prefers_dark(value: bool) {
     PREFERS_DARK.store(value, Ordering::Relaxed);
 }
 
-fn prefers_dark() -> bool {
+pub(super) fn prefers_dark() -> bool {
     PREFERS_DARK.load(Ordering::Relaxed)
+}
+
+pub(super) fn prefers_reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| std::env::var("KAZE_REDUCED_MOTION")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "reduce")))
 }
 
 #[derive(Debug)]
@@ -76,7 +82,8 @@ impl Discrete {
     fn resolve(self, dark: bool) -> bool {
         match self {
             Self::PrefersColorScheme => dark,
-            Self::PrefersReducedMotion | Self::PrefersContrast => false,
+            Self::PrefersReducedMotion => prefers_reduced_motion(),
+            Self::PrefersContrast => false,
             Self::Hover | Self::Pointer | Self::Scripting => true,
         }
     }

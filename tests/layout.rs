@@ -2009,3 +2009,70 @@ fn rtl_inline_boxes_are_ordered_from_the_right() {
     assert_eq!(bounds(&page, &document, "ra").x, host.width - 50.0);
     assert_eq!(bounds(&page, &document, "rb").x, host.width - 100.0);
 }
+
+#[test]
+fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
+    let document = parse(r#"<!doctype html><style>
+      #mix { color: color-mix(in srgb, red 25%, blue 25%) }
+      #alpha { color: color-mix(in srgb, transparent, red) }
+      #normal { color: light-dark(red, blue) }
+      #dark { color: light-dark(red, blue); color-scheme: dark }
+      #nested { --mixed: color-mix(in srgb, light-dark(white, black) 25%, red);
+                color-scheme: only dark; background-color: var(--mixed) }
+      #unsupported { color: green; color: color-mix(in oklch, red, blue) }
+      #zero { color: green; color: color-mix(in srgb, red 0%, blue 0%) }
+      #env { padding: env(safe-area-inset-top, 20px) env(titlebar-area-width, 12px);
+             width: calc(100px - env(titlebar-area-width, 12px)); }
+    </style><div id=mix></div><div id=alpha></div><div id=normal></div>
+    <div id=dark></div><div id=nested></div><div id=unsupported></div><div id=zero></div><div id=env></div>"#);
+    let viewport = Viewport::default();
+    let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
+    let style = |id| cascade.computed(&document, document.element_by_id(id).unwrap(),
+        &kaze::css::ComputedStyle::default(), 16.0, viewport);
+    assert_eq!(style("mix").color, Color(128, 0, 128, 128));
+    assert_eq!(style("alpha").color, Color(255, 0, 0, 128));
+    assert_eq!(style("normal").color, Color(255, 0, 0, 255));
+    assert_eq!(style("dark").color, Color(0, 0, 255, 255));
+    assert_eq!(style("nested").background, Color(191, 0, 0, 255));
+    assert_eq!(style("unsupported").color, Color(0, 128, 0, 255));
+    assert_eq!(style("zero").color, Color(0, 128, 0, 255));
+    assert_eq!(style("env").padding.map(|length| length.resolve(500.0)), [0.0, 12.0, 0.0, 12.0]);
+    assert_eq!(style("env").width.resolve(500.0), Some(88.0));
+}
+
+#[test]
+fn text_overflow_ellipsis_trims_graphemes_and_does_not_change_dom_text() {
+    let document = parse(r#"<!doctype html><style>
+      body { margin:0; font:16px sans-serif }
+      div { width:40px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    </style><div id=target>AéBCDEF</div><div id=rtl dir=rtl>ABCDEFG</div>"#);
+    let page = calculate(&document, 300.0);
+    let texts = page.fragments().filter_map(|(_, fragment)| match &fragment.kind {
+        FragmentKind::Text(text) => Some(text.text.as_str()), _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(texts, ["AéB", "…", "ABCD", "…"]);
+    assert_eq!(document.text_content(document.element_by_id("target").unwrap()), "AéBCDEF");
+    let rtl = bounds(&page, &document, "rtl");
+    let rtl_marker = page.fragments().find(|(rect, fragment)| rect.y >= rtl.y
+        && matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "…")).unwrap().0;
+    assert_eq!(rtl_marker.x, rtl.x);
+}
+
+#[test]
+fn line_clamp_counts_wrapped_lines_and_removes_hidden_fragment_hits() {
+    let document = parse(r#"<!doctype html><style>
+      body { margin:0; font:16px sans-serif }
+      #clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; width:40px }
+      #plain { line-clamp:1; width:40px }
+      #inactive { -webkit-line-clamp:1; width:40px }
+    </style><div id=clamped>abcd efgh ijkl mnop</div><div id=plain>abcd efgh</div><div id=inactive>abcd efgh</div>"#);
+    let page = calculate(&document, 300.0);
+    assert_eq!(bounds(&page, &document, "clamped").height, 32.0);
+    assert_eq!(bounds(&page, &document, "plain").height, 16.0);
+    assert_eq!(bounds(&page, &document, "inactive").height, 32.0);
+    let texts = page.fragments().filter_map(|(_, fragment)| match &fragment.kind {
+        FragmentKind::Text(text) => Some(text.text.as_str()), _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(texts, ["abcd", "efgh", "…", "abcd", "…", "abcd", "efgh"]);
+    assert!(!texts.iter().any(|text| text.contains("ijkl") || text.contains("mnop")));
+}

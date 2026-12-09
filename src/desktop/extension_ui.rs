@@ -3,6 +3,69 @@ use std::{ffi::c_void, ptr};
 use super::{Icon, State, callback, connect, ctext, gtk::*, session::Action, style_class};
 use crate::extensions::registry::{Entry, Registry};
 
+struct Consent {
+    commands: super::engine::CommandSender,
+    version: u64,
+    request: crate::extensions::permissions::InstallRequest,
+    final_warning: bool,
+}
+
+pub(super) fn request_permission(tab: &super::Tab, request: crate::extensions::permissions::InstallRequest) {
+    let consent = Consent {
+        commands: tab.commands.sender(), version: tab.version, request, final_warning: false,
+    };
+    unsafe { show_consent(gtk_widget_get_toplevel(tab.canvas), consent) }
+}
+
+unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
+    unsafe {
+        let dialog = gtk_dialog_new();
+        gtk_window_set_title(dialog, c"拡張機能の権限".as_ptr());
+        gtk_window_set_transient_for(dialog, parent);
+        gtk_window_set_modal(dialog, 1);
+        gtk_window_set_default_size(dialog, 520, -1);
+        let content = gtk_dialog_get_content_area(dialog);
+        gtk_widget_set_margin_start(content, 16);
+        gtk_widget_set_margin_end(content, 16);
+        gtk_widget_set_margin_top(content, 16);
+        let disclosure = if consent.final_warning {
+            format!("強い権限を要求しています。信頼できる拡張機能であることを確認してください。\n\n{}\n\n本当にインストールしますか？", consent.request.disclosure())
+        } else { consent.request.disclosure() };
+        let label = gtk_label_new(ctext(&disclosure).as_ptr());
+        gtk_label_set_line_wrap(label, 1);
+        gtk_label_set_xalign(label, 0.0);
+        if consent.final_warning { style_class(label, c"warning"); }
+        let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+        gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
+        gtk_widget_set_size_request(scroll, 480, 300);
+        gtk_container_add(scroll, label);
+        gtk_box_pack_start(content, scroll, 1, 1, 8);
+        gtk_dialog_add_button(dialog, c"キャンセル".as_ptr(), -6);
+        gtk_dialog_add_button(dialog, c"許可して続行".as_ptr(), -3);
+        gtk_dialog_set_default_response(dialog, -6);
+        connect(dialog, c"response", consent_response as *const c_void, Box::into_raw(Box::new(consent)).cast());
+        gtk_widget_show_all(dialog);
+    }
+}
+
+extern "C" fn consent_response(dialog: *mut Widget, response: i32, data: *mut c_void) {
+    unsafe {
+        let mut consent = *Box::from_raw(data.cast::<Consent>());
+        let approved = response == -3;
+        if approved && !consent.final_warning && consent.request.permissions.powerful() {
+            consent.final_warning = true;
+            let parent = gtk_window_get_transient_for(dialog);
+            // The second warning is independent of the first dialog's lifetime.
+            show_consent(parent, consent);
+        } else {
+            let _ = consent.commands.send(super::Command::ConfirmExtension {
+                version: consent.version, approved,
+            });
+        }
+        gtk_widget_destroy(dialog);
+    }
+}
+
 pub(super) struct Widgets {
     button: *mut Widget,
     pub(super) popover: *mut Widget,

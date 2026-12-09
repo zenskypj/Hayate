@@ -152,6 +152,8 @@ pub struct BoxPaint {
     #[serde(skip)]
     pub(crate) scroll_offset: [f64; 2],
     #[serde(skip)]
+    pub(super) sticky: Option<StickyPosition>,
+    #[serde(skip)]
     pub(crate) stack_level: Option<i32>,
     #[serde(skip)]
     pub(crate) isolate: bool,
@@ -159,6 +161,16 @@ pub struct BoxPaint {
     pub(crate) background_bitmap: Option<CssImagePaint>,
     #[serde(skip)]
     pub(crate) mask_image: Option<CssImagePaint>,
+}
+
+
+#[derive(Clone, Debug)]
+pub(super) struct StickyPosition {
+    pub ancestors: Vec<NodeId>,
+    pub containing: Option<NodeId>,
+    pub scroller: Option<NodeId>,
+    pub inset: [crate::css::Size; 4],
+    pub applied: [f64; 2],
 }
 
 impl BoxPaint {
@@ -187,6 +199,7 @@ impl BoxPaint {
             scroll_max: [0.0; 2],
             horizontal_scrollbar: 0.0,
             scroll_offset: [0.0; 2],
+            sticky: None,
             stack_level: None,
             isolate: false,
             background_bitmap: None,
@@ -288,6 +301,7 @@ fn collect_positioned_layers(
             continue;
         };
         let level = paint.stack_level;
+        let sticky = paint.sticky.is_some();
         if level.is_some()
             || paint.isolate
             || paint.opacity < 1.0
@@ -305,7 +319,7 @@ fn collect_positioned_layers(
                 y + fragment.rect.y,
             );
         }
-        if let Some(level) = level.filter(|&level| level != 0) {
+        if let Some(level) = level.filter(|&level| level != 0 || sticky) {
             fragment.rect = fragment.rect.offset(x, y);
             layers.push((level, fragment));
         } else {
@@ -360,6 +374,100 @@ pub(crate) struct IntersectionBox {
 }
 
 impl LayoutPage {
+    pub(crate) fn has_sticky(&self) -> bool {
+        self.fragments().any(|(_, fragment)| matches!(&fragment.kind, FragmentKind::Box(paint) if paint.sticky.is_some()))
+    }
+
+    /// Apply sticky placement to the shared fragment tree, so rendering,
+    /// selection and pointer coordinates all see exactly the same offsets.
+    pub(crate) fn update_sticky(&mut self, viewport: crate::css::Viewport, scroll: f64) -> bool {
+        if !self.has_sticky() { return false; }
+        let mut previous = HashMap::new();
+        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
+        while let Some(fragment) = pending.pop() {
+            if let FragmentKind::Box(paint) = &mut fragment.kind
+                && let Some(sticky) = &mut paint.sticky
+            {
+                fragment.rect.x -= sticky.applied[0];
+                fragment.rect.y -= sticky.applied[1];
+                if let Some(node) = fragment.node { previous.insert(node, sticky.applied); }
+                sticky.applied = [0.0; 2];
+            }
+            pending.extend(fragment.children.iter_mut());
+        }
+        let boxes = self.fragments().filter_map(|(rect, fragment)| match (&fragment.kind, fragment.node) {
+            (FragmentKind::Box(paint), Some(node)) => Some((node, (rect, paint.border_width))),
+            _ => None,
+        }).collect::<HashMap<_, _>>();
+        let mut sticky = self.fragments().filter_map(|(rect, fragment)| match (&fragment.kind, fragment.node) {
+            (FragmentKind::Box(paint), Some(node)) => paint.sticky.clone().map(|sticky| (node, rect, sticky)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        sticky.sort_by_key(|(_, _, position)| position.ancestors.len());
+        let mut offsets: HashMap<NodeId, [f64; 2]> = HashMap::new();
+        // Use DOM ancestry even when z-index moved a fragment to a different
+        // paint layer. Ancestor sticky movement is accounted for only once.
+        for (node, rect, position) in &sticky {
+            let offset_to = |ancestor: Option<NodeId>| {
+                let mut result = [0.0; 2];
+                let mut include = ancestor.is_none();
+                for parent in &position.ancestors {
+                    if Some(*parent) == ancestor { include = true; }
+                    if include && let Some(offset) = offsets.get(parent) {
+                        result[0] += offset[0]; result[1] += offset[1];
+                    }
+                }
+                result
+            };
+            let inherited = offset_to(None);
+            let normal = rect.offset(inherited[0], inherited[1]);
+            let scrollport = position.scroller.and_then(|id| boxes.get(&id).map(|(rect, borders)| {
+                let delta = offset_to(Some(id));
+                Rect { x: rect.x + borders[3] + delta[0], y: rect.y + borders[0] + delta[1],
+                    width: (rect.width - borders[1] - borders[3]).max(0.0),
+                    height: (rect.height - borders[0] - borders[2]).max(0.0) }
+            })).unwrap_or(Rect { x: 0.0, y: scroll.max(0.0), width: viewport.width, height: viewport.height });
+            let containing = position.containing.and_then(|id| boxes.get(&id).map(|(rect, borders)| {
+                let delta = offset_to(Some(id));
+                Rect { x: rect.x + borders[3] + delta[0], y: rect.y + borders[0] + delta[1],
+                    width: (rect.width - borders[1] - borders[3]).max(0.0),
+                    height: (rect.height - borders[0] - borders[2]).max(0.0) }
+            })).unwrap_or(self.container);
+            let axis = |normal: f64, size: f64, port_start: f64, port_size: f64,
+                        bound_start: f64, bound_size: f64, start: crate::css::Size, end: crate::css::Size| {
+                let start = start.resolve(port_size);
+                let end = end.resolve(port_size);
+                if start.is_none() && end.is_none() { return 0.0; }
+                let mut target = normal;
+                if let Some(end) = end { target = target.min(port_start + port_size - end - size); }
+                // When the sticky box is bigger than the view rectangle,
+                // reduce the end inset; the start edge takes precedence.
+                if let Some(start) = start { target = target.max(port_start + start); }
+                target = target.max(bound_start).min((bound_start + bound_size - size).max(bound_start));
+                target - normal
+            };
+            offsets.insert(*node, [
+                axis(normal.x, normal.width, scrollport.x, scrollport.width, containing.x, containing.width,
+                    position.inset[3], position.inset[1]),
+                axis(normal.y, normal.height, scrollport.y, scrollport.height, containing.y, containing.height,
+                    position.inset[0], position.inset[2]),
+            ]);
+        }
+        let changed = offsets.iter().any(|(node, offset)| previous.get(node) != Some(offset));
+        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
+        while let Some(fragment) = pending.pop() {
+            if let Some(offset) = fragment.node.and_then(|node| offsets.get(&node))
+                && let FragmentKind::Box(paint) = &mut fragment.kind
+                && let Some(sticky) = &mut paint.sticky
+            {
+                fragment.rect = fragment.rect.offset(offset[0], offset[1]);
+                sticky.applied = *offset;
+            }
+            pending.extend(fragment.children.iter_mut());
+        }
+        changed
+    }
+
     pub(crate) fn intersection_boxes(
         &self,
         document: &crate::html::Document,
@@ -822,5 +930,51 @@ mod tests {
                 height: 10.0
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::*;
+    use crate::{css::Viewport, html::parse, layout::layout};
+    struct Metrics;
+    impl TextMeasurer for Metrics {
+        fn measure(&mut self, font: &Font, text: &str) -> TextMetrics {
+            TextMetrics { advance: text.chars().count() as f64 * font.size / 2.0,
+                ascent: font.size * 0.75, descent: font.size * 0.25 }
+        }
+    }
+
+    #[test]
+    fn sticky_uses_viewport_insets_and_stops_at_its_containing_block() {
+        let document = parse("<style>body{margin:0} #parent{height:300px;padding-top:30px} #sticky{position:sticky;top:10px;height:20px;width:50px} #tail{height:1000px}</style><div id=parent><div id=sticky></div></div><div id=tail></div>");
+        let viewport = Viewport { width: 200.0, height: 100.0 };
+        let mut page = layout(&document, viewport, &mut Metrics);
+        let sticky = document.element_by_id("sticky").unwrap();
+        assert!(page.has_sticky());
+        assert_eq!(page.box_rect(sticky).unwrap().y, 30.0);
+        assert!(page.update_sticky(viewport, 80.0));
+        assert_eq!(page.box_rect(sticky).unwrap().y, 90.0);
+        assert_eq!(page.node_at(10.0, 95.0), Some(sticky));
+        assert!(!page.update_sticky(viewport, 80.0));
+        page.update_sticky(viewport, 400.0);
+        assert_eq!(page.box_rect(sticky).unwrap().y, 310.0);
+        page.update_sticky(viewport, 0.0);
+        assert_eq!(page.box_rect(sticky).unwrap().y, 30.0);
+    }
+
+    #[test]
+    fn sticky_tracks_nearest_scroll_container_and_preserves_hit_testing() {
+        let document = parse("<style>body{margin:0} #scroller{height:80px;overflow:auto} #parent{height:400px} #sticky{position:sticky;top:0;height:20px;width:50px}</style><div id=scroller><div id=parent><div id=sticky></div></div></div>");
+        let viewport = Viewport { width: 200.0, height: 100.0 };
+        let mut page = layout(&document, viewport, &mut Metrics);
+        let sticky = document.element_by_id("sticky").unwrap();
+        let scroller = document.element_by_id("scroller").unwrap();
+        page.offset_scroll_contents(|node| (node == scroller).then_some([0.0, 60.0]));
+        page.update_sticky(viewport, 0.0);
+        assert_eq!(page.box_rect(sticky).unwrap().y, 0.0);
+        assert_eq!(page.node_at(10.0, 5.0), Some(sticky));
+        page.update_sticky(viewport, 50.0);
+        assert_eq!(page.box_rect(sticky).unwrap().y, 0.0, "root scrolling must not move the inner sticky constraint");
     }
 }

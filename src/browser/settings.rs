@@ -21,6 +21,9 @@ pub struct Settings {
     pub time_zone: Option<String>,
     pub platform: Platform,
     pub social_embeds: bool,
+    pub https_only: bool,
+    pub tab_limit: u16,
+    pub discard_after_minutes: u16,
     pub ai_sidebar: bool,
     pub bookmarks_bar: BookmarksBar,
     pub bookmark_bar_compact: bool,
@@ -274,6 +277,9 @@ impl Default for Settings {
             time_zone: None,
             platform: Platform::System,
             social_embeds: false,
+            https_only: false,
+            tab_limit: 64,
+            discard_after_minutes: 0,
             ai_sidebar: false,
             bookmarks_bar: BookmarksBar::Home,
             bookmark_bar_compact: false,
@@ -293,6 +299,7 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         settings.normalize();
+        if crate::desktop::is_private() { settings.theme = Theme::Dark; settings.ai_sidebar = false; }
         settings
     }
 
@@ -359,6 +366,9 @@ impl Settings {
                     let enabled = value == "1";
                     self.ai_sidebar = enabled;
                 }
+                "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
+                "tab_limit" => if let Ok(limit) = value.parse::<u16>() { self.tab_limit = limit; },
+                "discard_after_minutes" => if let Ok(minutes) = value.parse::<u16>() { self.discard_after_minutes = minutes; },
                 "social_embeds" if value == "0" || value == "1" => {
                     let allow = value == "1";
                     self.social_embeds = allow;
@@ -405,6 +415,8 @@ impl Settings {
     }
 
     fn normalize(&mut self) {
+        self.tab_limit = self.tab_limit.clamp(12, 256);
+        if !matches!(self.discard_after_minutes, 0 | 5 | 15 | 30 | 60) { self.discard_after_minutes = 0; }
         if !ZOOM_STEPS.contains(&self.zoom) {
             self.zoom = 100;
         }

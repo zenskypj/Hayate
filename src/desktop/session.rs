@@ -33,6 +33,7 @@ pub(super) enum Action {
     Back,
     Forward,
     Reload,
+    ReloadUncached,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -59,6 +60,19 @@ pub(super) enum Command {
         version: u64,
     },
     StorageChanged,
+    PrepareDiscard { version: u64 },
+    Resume,
+    ClearData { request: u64, since: i64, storage: bool, cache: bool },
+    ConfirmExtension {
+        version: u64,
+        approved: bool,
+    },
+    SelectFiles {
+        id: NodeId,
+        version: u64,
+        files: Option<Vec<forms::SelectedFile>>,
+        error: Option<String>,
+    },
     Stop(u64),
     DismissEditor { id: NodeId, version: u64 },
     Edit {
@@ -72,6 +86,11 @@ pub(super) enum Command {
         field: CredentialField,
         value: String,
         login: Option<String>,
+    },
+    ChooseOptions {
+        select: NodeId,
+        options: Vec<NodeId>,
+        version: u64,
     },
     Choose {
         select: NodeId,
@@ -127,7 +146,12 @@ pub(super) enum Command {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<crate::diagnostics::Record>,
     pub agent: Option<agent_page::Signal>,
+    pub extension_permission: Option<crate::extensions::permissions::InstallRequest>,
+    pub file_picker: Option<FilePicker>,
+    pub validation_message: Option<(Rect, String)>,
     pub version: u64,
     pub url: String,
     pub title: String,
@@ -144,6 +168,9 @@ pub(super) struct View {
     pub scroll_regions: Option<Vec<(Rect, [bool; 2])>>,
     pub autoscroll: bool,
     pub observes_intersections: bool,
+    pub data_cleared: Option<(u64, Option<String>)>,
+    pub discard_ready: Option<bool>,
+    pub connection_security: String,
     pub done: bool,
     pub loading: bool,
     pub focus_chrome: bool,
@@ -169,6 +196,13 @@ pub(super) struct View {
 pub(super) struct DragTarget {
     pub point: (f64, f64),
     pub uri: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct FilePicker {
+    pub id: NodeId,
+    pub multiple: bool,
+    pub accept: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -258,7 +292,8 @@ pub(super) enum EditorKind {
     Textarea(String),
     Dropdown {
         options: Vec<(NodeId, String)>,
-        active: Option<NodeId>,
+        active: Vec<NodeId>,
+        multiple: bool,
     },
 }
 
@@ -301,6 +336,12 @@ pub(super) fn start(
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 session.poll_scripts();
+                if crate::diagnostics::has_pending() {
+                    session.emit(None, None, false);
+                }
+            }
+            if crate::diagnostics::has_pending() {
+                session.emit(None, None, false);
             }
         })?;
     Ok((actions, view))
@@ -308,6 +349,7 @@ pub(super) fn start(
 
 impl Session {
     fn next_script_poll(&self) -> Option<Duration> {
+        if self.frozen { return None; }
         let page = self.page.as_ref()?;
         [
             page.has_history_changes().then_some(Duration::ZERO),
@@ -329,6 +371,7 @@ impl Session {
     }
 
     fn poll_scripts(&mut self) {
+        if self.frozen { return; }
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
         let Some(page) = &mut self.page else { return };
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO);
@@ -492,6 +535,28 @@ impl Session {
                     session.emit(None, None, true);
                 }
             }
+            Command::ConfirmExtension { version, approved } => {
+                if version == session.version {
+                    session.confirm_extension(approved);
+                }
+            }
+            Command::SelectFiles { id, version, files, error } => {
+                if version == session.version && session.pending_file_picker == Some(id) {
+                    session.pending_file_picker = None;
+                    if let Some(error) = error {
+                        session.status = error;
+                        session.emit(None, None, true);
+                    } else if let Some(files) = files {
+                        if let Some(page) = &mut session.page {
+                            match page.scripts().select_files(id, files) {
+                                Ok(()) => session.status.clear(),
+                                Err(error) => session.status = error.to_string(),
+                            }
+                        }
+                        session.render(None, true);
+                    }
+                }
+            }
             Command::Edit { id, value } => session.edit(id, value),
             Command::FillCredential { id, version, origin, field, value, login } => {
                 session.fill_credential(id, version, &origin, field, value, login);
@@ -500,6 +565,16 @@ impl Session {
                 if version == session.version && session.editing.is_some_and(|(open, _)| open == id) {
                     session.finish_edit();
                     session.emit(None, None, false);
+                }
+            }
+            Command::ChooseOptions { select, options, version } => {
+                if version == session.version && session.editing.is_some_and(|(id, _)| id == select) {
+                    if let Some(page) = &mut session.page {
+                        if let Err(error) = page.scripts().choose_options(select, options) {
+                            session.status = error.to_string();
+                        }
+                    }
+                    session.render(None, false);
                 }
             }
             Command::Choose {
@@ -539,12 +614,32 @@ impl Session {
                 }
                 session.render(jump, false);
             }
+            Command::Resume => { session.frozen = false; }
+            Command::PrepareDiscard { version } => {
+                let safe = version == session.version && session.can_discard();
+                session.frozen = safe;
+                session.discard_ready = Some(safe);
+                session.emit(None, None, false);
+            }
+            Command::ClearData { request, since, storage, cache } => {
+                let error = if storage { session.network.clear_web_storage(since).err().map(|_| "Web Storage を消去できません。".to_owned()) } else { None };
+                if cache { session.network.clear_http_cache(); }
+                session.data_cleared = Some((request, error));
+                session.emit(None, None, false);
+            }
             Command::ViewportOffset { scroll, version } => {
                 if version == session.version && session.viewport_offset != scroll {
                     session.viewport_offset = scroll;
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
                         page.scripts().sample_intersections(layout, session.viewport, scroll);
+                    }
+                    if session.layout.as_ref().is_some_and(|layout| layout.has_sticky()) {
+                        if let Some(layout) = &mut session.layout {
+                            Arc::make_mut(layout).update_sticky(session.viewport, scroll);
+                            let frame = Frame::new(Arc::clone(layout));
+                            session.emit(Some(frame), None, false);
+                        }
                     }
                 }
             }
@@ -702,6 +797,14 @@ struct Session {
     focus_chrome: bool,
     download: Option<Download>,
     new_tab: Option<NewTab>,
+    pending_install: Option<(std::path::PathBuf, crate::extensions::registry::PreparedInstall)>,
+    extension_permission: Option<crate::extensions::permissions::InstallRequest>,
+    file_picker: Option<FilePicker>,
+    pending_file_picker: Option<NodeId>,
+    data_cleared: Option<(u64, Option<String>)>,
+    measurer: Option<RasterMeasurer>,
+    frozen: bool,
+    discard_ready: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -720,6 +823,17 @@ enum Jump {
 }
 
 impl Session {
+    fn can_discard(&mut self) -> bool {
+        !self.loading && self.editing.is_none() && !crate::audio::active()
+            && self.pending_install.is_none() && self.pending_file_picker.is_none()
+            && self.page.as_mut().is_some_and(|page| {
+                !page.was_posted() && !page.has_pending_images() && !page.forms().has_unsaved_changes()
+                    && !page.document().walk(crate::html::Document::ROOT).any(|(_,node)| node.attribute("contenteditable").is_some()
+                        || matches!(node.name(),Some("iframe"|"audio"|"video")))
+                    && page.scripts().safe_to_discard()
+            })
+    }
+
     fn new(sender: mpsc::Sender<View>, network: Network, zoom: u16) -> Self {
         let scale = f64::from(zoom) / 100.0;
         Self {
@@ -772,6 +886,14 @@ impl Session {
             focus_chrome: false,
             download: None,
             new_tab: None,
+            pending_install: None,
+            extension_permission: None,
+            file_picker: None,
+            pending_file_picker: None,
+            data_cleared: None,
+            measurer: None,
+            frozen: false,
+            discard_ready: None,
         }
     }
 
@@ -784,7 +906,28 @@ impl Session {
         self.current = self.history.len() - 1;
     }
 
+    fn confirm_extension(&mut self, approved: bool) {
+        use crate::extensions::registry::{InstallOutcome, Registry};
+        let Some((profile, prepared)) = self.pending_install.take() else { return };
+        self.status = match Registry::open(&profile).and_then(|mut registry| {
+            registry.confirm_install(prepared, approved, &AtomicBool::new(false))
+        }) {
+            Ok(InstallOutcome::Installed(entry)) =>
+                format!("{} {} をインストールしました。", entry.name, entry.version),
+            Ok(InstallOutcome::Updated(entry)) => format!("{} を {} に更新しました。{}",
+                entry.name, entry.version, if entry.enabled { "" } else { "拡張機能は無効です。" }),
+            Ok(InstallOutcome::Unchanged(entry)) =>
+                format!("{} {} は登録済みです。", entry.name, entry.version),
+            Err(error) => error.to_string(),
+        };
+        self.emit(None, None, true);
+    }
+
     fn navigate(&mut self, action: Action, scroll: f64, cancel: &AtomicBool) {
+        self.frozen = false;
+        let action = if matches!(action, Action::ReloadUncached) { self.network.clear_http_cache(); Action::Reload } else { action };
+        self.pending_install = None;
+        self.pending_file_picker = None;
         self.hovered_link = None;
         self.cursor = None;
         let (url, action) = match action {
@@ -802,24 +945,26 @@ impl Session {
                 return;
             }
             Action::InstallExtension(listing, profile) => {
-                use crate::extensions::registry::{InstallOutcome, Registry};
-
-                self.status = "拡張機能を検証してインストール中…".into();
+                use crate::extensions::registry::Registry;
+                self.status = "拡張機能を検証中…".into();
                 self.emit(None, None, false);
-                self.status = match Registry::open(&profile).and_then(|mut registry| {
-                    self.network.install_listing(listing, &mut registry, cancel)
+                match Registry::open(&profile).and_then(|mut registry| {
+                    self.network.prepare_listing_install(listing, &mut registry, cancel)
                 }) {
-                    Ok(InstallOutcome::Installed(entry)) => {
-                        format!("{} {} をインストールしました。", entry.name, entry.version)
+                    Ok(prepared) => {
+                        let requires_confirmation = prepared.request.confirmation_required;
+                        if requires_confirmation {
+                            self.extension_permission = Some(prepared.request.clone());
+                            self.status = "拡張機能の権限を確認してください。".into();
+                        }
+                        self.pending_install = Some((profile, prepared));
+                        if !requires_confirmation {
+                            self.confirm_extension(false);
+                            return;
+                        }
                     }
-                    Ok(InstallOutcome::Updated(entry)) => {
-                        format!("{} を {} に更新しました。", entry.name, entry.version)
-                    }
-                    Ok(InstallOutcome::Unchanged(entry)) => {
-                        format!("{} {} は登録済みです。", entry.name, entry.version)
-                    }
-                    Err(error) => error.to_string(),
-                };
+                    Err(error) => self.status = error.to_string(),
+                }
                 self.emit(None, None, true);
                 return;
             }
@@ -859,7 +1004,7 @@ impl Session {
                 };
                 (entry.url.clone(), HistoryAction::Select(index))
             }
-            Action::Reload => {
+            Action::Reload | Action::ReloadUncached => {
                 let Some(entry) = self.history.get(self.current) else {
                     self.emit(None, None, true);
                     return;
@@ -1290,7 +1435,7 @@ impl Session {
         if forms::disabled(doc, target)
             && (forms::input(doc.node(target)).is_some()
                 || forms::is_html(doc.node(target), "button")
-                || forms::is_dropdown(doc.node(target)))
+                || forms::is_html(doc.node(target), "select"))
         {
             self.render(None, true);
             return;
@@ -1347,7 +1492,7 @@ impl Session {
                     let node = doc.node(id);
                     forms::input(node).is_some()
                         || forms::is_html(node, "button")
-                        || forms::is_dropdown(node)
+                        || forms::is_html(node, "select")
                         || forms::is_html(node, "label")
                 });
             if let Some(label) = control.filter(|&id| forms::is_html(doc.node(id), "label")) {
@@ -1379,7 +1524,7 @@ impl Session {
                     self.submit(form, Some(control), scroll, cancel);
                     return;
                 }
-                if forms::is_dropdown(node) {
+                if forms::is_html(node, "select") {
                     self.editing = Some((control, false));
                 }
                 match forms::input(node) {
@@ -1390,6 +1535,12 @@ impl Session {
                     }
                     Some(Input::Checkbox | Input::Radio) => {
                         let _ = page.scripts().toggle_control(control);
+                    }
+                    Some(Input::File) => {
+                        self.file_picker = Some(FilePicker { id: control,
+                            multiple: node.attribute("multiple").is_some(),
+                            accept: node.attribute("accept").unwrap_or("").chars().take(8192).collect() });
+                        self.pending_file_picker = Some(control);
                     }
                     _ => {}
                 }
@@ -1777,9 +1928,10 @@ impl Session {
         let Some(page) = &mut self.page else { return };
         page.enable_css_animations();
         let frame = (|| {
-            let mut measure = RasterMeasurer::new()?;
+            if self.measurer.is_none() { self.measurer = Some(RasterMeasurer::new()?); }
+            let measure = self.measurer.as_mut().unwrap();
             let (mut layout, retry) =
-                page.layout_for_render(self.viewport, &mut measure, f64::from(self.zoom) / 100.0);
+                page.layout_for_render(self.viewport, measure, f64::from(self.zoom) / 100.0);
             if retry {
                 self.script_redraw = Some(Instant::now() + Duration::from_millis(17));
             }
@@ -1794,8 +1946,6 @@ impl Session {
             if !self.scroll_offsets.is_empty() {
                 layout.offset_scroll_contents(|id| self.scroll_offsets.get(&id).copied());
             }
-            let layout = Arc::new(layout);
-            let frame = Frame::new(Arc::clone(&layout));
             let offset = self.pending_jump.take().map(|jump| match jump {
                 Jump::Top => 0.0,
                 Jump::Offset(offset) => offset,
@@ -1809,6 +1959,9 @@ impl Session {
             if let Some(offset) = offset {
                 self.viewport_offset = offset;
             }
+            layout.update_sticky(self.viewport, self.viewport_offset);
+            let layout = Arc::new(layout);
+            let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
             page.scripts().sample_intersections(&layout, self.viewport, self.viewport_offset);
             self.find_clip = layout.container;
@@ -1849,11 +2002,29 @@ impl Session {
         self.emit(None, None, false);
     }
 
-    fn emit(&mut self, frame: Option<Frame>, jump: Option<f64>, done: bool) {
+    fn emit(&mut self, frame: Option<Frame>, mut jump: Option<f64>, done: bool) {
+        let validation_message = self.page.as_mut().and_then(|page| page.scripts().take_validation_message())
+            .and_then(|(id, message)| {
+                self.status = message.clone();
+                let (rect, _) = self.layout.as_ref()?.box_data(id)?;
+                if rect.y < self.viewport_offset || rect.bottom() > self.viewport_offset + self.viewport.height {
+                    jump = Some((rect.y - self.viewport.height / 4.0).max(0.0));
+                }
+                if let Some(page) = &self.page {
+                    if page.editable_value(id).is_some() || forms::is_html(page.document().node(id), "select") {
+                        self.editing = Some((id, false));
+                    }
+                }
+                Some((rect, message))
+            });
         self.loading &= !done;
         let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
         let _ = self.sender.send(View {
+            diagnostics: crate::diagnostics::drain(),
             agent: self.agent_signal.take(),
+            extension_permission: self.extension_permission.take(),
+            file_picker: self.file_picker.take(),
+            validation_message,
             version: self.version,
             url: self.address.clone(),
             title: self
@@ -1871,7 +2042,12 @@ impl Session {
             scroll_delta: std::mem::take(&mut self.scroll_delta),
             scroll_regions,
             autoscroll: std::mem::take(&mut self.autoscroll),
-            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections),
+            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections) || self.layout.as_ref().is_some_and(|layout| layout.has_sticky()),
+            data_cleared: self.data_cleared.take(),
+            discard_ready: self.discard_ready.take(),
+            connection_security: self.page.as_ref().filter(|page| page.url().as_str() == self.address).map_or("接続未確認", |page| {
+                match page.url().scheme() { "https" if page.status().is_some() => "HTTPS（暗号化）", "http" if page.status().is_some() => "保護されていない通信", "kaze" => "Kaze 内部ページ", _ => "接続未確認" }
+            }).into(),
             done,
             loading: self.loading,
             focus_chrome: std::mem::take(&mut self.focus_chrome),
@@ -1880,9 +2056,10 @@ impl Session {
                 let page = self.page.as_ref()?;
                 let (mut rect, paint) = self.layout.as_ref()?.box_data(id)?;
                 let doc = page.document();
-                let kind = if forms::is_dropdown(doc.node(id)) {
+                let kind = if forms::is_html(doc.node(id), "select") {
                     let options = forms::select_options(doc, id);
-                    let active = page.forms().selection(doc, id, &options).first().copied();
+                    let active = page.forms().selection(doc, id, &options);
+                    let multiple = doc.node(id).attribute("multiple").is_some();
                     let options = options
                         .into_iter()
                         .filter(|&option| !forms::option_disabled(doc, option, id))
@@ -1891,7 +2068,7 @@ impl Session {
                     if options.is_empty() {
                         return None;
                     }
-                    EditorKind::Dropdown { options, active }
+                    EditorKind::Dropdown { options, active, multiple }
                 } else {
                     let (value, kind) = page.editable_value(id)?;
                     let [top, right, bottom, left] = std::array::from_fn::<_, 4, _>(|side| {
@@ -2064,6 +2241,57 @@ mod history_tests {
         io::{BufRead, BufReader, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn forms_picker_cancel_read_failure_and_stale_reply_preserve_existing_files() {
+        let network = Network::default();
+        let (sender, _) = mpsc::channel();
+        let mut session = Session::new(sender, network.clone(), 100);
+        session.page = Some(network.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false)).unwrap());
+        let page = session.page.as_mut().unwrap();
+        page.scripts().evaluate("document.body.innerHTML = '<input id=upload type=file>';").unwrap();
+        let id = page.document().element_by_id("upload").unwrap();
+        page.scripts().select_files(id, vec![forms::SelectedFile {
+            name: "saved.txt".into(), mime: "text/plain".into(), modified: 0, bytes: b"saved".to_vec().into(),
+        }]).unwrap();
+        page.scripts().evaluate("let events = 0; const input = document.querySelector('#upload'); input.onchange = () => events++;").unwrap();
+        session.version = 4;
+        session.pending_file_picker = Some(id);
+        session.handle(Command::SelectFiles { id, version: 4, files: None, error: None });
+        assert_eq!(session.pending_file_picker, None);
+        session.pending_file_picker = Some(id);
+        session.handle(Command::SelectFiles { id, version: 3, files: Some(Vec::new()), error: None });
+        assert_eq!(session.pending_file_picker, Some(id));
+        session.handle(Command::SelectFiles { id, version: 4, files: None, error: Some("ファイルの上限を超えています。".into()) });
+        assert_eq!(session.pending_file_picker, None);
+        assert_eq!(session.page.as_mut().unwrap().scripts().evaluate("input.files.length === 1 && input.files[0].name === 'saved.txt' && events === 0").unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn discard_protects_input_unload_handlers_and_embedded_active_content() {
+        let network = Network::default();
+        let (sender, _) = mpsc::channel();
+        let mut session = Session::new(sender, network.clone(), 100);
+        let home = || network.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false)).unwrap();
+        session.page = Some(home());
+        assert!(session.can_discard(), "a clean idle page is eligible");
+        session.loading = true;
+        assert!(!session.can_discard());
+        session.loading = false;
+        session.page.as_mut().unwrap().scripts().evaluate("document.querySelector('input').value = 'unfinished work'").unwrap();
+        assert!(!session.can_discard(), "entered input must survive");
+        session.page = Some(home());
+        session.page.as_mut().unwrap().scripts().evaluate("addEventListener('beforeunload', () => {})").unwrap();
+        assert!(!session.can_discard(), "unload protection must survive");
+        for tag in ["iframe", "audio", "video"] {
+            session.page = Some(home());
+            session.page.as_mut().unwrap().scripts().evaluate(&format!("document.body.appendChild(document.createElement('{tag}'))")).unwrap();
+            assert!(!session.can_discard(), "{tag} must remain live");
+        }
+        session.page = Some(home());
+        session.page.as_mut().unwrap().scripts().evaluate("document.body.setAttribute('contenteditable','true')").unwrap();
+        assert!(!session.can_discard());
+    }
 
     #[test]
     fn scrolling_the_contents_panel_reveals_a_clickable_section_link() {

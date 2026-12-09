@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -461,7 +461,9 @@ impl Realm {
                 "The target frame cannot receive transferred ports".into(),
             )?));
         }
-        let ports = self.detach_transferred_ports(&transfer, target.as_ref())?;
+        let prepared = self.prepare_transfers(&transfer)?;
+        let data = super::structured_clone::Graph::capture_with_ports(self, data, MAX_BYTES / MAX_QUEUED_MESSAGES, &prepared.ports)?;
+        let ports = self.commit_transfers(prepared, target.as_ref())?;
         if self.trace_enabled {
             eprintln!(
                 "KAZE_WINDOW post ports={} target={}",
@@ -469,12 +471,6 @@ impl Realm {
                 target.is_some()
             );
         }
-        let data = self.packet(
-            data,
-            &mut HashSet::new(),
-            &mut (MAX_BYTES / MAX_QUEUED_MESSAGES),
-            0,
-        )?;
         if let Some(target) = target {
             let mut mailbox = target.lock().unwrap();
             if mailbox.active && mailbox.queue.len() < MAX_QUEUED_MESSAGES {
@@ -550,8 +546,8 @@ impl Realm {
         let result = (|| {
             let sender = message.source.clone();
             let source = Value::Object(self.window_proxy(sender.clone())?);
-            let data = self.unpack(message.data)?;
             let ports = self.attach_transferred_ports(&message.ports, &sender)?;
+            let data = self.unpack(message.data)?;
             self.dispatch_event_with(
                 ObjectId(0),
                 "message",

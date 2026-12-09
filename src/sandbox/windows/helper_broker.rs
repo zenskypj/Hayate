@@ -60,6 +60,7 @@ pub(super) fn capture(arguments: &[OsString], input: &[u8], limit: usize) -> io:
     let kind = match arguments {
         [operation, stdin] if operation == "--tokenize-css" && stdin == "-" => 1,
         [operation, stdin] if operation == "--decode-image" && stdin == "-" => 2,
+        [operation, stdin] if operation == "--render-pdf" && stdin == "-" => 3,
         _ => return Err(invalid()),
     };
     if input.len() > MAX_INPUT {
@@ -101,6 +102,7 @@ pub(super) fn serve(mut requests: impl Read, mut replies: impl Write) -> io::Res
         let operation = match header[0] {
             1 => "--tokenize-css",
             2 => "--decode-image",
+            3 => "--render-pdf",
             _ => return Err(invalid()),
         };
         let length = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;

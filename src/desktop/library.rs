@@ -82,6 +82,8 @@ impl Library {
         if !has_position {
             schema.execute("ALTER TABLE bookmarks ADD COLUMN position INTEGER", [])?;
         }
+        let has_time: bool = schema.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='visited_at')", [], |row| row.get(0))?;
+        if !has_time { schema.execute("ALTER TABLE history ADD COLUMN visited_at INTEGER NOT NULL DEFAULT 0", [])?; }
         schema.commit()?;
         Ok(Self(connection))
     }
@@ -91,9 +93,9 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO history(url, title, position)
-             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history))
-             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position",
+            "INSERT INTO history(url, title, position, visited_at)
+             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history), CAST(strftime('%s','now') AS INTEGER))
+             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position, visited_at=excluded.visited_at",
             params![page.url, page.title],
         )?;
         tx.execute(
@@ -153,6 +155,15 @@ impl Library {
     pub(super) fn remove_history(&self, url: &str) -> rusqlite::Result<()> {
         self.0.execute("DELETE FROM history WHERE url=?1", [url])?;
         Ok(())
+    }
+
+    pub(super) fn clear_history_since(&mut self, since: i64) -> rusqlite::Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM history WHERE visited_at >= ?1", [since])?;
+        // Legacy closed-tab entries have no timestamp; clear all to avoid
+        // reopening URLs the user has just removed from history.
+        tx.execute("DELETE FROM closed_tabs", [])?;
+        tx.commit()
     }
 
     pub(super) fn clear_history(&mut self) -> rusqlite::Result<()> {

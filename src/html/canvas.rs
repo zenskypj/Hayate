@@ -80,6 +80,7 @@ impl Default for CanvasTextStyle {
     fn default() -> Self {
         Self {
             font: Font {
+                web_context: None,
                 family: "sans-serif".into(),
                 size: 10.0,
                 weight: 400,

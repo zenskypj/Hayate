@@ -300,6 +300,22 @@ pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Rc<
     }))
 }
 
+// Coarse token classes preserve syntax context without recording identifiers,
+// string literals, templates, or page-provided numbers.
+fn diagnostic_token_kind(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Word { .. } => "identifier",
+        Kind::Private(_) => "private-name",
+        Kind::Number(_) => "number",
+        Kind::BigInt(_) => "bigint",
+        Kind::String(_) => "string",
+        Kind::Template { .. } => "template",
+        Kind::Punct(value) => value,
+        Kind::Invalid(_) => "invalid",
+        Kind::Eof => "end",
+    }
+}
+
 struct Parser<'a> {
     tokens: VecDeque<Token>,
     lexer: Lexer<'a>,
@@ -316,6 +332,7 @@ struct Parser<'a> {
     forbid_arguments: bool,
     static_block: bool,
     strict: bool,
+    diagnostic_previous: &'static str,
 }
 
 #[derive(Default)]
@@ -342,6 +359,7 @@ impl<'a> Parser<'a> {
             forbid_arguments: false,
             static_block: false,
             strict: false,
+            diagnostic_previous: "start",
         }
     }
 
@@ -366,12 +384,30 @@ impl<'a> Parser<'a> {
         self.tokens.get(distance)
     }
 
+    fn record_syntax_error(&mut self, offset: usize) {
+        if crate::diagnostics::enabled() {
+            let previous = self.diagnostic_previous;
+            let token = self.current();
+            crate::diagnostics::record("js-syntax", &format!(
+                "byte:{}:previous:{}:token:{}", offset, previous, diagnostic_token_kind(&token.kind)
+            ));
+        }
+    }
+
+    fn syntax_error(&mut self, offset: usize, text: impl Into<String>) -> Error {
+        self.record_syntax_error(offset);
+        Error::syntax(offset, text)
+    }
+
     fn error(&mut self, text: impl Into<String>) -> Error {
         let token = self.current();
+        let offset = token.offset;
         if let Kind::Invalid(error) = &token.kind {
-            error.clone()
+            let error = error.clone();
+            self.record_syntax_error(offset);
+            error
         } else {
-            Error::syntax(token.offset, text)
+            self.syntax_error(offset, text)
         }
     }
 
@@ -380,6 +416,9 @@ impl<'a> Parser<'a> {
             return Kind::Eof;
         }
         let kind = self.tokens.pop_front().expect("current token exists").kind;
+        if crate::diagnostics::enabled() {
+            self.diagnostic_previous = diagnostic_token_kind(&kind);
+        }
         if matches!(&kind, Kind::Word { value, .. } if matches!(value.as_str(), "arguments" | "eval"))
         {
             self.arguments_references += 1;
@@ -457,12 +496,15 @@ impl<'a> Parser<'a> {
         let offset = self.current().offset;
         match self.bump() {
             Kind::Word { value, .. } if self.identifier_allowed(&value) => Ok(value),
-            Kind::Punct(token) => Err(Error::syntax(
+            Kind::Punct(token) => Err(self.syntax_error(
                 offset,
                 format!("expected an identifier, found {token:?}"),
             )),
-            Kind::Invalid(error) => Err(error),
-            _ => Err(Error::syntax(offset, "expected an identifier")),
+            Kind::Invalid(error) => {
+                self.record_syntax_error(offset);
+                Err(error)
+            },
+            _ => Err(self.syntax_error(offset, "expected an identifier")),
         }
     }
 
@@ -1059,7 +1101,7 @@ impl<'a> Parser<'a> {
         offset: usize,
     ) -> Result<(), Error> {
         if name == "constructor" {
-            return Err(Error::syntax(
+            return Err(self.syntax_error(
                 offset,
                 "a private element cannot be named #constructor",
             ));
@@ -1077,7 +1119,7 @@ impl<'a> Parser<'a> {
             .entry(name.to_owned())
             .or_insert((is_static, 0));
         if entry.0 != is_static || entry.1 & kind != 0 {
-            return Err(Error::syntax(
+            return Err(self.syntax_error(
                 offset,
                 format!("duplicate private declaration #{name}"),
             ));
@@ -1088,7 +1130,7 @@ impl<'a> Parser<'a> {
 
     fn reference_private(&mut self, name: &str, offset: usize) -> Result<(), Error> {
         let Some(context) = self.private_names.last_mut() else {
-            return Err(Error::syntax(
+            return Err(self.syntax_error(
                 offset,
                 format!("private name #{name} is not declared"),
             ));
@@ -1706,7 +1748,7 @@ impl<'a> Parser<'a> {
                         && let Expr::Name(name) = &left
                         && matches!(name.as_str(), "eval" | "arguments")
                     {
-                        return Err(Error::syntax(
+                        return Err(self.syntax_error(
                             self.token_offset(),
                             "assigning to eval or arguments in strict mode",
                         ));
@@ -1770,13 +1812,13 @@ impl<'a> Parser<'a> {
         let mut substitutions = Vec::new();
         loop {
             let Kind::Template { chunk, tail, .. } = kind else {
-                return Err(Error::syntax(
+                return Err(self.syntax_error(
                     offset,
                     "expected the end of a template substitution",
                 ));
             };
             if !tagged && chunk.cooked.is_none() {
-                return Err(Error::syntax(offset, "invalid escape in template literal"));
+                return Err(self.syntax_error(offset, "invalid escape in template literal"));
             }
             chunks.push(chunk);
             if tail {
@@ -1845,12 +1887,15 @@ impl<'a> Parser<'a> {
         }
         let offset = self.current().offset;
         match self.bump() {
-            Kind::Invalid(error) => Err(error),
+            Kind::Invalid(error) => {
+                self.record_syntax_error(offset);
+                Err(error)
+            },
             Kind::Punct("/" | "/=") => {
                 let (source, flags) = self.lexer.regexp(offset)?;
                 super::runtime::regexp::Pattern::parse(source, flags)
                     .map(Expr::RegExp)
-                    .map_err(|error| Error::syntax(offset, error.message))
+                    .map_err(|error| self.syntax_error(offset, error.message))
             }
             Kind::Word {
                 value,
@@ -1883,7 +1928,7 @@ impl<'a> Parser<'a> {
                 ) =>
             {
                 if minimum > 2 {
-                    return Err(Error::syntax(
+                    return Err(self.syntax_error(
                         offset,
                         "yield must be used as an assignment expression",
                     ));
@@ -1912,7 +1957,7 @@ impl<'a> Parser<'a> {
                 escaped: false,
             } if value == "super" => {
                 let Some(allow_call) = self.super_context else {
-                    return Err(Error::syntax(offset, "super is not available here"));
+                    return Err(self.syntax_error(offset, "super is not available here"));
                 };
                 if allow_call && self.eat("(") {
                     Ok(Expr::SuperCall(self.arguments()?))
@@ -1928,7 +1973,7 @@ impl<'a> Parser<'a> {
                         _ => Err(self.error("expected a super property name")),
                     }
                 } else {
-                    Err(Error::syntax(offset, "invalid use of super"))
+                    Err(self.syntax_error(offset, "invalid use of super"))
                 }
             }
             Kind::Word {
@@ -1960,13 +2005,13 @@ impl<'a> Parser<'a> {
                 };
                 let operand = self.expression(17)?;
                 if op == "delete" && private_access(&operand) {
-                    return Err(Error::syntax(offset, "private members cannot be deleted"));
+                    return Err(self.syntax_error(offset, "private members cannot be deleted"));
                 }
                 if op == "delete"
                     && self.strict
                     && matches!(&operand, Expr::Name(name) if name != "this")
                 {
-                    return Err(Error::syntax(offset, "deleting a binding in strict mode"));
+                    return Err(self.syntax_error(offset, "deleting a binding in strict mode"));
                 }
                 Ok(Expr::Unary(op, Box::new(operand)))
             }
@@ -1992,7 +2037,7 @@ impl<'a> Parser<'a> {
             } if value == "import" => {
                 if self.eat(".") {
                     if !self.module_goal {
-                        return Err(Error::syntax(
+                        return Err(self.syntax_error(
                             offset,
                             "import.meta is only valid in modules",
                         ));
@@ -2009,7 +2054,7 @@ impl<'a> Parser<'a> {
             }
             Kind::Word { value, .. } if self.identifier_allowed(&value) => {
                 if self.forbid_arguments && value == "arguments" {
-                    return Err(Error::syntax(
+                    return Err(self.syntax_error(
                         offset,
                         "arguments is not available in class initialization",
                     ));
@@ -2035,11 +2080,11 @@ impl<'a> Parser<'a> {
             Kind::Punct(op @ ("++" | "--")) => {
                 let target = self.expression(18)?;
                 if !is_target(&target) {
-                    return Err(Error::syntax(offset, "invalid update target"));
+                    return Err(self.syntax_error(offset, "invalid update target"));
                 }
                 Ok(Expr::Update(op, true, Box::new(target)))
             }
-            _ => Err(Error::syntax(offset, "expected an expression")),
+            _ => Err(self.syntax_error(offset, "expected an expression")),
         }
     }
 

@@ -302,6 +302,9 @@ mod tests {
 
 #[derive(Clone, Default)]
 pub struct Resources {
+    pub(crate) web_fonts: Option<Arc<crate::fonts::WebFonts>>,
+    pub(crate) font_files: HashMap<String, Arc<crate::fonts::FontFile>>,
+    pub(crate) attempted_fonts: std::collections::HashSet<String>,
     pub(crate) styles: HashMap<NodeId, StylesheetResource>,
     pub(crate) extension_styles: Vec<Arc<Stylesheet>>,
     pub(crate) isolate_stylesheets: bool,

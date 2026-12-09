@@ -28,6 +28,14 @@ pub struct Entry {
 }
 
 #[derive(Debug)]
+pub struct PreparedInstall {
+    entry: Entry,
+    package: Vec<u8>,
+    expected_digest: Option<Vec<u8>>,
+    pub request: super::permissions::InstallRequest,
+}
+
+#[derive(Debug)]
 pub enum InstallOutcome {
     Installed(Entry),
     Updated(Entry),
@@ -132,14 +140,15 @@ impl Registry {
         Ok(changed != 0)
     }
 
-    pub(crate) fn register_verified(
+    pub(crate) fn prepare_verified(
         &mut self,
         store: &str,
         id: &str,
         source: &str,
         package: tempfile::NamedTempFile,
         cancel: &AtomicBool,
-    ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
+    ) -> Result<PreparedInstall, Box<dyn std::error::Error>> {
+        check_cancelled(cancel)?;
         let mut archive = Package::open_archive(package.reopen()?)?;
         let Package::Archive(zip) = &mut archive else {
             unreachable!()
@@ -203,15 +212,65 @@ impl Registry {
             source: source.to_owned(),
             enabled: true,
         };
-        let result = self.write(entry, &bytes, cancel)?;
-        Ok(result)
+        let previous: Option<(Vec<u8>, Vec<u8>)> = self.connection.query_row(
+            "SELECT digest, package FROM extensions WHERE store=?1 AND id=?2",
+            params![store, id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let permissions = super::permissions::Permissions::from_manifest(&manifest);
+        let increased = if let Some((_, previous)) = &previous {
+            let mut file = tempfile::tempfile()?;
+            file.write_all(previous)?;
+            file.rewind()?;
+            let old = Package::open_archive(file)?.manifest()?;
+            permissions.increases(&super::permissions::Permissions::from_manifest(&old))
+        } else { false };
+        let request = super::permissions::InstallRequest {
+            name: entry.name.clone(), version: entry.version.clone(), permissions,
+            updating: previous.is_some(), increased,
+            confirmation_required: previous.is_none() || increased,
+        };
+        check_cancelled(cancel)?;
+        Ok(PreparedInstall {
+            entry, package: bytes, expected_digest: previous.map(|value| value.0), request,
+        })
     }
 
-    pub(super) fn write(
+    /// Only this explicit consent gate can persist a newly verified package.
+    pub fn confirm_install(
         &mut self,
-        mut entry: Entry,
-        package: &[u8],
+        mut prepared: PreparedInstall,
+        approved: bool,
         cancel: &AtomicBool,
+    ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
+        check_cancelled(cancel)?;
+        if prepared.request.confirmation_required && !approved {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "拡張機能のインストールをキャンセルしました。").into());
+        }
+        if prepared.request.increased { prepared.entry.enabled = false; }
+        self.write_checked(prepared.entry, &prepared.package, cancel,
+            Some(prepared.expected_digest), !prepared.request.increased)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_verified(
+        &mut self, store: &str, id: &str, source: &str,
+        package: tempfile::NamedTempFile, cancel: &AtomicBool,
+    ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
+        let prepared = self.prepare_verified(store, id, source, package, cancel)?;
+        self.confirm_install(prepared, true, cancel)
+    }
+
+    #[cfg(test)]
+    pub(super) fn write(
+        &mut self, entry: Entry, package: &[u8], cancel: &AtomicBool,
+    ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
+        self.write_checked(entry, package, cancel, None, true)
+    }
+
+    fn write_checked(
+        &mut self, mut entry: Entry, package: &[u8], cancel: &AtomicBool,
+        expected: Option<Option<Vec<u8>>>, preserve_enabled: bool,
     ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
         let version = version_parts(&entry.store, &entry.version)?;
         let digest = Sha256::digest(package);
@@ -226,8 +285,13 @@ impl Registry {
             )
             .optional()?;
         check_cancelled(cancel)?;
+        if let Some(expected) = expected {
+            if previous.as_ref().map(|value| &value.1) != expected.as_ref() {
+                return Err(invalid("extension changed while awaiting permission; retry installation").into());
+            }
+        }
         if let Some((old_version, old_digest, enabled)) = &previous {
-            entry.enabled = *enabled;
+            if preserve_enabled { entry.enabled = *enabled; }
             if version < version_parts(&entry.store, old_version)? {
                 return Err(
                     invalid("the store package is older than the installed extension").into(),
@@ -242,7 +306,7 @@ impl Registry {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (store, id) DO UPDATE SET
                  name = excluded.name, version = excluded.version, source = excluded.source,
-                 digest = excluded.digest, package = excluded.package",
+                 digest = excluded.digest, package = excluded.package, enabled = excluded.enabled",
             params![
                 entry.store,
                 entry.id,
@@ -344,6 +408,55 @@ fn version_parts(store: &str, version: &str) -> io::Result<[u32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn consent_package(directory: &Path, version: &str, permissions: &[&str]) -> tempfile::NamedTempFile {
+        let package = tempfile::NamedTempFile::new_in(directory).unwrap();
+        let mut archive = zip::ZipWriter::new(package);
+        archive.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        let manifest = serde_json::json!({"manifest_version": 3, "name": "Consent test", "version": version,
+            "permissions": permissions, "browser_specific_settings": {"gecko": {"id": "consent"}}});
+        archive.write_all(manifest.to_string().as_bytes()).unwrap();
+        archive.finish().unwrap()
+    }
+
+    #[test]
+    fn permission_consent_precedes_save_and_increased_updates_are_disabled() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut registry = Registry::open(profile.path()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let package = consent_package(registry.directory(), "1", &["storage"]);
+        let prepared = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        assert!(prepared.request.confirmation_required);
+        assert!(registry.entries().unwrap().is_empty());
+        assert!(registry.confirm_install(prepared, false, &cancel).is_err());
+        assert!(registry.entries().unwrap().is_empty());
+        let package = consent_package(registry.directory(), "1", &["storage"]);
+        let prepared = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        assert!(matches!(registry.confirm_install(prepared, true, &cancel), Ok(InstallOutcome::Installed(entry)) if entry.enabled));
+        let package = consent_package(registry.directory(), "2", &["storage"]);
+        let prepared = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        assert!(!prepared.request.confirmation_required);
+        assert!(matches!(registry.confirm_install(prepared, false, &cancel), Ok(InstallOutcome::Updated(entry)) if entry.enabled));
+        let package = consent_package(registry.directory(), "3", &["storage", "<all_urls>"]);
+        let prepared = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        assert!(prepared.request.increased && prepared.request.confirmation_required);
+        assert!(matches!(registry.confirm_install(prepared, true, &cancel), Ok(InstallOutcome::Updated(entry)) if !entry.enabled));
+        assert!(!registry.entries().unwrap()[0].enabled);
+    }
+
+    #[test]
+    fn permission_decision_cannot_replace_an_extension_changed_in_another_window() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut registry = Registry::open(profile.path()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let package = consent_package(registry.directory(), "1", &[]);
+        let first = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        let package = consent_package(registry.directory(), "2", &["storage"]);
+        let second = registry.prepare_verified("firefox", "consent", "https://example.test/", package, &cancel).unwrap();
+        registry.confirm_install(first, true, &cancel).unwrap();
+        assert!(registry.confirm_install(second, true, &cancel).is_err());
+        assert_eq!(registry.entries().unwrap()[0].version, "1");
+    }
     use std::io::Write;
 
     fn entry(store: &str, version: &str) -> Entry {

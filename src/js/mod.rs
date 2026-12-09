@@ -5,10 +5,10 @@ mod runtime;
 pub(crate) use runtime::dom::{ExtensionRequestFilter, RequestDecision};
 mod value;
 
-pub(crate) use runtime::{history, windows};
+pub use bigint::BigInt;
 pub use runtime::{Limits, Realm, ScriptPage};
 pub(crate) use runtime::{ParserResources, PointerClick};
-pub use bigint::BigInt;
+pub(crate) use runtime::{history, windows};
 pub use value::{JsString, Symbol, Value};
 
 pub fn check_script(source: &str) -> Result<(), Error> {
@@ -56,10 +56,28 @@ impl Error {
     }
 
     fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        let message = message.into();
+        if crate::diagnostics::enabled() {
+            match kind {
+                ErrorKind::Reference => {
+                    if let Some(name) = message.strip_suffix(" is not defined") {
+                        crate::diagnostics::record("js-global", name);
+                    }
+                }
+                ErrorKind::Type => {
+                    if let Some(rest) = message.strip_prefix("property or binding \"")
+                        && let Some((name, _)) = rest.split_once("\" is not callable")
+                    {
+                        crate::diagnostics::record("js-method", name);
+                    }
+                }
+                _ => (),
+            }
+        }
         Self {
             kind,
             offset: None,
-            message: message.into(),
+            message,
         }
     }
 }

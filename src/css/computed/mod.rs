@@ -1,4 +1,6 @@
 mod animation;
+mod transition;
+pub(crate) use transition::TransitionState;
 mod grid;
 mod paint_image;
 mod rollback;
@@ -74,6 +76,7 @@ keywords!(Display: "none" => None, "contents" => Contents, "inline" => Inline, "
 keywords!(BoxSizing: "content-box" => Content, "border-box" => Border);
 keywords!(TextTransform: "none" => None, "uppercase" => Uppercase, "lowercase" => Lowercase, "capitalize" => Capitalize);
 keywords!(WhiteSpace: "normal" => Normal, "nowrap" => NoWrap, "pre" => Pre, "pre-wrap" => PreWrap, "pre-line" => PreLine);
+keywords!(TextOverflow: "clip" => Clip, "ellipsis" => Ellipsis);
 keywords!(OverflowWrap: "normal" => Normal, "break-word" => BreakWord, "anywhere" => Anywhere);
 keywords!(WordBreak: "normal" => Normal, "break-word" => BreakWord, "break-all" => BreakAll);
 keywords!(UserSelect: "auto" => Auto, "none" => None, "text" => Text, "all" => All);
@@ -93,7 +96,7 @@ keywords!(FlexWrap: "nowrap" => NoWrap, "wrap" => Wrap, "wrap-reverse" => WrapRe
 keywords!(Alignment: "stretch" => Stretch, "normal" => Normal, "auto" => Auto, "start" => Start, "end" => End,
     "flex-start" => FlexStart, "flex-end" => FlexEnd, "center" => Center, "space-between" => SpaceBetween,
     "space-around" => SpaceAround, "space-evenly" => SpaceEvenly, "baseline" => Baseline);
-keywords!(Position: "static" => Static, "relative" => Relative, "absolute" => Absolute, "fixed" => Fixed);
+keywords!(Position: "static" => Static, "relative" => Relative, "absolute" => Absolute, "fixed" => Fixed, "sticky" => Sticky);
 keywords!(Overflow: "visible" => Visible, "hidden" => Hidden, "clip" => Clip, "auto" => Auto, "scroll" => Scroll);
 keywords!(ListStyleType: "none" => None, "disc" => Disc, "circle" => Circle, "square" => Square,
     "decimal" => Decimal, "decimal-leading-zero" => DecimalLeadingZero,
@@ -156,6 +159,8 @@ impl LineHeight {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Font {
+    #[serde(default)]
+    pub(crate) web_context: Option<u64>,
     pub family: String,
     pub size: f64,
     pub weight: i32,
@@ -241,6 +246,7 @@ pub struct ComputedStyle {
     pub opacity: f64,
     pub(crate) isolate: bool,
     animation: animation::Animation,
+    transition: transition::Transitions,
     pub radius: [[Length; 2]; 4],
     pub object_fit: ObjectFit,
     pub object_position: [Length; 2],
@@ -251,6 +257,12 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     pub line_height: LineHeight,
     pub white_space: WhiteSpace,
+    pub text_overflow: TextOverflow,
+    pub line_clamp: Option<usize>,
+    pub(crate) legacy_line_clamp: Option<usize>,
+    pub(crate) legacy_box: bool,
+    pub(crate) legacy_box_vertical: bool,
+    pub(crate) color_scheme: ColorScheme,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub writing_mode: WritingMode,
@@ -329,6 +341,7 @@ impl Default for ComputedStyle {
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             font: Font {
+                web_context: None,
                 family: "serif".to_string(),
                 size: 16.0,
                 weight: 400,
@@ -345,6 +358,7 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             isolate: false,
             animation: animation::Animation::default(),
+            transition: transition::Transitions::default(),
             radius: [[Length::ZERO; 2]; 4],
             object_fit: ObjectFit::Fill,
             object_position: [Length::percent(0.5), Length::percent(0.5)],
@@ -355,6 +369,12 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             line_height: LineHeight::Normal,
             white_space: WhiteSpace::Normal,
+            text_overflow: TextOverflow::Clip,
+            line_clamp: None,
+            legacy_line_clamp: None,
+            legacy_box: false,
+            legacy_box_vertical: false,
+            color_scheme: ColorScheme::Normal,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             writing_mode: WritingMode::HorizontalTb,
@@ -452,7 +472,7 @@ impl Cascade {
     ) -> Rc<ComputedStyle> {
         let entries = self.ordered(document, node, forms);
         if !self.share_styles {
-            return Rc::new(self.compute_entries(
+            return self.sample_transitions(node, Rc::new(self.compute_entries(
                 entries,
                 document,
                 node,
@@ -460,12 +480,12 @@ impl Cascade {
                 root_font,
                 viewport,
                 false,
-            ));
+            )));
         }
         let (signature, signature_high) = style_signature(document, node, &entries);
         let key = (Rc::as_ptr(parent) as usize, signature, signature_high);
         if let Some(shared) = self.style_cache.borrow().get(&key) {
-            return Rc::clone(shared);
+            return self.sample_transitions(node, Rc::clone(shared));
         }
         let computed = Rc::new(self.compute_entries(
             entries,
@@ -480,7 +500,16 @@ impl Cascade {
         if cache.len() < 8192 {
             cache.insert(key, Rc::clone(&computed));
         }
-        computed
+        drop(cache);
+        self.sample_transitions(node, computed)
+    }
+
+    fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+        let Some(transitions) = &self.transitions else { return style; };
+        let (style, active) = transitions.borrow_mut().sample_shared(node, style, self.animation_time,
+            super::media::prefers_reduced_motion());
+        if active { self.pending_animation.set(true); }
+        style
     }
 
     pub(crate) fn computed_with_forms(
@@ -493,7 +522,9 @@ impl Cascade {
         forms: Option<&FormState>,
     ) -> ComputedStyle {
         let entries = self.ordered(document, node, forms);
-        self.compute_entries(entries, document, node, parent, root_font, viewport, false)
+        let style = self.compute_entries(entries, document, node, parent, root_font, viewport, false);
+        if self.transitions.is_none() { return style; }
+        (*self.sample_transitions(node, Rc::new(style))).clone()
     }
 
     pub(crate) fn computed_pseudo(
@@ -581,6 +612,9 @@ impl Cascade {
             .collect::<Vec<_>>();
         let is_root = !pseudo && document.node(node).parent == Some(Document::ROOT);
         let container = self.container_units(document, node, viewport, pseudo, parent.writing_mode != WritingMode::HorizontalTb);
+        rollback::apply(&mut result, &resolved, parent, &initial,
+            Units { font: parent.font.size, root: root_font, container, viewport },
+            rollback::Pass::ColorScheme);
         rollback::apply(
             &mut result,
             &resolved,
@@ -671,6 +705,7 @@ impl Cascade {
             result.overflow_x = compute(result.overflow_x);
             result.overflow_y = compute(result.overflow_y);
         }
+        result.font.web_context = self.web_font_context;
         result.font.language = document
             .node(node)
             .attribute("lang")
@@ -716,6 +751,7 @@ impl ComputedStyle {
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
             color: parent.color,
+            color_scheme: parent.color_scheme,
             text_gradient: parent.text_gradient.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
@@ -745,6 +781,14 @@ impl ComputedStyle {
         initial: &Self,
         units: Units,
     ) -> bool {
+        let scheme_values;
+        let input = if contains_function(input, "light-dark") {
+            scheme_values = match resolve_light_dark(input, self.color_scheme.is_dark()) {
+                Some(value) => value,
+                None => return false,
+            };
+            scheme_values.as_slice()
+        } else { input };
         let values = non_space(input);
         let first = match values.as_slice() {
             [value] => Some(*value),
@@ -796,7 +840,30 @@ impl ComputedStyle {
                 self.right_to_left = rtl;
                 return true;
             }
-            "display" => parsed!(display, Display),
+            "display" => {
+                if let Some(style) = wide(false) {
+                    self.display = style.display;
+                    self.legacy_box = style.legacy_box;
+                    return true;
+                }
+                if let Some(display) = first.and_then(Display::parse) {
+                    self.display = display;
+                    self.legacy_box = false;
+                    return true;
+                }
+                if matches!(word.as_deref(), Some("-webkit-box" | "-webkit-inline-box")) {
+                    self.display = if word.as_deref() == Some("-webkit-inline-box") { Display::InlineBlock } else { Display::Block };
+                    self.legacy_box = true;
+                    return true;
+                }
+            }
+            "text-overflow" => parsed!(text_overflow, TextOverflow),
+            "line-clamp" => field!(line_clamp, false, first.and_then(clamp_lines)),
+            "-webkit-line-clamp" => field!(legacy_line_clamp, false, first.and_then(clamp_lines)),
+            "-webkit-box-orient" => field!(legacy_box_vertical, false, match word.as_deref() {
+                Some("vertical") => Some(true), Some("horizontal") => Some(false), _ => None,
+            }),
+            "color-scheme" => field!(color_scheme, true, ColorScheme::parse(&values)),
             "container-name" => field!(container_names, false, container_names(&values)),
             "container-type" => parsed!(container_type, ContainerType),
             "container" => {
@@ -979,6 +1046,13 @@ impl ComputedStyle {
                     _ => None,
                 }
             ),
+            "transition" => field!(transition, false, transition::Transitions::shorthand(input)),
+            "transition-property" => field!(transition.properties, false,
+                transition::list(input, transition::property).filter(|names| names.len() == 1 || !names.iter().any(|name| name == "none"))),
+            "transition-duration" => field!(transition.durations, false,
+                transition::list(input, |v| animation::seconds(v).filter(|v| *v >= 0.0))),
+            "transition-delay" => field!(transition.delays, false, transition::list(input, animation::seconds)),
+            "transition-timing-function" => field!(transition.timings, false, transition::list(input, animation::Timing::parse)),
             "animation-name" => field!(animation.name, false, first.and_then(animation::animation_name)),
             "animation-fill-mode" => field!(animation.fill, false, first.and_then(animation::Fill::parse)),
             "animation-duration" => field!(animation.duration, false, first.and_then(animation::seconds).filter(|time| *time >= 0.0)),
@@ -1837,6 +1911,17 @@ impl ComputedStyle {
                 }
             }
             other => {
+                if crate::diagnostics::enabled() && !STYLE_NAMES.contains(&other)
+                    && !other.starts_with("--") {
+                    let kind = match first {
+                        Some(Component::Function { .. }) => "function",
+                        Some(Component::Token(Token::Number(_) | Token::Percentage(_) | Token::Dimension(..))) => "number",
+                        Some(Component::Token(Token::Ident(_))) => "keyword",
+                        Some(Component::Token(Token::String(_))) => "string",
+                        _ => "list",
+                    };
+                    crate::diagnostics::record("css-property", &format!("{other}:{kind}"));
+                }
                 if let Some(index) = side(other) {
                     if let Some(style) = wide(false) {
                         self.inset[index] = style.inset[index];
@@ -2017,6 +2102,7 @@ fn font_shorthand(
     units: Units,
 ) -> Option<(Font, FontLineHeight)> {
     let mut font = Font {
+        web_context: None,
         family: String::from("serif"),
         size: 16.0,
         weight: 400,
@@ -2170,6 +2256,13 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
     {
         return false;
     }
+    let resolved;
+    let value = if contains_function(value, "env") {
+        resolved = match substitute(value, &HashMap::new(), &mut HashSet::new(), &mut 8192, 0) {
+            Some(value) => value, None => return false,
+        };
+        resolved.as_slice()
+    } else { value };
     test.apply(name, value, &initial, &initial, units)
 }
 
@@ -2673,6 +2766,17 @@ fn substitute(
                     )?,
                 });
             }
+            Component::Function { name, arguments } if name.eq_ignore_ascii_case("env") => {
+                let mut parts = arguments.splitn(2, |item| matches!(item, Component::Token(Token::Comma)));
+                let key = non_space(parts.next()?);
+                let [key] = key.as_slice() else { return None };
+                let key = ident(key)?;
+                if matches!(key, "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left") {
+                    result.extend(super::syntax::group("0px"));
+                } else {
+                    result.extend(substitute(parts.next()?, values, stack, remaining, depth + 1)?);
+                }
+            }
             Component::Function { name, arguments } => result.push(Component::Function {
                 name: name.clone(),
                 arguments: substitute(arguments, values, stack, remaining, depth + 1)?,
@@ -2765,7 +2869,7 @@ fn clip_rect(value: &Component, units: Units) -> Option<Option<[Option<Length>; 
 fn contains_var(value: &[Component]) -> bool {
     value.iter().any(|component| match component {
         Component::Function { name, arguments } => {
-            name.eq_ignore_ascii_case("var") || contains_var(arguments)
+            name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env") || contains_var(arguments)
         }
         _ => false,
     })
@@ -2811,4 +2915,83 @@ fn style_signature(document: &Document, node: NodeId, entries: &[Entry<'_>]) -> 
         language.hash(&mut high);
     }
     (low.finish(), high.finish())
+}
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColorScheme { Normal, Light, Dark, Both, OnlyLight, OnlyDark }
+
+impl ColorScheme {
+    fn parse(values: &[&Component]) -> Option<Self> {
+        let names = values.iter().map(|v| ident(v).map(str::to_ascii_lowercase)).collect::<Option<Vec<_>>>()?;
+        let mut light = false;
+        let mut dark = false;
+        let mut only = false;
+        for name in &names {
+            match name.as_str() {
+                "normal" if names.len() == 1 => return Some(Self::Normal),
+                "light" if !light => light = true,
+                "dark" if !dark => dark = true,
+                "only" if !only => only = true,
+                _ => return None,
+            }
+        }
+        match (light, dark, only) {
+            (true, true, _) => Some(Self::Both),
+            (true, false, false) => Some(Self::Light),
+            (false, true, false) => Some(Self::Dark),
+            (true, false, true) => Some(Self::OnlyLight),
+            (false, true, true) => Some(Self::OnlyDark),
+            _ => None,
+        }
+    }
+    fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::OnlyDark)
+            || self == Self::Both && super::media::prefers_dark()
+    }
+    fn as_css(self) -> &'static str {
+        match self { Self::Normal => "normal", Self::Light => "light", Self::Dark => "dark",
+            Self::Both => "light dark", Self::OnlyLight => "only light", Self::OnlyDark => "only dark" }
+    }
+}
+
+fn clamp_lines(value: &Component) -> Option<Option<usize>> {
+    match value {
+        Component::Token(Token::Ident(word)) if word.eq_ignore_ascii_case("none") => Some(None),
+        Component::Token(Token::Number(value)) if value.integer && value.value.is_finite()
+            && value.value >= 1.0 && value.value <= 1_000_000.0 => Some(Some(value.value as usize)),
+        _ => None,
+    }
+}
+
+fn contains_function(input: &[Component], function: &str) -> bool {
+    input.iter().any(|value| match value {
+        Component::Function { name, arguments } => name.eq_ignore_ascii_case(function) || contains_function(arguments, function),
+        Component::Block { values, .. } => contains_function(values, function),
+        _ => false,
+    })
+}
+
+fn resolve_light_dark(input: &[Component], dark: bool) -> Option<Vec<Component>> {
+    fn resolve(input: &[Component], dark: bool, depth: usize) -> Option<Vec<Component>> {
+        if depth > 32 { return None; }
+        let mut output = Vec::with_capacity(input.len());
+        for value in input {
+            output.push(match value {
+                Component::Function { name, arguments } if name.eq_ignore_ascii_case("light-dark") => {
+                    let arguments = resolve(arguments, dark, depth + 1)?;
+                    let values = non_space(&arguments);
+                    let [light, Component::Token(Token::Comma), shade] = values.as_slice() else { return None };
+                    color(light, Color::BLACK)?;
+                    color(shade, Color::BLACK)?;
+                    (if dark { *shade } else { *light }).clone()
+                }
+                Component::Function { name, arguments } => Component::Function { name: name.clone(), arguments: resolve(arguments, dark, depth + 1)? },
+                Component::Block { open, values } => Component::Block { open: *open, values: resolve(values, dark, depth + 1)? },
+                value => value.clone(),
+            });
+        }
+        Some(output)
+    }
+    resolve(input, dark, 0)
 }

@@ -59,6 +59,10 @@ pub(in crate::js) struct Pattern {
 }
 
 impl Pattern {
+    pub(super) fn serialized_size(&self) -> usize {
+        self.source.len().saturating_add(self.flags.len())
+    }
+
     pub(in crate::js) fn parse(source: String, flags: String) -> Result<Self, Error> {
         let mut seen = 0u8;
         for ch in flags.chars() {

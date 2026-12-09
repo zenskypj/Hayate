@@ -175,7 +175,7 @@ impl Realm {
             };
             if matches!(
                 name.to_string_lossy().as_str(),
-                "values" | "constructor" | "toString" | "toLocaleString"
+                "values" | "constructor" | "toString" | "toLocaleString" | "indexOf" | "fill"
             ) {
                 continue;
             }
@@ -198,9 +198,9 @@ impl Realm {
             ObjectKind::ArrayBuffer(bytes) => Some(bytes),
             ObjectKind::TypedArray(view) | ObjectKind::DataView(view) => {
                 let ObjectKind::ArrayBuffer(bytes) = &self.objects[view.buffer.0].kind else {
-                    unreachable!("typed array backing object is a buffer");
+                    return None;
                 };
-                Some(&bytes[view.offset..view.offset + view.byte_length()])
+                bytes.get(view.offset..view.offset.checked_add(view.byte_length())?)
             }
             _ => None,
         }
@@ -208,9 +208,18 @@ impl Realm {
 
     pub(super) fn byte_view_mut(&mut self, view: View) -> &mut [u8] {
         let ObjectKind::ArrayBuffer(bytes) = &mut self.objects[view.buffer.0].kind else {
-            unreachable!("typed array backing object is a buffer");
+            return &mut [];
         };
-        &mut bytes[view.offset..view.offset + view.byte_length()]
+        bytes.get_mut(view.offset..view.offset + view.byte_length()).unwrap_or(&mut [])
+    }
+
+    pub(super) fn buffer_attached(&self, buffer: ObjectId) -> bool {
+        matches!(self.objects[buffer.0].kind, ObjectKind::ArrayBuffer(_))
+    }
+
+    pub(super) fn require_attached_buffer(&self, buffer: ObjectId) -> RuntimeResult<()> {
+        if self.buffer_attached(buffer) { Ok(()) }
+        else { Err(Error::new(ErrorKind::Type, "The ArrayBuffer is detached").into()) }
     }
 
     pub(super) fn array_buffer(&mut self, bytes: Vec<u8>) -> RuntimeResult<ObjectId> {
@@ -307,6 +316,7 @@ impl Realm {
         let ObjectKind::DataView(view) = self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "DataView receiver required").into());
         };
+        if !matches!(method, DataViewMethod::Buffer) { self.require_attached_buffer(view.buffer)?; }
         let (element, write) = match method {
             DataViewMethod::Buffer => return Ok(Value::Object(view.buffer)),
             DataViewMethod::ByteLength => return Ok(Value::Number(view.length as f64)),
@@ -323,6 +333,7 @@ impl Realm {
         let little_endian = arg(if write { 2 } else { 1 }).truthy();
         let reverse = little_endian != cfg!(target_endian = "little");
         let size = element.size();
+        self.require_attached_buffer(view.buffer)?;
         if offset > view.length || view.length - offset < size {
             return Err(Error::new(ErrorKind::Range, "DataView access is out of bounds").into());
         }
@@ -354,7 +365,7 @@ impl Realm {
     }
 
     pub(super) fn write_typed_element(&mut self, view: View, index: usize, number: f64) {
-        if index < view.length {
+        if index < view.length && self.buffer_attached(view.buffer) {
             let size = view.element.size();
             view.element.write(
                 number,
@@ -400,6 +411,7 @@ impl Realm {
             } else {
                 self.buffer_index(arg(2), limit - offset)?
             };
+            self.require_attached_buffer(buffer)?;
             let id = self.object(ObjectKind::DataView(View {
                 buffer,
                 offset,
@@ -416,6 +428,12 @@ impl Realm {
         let element = typed.unwrap_or(Element::U8);
         let size = element.size();
         let bytes = if let Value::Object(id) = arg(0) {
+            if matches!(self.objects[id.0].kind, ObjectKind::DetachedArrayBuffer) {
+                self.require_attached_buffer(id)?;
+            }
+            if let ObjectKind::TypedArray(view) | ObjectKind::DataView(view) = self.objects[id.0].kind {
+                self.require_attached_buffer(view.buffer)?;
+            }
             if typed.is_some()
                 && let ObjectKind::ArrayBuffer(bytes) = &self.objects[id.0].kind
             {
@@ -432,6 +450,7 @@ impl Realm {
                 } else {
                     self.buffer_index(arg(2), remaining)?
                 };
+                self.require_attached_buffer(id)?;
                 return self.byte_view(View {
                     buffer: id,
                     offset,
@@ -548,10 +567,12 @@ impl Realm {
         let ObjectKind::TypedArray(view) = self.objects[array.0].kind else {
             return Err(Error::new(ErrorKind::Type, "typed array receiver required").into());
         };
+        self.require_attached_buffer(view.buffer)?;
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
             Method::IndexOf => {
                 let start = relative(self.as_number(arg(1))?, view.length);
+                self.require_attached_buffer(view.buffer)?;
                 let Value::Number(search) = arg(0) else {
                     return Ok(Value::Number(-1.0));
                 };
@@ -574,6 +595,7 @@ impl Realm {
                     relative(self.as_number(arg(2))?, view.length)
                 };
                 self.charge(1 + end.saturating_sub(start) / 8)?;
+                self.require_attached_buffer(view.buffer)?;
                 let size = view.element.size();
                 let bytes = &mut self.byte_view_mut(view)[start * size..end.max(start) * size];
                 for bytes in bytes.chunks_exact_mut(size) {
@@ -588,6 +610,7 @@ impl Realm {
                 } else {
                     relative(self.as_number(arg(1))?, view.length)
                 };
+                self.require_attached_buffer(view.buffer)?;
                 self.byte_view(View {
                     buffer: view.buffer,
                     offset: view.offset + start * view.element.size(),
@@ -598,6 +621,9 @@ impl Realm {
             Method::Set => {
                 let offset = self.buffer_index(arg(1), view.length)?;
                 let source = self.to_object(arg(0))?;
+                if let ObjectKind::TypedArray(source_view) = self.objects[source.0].kind {
+                    self.require_attached_buffer(source_view.buffer)?;
+                }
                 let length = self.array_like_length(source)? as usize;
                 if length > view.length - offset {
                     return Err(
@@ -605,6 +631,7 @@ impl Realm {
                     );
                 }
                 let bytes = self.array_like_bytes(source, length, view.element)?;
+                self.require_attached_buffer(view.buffer)?;
                 let size = view.element.size();
                 self.byte_view_mut(view)[offset * size..(offset + length) * size]
                     .copy_from_slice(&bytes);

@@ -1125,11 +1125,14 @@ fn builtin_settings_page_is_addressable_and_renders() {
     let link = page
         .document()
         .walk(kaze::html::Document::ROOT)
-        .find_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
+        .filter_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
+        .find(|link| link.query().is_some_and(|query| query.contains("theme=")))
         .expect("a settings option link");
     assert_eq!(link.scheme(), "kaze");
     assert_eq!(link.path(), "settings");
     assert!(link.query().is_some_and(|query| query.contains("theme=")));
+    let clear = network.load(address("kaze:settings?clear_data=1").unwrap(), &cancel).unwrap();
+    assert_eq!(clear.url().query(), Some("clear_data=1"), "the browser chrome must see the request for its confirmation dialog");
 }
 
 #[test]

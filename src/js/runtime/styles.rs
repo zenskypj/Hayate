@@ -678,6 +678,7 @@ impl Realm {
         let mut cascade =
             Cascade::for_viewport_with_styles(&dom.document, dom.viewport, &dom.css_resources);
         cascade.animation_time = dom.animation_start.map(|start| start.elapsed().as_secs_f64());
+        cascade.transitions = Some(std::rc::Rc::clone(&dom.css_transitions));
         cascade.add_user_agent_css(USER_AGENT_CSS);
         if cascade.has_container_queries {
             let key = (dom.document.revision, dom.forms.revision, dom.viewport);

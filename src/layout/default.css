@@ -79,3 +79,5 @@ select {
     font-family: sans-serif;
     overflow: hidden;
 }
+
+select[multiple] { height: 6em }
