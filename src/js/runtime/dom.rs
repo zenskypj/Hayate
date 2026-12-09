@@ -27,6 +27,7 @@ pub(super) mod mutation_observer;
 pub(super) mod parser;
 pub(super) mod path2d;
 mod position;
+mod ranges;
 pub(super) mod resize_observer;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
 use extension_worlds::Worlds;
@@ -41,6 +42,8 @@ use std::{
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DomMethod {
+    LiveCursor,
+    SplitText,
     Element,
     HtmlElement,
     Text,
@@ -141,6 +144,8 @@ pub(super) enum DomMethod {
 impl DomMethod {
     fn name(self) -> &'static str {
         match self {
+            Self::LiveCursor => "DOM cursor",
+            Self::SplitText => "splitText",
             Self::Node => "Node",
             Self::Document => "Document",
             Self::Element => "Element",
@@ -308,6 +313,7 @@ impl DomMethod {
     fn applies_to(self, node: &crate::html::Node, active_document: bool) -> bool {
         match self {
             Self::Node
+            | Self::LiveCursor
             | Self::Document
             | Self::DocumentFragment
             | Self::CreateHtmlDocument
@@ -411,6 +417,7 @@ impl DomMethod {
                 node.kind,
                 NodeKind::Text(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }
             ),
+            Self::SplitText => matches!(node.kind, NodeKind::Text(_)),
             Self::CreateDocument | Self::CreateDocumentType => false,
             Self::XmlSerializer | Self::SerializeHtml => true,
         }
@@ -2065,7 +2072,6 @@ impl Realm {
         for name in ["onhashchange", "onpopstate", "onunload"] {
             let _ = self.set_property(ObjectId(0), name.into(), Value::Null);
         }
-        let _ = self.evaluate(include_str!("dom_extras.js"));
         let location = self.builtin(ObjectKind::Location);
         for (name, method, length) in [
             ("assign", LocationMethod::Assign, 1.0),
@@ -2539,6 +2545,8 @@ impl Realm {
         self.install_builtin_method(serializer_prototype, "serializeToString", serialize);
         self.xml_serializer_prototype = Some(serializer_prototype);
         let _ = self.evaluate(include_str!("dom_character_data.js"));
+        let split_text = self.function_builtin("splitText", 1, Native::Dom(DomMethod::SplitText));
+        self.install_builtin_method(text_prototype, "splitText", split_text);
         // Event handler content properties, so `"onclick" in element` mirrors a
         // browser. Frameworks probe these before choosing how to bind events.
         const EVENT_HANDLERS: [&str; 63] = [
@@ -2873,6 +2881,13 @@ impl Realm {
             animations: Vec::new(),
             named_elements: std::cell::RefCell::new(None),
         });
+        // Install on Document.prototype only after the native DOM interfaces
+        // and backing tree exist. Keep the cursor helper private to this closure.
+        let cursor = self.function_builtin("DOM cursor", 3, Native::Dom(DomMethod::LiveCursor));
+        if let Ok(install) = self.evaluate(include_str!("dom_extras.js")) {
+            let _ = self.call(install, Value::Undefined, vec![Value::Object(cursor)]);
+        }
+        self.install_stream_extras();
         self.installing = installing;
         // DOM installation happens after the core library and is part of the
         // environment, not page allocations.
@@ -4078,9 +4093,11 @@ impl Realm {
             match document.node(child).kind.clone() {
                 NodeKind::Text(text) => {
                     if let Some(target) = previous {
-                        if let Some(content) = document.text_mut(target) {
-                            content.push_str(&text);
-                        }
+                        let length = document
+                            .text_mut(target)
+                            .map_or(0, |content| content.encode_utf16().count());
+                        document.replace_character_data(target, length, 0, &text);
+                        document.cursor_merge(child, target, length);
                         document.remove_child(node, child);
                     } else if text.is_empty() {
                         document.remove_child(node, child);
@@ -4789,6 +4806,9 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        if matches!(method, DomMethod::LiveCursor) {
+            return self.live_cursor_native(arguments);
+        }
         if matches!(method, DomMethod::GetTitle | DomMethod::SetTitle) {
             let node = self.node_id(&receiver)?;
             let document = &self.dom.as_ref().unwrap().document;
@@ -5057,6 +5077,12 @@ impl Realm {
                 self.normalize_node(node);
                 Ok(Value::Undefined)
             }
+            DomMethod::SplitText => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "splitText requires an offset").into());
+                }
+                self.split_text_node(node, arg(0))
+            }
             DomMethod::SubstringData
             | DomMethod::AppendData
             | DomMethod::InsertData
@@ -5109,42 +5135,36 @@ impl Realm {
                     }
                     DomMethod::AppendData => {
                         let data = self.as_string(arg(0))?.to_string_lossy();
-                        let mut updated = current;
-                        updated.push_str(&data);
                         self.allocate()?;
                         self.dom
                             .as_mut()
                             .unwrap()
                             .document
-                            .replace_text(node, updated);
+                            .replace_character_data(node, length, 0, &data);
                         Ok(Value::Undefined)
                     }
                     DomMethod::InsertData => {
                         let data = self.as_string(arg(1))?.to_string_lossy();
-                        let mut updated = String::from_utf16_lossy(&characters[..offset]);
-                        updated.push_str(&data);
-                        updated.push_str(&String::from_utf16_lossy(&characters[offset..]));
                         self.allocate()?;
                         self.dom
                             .as_mut()
                             .unwrap()
                             .document
-                            .replace_text(node, updated);
+                            .replace_character_data(node, offset, 0, &data);
                         Ok(Value::Undefined)
                     }
                     DomMethod::DeleteData | DomMethod::ReplaceData => {
-                        let end = offset.saturating_add(count).min(length);
-                        let mut updated = String::from_utf16_lossy(&characters[..offset]);
-                        if matches!(method, DomMethod::ReplaceData) {
-                            updated.push_str(&self.as_string(arg(2))?.to_string_lossy());
-                        }
-                        updated.push_str(&String::from_utf16_lossy(&characters[end..]));
+                        let data = if matches!(method, DomMethod::ReplaceData) {
+                            self.as_string(arg(2))?.to_string_lossy()
+                        } else {
+                            String::new()
+                        };
                         self.allocate()?;
                         self.dom
                             .as_mut()
                             .unwrap()
                             .document
-                            .replace_text(node, updated);
+                            .replace_character_data(node, offset, count, &data);
                         Ok(Value::Undefined)
                     }
                     _ => unreachable!(),
@@ -5806,7 +5826,7 @@ impl Realm {
             DomMethod::XmlSerializer => {
                 Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
             }
-            DomMethod::Text | DomMethod::Comment => {
+            DomMethod::Text | DomMethod::Comment | DomMethod::LiveCursor => {
                 Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
             }
         }

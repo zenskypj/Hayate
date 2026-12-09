@@ -2116,7 +2116,7 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
       #dark { color: light-dark(red, blue); color-scheme: dark }
       #nested { --mixed: color-mix(in srgb, light-dark(white, black) 25%, red);
                 color-scheme: only dark; background-color: var(--mixed) }
-      #unsupported { color: green; color: color-mix(in oklch, red, blue) }
+      #unsupported { color: green; color: color-mix(in --unknown-profile, red, blue) }
       #zero { color: green; color: color-mix(in srgb, red 0%, blue 0%) }
       #env { padding: env(safe-area-inset-top, 20px) env(titlebar-area-width, 12px);
              width: calc(100px - env(titlebar-area-width, 12px)); }

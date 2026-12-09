@@ -186,10 +186,11 @@ impl Document {
         let fragment = node.filter(|&node| matches!(self.node(node).kind, NodeKind::Fragment));
         if let Some(fragment) = fragment {
             for &child in &added {
+                self.cursor_remove(child, fragment, 0);
                 self.preserve_subtree_observers(fragment, child);
                 self.nodes[child.0].parent = None;
+                self.nodes[fragment.0].children.remove(0);
             }
-            self.nodes[fragment.0].children.clear();
             if self.observers.is_some() {
                 self.queue_child_list(fragment, Vec::new(), added.clone(), None, None);
             }
@@ -203,9 +204,16 @@ impl Document {
             }
         }
         for &child in &removed {
+            if let Some(index) = self.dom_children(parent).iter().position(|&id| id == child) {
+                self.cursor_remove(child, parent, index);
+            }
             self.preserve_subtree_observers(parent, child);
             self.nodes[child.0].parent = None;
+            self.nodes[parent.0].children.retain(|&id| id != child);
         }
+        let dom_index =
+            new_index.saturating_sub(usize::from(self.template_content(parent).is_some()));
+        self.cursor_insert(parent, dom_index, added.len());
         self.invalidate_stylesheet_ancestors(parent);
         self.record_custom_element_tree_change(parent, &removed, false);
         self.record_custom_element_tree_change(parent, &added, true);

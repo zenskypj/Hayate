@@ -36,11 +36,29 @@ pub(super) enum Method {
     Size,
     Add,
     Get,
+    GetOrInsert,
+    GetOrInsertComputed,
     Has,
     Delete,
     Clear,
     ForEach,
     Iterate(Iteration),
+    Union,
+    Intersection,
+    Difference,
+    SymmetricDifference,
+    IsSubsetOf,
+    IsSupersetOf,
+    IsDisjointFrom,
+}
+
+/// GetSetRecord snapshots the methods, but deliberately does not snapshot
+/// the collection: callbacks and iterator steps may change its contents.
+struct SetRecord {
+    object: Value,
+    size: f64,
+    has: Value,
+    keys: Value,
 }
 
 #[derive(Hash, Eq, PartialEq, Debug)]
@@ -165,8 +183,10 @@ impl Realm {
                     ("has", Has, 1.0),
                     ("delete", Delete, 1.0),
                     ("get", Get, 1.0),
+                    ("getOrInsert", GetOrInsert, 2.0),
+                    ("getOrInsertComputed", GetOrInsertComputed, 2.0),
                 ] {
-                    if !kind.is_map() && matches!(method, Get) {
+                    if !kind.is_map() && matches!(method, Get | GetOrInsert | GetOrInsertComputed) {
                         continue;
                     }
                     let function =
@@ -209,9 +229,31 @@ impl Realm {
                 }
             }
             if kind == Kind::Map {
-                let function = self.builtin(ObjectKind::Native(Native::Collection(kind, Get)));
-                self.collection_function(function, "get", 1.0);
-                self.install_builtin_method(prototype, "get", function);
+                for (name, method, length) in [
+                    ("get", Get, 1.0),
+                    ("getOrInsert", GetOrInsert, 2.0),
+                    ("getOrInsertComputed", GetOrInsertComputed, 2.0),
+                ] {
+                    let function =
+                        self.builtin(ObjectKind::Native(Native::Collection(kind, method)));
+                    self.collection_function(function, name, length);
+                    self.install_builtin_method(prototype, name, function);
+                }
+            } else {
+                for (name, method) in [
+                    ("union", Union),
+                    ("intersection", Intersection),
+                    ("difference", Difference),
+                    ("symmetricDifference", SymmetricDifference),
+                    ("isSubsetOf", IsSubsetOf),
+                    ("isSupersetOf", IsSupersetOf),
+                    ("isDisjointFrom", IsDisjointFrom),
+                ] {
+                    let function =
+                        self.builtin(ObjectKind::Native(Native::Collection(kind, method)));
+                    self.collection_function(function, name, 1.0);
+                    self.install_builtin_method(prototype, name, function);
+                }
             }
         }
     }
@@ -375,6 +417,41 @@ impl Realm {
                     }
                 }
             }
+            GetOrInsert | GetOrInsertComputed => {
+                let supplied = arguments.next().unwrap_or(Value::Undefined);
+                if matches!(method, GetOrInsertComputed) && !self.callable(&supplied) {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "Map insertion callback is not callable",
+                    )
+                    .into());
+                }
+                let first = canonical_key(first);
+                let key = Key::from(&first);
+                if let Some(&index) = self.collection(id).indices.get(&key) {
+                    return Ok(self.collection(id).entries[index]
+                        .as_ref()
+                        .unwrap()
+                        .1
+                        .clone());
+                }
+                let value = if matches!(method, GetOrInsertComputed) {
+                    self.call(supplied, Value::Undefined, vec![first.clone()])?
+                } else {
+                    supplied
+                };
+                // The callback can insert the same key, clear the collection,
+                // or add other keys. Re-read its index and preserve that order.
+                if let Some(&index) = self.collection(id).indices.get(&key) {
+                    self.collection_mut(id).entries[index].as_mut().unwrap().1 = value.clone();
+                } else {
+                    self.allocate()?;
+                    let collection = self.collection_mut(id);
+                    collection.indices.insert(key, collection.entries.len());
+                    collection.entries.push(Some((first, value.clone())));
+                }
+                Ok(value)
+            }
             Add => {
                 let key = Key::from(&first);
                 let value = if kind.is_map() {
@@ -424,8 +501,170 @@ impl Realm {
                 }
                 Ok(Value::Undefined)
             }
+            Union | Intersection | Difference | SymmetricDifference | IsSubsetOf | IsSupersetOf
+            | IsDisjointFrom => self.set_operation(id, method, first),
             Constructor => unreachable!(),
         }
+    }
+
+    fn get_set_record(&mut self, other: Value) -> RuntimeResult<SetRecord> {
+        if !matches!(other, Value::Object(_)) {
+            return Err(
+                Error::new(ErrorKind::Type, "Set operation requires a set-like object").into(),
+            );
+        }
+        let size = self.read_property(&other, &"size".into())?;
+        let size = self.as_number(size)?;
+        if size.is_nan() {
+            return Err(Error::new(ErrorKind::Type, "set-like size is NaN").into());
+        }
+        let size = size.trunc();
+        if size < 0.0 {
+            return Err(Error::new(ErrorKind::Range, "set-like size is negative").into());
+        }
+        let has = self.read_property(&other, &"has".into())?;
+        if !self.callable(&has) {
+            return Err(Error::new(ErrorKind::Type, "set-like has is not callable").into());
+        }
+        let keys = self.read_property(&other, &"keys".into())?;
+        if !self.callable(&keys) {
+            return Err(Error::new(ErrorKind::Type, "set-like keys is not callable").into());
+        }
+        Ok(SetRecord {
+            object: other,
+            size,
+            has,
+            keys,
+        })
+    }
+
+    fn copy_set_data(&mut self, id: ObjectId) -> RuntimeResult<Collection> {
+        self.charge(self.collection(id).entries.len())?;
+        for _ in 0..self.collection(id).indices.len() {
+            self.allocate()?;
+        }
+        Ok(Collection::from_clone(
+            Kind::Set,
+            self.collection(id)
+                .entries
+                .iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        ))
+    }
+
+    fn set_data_add(&mut self, data: &mut Collection, value: Value) -> RuntimeResult<()> {
+        let value = canonical_key(value);
+        let key = Key::from(&value);
+        if !data.indices.contains_key(&key) {
+            self.allocate()?;
+            data.indices.insert(key, data.entries.len());
+            data.entries.push(Some((value.clone(), value)));
+        }
+        Ok(())
+    }
+
+    fn set_operation(
+        &mut self,
+        id: ObjectId,
+        method: Method,
+        other: Value,
+    ) -> RuntimeResult<Value> {
+        use Method::*;
+        let other = self.get_set_record(other)?;
+        let this_size = self.collection(id).indices.len() as f64;
+        if matches!(method, IsSubsetOf) && this_size > other.size
+            || matches!(method, IsSupersetOf) && this_size < other.size
+        {
+            return Ok(Value::Boolean(false));
+        }
+        let mut result = Collection::from_clone(Kind::Set, Vec::new());
+        match method {
+            Intersection | IsSubsetOf | IsDisjointFrom
+                if matches!(method, IsSubsetOf) || this_size <= other.size =>
+            {
+                let mut position = 0;
+                // Iterate the live SetData, including keys appended by has().
+                while let Some((value, _)) = self.collection_entry(id, &mut position)? {
+                    let contained = self
+                        .call(other.has.clone(), other.object.clone(), vec![value.clone()])?
+                        .truthy();
+                    match method {
+                        IsSubsetOf if !contained => return Ok(Value::Boolean(false)),
+                        IsDisjointFrom if contained => return Ok(Value::Boolean(false)),
+                        Intersection if contained => self.set_data_add(&mut result, value)?,
+                        _ => {}
+                    }
+                }
+            }
+            Difference => {
+                // Unlike intersection's live traversal, difference calls has
+                // on the copied data even if has mutates the original Set.
+                result = self.copy_set_data(id)?;
+                if this_size <= other.size {
+                    for index in 0..result.entries.len() {
+                        let Some((value, _)) = result.entries[index].clone() else {
+                            continue;
+                        };
+                        let contained = self
+                            .call(other.has.clone(), other.object.clone(), vec![value.clone()])?
+                            .truthy();
+                        if contained {
+                            result.indices.remove(&Key::from(&value));
+                            result.entries[index] = None;
+                        }
+                    }
+                } else {
+                    let mut iterator = self.iterate_with_method(other.object, other.keys)?;
+                    while let Some(value) = iterator.next(self)? {
+                        if let Some(index) = result.indices.remove(&Key::from(&value)) {
+                            result.entries[index] = None;
+                        }
+                    }
+                }
+            }
+            Union | SymmetricDifference | Intersection | IsSupersetOf | IsDisjointFrom => {
+                let mut iterator = self.iterate_with_method(other.object, other.keys)?;
+                // Getting the iterator (including its next getter) precedes
+                // the snapshot for union and symmetricDifference.
+                if matches!(method, Union | SymmetricDifference) {
+                    result = self.copy_set_data(id)?;
+                }
+                while let Some(value) = iterator.next(self)? {
+                    let key = Key::from(&value);
+                    let contained = self.collection(id).indices.contains_key(&key);
+                    match method {
+                        Union => self.set_data_add(&mut result, value)?,
+                        Intersection if contained => self.set_data_add(&mut result, value)?,
+                        SymmetricDifference if contained => {
+                            if let Some(index) = result.indices.remove(&key) {
+                                result.entries[index] = None;
+                            }
+                        }
+                        SymmetricDifference => self.set_data_add(&mut result, value)?,
+                        IsSupersetOf if !contained => {
+                            iterator.close(self)?;
+                            return Ok(Value::Boolean(false));
+                        }
+                        IsDisjointFrom if contained => {
+                            iterator.close(self)?;
+                            return Ok(Value::Boolean(false));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        if matches!(method, IsSubsetOf | IsSupersetOf | IsDisjointFrom) {
+            return Ok(Value::Boolean(true));
+        }
+        let result = self.object(ObjectKind::Collection(Box::new(result)))?;
+        // These methods always create an intrinsic Set, ignoring species,
+        // overridden constructors and the receiver's prototype.
+        self.objects[result.0].prototype = self.clone_prototypes.get("Set").copied();
+        Ok(Value::Object(result))
     }
 
     pub(super) fn new_collection_iterator(
@@ -493,5 +732,13 @@ impl Realm {
         self.set_property(result, "done".into(), Value::Boolean(value.is_none()))?;
         self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
         Ok(Value::Object(result))
+    }
+}
+
+fn canonical_key(value: Value) -> Value {
+    if value == Value::Number(0.0) {
+        Value::Number(0.0)
+    } else {
+        value
     }
 }

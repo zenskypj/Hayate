@@ -343,9 +343,10 @@ impl Realm {
             ObjectKind::Resumable(state) => state.trace(mark),
             ObjectKind::Stream(stream) => stream.trace(mark),
             ObjectKind::StreamReader(reader) => {
-                if let Some(id) = reader {
-                    mark.object(*id);
+                if let Some(id) = reader.stream {
+                    mark.object(id);
                 }
+                mark.object(reader.closed);
             }
             ObjectKind::StreamController(controller) => mark.object(*controller),
             ObjectKind::Iterator(cursor) => cursor.trace(mark),
@@ -385,6 +386,7 @@ impl Realm {
             | ObjectKind::WindowProxy
             | ObjectKind::Math
             | ObjectKind::DomNode(_)
+            | ObjectKind::DomCursor(_)
             | ObjectKind::CssSheet(_)
             | ObjectKind::CssRuleList(_)
             | ObjectKind::Canvas2d(_)
@@ -589,7 +591,10 @@ impl Native {
         match self {
             Self::Modern(super::modern::Method::MapGroupBy(prototype)) => mark.object(*prototype),
             Self::Proxy(super::proxy::Method::Revoke(id)) => mark.object(*id),
-            Self::Stream(super::streams::Method::SourceReady(id, _)) => mark.object(*id),
+            Self::Stream(
+                super::streams::Method::SourceReady(id, _)
+                | super::streams::Method::CancelReady(id, _),
+            ) => mark.object(*id),
             Self::DomParser(super::dom::parser::Method::Constructor(prototype)) => {
                 mark.object(*prototype);
             }

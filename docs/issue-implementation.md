@@ -44,6 +44,8 @@
 
 ## #31 Web 標準ロードマップ
 
+0.1.4 の main を基準とした後続の JS・CSS・DOM・Streams の追加は、[Web プラットフォーム拡張](web-platform-expansion.md) に新規件数と制約を記録しています。以下は前回 PR 時点の対応表です。
+
 | 項目 | 状態 |
 | --- | --- |
 | WS01 権限・user activation | 未完了。ネイティブ権限ブローカーと一貫した trusted activation が必要 |
