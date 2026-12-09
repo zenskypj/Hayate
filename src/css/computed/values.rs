@@ -29,13 +29,6 @@ impl Length {
         (self.pixels + self.percent * base).clamp(-1_000_000.0, 1_000_000.0)
     }
 
-    fn scale(self, factor: f64) -> Self {
-        Self {
-            pixels: self.pixels * factor,
-            percent: self.percent * factor,
-        }
-    }
-
     fn add(self, value: Self) -> Self {
         Self {
             pixels: self.pixels + value.pixels,
@@ -90,234 +83,7 @@ pub(super) struct Units {
     pub container: Option<[f64; 4]>,
 }
 
-#[derive(Clone, Copy)]
-enum Numeric {
-    Scalar(f64),
-    Measure(Length),
-}
-
-fn numeric(value: &Component, units: Units) -> Option<Numeric> {
-    match value {
-        Component::Token(Token::Number(number)) if number.value.is_finite() => {
-            Some(Numeric::Scalar(number.value))
-        }
-        Component::Token(Token::Ident(word)) => {
-            Some(Numeric::Scalar(match word.to_ascii_lowercase().as_str() {
-                "infinity" => f64::INFINITY,
-                "-infinity" => f64::NEG_INFINITY,
-                "nan" => f64::NAN,
-                "e" => std::f64::consts::E,
-                "pi" => std::f64::consts::PI,
-                _ => return None,
-            }))
-        }
-        Component::Token(Token::Percentage(number)) if number.value.is_finite() => {
-            Some(Numeric::Measure(Length {
-                pixels: 0.0,
-                percent: number.value / 100.0,
-            }))
-        }
-        Component::Token(Token::Dimension(number, unit)) if number.value.is_finite() => {
-            let factor = match unit.to_ascii_lowercase().as_str() {
-                "px" => 1.0,
-                "pt" => 96.0 / 72.0,
-                "pc" => 16.0,
-                "in" => 96.0,
-                "cm" => 96.0 / 2.54,
-                "mm" => 96.0 / 25.4,
-                "q" => 96.0 / 101.6,
-                "em" => units.font,
-                "rem" => units.root,
-                "vw" | "dvw" | "svw" | "lvw" => units.viewport.width / 100.0,
-                "vh" | "dvh" | "svh" | "lvh" => units.viewport.height / 100.0,
-                "vmin" => units.viewport.width.min(units.viewport.height) / 100.0,
-                "vmax" => units.viewport.width.max(units.viewport.height) / 100.0,
-                "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => {
-                    let [width, height, inline, block] = units.container.unwrap_or([
-                        units.viewport.width,
-                        units.viewport.height,
-                        units.viewport.width,
-                        units.viewport.height,
-                    ]);
-                    (match unit.to_ascii_lowercase().as_str() {
-                        "cqw" => width,
-                        "cqh" => height,
-                        "cqi" => inline,
-                        "cqb" => block,
-                        "cqmin" => inline.min(block),
-                        _ => inline.max(block),
-                    }) / 100.0
-                }
-                _ => return None,
-            };
-            Some(Numeric::Measure(Length::px(number.value * factor)))
-        }
-        Component::Function { name, arguments } if name.eq_ignore_ascii_case("calc") => {
-            calculation(arguments, units)
-        }
-        Component::Function { name, arguments }
-            if ["min", "max", "clamp"]
-                .iter()
-                .any(|word| name.eq_ignore_ascii_case(word)) =>
-        {
-            comparison(name, arguments, units)
-        }
-        Component::Block { open: '(', values } => calculation(values, units),
-        _ => None,
-    }
-}
-
-fn comparison(name: &str, arguments: &[Component], units: Units) -> Option<Numeric> {
-    // Values with different percentage bases cannot be ordered until layout.
-    let mut values = arguments.split(|value| matches!(value, Component::Token(Token::Comma)));
-    let first = calculation(values.next()?, units)?;
-    let (value, percent) = match first {
-        Numeric::Scalar(value) => (value, None),
-        Numeric::Measure(value) => (value.pixels, Some(value.percent)),
-    };
-    let mut values = values.map(|argument| match calculation(argument, units)? {
-        Numeric::Scalar(value) if percent.is_none() => Some(value),
-        Numeric::Measure(value) if percent == Some(value.percent) => Some(value.pixels),
-        _ => None,
-    });
-    let value = if name.eq_ignore_ascii_case("clamp") {
-        let preferred = values.next()??;
-        let maximum = values.next()??;
-        if values.next().is_some() {
-            return None;
-        }
-        preferred.min(maximum).max(value)
-    } else {
-        let compare = if name.eq_ignore_ascii_case("min") {
-            f64::min
-        } else {
-            f64::max
-        };
-        values.try_fold(value, |a, b| Some(compare(a, b?)))?
-    };
-    Some(match percent {
-        Some(percent) => Numeric::Measure(Length {
-            pixels: value,
-            percent,
-        }),
-        None => Numeric::Scalar(value),
-    })
-}
-
-fn calculation(values: &[Component], units: Units) -> Option<Numeric> {
-    let parts = non_space(values);
-    let mut cursor = 0;
-    let value = arithmetic(&parts, &mut cursor, units, 0)?;
-    (cursor == parts.len()).then_some(value)
-}
-
-fn arithmetic(
-    parts: &[&Component],
-    cursor: &mut usize,
-    units: Units,
-    minimum: u8,
-) -> Option<Numeric> {
-    let mut left = numeric(parts.get(*cursor)?, units)?;
-    *cursor += 1;
-    loop {
-        let Some(Component::Token(Token::Delim(operator @ ('+' | '-' | '*' | '/')))) =
-            parts.get(*cursor)
-        else {
-            break;
-        };
-        let binding = if matches!(operator, '+' | '-') { 1 } else { 2 };
-        if binding < minimum {
-            break;
-        }
-        *cursor += 1;
-        let right = arithmetic(parts, cursor, units, binding + 1)?;
-        left = match (operator, left, right) {
-            ('+', Numeric::Scalar(a), Numeric::Scalar(b)) => Numeric::Scalar(a + b),
-            ('-', Numeric::Scalar(a), Numeric::Scalar(b)) => Numeric::Scalar(a - b),
-            ('+', Numeric::Measure(a), Numeric::Measure(b)) => Numeric::Measure(a.add(b)),
-            ('-', Numeric::Measure(a), Numeric::Measure(b)) => {
-                Numeric::Measure(a.add(b.scale(-1.0)))
-            }
-            ('*', Numeric::Scalar(a), Numeric::Scalar(b)) => Numeric::Scalar(a * b),
-            ('*', Numeric::Measure(a), Numeric::Scalar(b))
-            | ('*', Numeric::Scalar(b), Numeric::Measure(a)) => Numeric::Measure(a.scale(b)),
-            ('/', Numeric::Scalar(a), Numeric::Scalar(b)) if b != 0.0 => Numeric::Scalar(a / b),
-            ('/', Numeric::Measure(a), Numeric::Scalar(b)) if b != 0.0 => {
-                Numeric::Measure(a.scale(1.0 / b))
-            }
-            _ => return None,
-        };
-    }
-    Some(left)
-}
-
-pub(super) fn length(value: &Component, units: Units) -> Option<Length> {
-    match numeric(value, units)? {
-        Numeric::Scalar(0.0) => Some(Length::ZERO),
-        Numeric::Measure(value) if value.pixels.is_finite() && value.percent.is_finite() => {
-            Some(value)
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn size(value: &Component, units: Units) -> Option<Size> {
-    if ident(value).is_some_and(|ident| ident.eq_ignore_ascii_case("auto")) {
-        Some(Size::Auto)
-    } else if matches!(value, Component::Token(Token::Percentage(number)) if number.value == 0.0) {
-        Some(Size::ZeroPercent)
-    } else {
-        length(value, units).map(Size::Length)
-    }
-}
-
-pub(super) fn deferred_size(value: &Component, units: Units) -> Option<Size> {
-    let Component::Function { name, arguments } = value else {
-        return None;
-    };
-    if !matches!(name.to_ascii_lowercase().as_str(), "min" | "max" | "clamp") {
-        return None;
-    }
-    let values = arguments
-        .split(|part| matches!(part, Component::Token(Token::Comma)))
-        .map(|expression| match calculation(expression, units)? {
-            Numeric::Measure(length) => Some(length),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    match (name.to_ascii_lowercase().as_str(), values.as_slice()) {
-        ("min", [a, b]) => Some(Size::Min(*a, *b)),
-        ("max", [a, b]) => Some(Size::Max(*a, *b)),
-        ("clamp", [a, b, c]) => Some(Size::Clamp(*a, *b, *c)),
-        _ => None,
-    }
-}
-
-pub(super) fn number(value: &Component) -> Option<f64> {
-    match value {
-        Component::Token(Token::Number(value)) if value.value.is_finite() => Some(value.value),
-        Component::Function { name, arguments } if name.eq_ignore_ascii_case("calc") => {
-            let scalar_units = Units {
-                font: 0.0,
-                root: 0.0,
-                container: None,
-                viewport: Viewport {
-                    width: 0.0,
-                    height: 0.0,
-                },
-            };
-            let Numeric::Scalar(value) = calculation(arguments, scalar_units)? else {
-                return None;
-            };
-            Some(if value.is_nan() {
-                0.0
-            } else {
-                value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX))
-            })
-        }
-        _ => None,
-    }
-}
+include!("numeric.rs");
 
 pub(super) fn ident(value: &Component) -> Option<&str> {
     match value {
@@ -342,176 +108,11 @@ impl Color {
     pub const TRANSPARENT: Self = Self(0, 0, 0, 0);
 }
 
+#[path = "color_space.rs"]
+mod color_space;
+
 pub(super) fn color(value: &Component, current: Color) -> Option<Color> {
-    color_at_depth(value, current, 0)
-}
-
-fn color_at_depth(value: &Component, current: Color, depth: usize) -> Option<Color> {
-    if depth > 32 {
-        return None;
-    }
-    match value {
-        Component::Token(Token::Hash { value, .. }) => hex_color(value),
-        Component::Token(Token::Ident(word)) => match word.to_ascii_lowercase().as_str() {
-            "currentcolor" => Some(current),
-            "transparent" => Some(Color::TRANSPARENT),
-            word => NAMED
-                .binary_search_by_key(&word, |(name, _)| *name)
-                .ok()
-                .map(|index| {
-                    let (r, g, b) = NAMED[index].1;
-                    Color(r, g, b, 255)
-                }),
-        },
-        Component::Function { name, arguments }
-            if name.eq_ignore_ascii_case("rgb") || name.eq_ignore_ascii_case("rgba") =>
-        {
-            rgb_color(arguments)
-        }
-        Component::Function { name, arguments } if name.eq_ignore_ascii_case("color-mix") => {
-            mix_color(arguments, current, depth + 1)
-        }
-        Component::Function { name, arguments } if name.eq_ignore_ascii_case("light-dark") => {
-            let values = non_space(arguments);
-            let [light, Component::Token(Token::Comma), dark] = values.as_slice() else {
-                return None;
-            };
-            let light = color_at_depth(light, current, depth + 1)?;
-            color_at_depth(dark, current, depth + 1)?;
-            // Element styles resolve the used color scheme before color parsing.
-            // Canvas / CSS.supports have no element color scheme, so use light.
-            Some(light)
-        }
-        _ => None,
-    }
-}
-
-/// CSS Color 5: sRGB interpolation uses premultiplied alpha, normalized
-/// percentages, and a separate alpha multiplier when their sum is below 100%.
-fn mix_color(arguments: &[Component], current: Color, depth: usize) -> Option<Color> {
-    let values = non_space(arguments);
-    let parts = values
-        .split(|part| matches!(part, Component::Token(Token::Comma)))
-        .collect::<Vec<_>>();
-    let [method, first, second] = parts.as_slice() else {
-        return None;
-    };
-    if !matches!(*method, [a, b] if ident(a).is_some_and(|v| v.eq_ignore_ascii_case("in"))
-        && ident(b).is_some_and(|v| v.eq_ignore_ascii_case("srgb")))
-    {
-        return None;
-    }
-    let percentage = |value: &Component| match value {
-        Component::Token(Token::Percentage(value))
-            if value.value.is_finite() && (0.0..=100.0).contains(&value.value) =>
-        {
-            Some(value.value / 100.0)
-        }
-        _ => None,
-    };
-    let stop = |values: &[&Component]| -> Option<(Color, Option<f64>)> {
-        match values {
-            [value] => Some((color_at_depth(value, current, depth)?, None)),
-            [value, weight] if percentage(weight).is_some() => {
-                Some((color_at_depth(value, current, depth)?, percentage(weight)))
-            }
-            [weight, value] => Some((
-                color_at_depth(value, current, depth)?,
-                Some(percentage(weight)?),
-            )),
-            _ => None,
-        }
-    };
-    let (first, p) = stop(first)?;
-    let (second, q) = stop(second)?;
-    let (p, q) = match (p, q) {
-        (None, None) => (0.5, 0.5),
-        (Some(p), None) => (p, 1.0 - p),
-        (None, Some(q)) => (1.0 - q, q),
-        (Some(p), Some(q)) => (p, q),
-    };
-    let sum = p + q;
-    if sum <= 0.0 {
-        return None;
-    }
-    let p = p / sum;
-    let q = q / sum;
-    let alpha = first.3 as f64 / 255.0 * p + second.3 as f64 / 255.0 * q;
-    if alpha == 0.0 {
-        return Some(Color::TRANSPARENT);
-    }
-    let channel = |a: u8, b: u8| {
-        ((a as f64 * first.3 as f64 / 255.0 * p + b as f64 * second.3 as f64 / 255.0 * q) / alpha)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    Some(Color(
-        channel(first.0, second.0),
-        channel(first.1, second.1),
-        channel(first.2, second.2),
-        (alpha * sum.min(1.0) * 255.0).round().clamp(0.0, 255.0) as u8,
-    ))
-}
-
-fn hex_color(value: &str) -> Option<Color> {
-    let nibbles = value
-        .chars()
-        .map(|ch| ch.to_digit(16).map(|n| n as u8))
-        .collect::<Option<Vec<_>>>()?;
-    Some(match nibbles.as_slice() {
-        [r, g, b] => Color(r * 17, g * 17, b * 17, 255),
-        [r, g, b, a] => Color(r * 17, g * 17, b * 17, a * 17),
-        [r1, r2, g1, g2, b1, b2] => Color(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2, 255),
-        [r1, r2, g1, g2, b1, b2, a1, a2] => {
-            Color(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2, a1 * 16 + a2)
-        }
-        _ => return None,
-    })
-}
-
-fn rgb_color(arguments: &[Component]) -> Option<Color> {
-    let args = non_space(arguments);
-    let (r, g, b, a) = match args.as_slice() {
-        [
-            r,
-            Component::Token(Token::Comma),
-            g,
-            Component::Token(Token::Comma),
-            b,
-        ] => (*r, *g, *b, None),
-        [
-            r,
-            Component::Token(Token::Comma),
-            g,
-            Component::Token(Token::Comma),
-            b,
-            Component::Token(Token::Comma),
-            a,
-        ] => (*r, *g, *b, Some(*a)),
-        [r, g, b] => (*r, *g, *b, None),
-        [r, g, b, Component::Token(Token::Delim('/')), a] => (*r, *g, *b, Some(*a)),
-        _ => return None,
-    };
-    let channel = |value: &Component, scale| {
-        let value = match value {
-            Component::Token(Token::Number(number)) => number.value * scale,
-            Component::Token(Token::Percentage(number)) => number.value * 255.0 / 100.0,
-            _ => return None,
-        };
-        value
-            .is_finite()
-            .then_some(value.round().clamp(0.0, 255.0) as u8)
-    };
-    Some(Color(
-        channel(r, 1.0)?,
-        channel(g, 1.0)?,
-        channel(b, 1.0)?,
-        if let Some(a) = a {
-            channel(a, 255.0)?
-        } else {
-            255
-        },
-    ))
+    color_space::parse(value, current)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -555,12 +156,7 @@ pub struct LinearGradient {
 }
 
 pub(super) fn opacity(value: &Component) -> Option<f64> {
-    let value = match value {
-        Component::Token(Token::Number(number)) => number.value,
-        Component::Token(Token::Percentage(number)) => number.value / 100.0,
-        _ => return None,
-    };
-    value.is_finite().then(|| value.clamp(0.0, 1.0))
+    number_or_percentage(value).map(|value| value.clamp(0.0, 1.0))
 }
 
 pub(super) fn radius(values: &[&Component], units: Units) -> Option<[[Length; 2]; 4]> {
@@ -665,16 +261,7 @@ pub(super) fn linear_gradient(value: &Component, current: Color) -> Option<Linea
 
 fn gradient_direction(values: &[&Component]) -> Option<f64> {
     match values {
-        [Component::Token(Token::Dimension(number, unit))] if number.value.is_finite() => {
-            let degrees = match unit.to_ascii_lowercase().as_str() {
-                "deg" => number.value,
-                "grad" => number.value * 0.9,
-                "rad" => number.value.to_degrees(),
-                "turn" => number.value * 360.0,
-                _ => return None,
-            };
-            Some(degrees.rem_euclid(360.0))
-        }
+        [value] => angle(value),
         [Component::Token(Token::Ident(to)), side] if to.eq_ignore_ascii_case("to") => {
             let side = ident(side)?.to_ascii_lowercase();
             match side.as_str() {
@@ -770,30 +357,20 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
 }
 
 fn scale_factor(value: &Component) -> Option<f64> {
-    match value {
-        Component::Token(Token::Number(number)) if number.value.is_finite() => Some(number.value),
-        Component::Token(Token::Percentage(number)) if number.value.is_finite() => {
-            Some(number.value / 100.0)
-        }
-        _ => None,
-    }
+    number_or_percentage(value)
 }
 
 pub(super) fn angle(value: &Component) -> Option<f64> {
-    let Component::Token(Token::Dimension(number, unit)) = value else {
-        return None;
-    };
-    if !number.value.is_finite() {
+    if !matches!(
+        value,
+        Component::Token(Token::Dimension(..)) | Component::Function { .. }
+    ) {
         return None;
     }
-    let degrees = match unit.to_ascii_lowercase().as_str() {
-        "deg" => number.value,
-        "grad" => number.value * 0.9,
-        "rad" => number.value.to_degrees(),
-        "turn" => number.value * 360.0,
-        _ => return None,
-    };
-    Some(degrees.rem_euclid(360.0))
+    match numeric(value, scalar_units())? {
+        Numeric::Angle(value) => Some(canonical_number(value).rem_euclid(360.0)),
+        _ => None,
+    }
 }
 
 pub(super) fn transform_origin(values: &[&Component], units: Units) -> Option<[Length; 2]> {

@@ -6,7 +6,10 @@ use super::{Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, Runtim
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     Constructor,
+    ReaderConstructor,
+    ControllerConstructor,
     GetReader,
+    ReaderClosed,
     Locked,
     StreamCancel,
     Read,
@@ -17,6 +20,7 @@ pub(super) enum Method {
     Close,
     Error,
     SourceReady(ObjectId, bool),
+    CancelReady(ObjectId, bool),
 }
 
 #[derive(Debug)]
@@ -31,6 +35,9 @@ enum Status {
 pub(super) struct Stream {
     status: Status,
     queue: VecDeque<Value>,
+    queue_sizes: VecDeque<f64>,
+    queue_total: f64,
+    size: Value,
     reads: VecDeque<ObjectId>,
     reader: Option<ObjectId>,
     source: Value,
@@ -42,6 +49,12 @@ pub(super) struct Stream {
     pull_again: bool,
     disturbed: bool,
     signal: Option<ObjectId>,
+}
+
+#[derive(Debug)]
+pub(super) struct Reader {
+    pub(super) stream: Option<ObjectId>,
+    pub(super) closed: ObjectId,
 }
 
 impl Stream {
@@ -56,7 +69,7 @@ impl Stream {
             mark.object(id);
         }
         mark.object(self.controller);
-        for value in [&self.source, &self.pull, &self.cancel] {
+        for value in [&self.source, &self.pull, &self.cancel, &self.size] {
             mark.value(value);
         }
         for id in self.reader.into_iter().chain(self.signal) {
@@ -66,6 +79,18 @@ impl Stream {
 }
 
 impl Realm {
+    pub(super) fn install_stream_extras(&mut self) {
+        // These Web APIs use AbortController/EventTarget, which are installed
+        // together with the document environment. Intrinsic code must
+        // not consume a page's configured evaluation or allocation budget.
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        self.evaluate(include_str!("streams_extras.js"))
+            .expect("the streams standard library installs cleanly");
+        self.limits = limits;
+        self.reset_budget();
+    }
+
     pub(super) fn install_streams(&mut self) {
         let stream = self.builtin(ObjectKind::Ordinary);
         let reader = self.builtin(ObjectKind::Ordinary);
@@ -74,6 +99,20 @@ impl Realm {
             self.function_builtin("ReadableStream", 0, Native::Stream(Method::Constructor));
         self.link_constructor(constructor, stream);
         self.define_global("ReadableStream", constructor);
+        let reader_constructor = self.function_builtin(
+            "ReadableStreamDefaultReader",
+            1,
+            Native::Stream(Method::ReaderConstructor),
+        );
+        self.link_constructor(reader_constructor, reader);
+        self.define_global("ReadableStreamDefaultReader", reader_constructor);
+        let controller_constructor = self.function_builtin(
+            "ReadableStreamDefaultController",
+            0,
+            Native::Stream(Method::ControllerConstructor),
+        );
+        self.link_constructor(controller_constructor, controller);
+        self.define_global("ReadableStreamDefaultController", controller_constructor);
         for (prototype, methods) in [
             (
                 stream,
@@ -106,6 +145,7 @@ impl Realm {
         }
         for (prototype, name, method) in [
             (stream, "locked", Method::Locked),
+            (reader, "closed", Method::ReaderClosed),
             (controller, "desiredSize", Method::DesiredSize),
         ] {
             let getter = self.function_builtin(name, 0, Native::Stream(method));
@@ -120,6 +160,12 @@ impl Realm {
         source: Value,
         strategy: Value,
     ) -> RuntimeResult<Value> {
+        if !matches!(source, Value::Undefined | Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "invalid underlying source").into());
+        }
+        if !matches!(strategy, Value::Undefined | Value::Null | Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "invalid queuing strategy").into());
+        }
         let callback = |realm: &mut Self, name: &str| -> RuntimeResult<Value> {
             let value = realm.stream_option(&source, name)?;
             if value == Value::Undefined || realm.callable(&value) {
@@ -144,12 +190,19 @@ impl Realm {
         if high_water_mark.is_nan() || high_water_mark < 0.0 {
             return Err(Error::new(ErrorKind::Range, "invalid stream highWaterMark").into());
         }
+        let size = self.stream_option(&strategy, "size")?;
+        if size != Value::Undefined && (bytes || !self.callable(&size)) {
+            return Err(Error::new(ErrorKind::Type, "invalid stream size algorithm").into());
+        }
         let [stream_prototype, _, controller_prototype] = self.stream_prototypes.unwrap();
         let controller = self.object(ObjectKind::Ordinary)?;
         self.objects[controller.0].prototype = Some(controller_prototype);
         let stream = self.object(ObjectKind::Stream(Box::new(Stream {
             status: Status::Open,
             queue: VecDeque::new(),
+            queue_sizes: VecDeque::new(),
+            queue_total: 0.0,
+            size,
             reads: VecDeque::new(),
             reader: None,
             source: source.clone(),
@@ -200,9 +253,14 @@ impl Realm {
         } else {
             Status::Closing
         };
+        let queue_total = queue.len() as f64;
+        let queue_sizes = std::iter::repeat_n(1.0, queue.len()).collect();
         let stream = self.object(ObjectKind::Stream(Box::new(Stream {
             status,
             queue,
+            queue_sizes,
+            queue_total,
+            size: Value::Undefined,
             reads: VecDeque::new(),
             reader: None,
             source: Value::Undefined,
@@ -243,6 +301,8 @@ impl Realm {
         }
         let state = self.stream(stream);
         let mut queue = std::mem::take(&mut state.queue);
+        state.queue_sizes.clear();
+        state.queue_total = 0.0;
         let body = match queue.pop_front() {
             Some(Value::Object(id)) => {
                 // Buffered responses own this view until a reader is acquired.
@@ -293,7 +353,7 @@ impl Realm {
         let state = self.stream(stream);
         if !matches!(state.status, Status::Open)
             || state.pull == Value::Undefined
-            || (state.reads.is_empty() && state.queue.len() as f64 >= state.high_water_mark)
+            || (state.reads.is_empty() && state.queue_total >= state.high_water_mark)
         {
             return Ok(());
         }
@@ -319,7 +379,16 @@ impl Realm {
         if matches!(state.status, Status::Open | Status::Closing) {
             state.status = Status::Errored(reason.clone());
             state.queue.clear();
+            state.queue_sizes.clear();
+            state.queue_total = 0.0;
             let reads = std::mem::take(&mut state.reads);
+            let reader = state.reader;
+            if let Some(reader) = reader {
+                let ObjectKind::StreamReader(reader) = &self.objects[reader.0].kind else {
+                    unreachable!()
+                };
+                self.settle_host_promise(reader.closed, Err(Fault::Throw(reason.clone())))?;
+            }
             for promise in reads {
                 self.settle_host_promise(promise, Err(Fault::Throw(reason.clone())))?;
             }
@@ -332,6 +401,13 @@ impl Realm {
         if state.queue.is_empty() {
             state.status = Status::Closed;
             let reads = std::mem::take(&mut state.reads);
+            let reader = state.reader;
+            if let Some(reader) = reader {
+                let ObjectKind::StreamReader(reader) = &self.objects[reader.0].kind else {
+                    unreachable!()
+                };
+                self.settle_host_promise(reader.closed, Ok(Value::Undefined))?;
+            }
             for promise in reads {
                 self.settle_stream_read(promise, Value::Undefined, true)?;
             }
@@ -363,6 +439,8 @@ impl Realm {
         }
         let state = self.stream(stream);
         if let Some(value) = state.queue.pop_front() {
+            state.queue_total =
+                (state.queue_total - state.queue_sizes.pop_front().unwrap_or(0.0)).max(0.0);
             let close = matches!(state.status, Status::Closing) && state.queue.is_empty();
             self.settle_stream_read(promise, value, false)?;
             if close {
@@ -395,6 +473,8 @@ impl Realm {
             Status::Errored(reason) => Err(Fault::Throw(reason.clone())),
             _ => {
                 state.queue.clear();
+                state.queue_sizes.clear();
+                state.queue_total = 0.0;
                 let callback = state.cancel.clone();
                 let source = state.source.clone();
                 self.close_stream(stream)?;
@@ -405,7 +485,18 @@ impl Realm {
                 }
             }
         };
-        self.settle_host_promise(promise, result)?;
+        match result {
+            Ok(value) => {
+                let fulfilled = self.object(ObjectKind::Native(Native::Stream(
+                    Method::CancelReady(promise, false),
+                )))?;
+                let rejected = self.object(ObjectKind::Native(Native::Stream(
+                    Method::CancelReady(promise, true),
+                )))?;
+                self.react_to_host_value(value, Value::Object(fulfilled), Value::Object(rejected))?;
+            }
+            Err(fault) => self.settle_host_promise(promise, Err(fault))?,
+        }
         Ok(Value::Object(promise))
     }
 
@@ -415,6 +506,17 @@ impl Realm {
         receiver: Value,
         value: Value,
     ) -> RuntimeResult<Value> {
+        if let Method::CancelReady(promise, rejected) = method {
+            self.settle_host_promise(
+                promise,
+                if rejected {
+                    Err(Fault::Throw(value))
+                } else {
+                    Ok(Value::Undefined)
+                },
+            )?;
+            return Ok(Value::Undefined);
+        }
         if let Method::SourceReady(stream, reject) = method {
             let state = self.stream(stream);
             state.pulling = false;
@@ -427,6 +529,14 @@ impl Realm {
             return Ok(Value::Undefined);
         }
         let Value::Object(id) = receiver else {
+            if matches!(
+                method,
+                Method::Read | Method::ReaderCancel | Method::StreamCancel | Method::ReaderClosed
+            ) {
+                let promise = self.host_promise()?;
+                self.settle_host_promise(promise, Err(stream_receiver()))?;
+                return Ok(Value::Object(promise));
+            }
             return Err(stream_receiver());
         };
         match (&self.objects[id.0].kind, method) {
@@ -439,7 +549,19 @@ impl Realm {
                 {
                     return Err(Error::new(ErrorKind::Type, "cannot acquire stream reader").into());
                 }
-                let reader = self.object(ObjectKind::StreamReader(Some(id)))?;
+                let closed = self.host_promise()?;
+                match &self.stream(id).status {
+                    Status::Closed => self.settle_host_promise(closed, Ok(Value::Undefined))?,
+                    Status::Errored(reason) => {
+                        let reason = reason.clone();
+                        self.settle_host_promise(closed, Err(Fault::Throw(reason)))?;
+                    }
+                    _ => {}
+                }
+                let reader = self.object(ObjectKind::StreamReader(Reader {
+                    stream: Some(id),
+                    closed,
+                }))?;
                 self.objects[reader.0].prototype = Some(self.stream_prototypes.unwrap()[1]);
                 self.stream(id).reader = Some(reader);
                 return Ok(Value::Object(reader));
@@ -447,18 +569,44 @@ impl Realm {
             (ObjectKind::Stream(state), Method::StreamCancel) if state.reader.is_none() => {
                 return self.cancel_stream(id, value);
             }
-            (ObjectKind::StreamReader(Some(stream)), Method::Read) => {
+            (ObjectKind::StreamReader(reader), Method::ReaderClosed) => {
+                return Ok(Value::Object(reader.closed));
+            }
+            (
+                ObjectKind::StreamReader(Reader {
+                    stream: Some(stream),
+                    ..
+                }),
+                Method::Read,
+            ) => {
                 return self.read_stream(*stream);
             }
-            (ObjectKind::StreamReader(Some(stream)), Method::ReaderCancel) => {
+            (
+                ObjectKind::StreamReader(Reader {
+                    stream: Some(stream),
+                    ..
+                }),
+                Method::ReaderCancel,
+            ) => {
                 return self.cancel_stream(*stream, value);
             }
-            (ObjectKind::StreamReader(stream), Method::ReleaseLock) => {
-                if let Some(stream) = *stream {
+            (ObjectKind::StreamReader(reader), Method::ReleaseLock) => {
+                if let Some(stream) = reader.stream {
+                    let old_closed = reader.closed;
                     let state = self.stream(stream);
+                    let pending_closed = matches!(state.status, Status::Open | Status::Closing);
                     state.reader = None;
                     let reads = std::mem::take(&mut state.reads);
-                    self.objects[id.0].kind = ObjectKind::StreamReader(None);
+                    let closed = if pending_closed {
+                        old_closed
+                    } else {
+                        self.host_promise()?
+                    };
+                    self.settle_host_promise(closed, Err(stream_receiver()))?;
+                    self.objects[id.0].kind = ObjectKind::StreamReader(Reader {
+                        stream: None,
+                        closed,
+                    });
                     for promise in reads {
                         self.settle_host_promise(promise, Err(stream_receiver()))?;
                     }
@@ -472,7 +620,7 @@ impl Realm {
                         return Ok(match state.status {
                             Status::Errored(_) => Value::Null,
                             Status::Closed => Value::Number(0.0),
-                            _ => Value::Number(state.high_water_mark - state.queue.len() as f64),
+                            _ => Value::Number(state.high_water_mark - state.queue_total),
                         });
                     }
                     Method::Error => self.error_stream(stream, value)?,
@@ -483,14 +631,46 @@ impl Realm {
                         if let Some(promise) = state.reads.pop_front() {
                             self.settle_stream_read(promise, value, false)?;
                         } else {
+                            let size_algorithm = state.size.clone();
+                            let size = if size_algorithm == Value::Undefined {
+                                Ok(1.0)
+                            } else {
+                                self.call(size_algorithm, Value::Undefined, vec![value.clone()])
+                                    .and_then(|size| self.as_number(size))
+                            };
+                            let size = size.and_then(|size| {
+                                if size.is_finite() && size >= 0.0 {
+                                    Ok(size)
+                                } else {
+                                    Err(Error::new(ErrorKind::Range, "invalid chunk size").into())
+                                }
+                            });
+                            let size = match size {
+                                Ok(size) => size,
+                                Err(fault) => {
+                                    let reason = self.rejection_reason(fault)?;
+                                    self.error_stream(stream, reason.clone())?;
+                                    return Err(Fault::Throw(reason));
+                                }
+                            };
+                            let state = self.stream(stream);
+                            // A size callback may synchronously close/error the stream.
+                            if !matches!(state.status, Status::Open) {
+                                return Err(stream_receiver());
+                            }
                             state.queue.push_back(value);
+                            state.queue_sizes.push_back(size);
+                            state.queue_total += size;
                         }
                         self.pull_stream(stream)?;
                     }
                     _ => return Err(stream_receiver()),
                 }
             }
-            (_, Method::Read | Method::ReaderCancel | Method::StreamCancel) => {
+            (
+                _,
+                Method::Read | Method::ReaderCancel | Method::StreamCancel | Method::ReaderClosed,
+            ) => {
                 let promise = self.host_promise()?;
                 self.settle_host_promise(promise, Err(stream_receiver()))?;
                 return Ok(Value::Object(promise));

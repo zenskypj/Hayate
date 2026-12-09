@@ -12,6 +12,54 @@ use crate::js::{Error, ErrorKind, JsString, Value};
 
 const SURROGATE_BASE: u32 = 0xf0000;
 
+/// Escape literal pattern text at the UTF-16/code-point boundary. In
+/// particular, lone surrogates must not go through lossy UTF-8 conversion.
+fn escape_pattern_text(text: &JsString) -> JsString {
+    let units = text.units();
+    let mut escaped = Vec::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xd800..=0xdbff).contains(&unit)
+            && units
+                .get(index + 1)
+                .is_some_and(|next| (0xdc00..=0xdfff).contains(next))
+        {
+            escaped.extend_from_slice(&units[index..index + 2]);
+            index += 2;
+            continue;
+        }
+        let ascii = u8::try_from(unit).ok();
+        let control = match unit {
+            0x0c => Some(b'f'),
+            0x0a => Some(b'n'),
+            0x0d => Some(b'r'),
+            0x09 => Some(b't'),
+            0x0b => Some(b'v'),
+            _ => None,
+        };
+        if index == 0 && ascii.is_some_and(|byte| byte.is_ascii_alphanumeric()) {
+            escaped.extend(format!("\\x{unit:02x}").encode_utf16());
+        } else if ascii.is_some_and(|byte| b"^$\\.*+?()[]{}|/".contains(&byte)) {
+            escaped.extend([u16::from(b'\\'), unit]);
+        } else if let Some(control) = control {
+            escaped.extend([u16::from(b'\\'), u16::from(control)]);
+        } else if ascii.is_some_and(|byte| b",-=<>#&!%:;@~'`\"".contains(&byte))
+            || matches!(unit, 0x20 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff | 0xd800..=0xdfff)
+        {
+            if unit <= 0xff {
+                escaped.extend(format!("\\x{unit:02x}").encode_utf16());
+            } else {
+                escaped.extend(format!("\\u{unit:04x}").encode_utf16());
+            }
+        } else {
+            escaped.push(unit);
+        }
+        index += 1;
+    }
+    JsString::from_units(escaped)
+}
+
 fn capture_count(source: &str) -> usize {
     let mut chars = source.chars().peekable();
     let mut in_class = false;
@@ -42,6 +90,7 @@ pub(super) enum Method {
     Match,
     MatchAll,
     Constructor,
+    Escape,
     Exec,
     Test,
     ToString,
@@ -241,6 +290,8 @@ impl Realm {
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
         self.regexp_prototype = Some(prototype);
+        let escape = self.function_builtin("escape", 1, Native::RegExp(Method::Escape));
+        self.install_builtin_method(constructor, "escape", escape);
         for (name, method) in [
             ("exec", Method::Exec),
             ("test", Method::Test),
@@ -334,6 +385,13 @@ impl Realm {
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let input = args.first().cloned().unwrap_or(Value::Undefined);
+        if matches!(method, Method::Escape) {
+            let Value::String(text) = input else {
+                return Err(Error::new(ErrorKind::Type, "RegExp.escape requires a string").into());
+            };
+            self.charge(text.units().len())?;
+            return Ok(Value::String(escape_pattern_text(&text)));
+        }
         if let Method::LegacyCapture(index) = method {
             return Ok(Value::String(self.regexp_captures[index].clone()));
         }

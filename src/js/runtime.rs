@@ -325,6 +325,7 @@ enum ObjectKind {
     SearchParams(Box<url_api::SearchParams>),
     ParamsIterator(url_api::ParamsIterator),
     DomNode(NodeId),
+    DomCursor(std::sync::Arc<std::sync::Mutex<crate::html::LiveCursor>>),
     CssSheet(NodeId),
     CssRuleList(NodeId),
     Canvas2d(NodeId),
@@ -387,7 +388,7 @@ enum ObjectKind {
     Promise(promises::State),
     Resumable(Box<resumable::State>),
     Stream(Box<streams::Stream>),
-    StreamReader(Option<ObjectId>),
+    StreamReader(streams::Reader),
     StreamController(ObjectId),
     FetchResponse(fetch::Response),
     FetchHeaders(ureq::http::HeaderMap),
@@ -3733,6 +3734,13 @@ impl Realm {
                 return self.construct_stream(
                     arguments.next().unwrap_or(Value::Undefined),
                     arguments.next().unwrap_or(Value::Undefined),
+                );
+            }
+            ObjectKind::Native(Native::Stream(streams::Method::ReaderConstructor)) => {
+                return self.stream_native(
+                    streams::Method::GetReader,
+                    arguments.first().cloned().unwrap_or(Value::Undefined),
+                    Value::Undefined,
                 );
             }
             ObjectKind::Native(

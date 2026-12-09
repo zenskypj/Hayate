@@ -13,6 +13,7 @@ pub(super) enum Method {
     Minimum,
     Hypot,
     Random,
+    SumPrecise,
 }
 
 impl Realm {
@@ -81,13 +82,14 @@ impl Realm {
             ("sin", Unary(f64::sin)),
             ("sinh", Unary(f64::sinh)),
             ("sqrt", Unary(f64::sqrt)),
+            ("sumPrecise", SumPrecise),
             ("tan", Unary(f64::tan)),
             ("tanh", Unary(f64::tanh)),
             ("trunc", Unary(f64::trunc)),
         ] {
             let length = match method {
                 Random => 0.0,
-                Unary(_) => 1.0,
+                Unary(_) | SumPrecise => 1.0,
                 _ => 2.0,
             };
             let function = self.builtin(ObjectKind::Native(Native::Math(method)));
@@ -114,6 +116,9 @@ impl Realm {
         mut arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let number = match method {
+            Method::SumPrecise => {
+                self.sum_precise(arguments.into_iter().next().unwrap_or(Value::Undefined))?
+            }
             Method::Random => {
                 let mut bytes = [0; 8];
                 getrandom::getrandom(&mut bytes)
@@ -146,6 +151,106 @@ impl Realm {
         };
         Ok(Value::Number(number))
     }
+
+    fn sum_precise(&mut self, items: Value) -> RuntimeResult<f64> {
+        use crate::js::BigInt;
+
+        let mut iterator = self.iterate(items)?;
+        // Every binary64 number is an integer multiple of 2^-1074. An
+        // exact integer accumulator avoids intermediate rounding/overflow;
+        // it needs at most 2151 bits even at the specification's item limit.
+        let mut sum = BigInt::zero();
+        let mut count = 0_u64;
+        let mut negative_zero_only = true;
+        let (mut positive_infinity, mut negative_infinity, mut nan) = (false, false, false);
+        while let Some(value) = iterator.next(self)? {
+            if count >= 9_007_199_254_740_991 {
+                let _ = iterator.close(self);
+                return Err(Error::new(
+                    ErrorKind::Range,
+                    "Math.sumPrecise iteration limit exceeded",
+                )
+                .into());
+            }
+            let Value::Number(number) = value else {
+                let _ = iterator.close(self);
+                return Err(Error::new(
+                    ErrorKind::Type,
+                    "Math.sumPrecise requires Number elements",
+                )
+                .into());
+            };
+            count += 1;
+            if number.to_bits() != (-0.0_f64).to_bits() {
+                negative_zero_only = false;
+            }
+            if number.is_nan() {
+                nan = true;
+            } else if number == f64::INFINITY {
+                positive_infinity = true;
+            } else if number == f64::NEG_INFINITY {
+                negative_infinity = true;
+            } else if number != 0.0 && !nan && !positive_infinity && !negative_infinity {
+                let bits = number.to_bits();
+                let exponent = (bits >> 52) & 0x7ff;
+                let significand = bits & ((1_u64 << 52) - 1);
+                let value = if exponent == 0 {
+                    BigInt::from_u64(significand)
+                } else {
+                    BigInt::from_u64(significand | (1_u64 << 52)).shl(exponent - 1)
+                };
+                self.charge(1 + sum.bit_length().max(value.bit_length()) / 32)?;
+                sum = if number.is_sign_negative() {
+                    sum.sub(&value)
+                } else {
+                    sum.add(&value)
+                };
+            }
+        }
+        Ok(if nan || positive_infinity && negative_infinity {
+            f64::NAN
+        } else if positive_infinity {
+            f64::INFINITY
+        } else if negative_infinity {
+            f64::NEG_INFINITY
+        } else if negative_zero_only {
+            -0.0
+        } else {
+            round_precise_sum(&sum)
+        })
+    }
+}
+
+fn round_precise_sum(sum: &crate::js::BigInt) -> f64 {
+    use crate::js::BigInt;
+    use std::cmp::Ordering;
+
+    let sign = if sum.is_negative() { 1_u64 << 63 } else { 0 };
+    let magnitude = sum.abs();
+    let length = magnitude.bit_length();
+    if length <= 52 {
+        return f64::from_bits(sign | magnitude.to_u64().unwrap());
+    }
+    let mut shift = (length - 53) as u64;
+    let high = magnitude.shr(shift);
+    let mut significand = high.to_u64().unwrap();
+    if shift > 0 {
+        let remainder = magnitude.sub(&high.shl(shift));
+        let half = BigInt::from_u64(1).shl(shift - 1);
+        if remainder.cmp(&half) == Ordering::Greater
+            || remainder.cmp(&half) == Ordering::Equal && significand & 1 != 0
+        {
+            significand += 1;
+            if significand == 1_u64 << 53 {
+                significand >>= 1;
+                shift += 1;
+            }
+        }
+    }
+    if shift >= 2046 {
+        return f64::from_bits(sign | f64::INFINITY.to_bits());
+    }
+    f64::from_bits(sign | ((shift + 1) << 52) | (significand & ((1_u64 << 52) - 1)))
 }
 
 fn round_binary16(x: f64) -> f64 {

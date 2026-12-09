@@ -1,5 +1,8 @@
 use super::{Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
 
+mod codecs;
+use codecs::Codec;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct View {
     pub buffer: ObjectId,
@@ -20,6 +23,7 @@ pub(super) enum Method {
     Fill,
     From(Element),
     Of(Element),
+    Codec(Codec),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,6 +176,9 @@ impl Realm {
             let of = self.function_builtin("of", 0, Native::TypedArray(Method::Of(element)));
             self.install_builtin_method(constructor, "from", from);
             self.install_builtin_method(constructor, "of", of);
+            if element == Element::U8 {
+                self.install_uint8_codecs(constructor, specific);
+            }
         }
         for (name, length, method) in [
             ("indexOf", 1, Method::IndexOf),
@@ -521,6 +528,9 @@ impl Realm {
         receiver: Value,
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        if let Method::Codec(codec) = method {
+            return self.uint8_codec(codec, receiver, arguments);
+        }
         if let Method::From(element) | Method::Of(element) = method {
             let mut values = Vec::new();
             if matches!(method, Method::Of(_)) {
@@ -642,7 +652,9 @@ impl Realm {
                     found.map_or(-1.0, |index| (start + index) as f64),
                 ))
             }
-            Method::From(_) | Method::Of(_) => unreachable!("handled before the receiver check"),
+            Method::From(_) | Method::Of(_) | Method::Codec(_) => {
+                unreachable!("handled before the receiver check")
+            }
             Method::Fill => {
                 let value = self.as_number(arg(0))?;
                 let start = relative(self.as_number(arg(1))?, view.length);

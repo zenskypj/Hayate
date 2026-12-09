@@ -150,7 +150,7 @@ Web Storage はオリジンごとに管理します。GTK 版の `localStorage` 
 
 URL を指定せずに起動すると、前回のタブと選択状態、ズーム、スクロール位置を復元します。タブの状態はプロファイルの `session.sqlite3` に保存します。POST の結果は新しいタブとして復元します。URL を明示して起動したウィンドウは保存済みのセッションから独立して開きます。
 
-JavaScript の `Set` と `Map` は、挿入順を保ち、NaN と符号付きゼロを SameValueZero で比較します。基本操作、`size`、`forEach()`、`keys()`、`values()`、`entries()`、`for…of` とスプレッドに対応します。集合演算は未対応です。
+JavaScript の `Set` と `Map` は、挿入順を保ち、NaN と符号付きゼロを SameValueZero で比較します。基本操作、`size`、`forEach()`、`keys()`、`values()`、`entries()`、`for…of`、スプレッドに加え、Set の `union/intersection/difference/symmetricDifference/isSubsetOf/isSupersetOf/isDisjointFrom` と Map/WeakMap の `getOrInsert/getOrInsertComputed` に対応します。`RegExp.escape`、Uint8Array の Base64/hex 変換、`Math.sumPrecise`、DOM のライブ Range/NodeIterator/Selection、document 環境の Writable/Transform/Encoding Stream も追加しています。追加 API と制約は [Web プラットフォーム拡張](docs/web-platform-expansion.md) を参照してください。
 
 ### 拡張機能のダウンロードと開発
 
@@ -429,7 +429,7 @@ export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
 
 CSS transition は短縮形と `transition-property`・`duration`・`delay`・`timing-function` を解析し、`opacity`・`color`・`background-color`・`transform` を補間します。途中の変更はその時点の表示値から開始し、終了後は描画の予約を止めます。`KAZE_REDUCED_MOTION=1` で `prefers-reduced-motion: reduce` と transition の停止を指定できます。OS の動きの低減設定との連動、transition イベント、width / height などレイアウトを動かす transition は未対応です。
 
-`color-mix()` は 2 色の `in srgb`、省略した割合、割合の正規化とアルファ補間に対応します。`light-dark()` は継承した `color-scheme` とブラウザのテーマから色を選び、`var()` 内でも使えます。`env(safe-area-inset-top/right/bottom/left)` は `0px`、未対応の環境変数は指定されたフォールバックを使います。`oklab` / `oklch` による混色やタイトルバー領域の環境値は未対応です。
+`hsl/hsla/hwb/lab/lch/oklab/oklch/color` に対応します。`color-mix()` は sRGB、linear sRGB、Lab/OKLab、LCH/OKLCH、HSL/HWB、Display P3、A98 RGB、ProPhoto RGB、Rec.2020、XYZ を含む15色空間、4種類の hue 補間、省略した割合、割合の正規化、アルファ補間を扱います。最終描画は8-bit sRGBです。`round/mod/rem/abs/sign/hypot/pow/sqrt/log/exp` と三角関数を含む17の数学関数も値の型を検証して計算します。詳細な色空間名、対応次元、未対応構文は [対応表](docs/web-platform-expansion.md#css) を参照してください。`light-dark()` は継承した `color-scheme` とブラウザのテーマから色を選び、`var()` 内でも使えます。`env(safe-area-inset-top/right/bottom/left)` は `0px`、未対応の環境変数は指定されたフォールバックを使います。タイトルバー領域の環境値は未対応です。
 
 Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。現在は文書の資源取得中に同期して読み込むため、非同期の `font-display: swap` は未対応です。解析は既存のページ処理サンドボックス内で行い、フォント専用ワーカー、可変フォントの descriptor 範囲、`src: local()` は未対応です。
 

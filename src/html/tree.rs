@@ -1,6 +1,8 @@
+mod cursors;
 mod custom_elements;
 mod mutations;
 mod observers;
+pub(crate) use cursors::LiveCursor;
 pub(crate) use custom_elements::CustomElementMutation;
 pub(crate) use mutations::{InsertPosition, TreeError};
 pub(crate) use observers::{Mutation, MutationRecord, ObserverKey, ObserverOptions};
@@ -109,6 +111,7 @@ pub struct Document {
     pub quirks_mode: bool,
     html: bool,
     observers: Option<Box<observers::Observers>>,
+    cursors: Vec<std::sync::Weak<std::sync::Mutex<LiveCursor>>>,
     custom_elements: Option<Box<custom_elements::CustomElements>>,
     pub(crate) script_images: std::collections::BTreeSet<NodeId>,
     pub(crate) constructed_stylesheets: std::collections::HashMap<NodeId, (Option<String>, bool)>,
@@ -134,6 +137,7 @@ impl Clone for Document {
             quirks_mode: self.quirks_mode,
             html: self.html,
             observers: None,
+            cursors: Vec::new(),
             custom_elements: None,
             script_images: self.script_images.clone(),
             constructed_stylesheets: self.constructed_stylesheets.clone(),
@@ -168,6 +172,7 @@ impl Document {
             html: true,
             revision: 0,
             observers: None,
+            cursors: Vec::new(),
             custom_elements: None,
             script_images: Default::default(),
             constructed_stylesheets: Default::default(),
@@ -325,6 +330,14 @@ impl Document {
     }
 
     pub(crate) fn replace_text(&mut self, node: NodeId, value: String) {
+        if let NodeKind::Text(text)
+        | NodeKind::Comment(text)
+        | NodeKind::ProcessingInstruction { data: text, .. } = &self.node(node).kind
+        {
+            let count = text.encode_utf16().count();
+            self.replace_character_data(node, 0, count, &value);
+            return;
+        }
         self.revision += 1;
         self.note_svg_change(node);
         self.invalidate_stylesheet_ancestors(node);
@@ -500,6 +513,9 @@ impl Document {
 
     pub(crate) fn detach(&mut self, node: NodeId) {
         if let Some(parent) = self.nodes[node.0].parent {
+            if let Some(index) = self.dom_children(parent).iter().position(|&id| id == node) {
+                self.cursor_remove(node, parent, index);
+            }
             self.invalidate_stylesheet_ancestors(parent);
             self.preserve_subtree_observers(parent, node);
             self.nodes[node.0].parent = None;
