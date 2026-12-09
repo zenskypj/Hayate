@@ -4949,3 +4949,43 @@ fn form_submission_helpers_and_extra_idl_reflection() {
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
+
+#[test]
+fn webstore_shim_queues_an_install_request() {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    let id = "a".repeat(32);
+    let result = page
+        .evaluate(&format!(
+            r#"
+        if (typeof chrome !== "object" || typeof chrome.webstore.install !== "function")
+            throw "chrome.webstore.install is missing";
+        let succeeded = 0;
+        chrome.webstore.install("https://chromewebstore.google.com/detail/{id}", () => succeeded++);
+        if (succeeded !== 1) throw "success callback";
+        true;
+    "#
+        ))
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+    assert_eq!(
+        page.take_extension_install(),
+        Some(format!("https://chromewebstore.google.com/detail/{id}"))
+    );
+}
+
+#[test]
+fn webstore_shim_rejects_unknown_sites() {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        let message = "";
+        chrome.webstore.install("https://example.com/addon", null, (error) => { message = String(error); });
+        if (!message.includes("インストールできません")) throw "failure callback";
+        true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+    assert_eq!(page.take_extension_install(), None);
+}

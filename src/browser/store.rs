@@ -138,7 +138,43 @@ impl Listing {
         })
     }
 
-    fn canonical_address(&self) -> String {
+    /// Recognises the package URLs that store pages link to, so a click on
+    /// the site's own install button can start the install flow.
+    pub(crate) fn from_download_url(url: &Url) -> Option<Self> {
+        if !trusted_https(url) {
+            return None;
+        }
+        match url.host_str()? {
+            AMO_HOST => {
+                let segments = url
+                    .path()
+                    .trim_end_matches('/')
+                    .strip_prefix('/')?
+                    .split('/')
+                    .collect::<Vec<_>>();
+                let slug = match segments.as_slice() {
+                    ["firefox", "downloads", "latest", slug, ..] => *slug,
+                    _ => return None,
+                };
+                Self::parse(&Url::parse(&format!("https://{AMO_HOST}/firefox/addon/{slug}/")).ok()?)
+            }
+            CHROME_UPDATE_HOST if url.path() == "/service/update2/crx" => {
+                let id = url.query_pairs().find_map(|(key, value)| {
+                    if key != "x" {
+                        return None;
+                    }
+                    value
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix("id="))
+                        .map(str::to_owned)
+                })?;
+                Self::parse(&Url::parse(&format!("https://{CHROME_HOST}/detail/{id}")).ok()?)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn canonical_address(&self) -> String {
         match self.store {
             Store::Firefox => format!("https://{AMO_HOST}/firefox/addon/{}/", self.id),
             Store::Chrome => format!("https://{CHROME_HOST}/detail/{}", self.id),
@@ -357,5 +393,37 @@ mod tests {
         let wrong_redirect =
             Url::parse("https://googleusercontent.example.org/crx/blobs/file.crx").unwrap();
         assert!(!listing.store.permits(&wrong_redirect));
+    }
+
+    #[test]
+    fn store_package_download_urls_resolve_to_listings() {
+        let amo = Url::parse(
+            "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
+        )
+        .unwrap();
+        assert_eq!(
+            Listing::from_download_url(&amo).map(|listing| listing.canonical_address()),
+            Some("https://addons.mozilla.org/firefox/addon/ublock-origin/".into())
+        );
+        let id = "a".repeat(32);
+        let chrome = Url::parse(&format!(
+            "https://clients2.google.com/service/update2/crx?response=redirect&x=id%3D{id}%26uc"
+        ))
+        .unwrap();
+        assert_eq!(
+            Listing::from_download_url(&chrome).map(|listing| listing.canonical_address()),
+            Some(format!("https://chromewebstore.google.com/detail/{id}"))
+        );
+        for rejected in [
+            "https://addons.mozilla.org/firefox/downloads/file/123/addon.xpi",
+            "https://clients2.googleusercontent.com/crx/blobs/abc",
+            "https://example.com/addon.xpi",
+            "http://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
+        ] {
+            assert!(
+                Listing::from_download_url(&Url::parse(rejected).unwrap()).is_none(),
+                "{rejected}"
+            );
+        }
     }
 }

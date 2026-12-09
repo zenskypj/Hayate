@@ -512,6 +512,8 @@ pub(super) struct DomState {
     pub(super) history: super::history::History,
     location_object: ObjectId,
     pub(super) navigation: Option<String>,
+    /// `chrome.webstore.install()` request raised by a store page.
+    pub(super) extension_install: Option<String>,
     collections: HashMap<(NodeId, bool), ObjectId>,
     image_collections: HashMap<NodeId, ObjectId>,
     option_collections: HashMap<(NodeId, bool), ObjectId>,
@@ -817,6 +819,13 @@ impl ScriptPage {
 
     pub(crate) fn extension_filter(&self) -> ExtensionRequestFilter {
         ExtensionRequestFilter(self.extensions.clone())
+    }
+
+    pub fn take_extension_install(&mut self) -> Option<String> {
+        self.realm
+            .dom
+            .as_mut()
+            .and_then(|dom| dom.extension_install.take())
     }
 
     pub fn take_navigation(&mut self) -> Option<String> {
@@ -2102,6 +2111,16 @@ impl Realm {
             .properties
             .insert("supports".into(), Value::Object(supports));
         self.define_global("CSS", css);
+        // Chrome Web Store's install button drives chrome.webstore.install();
+        // expose the same shape so the page can hand the install to Kaze.
+        let webstore = self.builtin(ObjectKind::Ordinary);
+        let install = self.function_builtin("install", 3, Native::WebstoreInstall);
+        self.install_builtin_method(webstore, "install", install);
+        let chrome = self.builtin(ObjectKind::Ordinary);
+        self.objects[chrome.0]
+            .properties
+            .insert("webstore".into(), Value::Object(webstore));
+        self.define_global("chrome", chrome);
         let mut methods = HashMap::new();
         let all = [
             DomMethod::Node,
@@ -2828,6 +2847,7 @@ impl Realm {
             location_object: location,
             history,
             navigation: None,
+            extension_install: None,
             collections: HashMap::new(),
             image_collections: HashMap::new(),
             option_collections: HashMap::new(),
