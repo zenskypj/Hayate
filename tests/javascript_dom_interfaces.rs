@@ -134,7 +134,7 @@ fn character_data_methods_mutate_and_split_text_nodes() {
         text.deleteData(0, 6);
         const deleted = text.data === '?' && tail.wholeText === '? world';
         let range = false;
-        try { text.substringData(9, 1); } catch (error) { range = error.name === 'RangeError'; }
+        try { text.substringData(9, 1); } catch (error) { range = error.name === 'IndexSizeError'; }
         split && edited && replaced && deleted && range
         "#,
         ),

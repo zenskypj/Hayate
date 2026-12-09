@@ -29,13 +29,6 @@
         return number;
     }
 
-    function count(value) {
-        var number = Number(value);
-        if (number !== number) return 0;
-        number = number < 0 ? Math.ceil(number) : Math.floor(number);
-        return number < 0 ? 0 : number;
-    }
-
     Object.defineProperty(characterData, 'length', {
         get: function () {
             return content(this).length;
@@ -44,33 +37,9 @@
         configurable: true
     });
 
-    define(characterData, 'appendData', function appendData(data) {
-        this.data = content(this) + String(data);
-    });
-
-    define(characterData, 'insertData', function insertData(position, data) {
-        var value = content(this);
-        var index = offset(position, value.length);
-        this.data = value.slice(0, index) + String(data) + value.slice(index);
-    });
-
-    define(characterData, 'deleteData', function deleteData(position, length) {
-        var value = content(this);
-        var index = offset(position, value.length);
-        this.data = value.slice(0, index) + value.slice(index + count(length));
-    });
-
-    define(characterData, 'replaceData', function replaceData(position, length, data) {
-        var value = content(this);
-        var index = offset(position, value.length);
-        this.data = value.slice(0, index) + String(data) + value.slice(index + count(length));
-    });
-
-    define(characterData, 'substringData', function substringData(position, length) {
-        var value = content(this);
-        var index = offset(position, value.length);
-        return value.slice(index, index + count(length));
-    });
+    // substringData/appendData/insertData/deleteData/replaceData are native
+    // (CharacterData in src/js/runtime/dom.rs) so their WebIDL argument checks
+    // and IndexSizeError behaviour match the DOM standard.
 
     define(text, 'splitText', function splitText(position) {
         var value = content(this);

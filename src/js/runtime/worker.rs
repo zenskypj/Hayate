@@ -71,6 +71,8 @@ pub(super) struct Workers {
     parent: Option<SyncSender<Event>>,
     closed: bool,
     message_listeners: Vec<Value>,
+    /// The File constructor defaults `endings` to "native" while Blob does not.
+    native_endings: bool,
 }
 
 impl Workers {
@@ -161,7 +163,17 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "Blob constructor is missing").into());
             };
             let parts = vec![arg(0), arg(2)];
-            let created = self.construct_worker_api(blob, Method::Blob, parts)?;
+            let native = match arg(2) {
+                Value::Object(_) => {
+                    let endings = self.read_property(&arg(2), &"endings".into())?;
+                    !matches!(endings, Value::String(text) if super::is_ascii(text.units(), "transparent"))
+                }
+                _ => true,
+            };
+            self.workers.native_endings = native;
+            let created = self.construct_worker_api(blob, Method::Blob, parts);
+            self.workers.native_endings = false;
+            let created = created?;
             let Value::Object(id) = created else {
                 return Err(Error::new(ErrorKind::Type, "Blob construction failed").into());
             };
@@ -182,6 +194,19 @@ impl Realm {
             id
         } else if matches!(method, Method::Blob) {
             let parts = arg(0);
+            let endings = if matches!(arg(1), Value::Object(_)) {
+                let endings = self.read_property(&arg(1), &"endings".into())?;
+                match endings {
+                    Value::String(text) if super::is_ascii(text.units(), "transparent") => {
+                        Some(false)
+                    }
+                    Value::String(text) if super::is_ascii(text.units(), "native") => Some(true),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let transparent = !endings.unwrap_or(self.workers.native_endings);
             let mut bytes = Vec::new();
             if let Value::Object(_) = parts {
                 let length = self.read_property(&parts, &"length".into())?;
@@ -201,7 +226,12 @@ impl Realm {
                     {
                         binary
                     } else {
-                        buffer = self.as_string(part)?.to_string_lossy().into_bytes();
+                        let text = self.as_string(part)?.to_string_lossy();
+                        buffer = if transparent {
+                            text.into_bytes()
+                        } else {
+                            super::dom::normalize_newlines(&text).into_bytes()
+                        };
                         &buffer
                     };
                     if bytes.len().saturating_add(value.len()) > MAX_BYTES {

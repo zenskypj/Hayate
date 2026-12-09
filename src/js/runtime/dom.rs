@@ -66,6 +66,7 @@ pub(super) enum DomMethod {
     Matches,
     Closest,
     CollectionItem,
+    CollectionNamedItem,
     Contains,
     IsEqualNode,
     CompareDocumentPosition,
@@ -79,6 +80,19 @@ pub(super) enum DomMethod {
     GetElementsByName,
     GetElementsByTagName,
     GetElementsByClassName,
+    GetElementsByTagNameNs,
+    HasChildNodes,
+    IsSameNode,
+    Normalize,
+    CreateProcessingInstruction,
+    CreateDocumentType,
+    CreateDocument,
+    AdoptNode,
+    SubstringData,
+    AppendData,
+    InsertData,
+    DeleteData,
+    ReplaceData,
     QuerySelector,
     Write,
     Writeln,
@@ -113,6 +127,8 @@ pub(super) enum DomMethod {
     CheckValidity,
     ReportValidity,
     SetCustomValidity,
+    Submit,
+    RequestSubmit,
     GetBoundingClientRect,
     ScrollIntoView,
     ElementFromPoint,
@@ -150,6 +166,7 @@ impl DomMethod {
             Self::Matches => "matches",
             Self::Closest => "closest",
             Self::CollectionItem => "item",
+            Self::CollectionNamedItem => "namedItem",
             Self::Contains => "contains",
             Self::CompareDocumentPosition => "compareDocumentPosition",
             Self::IsEqualNode => "isEqualNode",
@@ -161,7 +178,20 @@ impl DomMethod {
             Self::GetElementById => "getElementById",
             Self::GetElementsByName => "getElementsByName",
             Self::GetElementsByTagName => "getElementsByTagName",
+            Self::GetElementsByTagNameNs => "getElementsByTagNameNS",
             Self::GetElementsByClassName => "getElementsByClassName",
+            Self::HasChildNodes => "hasChildNodes",
+            Self::IsSameNode => "isSameNode",
+            Self::Normalize => "normalize",
+            Self::CreateProcessingInstruction => "createProcessingInstruction",
+            Self::CreateDocumentType => "createDocumentType",
+            Self::CreateDocument => "createDocument",
+            Self::AdoptNode => "adoptNode",
+            Self::SubstringData => "substringData",
+            Self::AppendData => "appendData",
+            Self::InsertData => "insertData",
+            Self::DeleteData => "deleteData",
+            Self::ReplaceData => "replaceData",
             Self::Write => "write",
             Self::Writeln => "writeln",
             Self::QuerySelector => "querySelector",
@@ -196,6 +226,8 @@ impl DomMethod {
             Self::CheckValidity => "checkValidity",
             Self::ReportValidity => "reportValidity",
             Self::SetCustomValidity => "setCustomValidity",
+            Self::Submit => "submit",
+            Self::RequestSubmit => "requestSubmit",
             Self::GetBoundingClientRect => "getBoundingClientRect",
             Self::ScrollIntoView => "scrollIntoView",
             Self::ElementFromPoint => "elementFromPoint",
@@ -219,6 +251,14 @@ impl DomMethod {
                 | Self::GetRootNode
                 | Self::GetBoundingClientRect
                 | Self::ScrollIntoView
+                | Self::HasChildNodes
+                | Self::IsSameNode
+                | Self::Normalize
+                | Self::SubstringData
+                | Self::AppendData
+                | Self::InsertData
+                | Self::DeleteData
+                | Self::ReplaceData
         );
         match kind {
             NodeKind::Document => {
@@ -234,7 +274,10 @@ impl DomMethod {
                             | Self::GetElementById
                             | Self::GetElementsByName
                             | Self::GetElementsByTagName
+                            | Self::GetElementsByTagNameNs
                             | Self::GetElementsByClassName
+                            | Self::CreateProcessingInstruction
+                            | Self::AdoptNode
                             | Self::Append
                             | Self::Prepend
                             | Self::ReplaceChildren
@@ -252,8 +295,13 @@ impl DomMethod {
                     | Self::ReplaceChildren
                     | Self::QuerySelector
                     | Self::QuerySelectorAll
+                    | Self::GetElementsByTagNameNs
             ),
-            _ => common || matches!(self, Self::Animate) || matches!(self, Self::GetAnimations),
+            _ => {
+                common
+                    || matches!(self, Self::Animate)
+                    || matches!(self, Self::GetAnimations | Self::GetElementsByTagNameNs)
+            }
         }
     }
 
@@ -269,7 +317,8 @@ impl DomMethod {
             | Self::HtmlElement
             | Self::Text
             | Self::Comment
-            | Self::CollectionItem => false,
+            | Self::CollectionItem
+            | Self::CollectionNamedItem => false,
             Self::Write | Self::Writeln => active_document,
             Self::CreateElement
             | Self::CreateElementNs
@@ -278,8 +327,11 @@ impl DomMethod {
             | Self::CreateDocumentFragment
             | Self::GetElementsByName
             | Self::CreateEvent
+            | Self::CreateProcessingInstruction
+            | Self::AdoptNode
             | Self::ElementFromPoint => matches!(node.kind, NodeKind::Document),
             Self::GetElementById => matches!(node.kind, NodeKind::Document | NodeKind::Fragment),
+            Self::Submit | Self::RequestSubmit => forms::is_html(node, "form"),
             Self::CheckValidity | Self::ReportValidity => {
                 ["form", "input", "select", "textarea", "button"]
                     .iter()
@@ -294,6 +346,10 @@ impl DomMethod {
             Self::GetElementsByTagName | Self::GetElementsByClassName => {
                 matches!(node.kind, NodeKind::Document | NodeKind::Element { .. })
             }
+            Self::GetElementsByTagNameNs => matches!(
+                node.kind,
+                NodeKind::Document | NodeKind::Element { .. } | NodeKind::Fragment
+            ),
             Self::Append
             | Self::Prepend
             | Self::ReplaceChildren
@@ -343,7 +399,19 @@ impl DomMethod {
             | Self::Contains
             | Self::IsEqualNode
             | Self::CompareDocumentPosition
-            | Self::GetRootNode => true,
+            | Self::GetRootNode
+            | Self::HasChildNodes
+            | Self::IsSameNode
+            | Self::Normalize => true,
+            Self::SubstringData
+            | Self::AppendData
+            | Self::InsertData
+            | Self::DeleteData
+            | Self::ReplaceData => matches!(
+                node.kind,
+                NodeKind::Text(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }
+            ),
+            Self::CreateDocument | Self::CreateDocumentType => false,
             Self::XmlSerializer | Self::SerializeHtml => true,
         }
     }
@@ -359,6 +427,11 @@ enum ReadyState {
 #[derive(Debug)]
 pub(super) enum Collection {
     Tag(NodeId, String),
+    TagNs {
+        root: NodeId,
+        namespace: Option<String>,
+        local: String,
+    },
     Images(NodeId),
     Class {
         root: NodeId,
@@ -369,6 +442,7 @@ pub(super) enum Collection {
     Children(NodeId, bool),
     Static(Vec<NodeId>),
     Options(NodeId, bool),
+    Named(Vec<NodeId>),
 }
 
 pub(super) type ContainerGeometry = (
@@ -409,6 +483,8 @@ pub(super) struct DomState {
     html_element_prototype: ObjectId,
     text_prototype: ObjectId,
     comment_prototype: ObjectId,
+    doctype_prototype: ObjectId,
+    instruction_prototype: ObjectId,
     element_prototypes: HashMap<&'static str, ObjectId>,
     svg_element_prototype: ObjectId,
     node_list_prototype: ObjectId,
@@ -459,6 +535,9 @@ pub(super) struct DomState {
     inserted_stylesheets: HashMap<NodeId, Option<String>>,
     pub(super) current_script: Option<NodeId>,
     pub(super) animations: Vec<ObjectId>,
+    /// Named access on the Window object: id and name attribute lookups,
+    /// rebuilt lazily once per document revision.
+    named_elements: std::cell::RefCell<Option<(u64, HashMap<String, Vec<NodeId>>)>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -534,6 +613,8 @@ impl DomState {
             self.html_element_prototype,
             self.text_prototype,
             self.comment_prototype,
+            self.doctype_prototype,
+            self.instruction_prototype,
             self.svg_element_prototype,
             self.node_list_prototype,
             self.html_collection_prototype,
@@ -2043,6 +2124,7 @@ impl Realm {
             DomMethod::Matches,
             DomMethod::Closest,
             DomMethod::CollectionItem,
+            DomMethod::CollectionNamedItem,
             DomMethod::Contains,
             DomMethod::CompareDocumentPosition,
             DomMethod::IsEqualNode,
@@ -2051,7 +2133,20 @@ impl Realm {
             DomMethod::GetElementById,
             DomMethod::GetElementsByName,
             DomMethod::GetElementsByTagName,
+            DomMethod::GetElementsByTagNameNs,
             DomMethod::GetElementsByClassName,
+            DomMethod::HasChildNodes,
+            DomMethod::IsSameNode,
+            DomMethod::Normalize,
+            DomMethod::CreateProcessingInstruction,
+            DomMethod::CreateDocumentType,
+            DomMethod::CreateDocument,
+            DomMethod::AdoptNode,
+            DomMethod::SubstringData,
+            DomMethod::AppendData,
+            DomMethod::InsertData,
+            DomMethod::DeleteData,
+            DomMethod::ReplaceData,
             DomMethod::QuerySelector,
             DomMethod::Write,
             DomMethod::Writeln,
@@ -2086,6 +2181,8 @@ impl Realm {
             DomMethod::CheckValidity,
             DomMethod::ReportValidity,
             DomMethod::SetCustomValidity,
+            DomMethod::Submit,
+            DomMethod::RequestSubmit,
             DomMethod::GetBoundingClientRect,
             DomMethod::ScrollIntoView,
             DomMethod::ElementFromPoint,
@@ -2095,6 +2192,19 @@ impl Realm {
         for method in all {
             let arity = match method {
                 DomMethod::Animate | DomMethod::SetCustomValidity => 1,
+                DomMethod::GetElementsByTagNameNs
+                | DomMethod::CreateProcessingInstruction
+                | DomMethod::IsSameNode => 2,
+                DomMethod::CreateDocument => 3,
+                DomMethod::CreateDocumentType => 3,
+                DomMethod::AdoptNode => 1,
+                DomMethod::AppendData => 1,
+                DomMethod::CollectionNamedItem => 1,
+                DomMethod::SubstringData => 2,
+                DomMethod::InsertData => 2,
+                DomMethod::DeleteData => 2,
+                DomMethod::ReplaceData => 3,
+                DomMethod::Normalize | DomMethod::HasChildNodes => 0,
                 DomMethod::CompareDocumentPosition
                 | DomMethod::IsEqualNode
                 | DomMethod::GetElementsByClassName => 1,
@@ -2149,6 +2259,15 @@ impl Realm {
             Native::Dom(DomMethod::CreateHtmlDocument),
         );
         self.install_builtin_method(implementation, "createHTMLDocument", create_document);
+        for (name, arity) in [("createDocument", 3), ("createDocumentType", 3)] {
+            let method = if name == "createDocument" {
+                DomMethod::CreateDocument
+            } else {
+                DomMethod::CreateDocumentType
+            };
+            let function = self.function_builtin(name, arity, Native::Dom(method));
+            self.install_builtin_method(implementation, name, function);
+        }
         let fragment_prototype = self.builtin(ObjectKind::Ordinary);
         let shadow_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[shadow_prototype.0].prototype = Some(fragment_prototype);
@@ -2680,6 +2799,8 @@ impl Realm {
             html_element_prototype,
             text_prototype,
             comment_prototype,
+            doctype_prototype,
+            instruction_prototype,
             element_prototypes,
             svg_element_prototype,
             node_list_prototype,
@@ -2730,6 +2851,7 @@ impl Realm {
             inserted_stylesheets: HashMap::new(),
             current_script: None,
             animations: Vec::new(),
+            named_elements: std::cell::RefCell::new(None),
         });
         self.installing = installing;
         // DOM installation happens after the core library and is part of the
@@ -2796,7 +2918,8 @@ impl Realm {
             NodeKind::Element { .. } => dom.element_prototype,
             NodeKind::Text(_) => dom.text_prototype,
             NodeKind::Comment(_) => dom.comment_prototype,
-            _ => dom.node_prototype,
+            NodeKind::Doctype { .. } => dom.doctype_prototype,
+            NodeKind::ProcessingInstruction { .. } => dom.instruction_prototype,
         });
         dom.wrappers.insert(node, id);
         Ok(id)
@@ -3107,17 +3230,19 @@ impl Realm {
                 NodeKind::Doctype { .. } => 10.0,
                 NodeKind::Fragment => 11.0,
             }),
-            "namespaceURI" => entry.namespace().map_or(Value::Null, |namespace| {
-                Value::String(
-                    match namespace {
-                        Namespace::Html => "http://www.w3.org/1999/xhtml",
-                        Namespace::Svg => "http://www.w3.org/2000/svg",
-                        Namespace::MathMl => "http://www.w3.org/1998/Math/MathML",
-                        Namespace::Other => "",
+            "namespaceURI" => match dom.document.node_namespace(node) {
+                Some(uri) => Value::String(uri.into()),
+                None => Value::String(
+                    match entry.namespace() {
+                        None => return Ok(Value::Null),
+                        Some(Namespace::Html) => "http://www.w3.org/1999/xhtml",
+                        Some(Namespace::Svg) => "http://www.w3.org/2000/svg",
+                        Some(Namespace::MathMl) => "http://www.w3.org/1998/Math/MathML",
+                        Some(Namespace::Other) => "",
                     }
                     .into(),
-                )
-            }),
+                ),
+            },
             "localName" if element => Value::String(entry.name().unwrap().into()),
             "nodeName" => Value::String(match &entry.kind {
                 NodeKind::Document => "#document".into(),
@@ -3213,6 +3338,50 @@ impl Realm {
             "pattern" | "min" | "max" | "step" | "accept" if forms::is_html(entry, "input") => {
                 Value::String(entry.attribute(&name).unwrap_or("").into())
             }
+            "placeholder"
+                if ["input", "textarea"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("placeholder").unwrap_or("").into())
+            }
+            "alt"
+                if ["img", "area", "input"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("alt").unwrap_or("").into())
+            }
+            "action" | "method" | "enctype" | "target" if forms::is_html(entry, "form") => {
+                Value::String(entry.attribute(&name).unwrap_or("").into())
+            }
+            "target"
+                if ["a", "area", "base", "link"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("target").unwrap_or("").into())
+            }
+            "htmlFor"
+                if ["label", "output"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::String(entry.attribute("for").unwrap_or("").into())
+            }
+            "autofocus"
+                if ["input", "select", "textarea", "button", "form", "output"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
+                Value::Boolean(entry.attribute("autofocus").is_some())
+            }
+            "tabIndex" if element => Value::Number(
+                entry
+                    .attribute("tabindex")
+                    .and_then(|value| value.trim().parse::<f64>().ok())
+                    .unwrap_or(-1.0),
+            ),
             "minLength" | "maxLength"
                 if forms::is_html(entry, "input") || forms::is_html(entry, "textarea") =>
             {
@@ -3320,7 +3489,12 @@ impl Realm {
                 Value::String(forms::option_value(&dom.document, node).as_str().into())
             }
             "value" if forms::input(entry).is_some() || forms::is_html(entry, "button") => {
-                Value::String(dom.forms.value(&dom.document, node).as_ref().into())
+                let value = dom.forms.value(&dom.document, node);
+                let text = match forms::input(entry) {
+                    Some(Input::Textarea) => normalize_newlines(&value),
+                    _ => value.to_string(),
+                };
+                Value::String(text.as_str().into())
             }
             "checked" if forms::is_html(entry, "input") => {
                 Value::Boolean(dom.forms.checked(&dom.document, node))
@@ -3371,6 +3545,28 @@ impl Realm {
                 _ if name == "nodeValue" => Value::Null,
                 _ => return self.read_property(&Value::Object(id), &property.clone().into()),
             },
+            "target" if matches!(entry.kind, NodeKind::ProcessingInstruction { .. }) => {
+                let NodeKind::ProcessingInstruction { target, .. } = &entry.kind else {
+                    unreachable!()
+                };
+                Value::String(target.as_str().into())
+            }
+            "name" | "publicId" | "systemId" if matches!(entry.kind, NodeKind::Doctype { .. }) => {
+                let NodeKind::Doctype {
+                    name: doctype_name,
+                    public_id,
+                    system_id,
+                } = &entry.kind
+                else {
+                    unreachable!()
+                };
+                let value = match name.as_str() {
+                    "publicId" => public_id.as_deref(),
+                    "systemId" => system_id.as_deref(),
+                    _ => Some(doctype_name.as_str()),
+                };
+                Value::String(value.unwrap_or_default().into())
+            }
             "innerHTML" if element || matches!(entry.kind, NodeKind::Fragment) => {
                 self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 16)?;
                 let document = &self.dom.as_ref().unwrap().document;
@@ -3526,6 +3722,17 @@ impl Realm {
                 return self.dom_value(dom.document.document_element(node));
             }
             "implementation" if is_document => Value::Object(dom.implementation),
+            "forms" | "scripts" | "embeds" if is_document => {
+                let tag = match name.as_str() {
+                    "forms" => "form",
+                    "scripts" => "script",
+                    "embeds" => "embed",
+                    _ => "img",
+                };
+                return Ok(Value::Object(
+                    self.new_dom_collection(Collection::Tag(node, tag.into()))?,
+                ));
+            }
             "doctype" if is_document => {
                 return self.dom_value(
                     entry
@@ -3555,6 +3762,26 @@ impl Realm {
                 } else {
                     Value::String("about:blank".into())
                 }
+            }
+            "contentType" if is_document => {
+                let value = if node == Document::ROOT {
+                    if dom.document.is_html() {
+                        "text/html"
+                    } else {
+                        "application/xml"
+                    }
+                } else {
+                    let root = dom.document.document_element(node);
+                    if root.is_some_and(|root| {
+                        dom.document.node(root).namespace() == Some(Namespace::Svg)
+                            && dom.document.node(root).name() == Some("svg")
+                    }) {
+                        "image/svg+xml"
+                    } else {
+                        "application/xml"
+                    }
+                };
+                Value::String(value.into())
             }
             "scrollingElement" if is_document => {
                 // Standards mode scrolls the document element; quirks mode
@@ -3702,6 +3929,11 @@ impl Realm {
                 self.dom.as_ref().unwrap().methods["item"].1,
             )));
         }
+        if super::is_ascii(key.units(), "namedItem") {
+            return Ok(Some(Value::Object(
+                self.dom.as_ref().unwrap().methods["namedItem"].1,
+            )));
+        }
         if super::is_ascii(key.units(), "length") {
             let (_, length) = self.dom_collection_lookup(id, None)?;
             return Ok(Some(Value::Number(length as f64)));
@@ -3720,6 +3952,8 @@ impl Realm {
                 dom.node_list_prototype
             }
             Collection::Tag(..)
+            | Collection::TagNs { .. }
+            | Collection::Named(_)
             | Collection::Images(_)
             | Collection::Class { .. }
             | Collection::Children(_, true)
@@ -3728,6 +3962,122 @@ impl Realm {
         let id = self.object(ObjectKind::DomCollection(collection))?;
         self.objects[id.0].prototype = Some(prototype);
         Ok(id)
+    }
+
+    /// Named access on the Window object: an element found by `id`, or by the
+    /// `name` attribute of a linkable element, exposed as a global property.
+    pub(super) fn window_named(&mut self, name: &str) -> RuntimeResult<Option<Value>> {
+        let Some(dom) = self.dom.as_ref() else {
+            return Ok(None);
+        };
+        if !dom.document.is_html() {
+            return Ok(None);
+        }
+        let revision = dom.document.revision;
+        let stale = !dom
+            .named_elements
+            .borrow()
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == revision);
+        if stale {
+            let cost = 1 + dom.document.node_count() / 16;
+            self.charge(cost)?;
+            let mut map: HashMap<String, Vec<NodeId>> = HashMap::new();
+            let dom = self.dom.as_ref().unwrap();
+            for (id, node) in dom.document.walk(Document::ROOT).skip(1) {
+                if let Some(value) = node.attribute("id").filter(|value| !value.is_empty()) {
+                    let nodes = map.entry(value.to_string()).or_default();
+                    if !nodes.contains(&id) {
+                        nodes.push(id);
+                    }
+                }
+                if let Some(tag) = node.name()
+                    && matches!(
+                        tag,
+                        "a" | "applet"
+                            | "area"
+                            | "embed"
+                            | "form"
+                            | "frame"
+                            | "frameset"
+                            | "iframe"
+                            | "img"
+                            | "object"
+                    )
+                    && let Some(value) = node.attribute("name").filter(|value| !value.is_empty())
+                {
+                    let nodes = map.entry(value.to_string()).or_default();
+                    if !nodes.contains(&id) {
+                        nodes.push(id);
+                    }
+                }
+            }
+            *dom.named_elements.borrow_mut() = Some((revision, map));
+        }
+        let dom = self.dom.as_ref().unwrap();
+        let cache = dom.named_elements.borrow();
+        let Some((_, map)) = cache.as_ref() else {
+            return Ok(None);
+        };
+        let Some(nodes) = map.get(name) else {
+            return Ok(None);
+        };
+        let nodes = nodes.clone();
+        drop(cache);
+        Ok(Some(match nodes.as_slice() {
+            [single] => self.dom_value(Some(*single))?,
+            _ => Value::Object(self.new_dom_collection(Collection::Named(nodes))?),
+        }))
+    }
+
+    pub(super) fn window_named_has(&mut self, name: &str) -> RuntimeResult<bool> {
+        Ok(self.window_named(name)?.is_some())
+    }
+
+    /// Converts a CharacterData offset argument, raising IndexSizeError past the end.
+    fn character_data_offset(&mut self, value: Value, length: usize) -> RuntimeResult<usize> {
+        let number = self.as_number(value)?;
+        let offset = super::to_u32(number) as usize;
+        if offset > length {
+            let error = self.dom_exception(
+                "IndexSizeError".into(),
+                "the offset is larger than the data length".into(),
+            )?;
+            return Err(Fault::Throw(error));
+        }
+        Ok(offset)
+    }
+
+    /// `Node.normalize`: merge adjacent text nodes and drop empty ones.
+    fn normalize_node(&mut self, node: NodeId) {
+        let document = &mut self.dom.as_mut().unwrap().document;
+        let children = document.node(node).children.clone();
+        let mut previous: Option<NodeId> = None;
+        let mut descendants = Vec::new();
+        for child in children {
+            match document.node(child).kind.clone() {
+                NodeKind::Text(text) => {
+                    if let Some(target) = previous {
+                        if let Some(content) = document.text_mut(target) {
+                            content.push_str(&text);
+                        }
+                        document.remove_child(node, child);
+                    } else if text.is_empty() {
+                        document.remove_child(node, child);
+                    } else {
+                        previous = Some(child);
+                    }
+                }
+                NodeKind::Element { .. } => {
+                    descendants.push(child);
+                    previous = None;
+                }
+                _ => previous = None,
+            }
+        }
+        for child in descendants {
+            self.normalize_node(child);
+        }
     }
 
     pub(super) fn dom_collection_has_property(
@@ -3783,7 +4133,7 @@ impl Realm {
                 options.len(),
             ));
         }
-        if let Collection::Static(nodes) = collection {
+        if let Collection::Static(nodes) | Collection::Named(nodes) = collection {
             return Ok((
                 index.and_then(|index| nodes.get(index)).copied(),
                 nodes.len(),
@@ -3793,10 +4143,14 @@ impl Realm {
         let cost = match collection {
             Collection::Children(_, false) => 1,
             Collection::Children(root, true) => 1 + document.dom_children(*root).len(),
-            Collection::Tag(..) | Collection::Images(_) | Collection::Name(..) => {
-                document.node_count()
-            }
-            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => {
+            Collection::Tag(..)
+            | Collection::TagNs { .. }
+            | Collection::Images(_)
+            | Collection::Name(..) => document.node_count(),
+            Collection::Static(_)
+            | Collection::Named(_)
+            | Collection::Class { .. }
+            | Collection::Options(..) => {
                 unreachable!()
             }
         };
@@ -3867,7 +4221,36 @@ impl Realm {
                     (None, nodes.count())
                 }
             }
-            Collection::Static(_) | Collection::Class { .. } | Collection::Options(..) => {
+            Collection::TagNs {
+                root,
+                namespace,
+                local,
+            } => {
+                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
+                    let tag = node.name()?;
+                    let namespace_matches = match namespace.as_deref() {
+                        None => true,
+                        Some("") => node.namespace().is_none(),
+                        Some(uri) => doc.node_namespace(id).map_or_else(
+                            || {
+                                node.namespace()
+                                    .is_some_and(|namespace| namespace_uri(namespace) == Some(uri))
+                            },
+                            |stored| stored == uri,
+                        ),
+                    };
+                    (namespace_matches && (local == "*" || tag == local)).then_some(id)
+                });
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::Static(_)
+            | Collection::Named(_)
+            | Collection::Class { .. }
+            | Collection::Options(..) => {
                 unreachable!()
             }
         })
@@ -4003,7 +4386,11 @@ impl Realm {
             "contentWindow" | "contentDocument"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") => {}
             "src" | "srcdoc" | "name"
-                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") =>
+                if {
+                    let entry = self.dom.as_ref().unwrap().document.node(node);
+                    forms::is_html(entry, "iframe")
+                        || (name == "name" && forms::is_html(entry, "form"))
+                } =>
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.allocate()?;
@@ -4052,6 +4439,69 @@ impl Realm {
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.set_dom_attribute(node, name, Some(text));
+            }
+            "placeholder" | "alt" | "action" | "method" | "enctype" | "target" | "for"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.set_dom_attribute(node, name, Some(text));
+            }
+            "htmlFor"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.set_dom_attribute(node, "for".to_owned(), Some(text));
+            }
+            "autofocus"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                self.set_dom_attribute(
+                    node,
+                    "autofocus".to_owned(),
+                    value.truthy().then(String::new),
+                );
+            }
+            "tabIndex"
+                if self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .name()
+                    .is_some() =>
+            {
+                let number = self.as_number(value)?;
+                if number.is_nan() {
+                    self.set_dom_attribute(node, "tabindex".to_owned(), None);
+                } else {
+                    self.set_dom_attribute(
+                        node,
+                        "tabindex".to_owned(),
+                        Some(format!("{}", number as i64)),
+                    );
+                }
             }
             "minLength" | "maxLength"
                 if ["input", "textarea"].iter().any(|tag| {
@@ -4149,6 +4599,7 @@ impl Realm {
                     forms::input(dom.document.node(node)),
                     Some(Input::Text | Input::Password | Input::Textarea)
                 ) {
+                    let text = normalize_newlines(&text);
                     dom.forms.set_value(&dom.document, node, text);
                 } else {
                     dom.document.set_attribute(node, "value".into(), Some(text));
@@ -4211,7 +4662,7 @@ impl Realm {
                     NodeKind::Document | NodeKind::Doctype { .. }
                 ) =>
             {
-                let text = if matches!(value, Value::Null) {
+                let text = if value.nullish() {
                     String::new()
                 } else {
                     self.as_string(value)?.to_string_lossy()
@@ -4349,7 +4800,43 @@ impl Realm {
                 .transpose()?;
             return self.create_html_document(title);
         }
-        if matches!(method, DomMethod::CollectionItem) {
+        if matches!(
+            method,
+            DomMethod::CreateDocument | DomMethod::CreateDocumentType
+        ) {
+            if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation))
+            {
+                return Err(
+                    Error::new(ErrorKind::Type, "DOMImplementation receiver required").into(),
+                );
+            }
+            if matches!(method, DomMethod::CreateDocument) {
+                return self.create_xml_document(arguments);
+            }
+            let name = self.as_string(arg(0))?.to_string_lossy();
+            let public_id = self.as_string(arg(1))?.to_string_lossy();
+            let system_id = self.as_string(arg(2))?.to_string_lossy();
+            if !valid_name(&name) {
+                let error = self.dom_exception(
+                    "InvalidCharacterError".into(),
+                    "invalid document type name".into(),
+                )?;
+                return Err(Fault::Throw(error));
+            }
+            let created = self.create_dom_node(
+                NodeKind::Doctype {
+                    name,
+                    public_id: (!public_id.is_empty()).then_some(public_id),
+                    system_id: (!system_id.is_empty()).then_some(system_id),
+                },
+                Document::ROOT,
+            )?;
+            return self.dom_value(Some(created));
+        }
+        if matches!(
+            method,
+            DomMethod::CollectionItem | DomMethod::CollectionNamedItem
+        ) {
             let Value::Object(id) = receiver else {
                 return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
             };
@@ -4357,11 +4844,26 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
             }
             if arguments.is_empty() {
-                return Err(Error::new(ErrorKind::Type, "item requires an index").into());
+                return Err(Error::new(ErrorKind::Type, "an index or name is required").into());
             }
-            let index = super::to_u32(self.as_number(arg(0))?) as usize;
-            let (node, _) = self.dom_collection_lookup(id, Some(index))?;
-            return self.dom_value(node);
+            if matches!(method, DomMethod::CollectionItem) {
+                let index = super::to_u32(self.as_number(arg(0))?) as usize;
+                let (node, _) = self.dom_collection_lookup(id, Some(index))?;
+                return self.dom_value(node);
+            }
+            let name = self.as_string(arg(0))?.to_string_lossy();
+            let (_, length) = self.dom_collection_lookup(id, None)?;
+            for index in 0..length.min(65536) {
+                let (node, _) = self.dom_collection_lookup(id, Some(index))?;
+                let Some(node) = node else { break };
+                let entry = self.dom.as_ref().unwrap().document.node(node);
+                if entry.attribute("id") == Some(name.as_str())
+                    || entry.attribute("name") == Some(name.as_str())
+                {
+                    return self.dom_value(Some(node));
+                }
+            }
+            return Ok(Value::Null);
         }
         let node = self.node_id(&receiver)?;
         if !method.applies_to(
@@ -4512,6 +5014,188 @@ impl Realm {
                 }
                 Ok(Value::Undefined)
             }
+            DomMethod::HasChildNodes => Ok(Value::Boolean(
+                !self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .dom_children(node)
+                    .is_empty(),
+            )),
+            DomMethod::IsSameNode => {
+                let other = match arg(0) {
+                    Value::Object(id) => match self.objects[id.0].kind {
+                        ObjectKind::DomNode(other) => Some(other),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Ok(Value::Boolean(other == Some(node)))
+            }
+            DomMethod::Normalize => {
+                self.normalize_node(node);
+                Ok(Value::Undefined)
+            }
+            DomMethod::SubstringData
+            | DomMethod::AppendData
+            | DomMethod::InsertData
+            | DomMethod::DeleteData
+            | DomMethod::ReplaceData => {
+                let required = match method {
+                    DomMethod::AppendData => 1,
+                    DomMethod::SubstringData | DomMethod::InsertData | DomMethod::DeleteData => 2,
+                    _ => 3,
+                };
+                if arguments.len() < required {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        format!("{} requires {required} arguments", method.name()),
+                    )
+                    .into());
+                }
+                let current = match &self.dom.as_ref().unwrap().document.node(node).kind {
+                    NodeKind::Text(text)
+                    | NodeKind::Comment(text)
+                    | NodeKind::ProcessingInstruction { data: text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let length = current.encode_utf16().count();
+                let characters: Vec<u16> = current.encode_utf16().collect();
+                let offset = if matches!(method, DomMethod::AppendData) {
+                    0
+                } else {
+                    self.character_data_offset(arg(0), length)?
+                };
+                let count = if matches!(method, DomMethod::SubstringData | DomMethod::DeleteData)
+                    || (matches!(method, DomMethod::ReplaceData) && !arguments.is_empty())
+                {
+                    if arg(1) == Value::Undefined {
+                        length
+                    } else {
+                        super::to_u32(self.as_number(arg(1))?) as usize
+                    }
+                } else {
+                    0
+                };
+                match method {
+                    DomMethod::SubstringData => {
+                        let end = offset.saturating_add(count).min(length);
+                        Ok(Value::String(
+                            String::from_utf16_lossy(&characters[offset..end])
+                                .as_str()
+                                .into(),
+                        ))
+                    }
+                    DomMethod::AppendData => {
+                        let data = self.as_string(arg(0))?.to_string_lossy();
+                        let mut updated = current;
+                        updated.push_str(&data);
+                        self.allocate()?;
+                        self.dom
+                            .as_mut()
+                            .unwrap()
+                            .document
+                            .replace_text(node, updated);
+                        Ok(Value::Undefined)
+                    }
+                    DomMethod::InsertData => {
+                        let data = self.as_string(arg(1))?.to_string_lossy();
+                        let mut updated = String::from_utf16_lossy(&characters[..offset]);
+                        updated.push_str(&data);
+                        updated.push_str(&String::from_utf16_lossy(&characters[offset..]));
+                        self.allocate()?;
+                        self.dom
+                            .as_mut()
+                            .unwrap()
+                            .document
+                            .replace_text(node, updated);
+                        Ok(Value::Undefined)
+                    }
+                    DomMethod::DeleteData | DomMethod::ReplaceData => {
+                        let end = offset.saturating_add(count).min(length);
+                        let mut updated = String::from_utf16_lossy(&characters[..offset]);
+                        if matches!(method, DomMethod::ReplaceData) {
+                            updated.push_str(&self.as_string(arg(2))?.to_string_lossy());
+                        }
+                        updated.push_str(&String::from_utf16_lossy(&characters[end..]));
+                        self.allocate()?;
+                        self.dom
+                            .as_mut()
+                            .unwrap()
+                            .document
+                            .replace_text(node, updated);
+                        Ok(Value::Undefined)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            DomMethod::GetElementsByTagNameNs => {
+                let namespace = self.as_string(arg(0))?.to_string_lossy();
+                let local = self.as_string(arg(1))?.to_string_lossy();
+                let namespace = match namespace.as_str() {
+                    "*" => None,
+                    _ => Some(namespace),
+                };
+                let collection = self.new_dom_collection(Collection::TagNs {
+                    root: node,
+                    namespace,
+                    local,
+                })?;
+                Ok(Value::Object(collection))
+            }
+            DomMethod::CreateDocument | DomMethod::CreateDocumentType => {
+                unreachable!("document creation is dispatched before the node is resolved")
+            }
+            DomMethod::CreateProcessingInstruction => {
+                let target = self.as_string(arg(0))?.to_string_lossy();
+                let data = self.as_string(arg(1))?.to_string_lossy();
+                if !valid_name(&target)
+                    || target.contains(':') && target.split(':').any(str::is_empty)
+                {
+                    let error = self.dom_exception(
+                        "InvalidCharacterError".into(),
+                        "invalid processing instruction target".into(),
+                    )?;
+                    return Err(Fault::Throw(error));
+                }
+                if data.contains("?>") {
+                    let error = self.dom_exception(
+                        "InvalidCharacterError".into(),
+                        "invalid processing instruction data".into(),
+                    )?;
+                    return Err(Fault::Throw(error));
+                }
+                let created = self.create_dom_node(
+                    NodeKind::ProcessingInstruction { target, data },
+                    Document::ROOT,
+                )?;
+                self.dom_value(Some(created))
+            }
+            DomMethod::AdoptNode => {
+                let Value::Object(id) = arg(0) else {
+                    return Err(Error::new(ErrorKind::Type, "adoptNode requires a node").into());
+                };
+                let ObjectKind::DomNode(target) = self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "adoptNode requires a node").into());
+                };
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(target).kind,
+                    NodeKind::Document
+                ) {
+                    let error = self.dom_exception(
+                        "NotSupportedError".into(),
+                        "the document cannot be adopted".into(),
+                    )?;
+                    return Err(Fault::Throw(error));
+                }
+                let document = &mut self.dom.as_mut().unwrap().document;
+                if let Some(parent) = document.dom_parent(target) {
+                    document.remove_child(parent, target);
+                }
+                document.set_owner_document(target, node);
+                self.dom_value(Some(target))
+            }
             DomMethod::GetElementById
             | DomMethod::QuerySelector
             | DomMethod::QuerySelectorAll
@@ -4570,6 +5254,7 @@ impl Realm {
             | DomMethod::CreateTextNode
             | DomMethod::CreateComment
             | DomMethod::CreateDocumentFragment => {
+                let mut custom_namespace = None;
                 let kind = if matches!(method, DomMethod::CreateDocumentFragment) {
                     NodeKind::Fragment
                 } else {
@@ -4593,12 +5278,17 @@ impl Realm {
                                 return Err(Fault::Throw(error));
                             }
                             let namespace = if matches!(method, DomMethod::CreateElementNs) {
-                                match self.as_string(arg(0))?.to_string_lossy().as_str() {
+                                let uri = self.as_string(arg(0))?.to_string_lossy();
+                                let namespace = match uri.as_str() {
                                     "http://www.w3.org/1999/xhtml" => Namespace::Html,
                                     "http://www.w3.org/2000/svg" => Namespace::Svg,
                                     "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
                                     _ => Namespace::Other,
+                                };
+                                if matches!(namespace, Namespace::Other) && !uri.is_empty() {
+                                    custom_namespace = Some(uri);
                                 }
+                                namespace
                             } else {
                                 Namespace::Html
                             };
@@ -4639,6 +5329,13 @@ impl Realm {
                         unreachable!();
                     };
                     let created = self.node_id(&Value::Object(element))?;
+                    if let Some(uri) = custom_namespace {
+                        self.dom
+                            .as_mut()
+                            .unwrap()
+                            .document
+                            .set_node_namespace(created, &uri);
+                    }
                     let upgraded = self.upgrade_created_custom_element(created, owner)?;
                     self.dom_value(Some(upgraded))
                 } else {
@@ -4983,6 +5680,7 @@ impl Realm {
             | DomMethod::GetTitle
             | DomMethod::SetTitle
             | DomMethod::CollectionItem
+            | DomMethod::CollectionNamedItem
             | DomMethod::IsEqualNode
             | DomMethod::CompareDocumentPosition => unreachable!(),
             DomMethod::Click => {
@@ -5024,6 +5722,38 @@ impl Realm {
                     dom.forms.custom_validity.insert(node, message);
                 }
                 dom.forms.revision += 1;
+                Ok(Value::Undefined)
+            }
+            DomMethod::Submit => {
+                // Real navigation is driven by the desktop session, so from the
+                // engine's point of view submit() only has to stay silent: it
+                // must not fire the submit event and must not validate.
+                Ok(Value::Undefined)
+            }
+            DomMethod::RequestSubmit => {
+                let submitter = match arg(0) {
+                    Value::Object(id) => match self.objects[id.0].kind {
+                        ObjectKind::DomNode(target) => Some(target),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let novalidate = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .attribute("novalidate")
+                    .is_some();
+                if !novalidate && !self.validate_control(node, true)? {
+                    return Ok(Value::Undefined);
+                }
+                let wrapper = self.dom_wrapper(node)?;
+                let submitter = submitter
+                    .map(|target| self.dom_wrapper(target))
+                    .transpose()?;
+                self.fire_event(wrapper, "submit", true, submitter, &[], false);
                 Ok(Value::Undefined)
             }
             DomMethod::Focus => {
@@ -5213,6 +5943,81 @@ impl Realm {
     fn create_html_document(&mut self, title: Option<String>) -> RuntimeResult<Value> {
         let node = self.build_html_document(title, true)?;
         self.dom_value(Some(node))
+    }
+
+    /// `DOMImplementation.createDocument(namespace, qualifiedName, doctype)`.
+    fn create_xml_document(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
+        let mut arguments = arguments.into_iter();
+        let namespace = arguments.next().unwrap_or(Value::Undefined);
+        let namespace = if namespace.nullish() {
+            None
+        } else {
+            Some(self.as_string(namespace)?.to_string_lossy())
+        };
+        let qualified = arguments.next().unwrap_or(Value::Undefined);
+        let qualified = if qualified.nullish() {
+            None
+        } else {
+            Some(self.as_string(qualified)?.to_string_lossy())
+        };
+        let doctype = arguments.next().unwrap_or(Value::Undefined);
+        let doctype = match doctype {
+            Value::Object(id) => match self.objects[id.0].kind {
+                ObjectKind::DomNode(node) => Some(node),
+                _ => None,
+            },
+            _ => None,
+        };
+        let document = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
+        if let Some(doctype) = doctype {
+            self.dom.as_mut().unwrap().document.detach(doctype);
+            let result = self.dom.as_mut().unwrap().document.insert_dom(
+                document,
+                Some(doctype),
+                InsertPosition::Before(None),
+            );
+            self.dom_tree_result(result)?;
+        }
+        let Some(qualified) = qualified else {
+            return self.dom_value(Some(document));
+        };
+        if !valid_name(&qualified) {
+            let error = self.dom_exception(
+                "InvalidCharacterError".into(),
+                "invalid element name".into(),
+            )?;
+            return Err(Fault::Throw(error));
+        }
+        let namespace = namespace.unwrap_or_default();
+        let kind = match namespace.as_str() {
+            "" => Namespace::Html,
+            "http://www.w3.org/1999/xhtml" => Namespace::Html,
+            "http://www.w3.org/2000/svg" => Namespace::Svg,
+            "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
+            _ => Namespace::Other,
+        };
+        let root = self.create_dom_node(
+            NodeKind::Element {
+                namespace: kind,
+                name: qualified.clone(),
+                attributes: Vec::new(),
+            },
+            document,
+        )?;
+        if matches!(kind, Namespace::Other) {
+            self.dom
+                .as_mut()
+                .unwrap()
+                .document
+                .set_node_namespace(root, &namespace);
+        }
+        let result = self.dom.as_mut().unwrap().document.insert_dom(
+            document,
+            Some(root),
+            InsertPosition::Before(None),
+        );
+        self.dom_tree_result(result)?;
+        self.dom_value(Some(document))
     }
 
     fn set_document_title(&mut self, root: NodeId, title: String) -> RuntimeResult<()> {
@@ -5818,6 +6623,35 @@ fn valid_name(value: &str) -> bool {
         .next()
         .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | ':'))
         && characters.all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':'))
+}
+
+fn namespace_uri(namespace: Namespace) -> Option<&'static str> {
+    match namespace {
+        Namespace::Html => Some("http://www.w3.org/1999/xhtml"),
+        Namespace::Svg => Some("http://www.w3.org/2000/svg"),
+        Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
+        Namespace::Other => None,
+    }
+}
+
+/// The "normalize newlines" step shared by form controls and the File API.
+pub(super) fn normalize_newlines(value: &str) -> String {
+    if !value.contains('\r') {
+        return value.to_owned();
+    }
+    let mut output = String::with_capacity(value.len());
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\r' {
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            output.push('\n');
+        } else {
+            output.push(character);
+        }
+    }
+    output
 }
 
 fn validate_attribute_namespace(

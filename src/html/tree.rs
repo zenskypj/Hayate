@@ -120,6 +120,9 @@ pub struct Document {
     /// Bumped whenever an SVG subtree changes, so cached SVG artwork can be
     /// reused across layout passes while still tracking icon updates.
     pub(crate) svg_epoch: u64,
+    /// Element namespaces expressed as URIs, for the namespaces
+    /// `Namespace::Other` cannot carry on its own.
+    node_namespaces: std::collections::HashMap<NodeId, String>,
 }
 
 impl Clone for Document {
@@ -139,6 +142,7 @@ impl Clone for Document {
             canvas_styles: self.canvas_styles.clone(),
             canvas_images: self.canvas_images.clone(),
             svg_epoch: self.svg_epoch,
+            node_namespaces: self.node_namespaces.clone(),
         }
     }
 }
@@ -172,6 +176,7 @@ impl Document {
             canvas_styles: Default::default(),
             canvas_images: Default::default(),
             svg_epoch: 0,
+            node_namespaces: Default::default(),
         }
     }
 
@@ -188,6 +193,21 @@ impl Document {
 
     pub fn is_html(&self) -> bool {
         self.html
+    }
+
+    pub(crate) fn node_namespace(&self, id: NodeId) -> Option<&str> {
+        self.node_namespaces.get(&id).map(String::as_str)
+    }
+
+    pub(crate) fn set_node_namespace(&mut self, id: NodeId, uri: &str) {
+        match uri {
+            "" => {
+                self.node_namespaces.remove(&id);
+            }
+            _ => {
+                self.node_namespaces.insert(id, uri.to_owned());
+            }
+        }
     }
 
     pub fn walk(&self, root: NodeId) -> impl Iterator<Item = (NodeId, &Node)> {
