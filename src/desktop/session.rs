@@ -465,6 +465,34 @@ impl Session {
             self.render(None, false);
         }
         self.poll_navigation(0.0, &AtomicBool::new(false));
+        self.poll_extension_install();
+    }
+
+    /// A store page's `chrome.webstore.install()` request.
+    fn poll_extension_install(&mut self) -> bool {
+        let request = self
+            .page
+            .as_mut()
+            .and_then(|page| page.scripts().take_extension_install());
+        let Some(address) = request else {
+            return false;
+        };
+        let listing = url::Url::parse(&address)
+            .ok()
+            .and_then(|url| crate::browser::store::Listing::parse(&url));
+        let Some(listing) = listing else {
+            self.status = "この拡張機能ストアを認識できませんでした。".into();
+            self.emit(None, None, false);
+            return true;
+        };
+        let Some(profile) = self.network.extension_profile() else {
+            self.status = "拡張機能のインストール先がありません。".into();
+            self.emit(None, None, false);
+            return true;
+        };
+        let profile = profile.to_path_buf();
+        self.start_extension_install(listing, profile, &AtomicBool::new(false));
+        true
     }
 
     fn poll_navigation(&mut self, scroll: f64, cancel: &AtomicBool) -> bool {

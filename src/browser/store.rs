@@ -174,7 +174,7 @@ impl Listing {
         }
     }
 
-    fn canonical_address(&self) -> String {
+    pub(crate) fn canonical_address(&self) -> String {
         match self.store {
             Store::Firefox => format!("https://{AMO_HOST}/firefox/addon/{}/", self.id),
             Store::Chrome => format!("https://{CHROME_HOST}/detail/{}", self.id),

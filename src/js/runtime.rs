@@ -206,6 +206,7 @@ enum Native {
     ObjectProperty(properties::Method),
     RegExp(regexp::Method),
     Log,
+    WebstoreInstall,
     Noop,
     Base64Encode,
     Base64Decode,
@@ -4376,6 +4377,45 @@ impl Realm {
                 self.wasm_stream_response(first(), instantiate)
             }
             Native::WasmFunction(function) => self.call_wasm(function, arguments),
+            Native::WebstoreInstall => {
+                let requested = match arguments.first().cloned() {
+                    Some(Value::Null | Value::Undefined) | None => None,
+                    Some(value) => Some(self.as_string(value)?.to_string_lossy()),
+                };
+                let success = arguments.get(1).cloned().unwrap_or(Value::Undefined);
+                let failure = arguments.get(2).cloned().unwrap_or(Value::Undefined);
+                let document = self.dom.as_ref().map(|dom| dom.location.clone());
+                let listing = requested
+                    .and_then(|text| url::Url::parse(&text).ok())
+                    .or(document)
+                    .and_then(|url| crate::browser::store::Listing::parse(&url));
+                match listing {
+                    Some(listing) => {
+                        if let Some(dom) = self.dom.as_mut() {
+                            dom.extension_install = Some(listing.canonical_address());
+                        }
+                        if self.callable(&success)
+                            && let Value::Object(callback) = success
+                        {
+                            self.call(Value::Object(callback), Value::Undefined, Vec::new())?;
+                        }
+                    }
+                    None => {
+                        if self.callable(&failure)
+                            && let Value::Object(callback) = failure
+                        {
+                            self.call(
+                                Value::Object(callback),
+                                Value::Undefined,
+                                vec![Value::String(
+                                    "Kaze はこのサイトの拡張機能をインストールできません。".into(),
+                                )],
+                            )?;
+                        }
+                    }
+                }
+                Ok(Value::Undefined)
+            }
             Native::Log => {
                 let line = arguments
                     .into_iter()
