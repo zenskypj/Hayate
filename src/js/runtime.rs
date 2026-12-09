@@ -800,6 +800,7 @@ impl Realm {
             ("RangeError", Native::Error("RangeError")),
             ("SyntaxError", Native::Error("SyntaxError")),
             ("URIError", Native::Error("URIError")),
+            ("EvalError", Native::Error("EvalError")),
         ] {
             let object = realm.builtin(ObjectKind::Native(native));
             realm.define_global(name, object);
