@@ -83,6 +83,14 @@ checksums. The action versions are pinned; the runtime packages are obtained
 from signed distribution repositories, so their version manifest must be
 reviewed for each release. They are not a permanently frozen binary runtime.
 
+`packaging/publish-release.sh [--check] [changes.md]` wraps the local release
+path: it finds the cross compiler, `cargo-about`, `appimagetool` and the MSYS
+runtime under `/tmp` (or `KAZE_TOOLS_DIR`), generates `NATIVE_SOURCES.md` from
+the previous release with the new version, runs `packaging/release.sh
+--publish`, and exits with the published URL. `--check` only reports the
+resolved toolchain. The optional markdown argument is appended to the release
+notes as the change list.
+
 On Linux, the existing `packaging/release.sh` builds the AppImage, deb and Windows
 EXE plus Rust/native license files and `SHA256SUMS`. It is invoked in build mode.
 Downloaded packaging tools, cargo-about and gitleaks have pinned SHA-256 hashes.
