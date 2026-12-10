@@ -93,11 +93,11 @@ static int capture(int camera) {
         if (camera && GetTickCount64() < next_frame) { IMFSample_Release(sample); continue; }
         if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &buf)) &&
             SUCCEEDED(IMFMediaBuffer_Lock(buf, &data, NULL, &len))) {
-            if (camera && kaze_frame(data, len, width, height, stride, frame)) {
+            if (camera && hayate_frame(data, len, width, height, stride, frame)) {
                 ok = fwrite(frame, 1, sizeof(frame), stdout) == sizeof(frame);
                 next_frame = GetTickCount64() + 1000/CAPTURE_FPS;
             } else if (!camera) {
-                ok = kaze_pcm(stdout, data, len, channels, rate, &phase);
+                ok = hayate_pcm(stdout, data, len, channels, rate, &phase);
             }
             IMFMediaBuffer_Unlock(buf);
         }

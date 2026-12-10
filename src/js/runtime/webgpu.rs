@@ -728,7 +728,7 @@ impl Realm {
             Ok(pair) => pair,
             Err(error) => return self.gpu_promise(Err(error.to_string())),
         };
-        device.on_uncaptured_error(Arc::new(|error| eprintln!("Kaze WebGPU: {error}")));
+        device.on_uncaptured_error(Arc::new(|error| eprintln!("Hayate WebGPU: {error}")));
         let shared = Arc::new(Device { device, queue });
         let queue = self.gpu_new(Class::Queue, Some(shared.clone()), Resource::Queue)?;
         let id = self.gpu_new(Class::Device, Some(shared), Resource::Device)?;

@@ -2,7 +2,7 @@
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-use kaze::js::{Error, ErrorKind, Realm, check_script};
+use hayate::js::{Error, ErrorKind, Realm, check_script};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
             "{}",
             json!({
                 "protocol": 1,
-                "name": "kaze-test262",
+                "name": "hayate-test262",
                 "script": true,
                 "module": false,
                 "host_bindings": ["print"],

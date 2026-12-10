@@ -755,19 +755,19 @@ impl Realm {
                 let mut numbers =
                     |values: &[f64]| self.array_values(values.iter().copied().map(Value::Number));
                 Ok(match pname {
-                    VENDOR | UNMASKED_VENDOR => Value::String("Kaze".into()),
+                    VENDOR | UNMASKED_VENDOR => Value::String("Hayate".into()),
                     RENDERER | UNMASKED_RENDERER => {
                         #[cfg(any(target_os = "linux", windows))]
                         let name = context.gpu.renderer();
                         #[cfg(not(any(target_os = "linux", windows)))]
-                        let name = "Kaze software color buffer";
+                        let name = "Hayate software color buffer";
                         Value::String(name.into())
                     }
                     VERSION => Value::String(
                         if context.webgl2 {
-                            "WebGL 2.0 (Kaze compatibility)"
+                            "WebGL 2.0 (Hayate compatibility)"
                         } else {
-                            "WebGL 1.0 (Kaze compatibility)"
+                            "WebGL 1.0 (Hayate compatibility)"
                         }
                         .into(),
                     ),

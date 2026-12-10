@@ -16,10 +16,10 @@ static const struct {
 } slides[] = {
     { L"いつものページへ、すぐ戻れる",
       L"タブ検索で開いているページを見つけたり、閉じたタブを開き直したり。サイトごとのズームも覚えます。" },
-    { L"独立系ブラウザ、Kaze",
-      L"Kaze は独自の Rust 製エンジンを開発しています。ページの表示からブラウザの操作感まで、自分たちで作っています。" },
+    { L"独立系ブラウザ、Hayate",
+      L"Hayate は独自の Rust 製エンジンを開発しています。ページの表示からブラウザの操作感まで、自分たちで作っています。" },
     { L"あなたの情報は、あなたのもの",
-      L"Kaze は広告目的であなたの閲覧を追跡したり、個人情報を販売したりしません。閲覧履歴は端末内のプロファイルに保存します。" },
+      L"Hayate は広告目的であなたの閲覧を追跡したり、個人情報を販売したりしません。閲覧履歴は端末内のプロファイルに保存します。" },
 };
 
 typedef struct {
@@ -133,7 +133,7 @@ static void start_install(HWND dialog, Setup *setup)
 
     length = GetModuleFileNameW(NULL, source, ARRAYSIZE(source));
     if (!length || length >= ARRAYSIZE(source) || !PathRemoveFileSpecW(source)
-        || !PathCombineW(payload, source, L"KazePayload.exe")
+        || !PathCombineW(payload, source, L"HayatePayload.exe")
         // NSIS takes the remainder of the command line as the unquoted /D= value.
         || FAILED(StringCchPrintfW(command, ARRAYSIZE(command), L"\"%ls\" /S /D=%ls", payload, directory))
         || !SetTimer(dialog, INSTALL_TIMER, 100, NULL)) {
@@ -152,7 +152,7 @@ static void start_install(HWND dialog, Setup *setup)
     setup->exit_code = 0;
     setup->slide = 0;
     SetDlgItemTextW(dialog, IDC_HEADING, L"インストール中");
-    SetDlgItemTextW(dialog, IDC_DESCRIPTION, L"インストールを待つ間に、Kaze の特徴をご紹介します。");
+    SetDlgItemTextW(dialog, IDC_DESCRIPTION, L"インストールを待つ間に、Hayate の特徴をご紹介します。");
     show_slide(dialog, setup);
     show_slide_screen(dialog, TRUE);
     set_busy(dialog, setup, TRUE);
@@ -181,12 +181,12 @@ static void poll_install(HWND dialog, Setup *setup)
     if (!setup->installed)
         play_slides(dialog, setup, FALSE);
     show_slide_screen(dialog, setup->installed);
-    SetDlgItemTextW(dialog, IDC_HEADING, setup->installed ? L"準備完了！" : L"Kaze Browser");
+    SetDlgItemTextW(dialog, IDC_HEADING, setup->installed ? L"準備完了！" : L"Hayate Browser");
     SetDlgItemTextW(dialog, IDC_DESCRIPTION, setup->installed
-        ? L"Kaze Browser を起動できます。"
+        ? L"Hayate Browser を起動できます。"
         : L"現在のユーザーにインストールします。管理者権限は不要です。");
     if (setup->installed)
-        SetDlgItemTextW(dialog, IDOK, L"Kaze Browser を起動");
+        SetDlgItemTextW(dialog, IDOK, L"Hayate Browser を起動");
     set_busy(dialog, setup, FALSE);
     refresh_art(dialog, setup);
     if (setup->installed)
@@ -207,7 +207,7 @@ static void launch_browser(HWND dialog, Setup *setup)
 {
     WCHAR bin[MAX_PATH], executable[MAX_PATH], command[MAX_PATH + 4];
     if (PathCombineW(bin, setup->directory, L"bin")
-        && PathCombineW(executable, bin, L"kaze.exe")
+        && PathCombineW(executable, bin, L"hayate.exe")
         && SUCCEEDED(StringCchPrintfW(command, ARRAYSIZE(command), L"\"%ls\"", executable))) {
         HANDLE process = start_process(executable, command, bin);
         if (process) {
@@ -216,7 +216,7 @@ static void launch_browser(HWND dialog, Setup *setup)
             return;
         }
     }
-    show_result(dialog, L"Kaze Browser を起動できませんでした。");
+    show_result(dialog, L"Hayate Browser を起動できませんでした。");
 }
 
 static POINT art_point(int width, int height, int x, int y)
@@ -616,8 +616,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
     if (arguments)
         LocalFree(arguments);
     if (!length || length >= ARRAYSIZE(setup.directory)) {
-        MessageBoxW(NULL, L"配布用の Kaze Browser インストーラーから起動してください。",
-                    L"Kaze Browser セットアップ", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"配布用の Hayate Browser インストーラーから起動してください。",
+                    L"Hayate Browser セットアップ", MB_OK | MB_ICONERROR);
         return 2;
     }
     INT_PTR result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_SETUP), NULL, dialog_proc, (LPARAM)&setup);

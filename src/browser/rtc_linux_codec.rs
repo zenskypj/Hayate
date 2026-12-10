@@ -50,7 +50,7 @@ fn bad(s: &'static str) -> io::Error {
 // Bwrap installs this filter immediately before running FFmpeg. A native
 // x86-64 allowlist is fail-closed (compat ABIs and x32 numbers cannot match).
 fn seccomp() -> io::Result<File> {
-    let fd = unsafe { libc::memfd_create(c"kaze-codec-seccomp".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::memfd_create(c"hayate-codec-seccomp".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -440,7 +440,7 @@ impl LinuxCodec {
         let (tx, rx) = mpsc::sync_channel::<LinuxCodecFrame>(1);
         let (put, get) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("kaze-linux-codec".into())
+            .name("hayate-linux-codec".into())
             .spawn(move || {
                 let _lease = lease;
                 let mut gop = Gop::default();

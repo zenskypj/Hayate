@@ -33,7 +33,7 @@ impl FontFile {
             return None;
         }
         let mut file = tempfile::Builder::new()
-            .prefix("kaze-webfont-")
+            .prefix("hayate-webfont-")
             .tempfile()
             .ok()?;
         file.write_all(data).ok()?;
@@ -191,7 +191,7 @@ impl WebFonts {
             let alias = result
                 .aliases
                 .entry(key)
-                .or_insert_with(|| format!("KazeWebFont-{id}-{}", file.face.family))
+                .or_insert_with(|| format!("HayateWebFont-{id}-{}", file.face.family))
                 .clone();
             let Ok(alias) = CString::new(alias) else {
                 continue;

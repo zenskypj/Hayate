@@ -34,7 +34,7 @@ impl SavedTab {
         let mut tab = Self::new(address, zoom, scroll);
         if tab.address.is_empty()
             && let Ok(mut url) = url::Url::parse(address)
-            && url.scheme() == "kaze"
+            && url.scheme() == "hayate"
         {
             // Some internal URLs apply changes using query parameters.
             url.set_query(None);
@@ -145,7 +145,7 @@ mod tests {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let path = std::env::temp_dir().join(format!(
-            "kaze-tabs-{:x}.sqlite3",
+            "hayate-tabs-{:x}.sqlite3",
             u64::from_ne_bytes(random)
         ));
         let first = SavedTab::new("https://user:password@example.test/a", 125, 25.5);

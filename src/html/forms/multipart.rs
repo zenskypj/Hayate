@@ -10,7 +10,7 @@ pub(crate) fn encode(
     let mut seed = [0u8; 16];
     getrandom::getrandom(&mut seed).map_err(|_| "cannot create multipart boundary")?;
     let boundary = format!(
-        "----KazeFormBoundary{}",
+        "----HayateFormBoundary{}",
         seed.iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()

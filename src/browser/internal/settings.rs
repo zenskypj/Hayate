@@ -168,7 +168,7 @@ impl SettingsView {
             let icon = decorative_symbol(icon);
             let _ = write!(
                 nav,
-                r#"<a href="kaze:settings?section={key}"{selected}>{icon}<span>{label}</span></a>"#
+                r#"<a href="hayate:settings?section={key}"{selected}>{icon}<span>{label}</span></a>"#
             );
         }
         let query = escape_markup(&self.search);
@@ -203,7 +203,7 @@ impl SettingsView {
             if searching {
                 let _ = write!(
                     marker,
-                    r#"<a class="category-link" href="kaze:settings?section={}">{}</a>"#,
+                    r#"<a class="category-link" href="hayate:settings?section={}">{}</a>"#,
                     group.section.key(),
                     group.section.details().1
                 );
@@ -219,7 +219,7 @@ impl SettingsView {
             );
         }
         if cards.is_empty() {
-            cards.push_str(r#"<section class="setting-card"><h3>一致する設定がありません</h3><p class="description">別の言葉で検索するか、カテゴリから設定を選んでください。</p><a class="action" href="kaze:settings">外観を表示</a></section>"#);
+            cards.push_str(r#"<section class="setting-card"><h3>一致する設定がありません</h3><p class="description">別の言葉で検索するか、カテゴリから設定を選んでください。</p><a class="action" href="hayate:settings">外観を表示</a></section>"#);
         }
         let icon = decorative_symbol(include_str!("../../assets/material-symbols/search.svg"));
         let stylesheet = include_str!("settings.css");
@@ -233,7 +233,7 @@ html {{ --background:{background}; --text:{text}; --muted:{muted}; --panel:{pane
 <header class="settings-header">
   <div class="header-inner">
     <h1>設定</h1>
-    <form class="search" role="search" action="kaze:settings" method="get">
+    <form class="search" role="search" action="hayate:settings" method="get">
       {icon}<input id="settings-query" name="q" type="search" aria-label="設定を検索" value="{query}" maxlength="120" placeholder="設定を検索">
       <button type="submit">検索</button>
     </form>
@@ -242,7 +242,7 @@ html {{ --background:{background}; --text:{text}; --muted:{muted}; --panel:{pane
 <div class="workspace">
   <aside>
     <nav aria-label="設定のカテゴリ">{nav}</nav>
-    <a class="licenses" href="kaze:licenses">オープンソースライセンス</a>
+    <a class="licenses" href="hayate:licenses">オープンソースライセンス</a>
   </aside>
   <main>
     <header class="category-header"><h2>{heading}</h2><p>{summary}</p></header>
@@ -281,7 +281,7 @@ fn options(
         };
         let _ = write!(
             html,
-            r#"<a{state} href="kaze:settings?section={}&amp;{name}={value}">{check}{label}</a>"#,
+            r#"<a{state} href="hayate:settings?section={}&amp;{name}={value}">{check}{label}</a>"#,
             section.key()
         );
     }
@@ -320,7 +320,7 @@ fn input(name: &str, label: &str, value: &str, placeholder: &str, limit: u16) ->
 
 fn form(section: Section, fields: &str) -> String {
     format!(
-        r#"<form class="setting-form" action="kaze:settings" method="get"><input type="hidden" name="section" value="{}">
+        r#"<form class="setting-form" action="hayate:settings" method="get"><input type="hidden" name="section" value="{}">
 {fields}<div class="form-actions"><button type="submit">保存</button></div></form>"#,
         section.key()
     )
@@ -364,7 +364,7 @@ fn groups(settings: &Settings) -> Vec<Group> {
         };
         let _ = write!(
             zoom,
-            r#"<a{state} href="kaze:settings?section=appearance&amp;zoom={step}">{check}{step}%</a>"#
+            r#"<a{state} href="hayate:settings?section=appearance&amp;zoom={step}">{check}{step}%</a>"#
         );
     }
     zoom.push_str("</div>");
@@ -489,11 +489,11 @@ fn groups(settings: &Settings) -> Vec<Group> {
         Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("<h4>表示する場所</h4>{bookmark_bar}<h4>表示密度</h4>{bookmark_density}<h4>タイトル幅</h4>{bookmark_width}") },
         Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。フォーム編集中、音声再生中、通信中、POST で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 discard memory", body: form(Tabs, &format!("{discard}{limit}")) },
         Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "HTTPS 接続を優先し、外部 SNS のコンテンツをページ内に表示するかを選びます。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: form(Privacy, &format!("{https}{embeds}")) },
-        Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="kaze:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
+        Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
         Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: form(Language, &format!("{language}{zone}{platform}")) },
         Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing カスタム 検索 URL search engine", body: form(Search, &format!(r#"{engine}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。空欄で保存すると DuckDuckGo に戻ります。</p>"#)) },
         Group { section: Browser, id: "ai", title: "AI サイドバー", description: "ツールバーに AI サイドバーを開くボタンを表示します。", keywords: "AI chatgpt sidebar サイドパネル", body: ai },
-        Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="kaze:extensions">拡張機能を管理</a>"#.into() },
-        Group { section: Browser, id: "reset", title: "設定の初期化", description: "このプロファイルのブラウザー設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="kaze:settings?section=browser&amp;reset=1">設定を初期化</a>"#.into() },
+        Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
+        Group { section: Browser, id: "reset", title: "設定の初期化", description: "このプロファイルのブラウザー設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;reset=1">設定を初期化</a>"#.into() },
     ]
 }

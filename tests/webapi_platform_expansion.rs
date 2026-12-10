@@ -1,4 +1,4 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 fn check(source: &str) {
     let mut page = ScriptPage::parse(

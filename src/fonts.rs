@@ -85,7 +85,7 @@ fn bundled_font(name: &str) -> Option<PathBuf> {
     let directory = executable.parent()?;
     [
         directory.join("fonts").join(name),
-        directory.join("../share/kaze/fonts").join(name),
+        directory.join("../share/hayate/fonts").join(name),
         directory.join("../../packaging/fonts").join(name),
         PathBuf::from("packaging/fonts").join(name),
     ]

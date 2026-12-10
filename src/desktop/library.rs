@@ -353,7 +353,7 @@ mod tests {
         let first = Page::new("https://user:secret@example.test/first", "First").unwrap();
         let last = Page::new("https://example.test/last", "Last").unwrap();
         assert_eq!(first.url, "https://example.test/first");
-        assert!(Page::new("kaze:home", "Private").is_none());
+        assert!(Page::new("hayate:home", "Private").is_none());
         library.visit(&first).unwrap();
         library.visit(&last).unwrap();
         library.visit(&first).unwrap();
@@ -389,7 +389,7 @@ mod tests {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         let path = std::env::temp_dir().join(format!(
-            "kaze-library-{:x}.sqlite3",
+            "hayate-library-{:x}.sqlite3",
             u64::from_ne_bytes(random)
         ));
         let site = site_origin("https://user:pass@example.test:443/one?q=two").unwrap();
@@ -402,9 +402,9 @@ mod tests {
             site_origin("https://example.test:8443").as_deref(),
             Some(site.as_str())
         );
-        assert_eq!(site_origin("kaze:settings"), None);
-        let tab = SavedTab::closed("kaze:settings?theme=dark", 125, 25.5);
-        assert_eq!(tab.address, "kaze:settings");
+        assert_eq!(site_origin("hayate:settings"), None);
+        let tab = SavedTab::closed("hayate:settings?theme=dark", 125, 25.5);
+        assert_eq!(tab.address, "hayate:settings");
         {
             let mut library = Library::open(Some(&path)).unwrap();
             for index in 0..MAX_TABS {

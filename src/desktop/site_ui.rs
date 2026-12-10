@@ -81,7 +81,7 @@ impl Book {
         match result {
             Ok(db) => Self::Disk(db),
             Err(error) => {
-                eprintln!("Kaze site permissions: {error}");
+                eprintln!("Hayate site permissions: {error}");
                 Self::Unavailable
             }
         }
@@ -197,7 +197,7 @@ impl Widgets {
     ) -> Self {
         unsafe {
             let title = gtk_label_new(c"サイトの権限".as_ptr());
-            gtk_widget_set_name(title, c"kaze-permissions-title".as_ptr());
+            gtk_widget_set_name(title, c"hayate-permissions-title".as_ptr());
             gtk_label_set_xalign(title, 0.0);
             gtk_box_pack_start(container, title, 0, 0, 4);
             let rows = Kind::ALL
@@ -212,7 +212,7 @@ impl Widgets {
                         gtk_combo_box_text_append_text(combo, option.as_ptr());
                     }
                     let unavailable = gtk_label_new(c"未対応".as_ptr());
-                    style_class(unavailable, c"kaze-permission-unavailable");
+                    style_class(unavailable, c"hayate-permission-unavailable");
                     gtk_box_pack_start(row, name, 1, 1, 0);
                     gtk_box_pack_start(row, combo, 0, 0, 0);
                     gtk_box_pack_start(row, unavailable, 0, 0, 0);
@@ -226,11 +226,11 @@ impl Widgets {
                 .collect();
 
             let notice = gtk_popover_new(anchor);
-            gtk_widget_set_name(notice, c"kaze-site-notice".as_ptr());
+            gtk_widget_set_name(notice, c"hayate-site-notice".as_ptr());
             gtk_popover_set_modal(notice, 0);
             let box_ = gtk_box_new(BOX_VERTICAL, 6);
             let notice_title = gtk_label_new(c"".as_ptr());
-            gtk_widget_set_name(notice_title, c"kaze-permissions-title".as_ptr());
+            gtk_widget_set_name(notice_title, c"hayate-permissions-title".as_ptr());
             let notice_body = gtk_label_new(c"".as_ptr());
             for widget in [notice_title, notice_body] {
                 gtk_label_set_xalign(widget, 0.0);
@@ -354,7 +354,7 @@ extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
             .book
             .set(&target.origin, kind, decision)
         {
-            eprintln!("Kaze site permissions: {error}");
+            eprintln!("Hayate site permissions: {error}");
             state.site_permissions.show(Some(target));
         } else {
             state.refresh_site_permissions(&target.origin);
@@ -402,7 +402,7 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
                                 .book
                                 .set(&prompt.target.origin, kind, decision)
                     {
-                        eprintln!("Kaze site permissions: {error}");
+                        eprintln!("Hayate site permissions: {error}");
                     }
                 }
             }

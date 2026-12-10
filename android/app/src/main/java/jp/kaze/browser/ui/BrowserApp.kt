@@ -164,7 +164,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                 Icon(
                     imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = if (secure) KazeTeal else Color(0xFF94A3B8),
+                    tint = if (secure) HayateTeal else Color(0xFF94A3B8),
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(10.dp))
@@ -173,7 +173,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     onValueChange = { field = it },
                     singleLine = true,
                     textStyle = TextStyle(color = Color(0xFFE6EDF7), fontSize = 15.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(KazeTeal),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(HayateTeal),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Go,
@@ -230,7 +230,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = KazeTeal,
+                    color = HayateTeal,
                     trackColor = Color.Transparent,
                 )
             }
@@ -291,7 +291,7 @@ private fun TabStrip(state: BrowserState) {
                     .clickable { state.newTab() },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, contentDescription = "新しいタブ", tint = KazeTeal, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "新しいタブ", tint = HayateTeal, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -305,7 +305,7 @@ private fun Favicon(tab: Tab, selected: Boolean) {
         Modifier
             .size(18.dp)
             .clip(CircleShape)
-            .background(if (selected) KazeTeal.copy(alpha = 0.22f) else Color(0xFF1B2740)),
+            .background(if (selected) HayateTeal.copy(alpha = 0.22f) else Color(0xFF1B2740)),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
@@ -313,7 +313,7 @@ private fun Favicon(tab: Tab, selected: Boolean) {
         } else {
             Text(
                 tab.displayTitle.take(1).uppercase(),
-                color = if (selected) KazeTeal else Color(0xFF94A3B8),
+                color = if (selected) HayateTeal else Color(0xFF94A3B8),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -330,9 +330,9 @@ private fun PageSurface(state: BrowserState, desktopSite: Boolean) {
         update = { container ->
             val view: WebView = state.viewFor(tab)
             val ua = if (desktopSite) {
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 KazeMobile/0.1.7"
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 HayateMobile/0.1.7"
             } else {
-                view.settings.userAgentString.substringBefore(" KazeMobile/").trim() + " KazeMobile/0.1.7"
+                view.settings.userAgentString.substringBefore(" HayateMobile/").trim() + " HayateMobile/0.1.7"
             }
             if (view.settings.userAgentString != ua) view.settings.userAgentString = ua
             if (view.parent !== container) {
@@ -354,7 +354,7 @@ private fun HomeScreen(onOpen: (String) -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(0.6f))
-        Text("Kaze", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Color(0xFFE6EDF7))
+        Text("Hayate", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Color(0xFFE6EDF7))
         Text("風のように軽いブラウザ", color = Color(0xFF7C8BA3), fontSize = 13.sp)
         Spacer(Modifier.height(28.dp))
         Surface(
@@ -370,7 +370,7 @@ private fun HomeScreen(onOpen: (String) -> Unit) {
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = TextStyle(color = Color(0xFFE6EDF7), fontSize = 15.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(KazeTeal),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(HayateTeal),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onOpen(query) }),
                     modifier = Modifier.weight(1f),

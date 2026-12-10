@@ -29,8 +29,8 @@ fn command(runtime: &Path) -> io::Result<Command> {
             "--channels=1",
             "--format=s16le",
             "--latency-msec=40",
-            "--client-name=Kaze",
-            "--stream-name=Kaze call",
+            "--client-name=Hayate",
+            "--stream-name=Hayate call",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -85,7 +85,8 @@ mod tests {
     #[test]
     fn command_targets_only_valid_local_unix_socket_and_never_spawns() {
         use std::os::unix::net::UnixListener;
-        let root = std::env::temp_dir().join(format!("kaze-pulse-fixture-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("hayate-pulse-fixture-{}", std::process::id()));
         std::fs::create_dir_all(root.join("pulse")).unwrap();
         let local = UnixListener::bind(root.join("pulse/native")).unwrap();
         let cmd = command(&root).unwrap();

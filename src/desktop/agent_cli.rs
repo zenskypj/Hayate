@@ -70,21 +70,21 @@ impl Cli {
                     .map_err(|_| "接続先が無効です。")?;
                 command.args([
                     "-c",
-                    "model_provider=\"kaze_custom\"",
+                    "model_provider=\"hayate_custom\"",
                     "-c",
-                    "model_providers.kaze_custom.name=\"Kaze endpoint\"",
+                    "model_providers.hayate_custom.name=\"Hayate endpoint\"",
                     "-c",
-                    &format!("model_providers.kaze_custom.base_url={base}"),
+                    &format!("model_providers.hayate_custom.base_url={base}"),
                     "-c",
-                    "model_providers.kaze_custom.wire_api=\"responses\"",
+                    "model_providers.hayate_custom.wire_api=\"responses\"",
                     "-c",
-                    "model_providers.kaze_custom.requires_openai_auth=false",
+                    "model_providers.hayate_custom.requires_openai_auth=false",
                 ]);
                 if !connection.options.key.is_empty() {
                     command
                         .args([
                             "-c",
-                            "model_providers.kaze_custom.env_key=\"KAZE_CONNECTION_KEY\"",
+                            "model_providers.hayate_custom.env_key=\"KAZE_CONNECTION_KEY\"",
                         ])
                         .env("KAZE_CONNECTION_KEY", connection.options.key.as_str());
                 }
@@ -125,7 +125,7 @@ impl Cli {
         let stdout = child.stdout.take().expect("CLI stdout is piped");
         let (sender, output) = mpsc::sync_channel(16);
         let thread = std::thread::Builder::new()
-            .name("kaze-cli-output".into())
+            .name("hayate-cli-output".into())
             .spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -201,7 +201,7 @@ impl Drop for Cli {
 pub(super) fn models(connection: &Connection) -> Result<Vec<String>, String> {
     if connection.provider == Provider::Codex {
         let mut cli = Cli::start(connection, &["app-server", "--listen", "stdio://"], 15)?;
-        cli.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"kaze-browser","title":"Kaze Browser","version":env!("CARGO_PKG_VERSION")}}}))?;
+        cli.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"hayate-browser","title":"Hayate Browser","version":env!("CARGO_PKG_VERSION")}}}))?;
         if cli
             .until(|message| message["id"] == 1)?
             .get("error")
@@ -262,7 +262,7 @@ pub(super) fn chat(
     {
         return Err("CLI 用のモデル ID に使えない文字が含まれています。".into());
     }
-    // A CLI has no browser tool handles. It can return a proposal for Kaze to validate.
+    // A CLI has no browser tool handles. It can return a proposal for Hayate to validate.
     let instruction = if tools.is_empty() {
         ""
     } else {
@@ -298,7 +298,7 @@ pub(super) fn chat(
     };
     let mut input = cli.input.take().ok_or("CLI の入力が閉じています。")?;
     std::thread::Builder::new()
-        .name("kaze-cli-input".into())
+        .name("hayate-cli-input".into())
         .spawn(move || {
             let _ = input.write_all(prompt.to_string().as_bytes());
         })

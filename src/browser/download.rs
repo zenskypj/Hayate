@@ -129,7 +129,7 @@ impl Download {
             return Err(error());
         }
         let mut staged = tempfile::Builder::new()
-            .prefix(".kaze-")
+            .prefix(".hayate-")
             .suffix(".part")
             .tempfile_in(directory)?;
         let mut reader = self.body;

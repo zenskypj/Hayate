@@ -24,11 +24,11 @@ HTML のバイト列 → ツリー ──→ DOM とリスナー登録
 リポジトリのルートからテストする実行ファイルを指定します。プライベートなファイルが入っていない一時フォルダーを使います。
 
 ```sh
-KAZE_BIN="$PWD/target/debug/kaze"
+KAZE_BIN="$PWD/target/debug/hayate"
 lab="$(mktemp -d)"
 cat > "$lab/index.html" <<'HTML'
 <!doctype html>
-<title>Kaze rendering lab</title>
+<title>Hayate rendering lab</title>
 <style>
 body { margin: 16px; }
 #toggle { display: block; width: 160px; height: 60px; }

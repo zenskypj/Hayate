@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn symbols_have_identity_and_are_not_string_keys() {

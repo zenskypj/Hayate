@@ -61,7 +61,7 @@ class Files(unittest.TestCase):
         program = (
             f"#!{sys.executable}\nimport json, sys\n"
             "if sys.argv[1:] == ['--capabilities']:\n"
-            "    print(json.dumps({'protocol':1,'name':'kaze-test262'}))\n"
+            "    print(json.dumps({'protocol':1,'name':'hayate-test262'}))\n"
             "else:\n"
             "    json.load(sys.stdin)\n"
             f"    print({json.dumps(response)!r})\n"
@@ -267,7 +267,7 @@ class ProcessAndCompatibility(Files):
         report = self.root / "results.json"
         detailed = self.root / "detailed.json"
         command = [sys.executable, str(Path(runner.__file__)), str(self.checkout),
-                   "--binary", str(adapter.parent.parent / "kaze"), "--manifest", str(manifest),
+                   "--binary", str(adapter.parent.parent / "hayate"), "--manifest", str(manifest),
                    "--json-output", str(report), "--json", str(detailed)]
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

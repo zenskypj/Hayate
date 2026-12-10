@@ -1,4 +1,4 @@
-"""Run local WPT rendering and script assertions through Kaze's HTTP loader."""
+"""Run local WPT rendering and script assertions through Hayate's HTTP loader."""
 import argparse
 from collections import Counter
 from functools import partial
@@ -31,7 +31,7 @@ CSS_IMPORT = re.compile(
 class FixtureHandler(SimpleHTTPRequestHandler):
     REPORTER = b"""
 add_completion_callback(function(tests, status) {
-    fetch('/__kaze_wpt_report' + location.pathname, {
+    fetch('/__hayate_wpt_report' + location.pathname, {
         method: 'POST',
         body: JSON.stringify({
             status: status.status, message: status.message,
@@ -69,7 +69,7 @@ add_completion_callback(function(tests, status) {
         pass
 
     def do_POST(self):
-        prefix = "/__kaze_wpt_report"
+        prefix = "/__hayate_wpt_report"
         length = int(self.headers.get("Content-Length", 0))
         if not self.path.startswith(prefix + "/") or not 0 < length <= 1024 * 1024:
             self.send_error(400)
@@ -259,13 +259,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("manifest", type=Path, help="one fixture path relative to the WPT root per line")
-    parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"))
+    parser.add_argument("--binary", type=Path, default=Path("target/debug/hayate"))
     parser.add_argument("--json-output", type=Path, help="write every case outcome, including skips")
     args = parser.parse_args()
     binary = args.binary.resolve()
     root = args.fixtures.resolve()
     if not root.is_dir() or not binary.is_file():
-        parser.error("a WPT checkout and a Kaze executable are required")
+        parser.error("a WPT checkout and a Hayate executable are required")
     paths = [
         line for line in map(str.strip, args.manifest.read_text().splitlines())
         if line and not line.startswith("#")
@@ -281,7 +281,7 @@ def main():
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            with TemporaryDirectory(prefix="kaze-css-reftest-") as temporary:
+            with TemporaryDirectory(prefix="hayate-css-reftest-") as temporary:
                 output = Path(temporary)
                 environment = os.environ.copy()
                 if (root / "fonts" / "Ahem.ttf").is_file():

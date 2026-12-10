@@ -1,8 +1,8 @@
 # JavaScript 実行系の査読・改善・検証
 
-2026-12-09（JST）。基準は main [`30fbe36602b83048ec27e0a379cf9d3f01a5ec0f`](https://github.com/zenskypj/Kaze/commit/30fbe36602b83048ec27e0a379cf9d3f01a5ec0f)。[Issue #42](https://github.com/zenskypj/Kaze/issues/42) の実装と検証結果を記録する。
+2026-12-09（JST）。基準は main [`30fbe36602b83048ec27e0a379cf9d3f01a5ec0f`](https://github.com/zenskypj/Hayate/commit/30fbe36602b83048ec27e0a379cf9d3f01a5ec0f)。[Issue #42](https://github.com/zenskypj/Hayate/issues/42) の実装と検証結果を記録する。
 
-今回の対象は関数呼出し、名前アクセス、多段 bind、Array / Promise の仕様差、弱参照 GC、Test262 の実行基盤である。Kaze は引き続き AST interpreter で、GC は task 境界の mark-and-sweep。Function AST / body の Rc 共有と Map / Set のハッシュ索引は基準版にもあり、今回の成果には含めない。
+今回の対象は関数呼出し、名前アクセス、多段 bind、Array / Promise の仕様差、弱参照 GC、Test262 の実行基盤である。Hayate は引き続き AST interpreter で、GC は task 境界の mark-and-sweep。Function AST / body の Rc 共有と Map / Set のハッシュ索引は基準版にもあり、今回の成果には含めない。
 
 ## 実装した変更
 
@@ -84,15 +84,15 @@ Realm 作成、workload の初回解析と配列・bound chain の構築、プ�
 [全 sample・stdout・実行順・環境・build / input / binary hash](benchmarks/javascript-execution.json) と、実際に使った [集計driver](benchmarks/run-javascript-execution.py) を保存した。次の手順で同じ8条件を再実行できる。worktree と output には未使用のパスを使い、他のビルド・テストを止めてから最後のコマンドを実行する。driver は既存の結果ファイルを上書きしない。
 
 ```sh
-git worktree add --detach ../kaze-js-baseline 30fbe36602b83048ec27e0a379cf9d3f01a5ec0f
-cp examples/bench_javascript.rs ../kaze-js-baseline/examples/
+git worktree add --detach ../hayate-js-baseline 30fbe36602b83048ec27e0a379cf9d3f01a5ec0f
+cp examples/bench_javascript.rs ../hayate-js-baseline/examples/
 cargo build --locked --release --example bench_javascript --target-dir target/js-candidate
 cargo build --locked --release --example bench_javascript \
-  --manifest-path ../kaze-js-baseline/Cargo.toml --target-dir target/js-baseline
+  --manifest-path ../hayate-js-baseline/Cargo.toml --target-dir target/js-baseline
 python3 docs/benchmarks/run-javascript-execution.py \
   --baseline target/js-baseline/release/examples/bench_javascript \
   --candidate target/js-candidate/release/examples/bench_javascript \
-  --baseline-repo ../kaze-js-baseline --candidate-repo . \
+  --baseline-repo ../hayate-js-baseline --candidate-repo . \
   --baseline-commit 30fbe36602b83048ec27e0a379cf9d3f01a5ec0f \
   --output target/javascript-execution.json
 ```
@@ -122,7 +122,7 @@ python3 docs/benchmarks/run-javascript-execution.py \
 | 9 | 公開サイトへの接続が Connection refused | 実サイトの応答を取得した後の表示・操作 |
 | 1 | Google公式検索API用の GOOGLE_API_KEY が NotPresent | API応答処理。GOOGLE_CSE_ID の確認には到達していない |
 
-入力ハッシュは全 suite と adapter build の前後で一致した（候補286ファイル、基準284ファイル）。記録中の candidate full-test HEAD は commit 前の基準SHAだが、実行した working tree は [公開した実装 commit](https://github.com/zenskypj/Kaze/commit/a23c84e2eb4a3b254f58a671be62abe0b328c49e) と同じソースである。HEADだけから検証版を推定せず、個別入力のSHA-256で照合する。
+入力ハッシュは全 suite と adapter build の前後で一致した（候補286ファイル、基準284ファイル）。記録中の candidate full-test HEAD は commit 前の基準SHAだが、実行した working tree は [公開した実装 commit](https://github.com/zenskypj/Hayate/commit/a23c84e2eb4a3b254f58a671be62abe0b328c49e) と同じソースである。HEADだけから検証版を推定せず、個別入力のSHA-256で照合する。
 
 公開前の必須 formatting check に合わせ、`tests/javascript_weak_gc.rs` の1文だけ改行と末尾 comma を整えた。JavaScript のテスト文字列、production source、adapter、benchmark example と driver は変更していない。この整形だけの差と前後SHAは検証記録に残し、測定時の入力ハッシュを後から書き換えていない。`cargo fmt --all -- --check` と `git diff --check` は成功した。
 
@@ -177,10 +177,10 @@ Python 3.9以降と PyYAML が必要。Rust dependency は追加していない�
 
 ```sh
 cargo build --locked --example test262
-python3 tools/fetch_test262.py ../test262-kaze-subset
+python3 tools/fetch_test262.py ../test262-hayate-subset
 KAZE_TEST262_ADAPTER=target/debug/examples/test262 \
   python3 -m unittest discover -s tools -p 'test_*.py' -v
-python3 tools/check_js.py ../test262-kaze-subset \
+python3 tools/check_js.py ../test262-hayate-subset \
   --adapter target/debug/examples/test262 \
   --manifest tools/test262-subset.json --run-async \
   --json target/test262-results.json
@@ -207,4 +207,4 @@ python3 tools/check_js.py ../test262-kaze-subset \
 | P2 | baseline JIT と最適化 | bytecodeと正しい例外/GC mapを土台に頻出関数からcompile。type/shape feedback、guard失敗時の再開状態、code cache上限、CPU別検証を設ける |
 | P2 | 実サイトとChromeの比較 | 正しい画面・操作結果が成立するworkloadを固定。同じデータ・viewport・Chrome versionでcold/warm、応答時間、RSS、GC停止を記録し、未実装で終了したケースを分ける |
 
-設計の参考: V8 の [property representation](https://v8.dev/blog/fast-properties)、[Sparkplug](https://v8.dev/blog/sparkplug)、[Maglev](https://v8.dev/blog/maglev)。これらの過去の性能値を Kaze の予測倍率へ転用しない。bytecode、shape、JIT は別々の PR と受入条件に分ける。
+設計の参考: V8 の [property representation](https://v8.dev/blog/fast-properties)、[Sparkplug](https://v8.dev/blog/sparkplug)、[Maglev](https://v8.dev/blog/maglev)。これらの過去の性能値を Hayate の予測倍率へ転用しない。bytecode、shape、JIT は別々の PR と受入条件に分ける。

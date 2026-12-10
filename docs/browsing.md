@@ -4,7 +4,7 @@
 
 Type a full address to navigate or search text to send it to the selected engine. Bookmark and history suggestions are local candidates. In **設定 → 既定の検索エンジン**, choose a preset or use an HTTP(S) template such as `https://example.com/search?q=%s`. The query value must contain exactly one `%s`, and the browser URL-encodes the query. The address bar, home search and selected-text search share this setting. In **言語と端末情報**, reload after changing locale, time zone or the device hint. The hint does not turn the engine into another browser.
 
-Theme (light/dark) and style (standard/classic) are separate. Change the tab strip to top, left or right and configure bookmark-bar visibility and density. Page zoom runs from 50% to 300%; the current site can have its own remembered zoom. Change the default in `kaze:settings`.
+Theme (light/dark) and style (standard/classic) are separate. Change the tab strip to top, left or right and configure bookmark-bar visibility and density. Page zoom runs from 50% to 300%; the current site can have its own remembered zoom. Change the default in `hayate:settings`.
 
 | Action | Shortcut or gesture |
 | --- | --- |

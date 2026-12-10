@@ -6,17 +6,17 @@ uses HTTP/1.1 with explicit Content-Length and disables caching for the fixture.
 It does not infer a connection count from the number of requests.
 
 ```sh
-python3 tools/measure_connections.py --binary target/debug/kaze --assets 24 \
-  --runs 3 --output /tmp/kaze-keepalive.json
-python3 tools/measure_connections.py --binary target/debug/kaze --assets 24 \
-  --runs 3 --close-connections --output /tmp/kaze-closed.json
+python3 tools/measure_connections.py --binary target/debug/hayate --assets 24 \
+  --runs 3 --output /tmp/hayate-keepalive.json
+python3 tools/measure_connections.py --binary target/debug/hayate --assets 24 \
+  --runs 3 --close-connections --output /tmp/hayate-closed.json
 ```
 
 The second command is a negative control: the server closes each response's
 connection. Each sample records expected/observed requests, missing assets,
 accepted connections, actual HTTP request versions and timing. A missing asset
 or client failure makes the tool fail instead of reporting an apparently fast
-successful load. Kaze uses private profile behavior so persistent extensions and
+successful load. Hayate uses private profile behavior so persistent extensions and
 settings do not affect the measurement.
 
 `asset_window_ms` measures from the fixture's first response through its final
@@ -52,15 +52,15 @@ to the fixture's bound address and match the certificate. The default bind
 address is loopback; `--bind` permits an explicitly chosen test interface.
 
 ```sh
-python3 tools/measure_connections.py --binary target/debug/kaze \
+python3 tools/measure_connections.py --binary target/debug/hayate \
   --cert /path/to/trusted-chain.pem --key /path/to/private-key.pem \
-  --hostname benchmark.example.org --output /tmp/kaze-tls.json
+  --hostname benchmark.example.org --output /tmp/hayate-tls.json
 ```
 
 The server negotiates `http/1.1`, counts successful handshakes/resumptions and
 records failed handshakes separately. Key contents never appear in reports.
 The tool does not disable certificate verification or add a production root.
-A certificate Kaze does not trust produces a failed run and missing assets,
+A certificate Hayate does not trust produces a failed run and missing assets,
 rather than a successful TLS benchmark.
 
 The fixture tests verify one reused socket, one socket per response under the
@@ -69,10 +69,10 @@ negative control, and independent sockets from concurrent clients. Production HT
 ## Local HTTP/1.1 follow-up
 
 Four runs used 24 assets with the fixture's 10 ms delay. Both clients fetched the
-document and all 24 assets on every run. The fixture accepted 5 sockets on each Kaze run
+document and all 24 assets on every run. The fixture accepted 5 sockets on each Hayate run
 with keep-alive and 25 on each run when the server closed every connection.
 It accepted 6 sockets on each Chrome run. The server-side response window was
-359–413 ms for Kaze with keep-alive, 380–404 ms for the Kaze control and 64–86 ms
+359–413 ms for Hayate with keep-alive, 380–404 ms for the Hayate control and 64–86 ms
 for headless Chrome. The browser processes performed different startup and
 shutdown work, so those timings are excluded from this comparison. The fixture
 used plain HTTP and recorded zero TLS handshakes.

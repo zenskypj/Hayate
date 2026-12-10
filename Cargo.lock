@@ -1631,8 +1631,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "kaze"
-version = "0.1.92"
+name = "hayate"
+version = "0.1.93"
 dependencies = [
  "aho-corasick",
  "async-trait",

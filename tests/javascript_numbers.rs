@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn prefix_parsers_share_identity_and_obey_coercion_and_rounding() {

@@ -1,10 +1,10 @@
-# Kaze engineering textbook
+# Hayate engineering textbook
 
-This book uses the **Kaze Rust desktop browser** to teach browser internals through code and tests. Work chapter by chapter for foundations, or jump to the concept involved in a problem you are investigating.
+This book uses the **Hayate Rust desktop browser** to teach browser internals through code and tests. Work chapter by chapter for foundations, or jump to the concept involved in a problem you are investigating.
 
 The starting point is basic HTML, CSS and JavaScript plus the ability to read Rust. The chapters introduce the networking, graphics and process concepts they need. For operating the browser, start with the [user guide](../guide/README.md).
 
-**How to read a chapter:** from general idea to small example, then to the Kaze implementation and its evidence. General Web semantics and this implementation’s coverage are distinct. Record the build, environment and settings with lab results.
+**How to read a chapter:** from general idea to small example, then to the Hayate implementation and its evidence. General Web semantics and this implementation’s coverage are distinct. Record the build, environment and settings with lab results.
 
 ## Part I: From a loaded document to an interactive page
 

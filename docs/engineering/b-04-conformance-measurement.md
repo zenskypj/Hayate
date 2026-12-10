@@ -2,7 +2,7 @@
 
 [日本語](../../docs-ja/engineering/b-04-conformance-measurement.md) · [Documentation](../README.md)
 
-A pass count describes a particular experiment, not a percentage of the Web. The experiment consists of a browser revision, an exact fixture population, a runner, its execution modes and a policy for interpreting outcomes. Change any of those inputs and the old and new totals may cease to describe the same thing. Kaze deliberately distinguishes upstream samples from local regression tests.
+A pass count describes a particular experiment, not a percentage of the Web. The experiment consists of a browser revision, an exact fixture population, a runner, its execution modes and a policy for interpreting outcomes. Change any of those inputs and the old and new totals may cease to describe the same thing. Hayate deliberately distinguishes upstream samples from local regression tests.
 
 ## What is being measured?
 
@@ -13,7 +13,7 @@ A pass count describes a particular experiment, not a percentage of the Web. The
 | Test262 detailed selection | A JavaScript source path × execution variant | The adapter observed the expected completion, or the expected exception kind **and phase** |
 | Test262 nightly summary | An aggregation for one source path | All variants for that path passed; a single passing variant is not enough |
 
-The [layout runner](../../tools/check_layout.py) renders using a local HTTP fixture server and compares decoded images. A match reference requires equality; a mismatch reference requires inequality. Fuzzy comparisons and harness features the runner does not support are not evidence against CSS, and are not passes. Because both images are produced by Kaze, a property applied incorrectly in both files could be invisible to that comparison. Tests should be constructed so that the reference does not depend on the feature under test in the same way.
+The [layout runner](../../tools/check_layout.py) renders using a local HTTP fixture server and compares decoded images. A match reference requires equality; a mismatch reference requires inequality. Fuzzy comparisons and harness features the runner does not support are not evidence against CSS, and are not passes. Because both images are produced by Hayate, a property applied incorrectly in both files could be invisible to that comparison. Tests should be constructed so that the reference does not depend on the feature under test in the same way.
 
 ## Why one Test262 file can be two observations
 
@@ -30,7 +30,7 @@ browser SHA + corpus SHA + manifest + runner/adapter + flags and environment
        -> stable case IDs and outcome reasons -> compare those IDs -> report delta
 ```
 
-1. Record the Kaze commit and build mode, corpus revision from [the nightly pins](../../tools/ci/corpora.json) or the intended detailed subset, exact manifest/hash, runner and adapter identity, enabled modes, operating system and font stack. Do not compare a render after the font stack changes as though only one line of engine code changed.
+1. Record the Hayate commit and build mode, corpus revision from [the nightly pins](../../tools/ci/corpora.json) or the intended detailed subset, exact manifest/hash, runner and adapter identity, enabled modes, operating system and font stack. Do not compare a render after the font stack changes as though only one line of engine code changed.
 2. Use [the pinned nightly command](../ci-and-release.md#nightly-upstream-sample) for its HTML/JS/layout manifests. Preserve per-case JSON and text logs along with the browser binary if provenance is uncertain. For detailed Test262 use the [subset manifest](../../tools/test262-subset.json) and capture `--json`; `--json-output` also emits the per-file format.
 3. Compare stable IDs and show status transitions. [Nightly comparison](../../tools/nightly_conformance.py) rejects missing case IDs, lost passes and previously failing cases becoming skips. Thus a total of 99 passing before and after can still hide a regression if one pass is lost and one previous failure now passes.
 4. When changing the corpus or manifest, explain the population change and re-establish a reviewed baseline. Keep separate notes for harness limitations and current engine failures. Never turn known gaps into “passes” to obtain a green gate.

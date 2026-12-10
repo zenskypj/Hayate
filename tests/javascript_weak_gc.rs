@@ -1,7 +1,7 @@
 //! Weak references, ephemerons and finalization must agree on reachability.
 //! https://tc39.es/ecma262/2026/multipage/managing-memory.html
 //! https://tc39.es/ecma262/2026/multipage/managing-memory.html#sec-weak-ref-objects
-use kaze::js::{ErrorKind, Limits, Realm, Value};
+use hayate::js::{ErrorKind, Limits, Realm, Value};
 
 fn yes(realm: &mut Realm, source: &str) {
     assert_eq!(

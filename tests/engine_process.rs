@@ -78,7 +78,7 @@ fn observe(replies: &mpsc::Receiver<Value>, predicate: impl Fn(&Value) -> bool) 
 #[test]
 fn independent_engine_owns_navigation_and_rasterization() {
     let mut child = Worker(
-        Command::new(env!("CARGO_BIN_EXE_kaze"))
+        Command::new(env!("CARGO_BIN_EXE_hayate"))
             .arg("--engine-worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -92,7 +92,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
 
     child.send(json!({"Open": {"tab": 1, "zoom": 100}}));
     child.send(json!({"Action": {"tab": 1, "command": {"Navigate": {
-        "action": {"Address": ["kaze:home", null]},
+        "action": {"Address": ["hayate:home", null]},
         "version": 1, "scroll": 0.0
     }}}}));
     let loaded = observe(&replies, |message| {
@@ -126,7 +126,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
 fn rejects_truncated_or_oversized_engine_packets() {
     for header in [0u32, 24 * 1024 * 1024 + 1, 25] {
         let mut child = Worker(
-            Command::new(env!("CARGO_BIN_EXE_kaze"))
+            Command::new(env!("CARGO_BIN_EXE_hayate"))
                 .arg("--engine-worker")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -150,7 +150,7 @@ fn rejects_truncated_or_oversized_engine_packets() {
 #[cfg(windows)]
 #[test]
 fn direct_engine_start_is_refused_before_the_protocol_opens() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kaze"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_hayate"))
         .arg("--engine-worker")
         .stdin(std::process::Stdio::null())
         .output()

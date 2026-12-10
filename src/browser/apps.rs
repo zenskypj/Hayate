@@ -7,11 +7,11 @@ use url::{Host, Url};
 use super::{Kind, Load, Network, Page, document_base, internal, resource_address};
 use crate::html::{Document, Namespace, Node};
 
-const MANAGER: &str = "kaze:apps";
+const MANAGER: &str = "hayate:apps";
 const MANIFEST_LIMIT: u64 = 512 * 1024;
 
 pub(super) fn is_manager(url: &Url) -> bool {
-    url.scheme() == "kaze" && url.path() == "apps"
+    url.scheme() == "hayate" && url.path() == "apps"
 }
 
 fn secure_site(url: &Url) -> bool {

@@ -59,7 +59,7 @@
   "candidate_source_tree": "937535d66ebc326f1aa6c85437583d0e9886d4a5",
   "regression_gate": {
     "matched": true,
-    "expectations_path": "/workspace/scratch/c13ea2d71629/Kaze-js/tools/test262-expectations.json",
+    "expectations_path": "/workspace/scratch/c13ea2d71629/Hayate-js/tools/test262-expectations.json",
     "expectations_sha256": "340ce993faf671b0942423723c28f25326070bf1fa220c14358a25ee35c1ba77",
     "expected_variants": 167,
     "observed_variants": 167,

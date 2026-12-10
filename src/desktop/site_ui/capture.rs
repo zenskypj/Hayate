@@ -76,7 +76,7 @@ impl Capture {
         {
             use std::os::windows::process::CommandExt;
             let exe = std::env::current_exe().map_err(|_| Failure::NotFound)?;
-            let helper = exe.with_file_name("kaze-media-capture.exe");
+            let helper = exe.with_file_name("hayate-media-capture.exe");
             if !helper.is_file() {
                 return Err(Failure::NotFound);
             }
@@ -230,7 +230,7 @@ impl Source {
         let mut stdout = child.stdout.take().expect("capture stdout is piped");
         let (send, samples) = mpsc::sync_channel(capacity);
         if let Err(error) = std::thread::Builder::new()
-            .name("kaze-media-capture".into())
+            .name("hayate-media-capture".into())
             .spawn(move || {
                 let mut buffer = vec![0; size];
                 while stdout.read_exact(&mut buffer).is_ok() {

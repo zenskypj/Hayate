@@ -26,9 +26,9 @@ cargo test --locked --offline --lib
 
 ```sh
 printf '<p id="msg">before</p><script>document.querySelector("#msg").textContent="after";</script>' \
-  | target/debug/kaze --run-html -
-printf '<!doctype html><p>Kaze</p>' \
-  | target/debug/kaze --render-html - /tmp/kaze-fixture.png 800 600
+  | target/debug/hayate --run-html -
+printf '<!doctype html><p>Hayate</p>' \
+  | target/debug/hayate --render-html - /tmp/hayate-fixture.png 800 600
 ```
 
 権限・保存・通信の変更には許可される経路と拒否される経路の両方のテストを追加します。合成テストでは一時プロファイルとローカルサーバーを使います。対応 OS／カーネルがないときは分離を無効にせず、未検証として扱います。GPU は実機ドライバーかソフトウェアかも記録し、公開サイトの認証要求や接続失敗とローカル回帰を区別します。
@@ -39,7 +39,7 @@ printf '<!doctype html><p>Kaze</p>' \
 
 API やメニューが変わったら[英語](../docs/README.md)と[日本語](README.md)の関連ページを更新します。対応・既定値・OS 差・制限を記載し、細かな API の別名を二重管理する代わりに、実装と再現用テストへリンクします。過去の査読は対象時点を示し、現行の説明と区別します。
 
-[公式サイト](https://zenskypj.github.io/Kaze/)は GitHub Pages の `main:/docs` から公開します。トップページは `docs/index.html` と `docs/en/index.html`、共通素材は `docs/assets/` です。ガイドは GitHub 上の正本の Markdown にリンクします。掲載する版を変えるときは、日英両方の版表示、3種類のダウンロード、ハッシュ一覧とリリースノートを一緒に変更してください。[GitHub Pages の公開元の資料](https://docs.github.com/ja/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)。
+[公式サイト](https://zenskypj.github.io/Hayate/)は GitHub Pages の `main:/docs` から公開します。トップページは `docs/index.html` と `docs/en/index.html`、共通素材は `docs/assets/` です。ガイドは GitHub 上の正本の Markdown にリンクします。掲載する版を変えるときは、日英両方の版表示、3種類のダウンロード、ハッシュ一覧とリリースノートを一緒に変更してください。[GitHub Pages の公開元の資料](https://docs.github.com/ja/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)。
 
 ---
 

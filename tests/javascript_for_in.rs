@@ -1,4 +1,4 @@
-use kaze::js::{ErrorKind, Realm, Value};
+use hayate::js::{ErrorKind, Realm, Value};
 
 #[test]
 fn enumerates_existing_string_keys_in_order_across_prototypes() {

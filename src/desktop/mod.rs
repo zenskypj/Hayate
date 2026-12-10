@@ -653,7 +653,7 @@ impl Tab {
                         (widget, picker.list, NativeControl::Dropdown(picker))
                     }
                 };
-                style_class(widget, c"kaze-page-control");
+                style_class(widget, c"hayate-page-control");
                 gtk_widget_set_halign(widget, ALIGN_START);
                 gtk_widget_set_valign(widget, ALIGN_START);
                 gtk_overlay_add_overlay(self.overlay, widget);
@@ -857,11 +857,11 @@ impl State {
         if let Some(index) = self
             .tabs
             .iter()
-            .position(|tab| tab.committed.starts_with("kaze:settings"))
+            .position(|tab| tab.committed.starts_with("hayate:settings"))
         {
             self.select_tab(index);
         } else {
-            self.create("kaze:settings".to_string());
+            self.create("hayate:settings".to_string());
         }
     }
 
@@ -920,9 +920,9 @@ impl State {
             let selector = gtk_button_new();
             let closer = Icon::Close.button(c"タブを閉じる (Ctrl+W)");
             let label = gtk_label_new(c"新しいタブ".as_ptr());
-            style_class(header, c"kaze-tab");
-            style_class(selector, c"kaze-tab-button");
-            style_class(closer, c"kaze-tab-close");
+            style_class(header, c"hayate-tab");
+            style_class(selector, c"hayate-tab-button");
+            style_class(closer, c"hayate-tab-close");
             gtk_label_set_xalign(label, 0.0);
             gtk_label_set_ellipsize(label, 3);
             gtk_label_set_max_width_chars(label, 18);
@@ -963,7 +963,7 @@ impl State {
             );
             gtk_widget_add_events(surface, SCROLL_MASK | SMOOTH_SCROLL_MASK);
             gtk_container_add(overlay, canvas);
-            gtk_widget_set_name(scrollbar, c"kaze-page-scrollbar".as_ptr());
+            gtk_widget_set_name(scrollbar, c"hayate-page-scrollbar".as_ptr());
             gtk_widget_set_halign(scrollbar, ALIGN_END);
             gtk_widget_set_no_show_all(scrollbar, 1);
             gtk_overlay_add_overlay(overlay, scrollbar);
@@ -1030,7 +1030,7 @@ impl State {
                 commands,
                 views,
                 engine,
-                title: "Kaze Browser".to_owned(),
+                title: "Hayate Browser".to_owned(),
                 address: String::new(),
                 committed,
                 displayed_address: String::new(),
@@ -1098,7 +1098,7 @@ impl State {
     fn close_at(&mut self, index: usize) {
         self.dismiss_context_menus();
         let tab = self.tabs.remove(index);
-        let closed = if tab.address.starts_with("kaze:") {
+        let closed = if tab.address.starts_with("hayate:") {
             restore::SavedTab::closed(&tab.address, tab.zoom, tab.target_scroll())
         } else {
             tab.saved()
@@ -1557,7 +1557,7 @@ impl State {
                 }
                 if view.version == tab.version
                     && view.committed
-                    && view.url == "kaze:settings?clear_data=1"
+                    && view.url == "hayate:settings?clear_data=1"
                 {
                     open_clear_data = true;
                 }
@@ -1946,7 +1946,7 @@ impl State {
             gtk_window_set_title(
                 self.window,
                 ctext(&format!(
-                    "{} — {}Kaze Browser",
+                    "{} — {}Hayate Browser",
                     tab.title,
                     if is_private() {
                         "プライベート · "
@@ -2495,7 +2495,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                     }
                 }
                 if tab.engine_online
-                    && tab.address == "kaze:licenses"
+                    && tab.address == "hayate:licenses"
                     && tab.displayed_paint_sequence >= tab.first_paint_sequence
                     && tile.overlap(widget, scroll) > 0.0
                     && unsafe { gtk_widget_get_mapped(canvas) } != 0
@@ -2505,7 +2505,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                         .create_new(true)
                         .open(path)
                         .and_then(|mut report| {
-                            std::io::Write::write_all(&mut report, b"kaze:licenses\n")
+                            std::io::Write::write_all(&mut report, b"hayate:licenses\n")
                         })
                 {
                     eprintln!("Could not write package smoke report: {error}");
@@ -3029,6 +3029,7 @@ pub(crate) fn profile_directory() -> Option<std::path::PathBuf> {
     let directory = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute());
+    // The product name is not a profile format change. Keep existing data in place.
     directory.map(|directory| directory.join("kaze"))
 }
 
@@ -3046,7 +3047,7 @@ pub(crate) fn page_profile_directory() -> Option<std::path::PathBuf> {
     match resolve_page_profile(profile_directory().as_deref()) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("Kaze page data directory: {error}");
+            eprintln!("Hayate page data directory: {error}");
             None
         }
     }
@@ -3134,7 +3135,7 @@ fn connection_indicator(security: ConnectionSecurity) -> (Icon, &'static CStr, &
         ConnectionSecurity::Unencrypted => {
             (Icon::LockOpen, c"保護されていない通信", c"証明書: なし")
         }
-        ConnectionSecurity::Internal => (Icon::Tab, c"Kaze 内部ページ", c"証明書: 対象外"),
+        ConnectionSecurity::Internal => (Icon::Tab, c"Hayate 内部ページ", c"証明書: 対象外"),
         ConnectionSecurity::Unconfirmed => (Icon::Link, c"接続未確認", c"証明書: 未確認"),
     }
 }
@@ -3158,7 +3159,7 @@ fn configure_bundled_gtk() -> Option<std::path::PathBuf> {
 }
 
 fn install_application_icon() {
-    let png = include_bytes!("../../packaging/kaze-icon.png");
+    let png = include_bytes!("../../packaging/hayate-icon.png");
     // The stream borrows static bytes, and GTK retains its own icon reference.
     unsafe {
         let stream = g_memory_input_stream_new_from_data(png.as_ptr(), png.len() as isize, None);
@@ -3246,34 +3247,34 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         let tab_search_button = tab_bar.search_button;
 
         let toolbar = gtk_box_new(BOX_HORIZONTAL, 4);
-        gtk_widget_set_name(toolbar, c"kaze-toolbar".as_ptr());
+        gtk_widget_set_name(toolbar, c"hayate-toolbar".as_ptr());
         let back_button = Icon::Back.button(c"戻る (Alt+←)");
         let forward_button = Icon::Forward.button(c"進む (Alt+→)");
         let reload_button = Icon::Refresh
             .button(c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)");
         let omnibox = gtk_overlay_new();
         let entry = gtk_entry_new();
-        gtk_widget_set_name(entry, c"kaze-address".as_ptr());
+        gtk_widget_set_name(entry, c"hayate-address".as_ptr());
         gtk_entry_set_placeholder_text(entry, c"URL または検索語を入力".as_ptr());
         gtk_entry_set_progress_pulse_step(entry, 0.08);
         for widget in [back_button, forward_button, reload_button] {
-            style_class(widget, c"kaze-tool-button");
+            style_class(widget, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, widget, 0, 0, 0);
         }
         let shown_connection = ConnectionSecurity::Unconfirmed;
         let (connection_icon, description, _) = connection_indicator(shown_connection);
         let connection_button = connection_icon.button(description);
-        gtk_widget_set_name(connection_button, c"kaze-connection".as_ptr());
+        gtk_widget_set_name(connection_button, c"hayate-connection".as_ptr());
         style_class(connection_button, c"flat");
-        style_class(connection_button, c"kaze-tool-button");
+        style_class(connection_button, c"hayate-tool-button");
         gtk_widget_set_halign(connection_button, ALIGN_START);
         gtk_widget_set_valign(connection_button, ALIGN_CENTER);
         gtk_widget_set_margin_start(connection_button, 4);
         let site_popover = gtk_popover_new(connection_button);
-        gtk_widget_set_name(site_popover, c"kaze-site-popover".as_ptr());
+        gtk_widget_set_name(site_popover, c"hayate-site-popover".as_ptr());
         let site_box = gtk_box_new(BOX_VERTICAL, 6);
         let site_title = gtk_label_new(c"".as_ptr());
-        gtk_widget_set_name(site_title, c"kaze-site-title".as_ptr());
+        gtk_widget_set_name(site_title, c"hayate-site-title".as_ptr());
         let site_detail = gtk_label_new(c"".as_ptr());
         let site_cert = gtk_label_new(c"".as_ptr());
         for label in [site_title, site_detail, site_cert] {
@@ -3282,8 +3283,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         }
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
         let capture_button = gtk_button_new_with_label(c"キャプチャを停止".as_ptr());
-        style_class(capture_button, c"kaze-tool-button");
-        style_class(capture_button, c"kaze-capture-active");
+        style_class(capture_button, c"hayate-tool-button");
+        style_class(capture_button, c"hayate-capture-active");
         gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
         let site_permissions = site_ui::Widgets::new(
             site_box,
@@ -3293,7 +3294,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         );
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
         let site_data_heading = gtk_label_new(c"サイトデータ".as_ptr());
-        gtk_widget_set_name(site_data_heading, c"kaze-permissions-title".as_ptr());
+        gtk_widget_set_name(site_data_heading, c"hayate-permissions-title".as_ptr());
         gtk_label_set_xalign(site_data_heading, 0.0);
         gtk_box_pack_start(site_box, site_data_heading, 0, 0, 2);
         let clear_cookies = gtk_button_new_with_label(c"Cookie を削除".as_ptr());
@@ -3313,7 +3314,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         let password_button =
             gtk_button_new_from_icon_name(c"dialog-password-symbolic".as_ptr(), 1);
         gtk_widget_set_tooltip_text(password_button, c"パスワードマネージャー".as_ptr());
-        style_class(password_button, c"kaze-tool-button");
+        style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(toolbar, password_button, 0, 0, 0);
         let mut agent = agent_ui::Sidebar::new(toolbar);
         agent.set_enabled(settings.ai_sidebar && !is_private(), &[]);
@@ -3327,7 +3328,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_notebook_set_show_border(notebook, 0);
         gtk_container_add(surface, notebook);
         let status = gtk_label_new(c"".as_ptr());
-        gtk_widget_set_name(status, c"kaze-status".as_ptr());
+        gtk_widget_set_name(status, c"hayate-status".as_ptr());
         gtk_widget_set_halign(status, ALIGN_START);
         gtk_widget_set_valign(status, ALIGN_END);
         gtk_label_set_ellipsize(status, 3);
@@ -3335,7 +3336,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_overlay_add_overlay(surface, status);
         gtk_overlay_set_overlay_pass_through(surface, status, 1);
         {
-            gtk_widget_set_name(titlebar, c"kaze-window-titlebar".as_ptr());
+            gtk_widget_set_name(titlebar, c"hayate-window-titlebar".as_ptr());
             gtk_header_bar_set_has_subtitle(titlebar, 0);
             gtk_header_bar_set_show_close_button(titlebar, 1);
             #[cfg(windows)]

@@ -96,7 +96,7 @@ impl Widgets {
     pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::Extension.button(c"拡張機能");
-            style_class(button, c"kaze-tool-button");
+            style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
             let popover = gtk_popover_new(button);
             gtk_popover_set_modal(popover, 0);
@@ -184,7 +184,7 @@ impl Widgets {
 extern "C" fn manage_extensions(_button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
-        state.navigate(Action::Address("kaze:extensions".into(), None));
+        state.navigate(Action::Address("hayate:extensions".into(), None));
         0
     });
 }

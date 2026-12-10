@@ -123,7 +123,7 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
     let rp = WEBAUTHN_RP_ENTITY_INFORMATION {
         dwVersion: WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION,
         pwszId: RP_WIDE,
-        pwszName: w!("Kaze"),
+        pwszName: w!("Hayate"),
         pwszIcon: null(),
     };
     let mut id = random::<32>()?;
@@ -131,8 +131,8 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
         dwVersion: WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION,
         cbId: id.len() as u32,
         pbId: id.as_mut_ptr(),
-        pwszName: w!("Kaze vault"),
-        pwszDisplayName: w!("Kaze vault"),
+        pwszName: w!("Hayate vault"),
+        pwszDisplayName: w!("Hayate vault"),
         pwszIcon: null(),
     };
     let mut algorithms = [

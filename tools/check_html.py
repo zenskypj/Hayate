@@ -1,4 +1,4 @@
-"""Compare Kaze's DOM output with a local WPT HTML tree-construction corpus."""
+"""Compare Hayate's DOM output with a local WPT HTML tree-construction corpus."""
 import argparse
 from collections import Counter
 from difflib import unified_diff
@@ -22,7 +22,7 @@ def cases(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
-    parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"))
+    parser.add_argument("--binary", type=Path, default=Path("target/debug/hayate"))
     parser.add_argument("--diffs", type=int, default=3)
     parser.add_argument("--run-scripted", action="store_true", help="execute script-on document fixtures")
     parser.add_argument("--manifest", type=Path, help="fixture paths relative to fixtures")
@@ -34,7 +34,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if not paths or not args.binary.is_file():
-        parser.error("the WPT fixture path and compiled Kaze executable are required")
+        parser.error("the WPT fixture path and compiled Hayate executable are required")
     outcomes = Counter()
     records = []
     root = args.fixtures.resolve() if args.fixtures.is_dir() else args.fixtures.resolve().parent
@@ -73,7 +73,7 @@ def main():
                     print(error)
                 print("\n".join(unified_diff(
                     expected.splitlines(), actual.splitlines(),
-                    fromfile="WPT", tofile="Kaze", lineterm="",
+                    fromfile="WPT", tofile="Hayate", lineterm="",
                 )))
                 shown += 1
         outcomes.update(file_counts)

@@ -297,7 +297,7 @@ impl Platform {
         let apple_mobile = matches!(platform, Self::IPhone | Self::IPad) && !firefox;
         if apple_mobile {
             suffix = format!(
-                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1 Kaze/{}",
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1 Hayate/{}",
                 env!("CARGO_PKG_VERSION")
             );
         } else if platform == Self::Android && !firefox {
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn device_options_round_trip_and_generate_consistent_client_hints() {
         let mut settings = Settings::default();
-        let product = concat!(" Kaze/", env!("CARGO_PKG_VERSION"));
+        let product = concat!(" Hayate/", env!("CARGO_PKG_VERSION"));
         let secure = url::Url::parse("https://example.test/").unwrap();
         let insecure = url::Url::parse("http://example.test/").unwrap();
         for (choice, ua, navigator, hints) in [

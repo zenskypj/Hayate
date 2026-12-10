@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn math_handles_signed_zero_and_coerces_all_variadic_arguments() {

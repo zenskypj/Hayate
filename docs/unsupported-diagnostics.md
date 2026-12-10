@@ -3,7 +3,7 @@
 `--log-unsupported FILE` または `KAZE_LOG=unsupported` で、CSS・JavaScript・読み込みエラーの種類を JSON Lines に集計する。既定では無効。外部の計測サービスへ送信しない。
 
 ```sh
-cargo run --locked -- --log-unsupported /tmp/kaze-unsupported.jsonl --browse https://example.org
+cargo run --locked -- --log-unsupported /tmp/hayate-unsupported.jsonl --browse https://example.org
 KAZE_LOG=unsupported cargo run --locked -- --render-url https://example.org /tmp/page.png
 ```
 
@@ -32,9 +32,9 @@ Windows のページ worker には集計の有効・無効と URL 方針だけ�
 HTTP(S) URL を UTF-8 のローカルファイルへ一行ずつ書き、次のコマンドで順に描画できる。空行と `#` で始まる行は無視する。
 
 ```sh
-python tools/unsupported_report.py --urls /tmp/urls.txt --kaze target/release/kaze \
-  --log /tmp/kaze-unsupported.jsonl --output /tmp/unsupported-summary.json
-python tools/unsupported_report.py --log /tmp/kaze-unsupported.jsonl
+python tools/unsupported_report.py --urls /tmp/urls.txt --hayate target/release/hayate \
+  --log /tmp/hayate-unsupported.jsonl --output /tmp/unsupported-summary.json
+python tools/unsupported_report.py --log /tmp/hayate-unsupported.jsonl
 ```
 
 レポートは `url / kind / name` ごとの件数を降順に並べる。描画失敗・タイムアウトと不完全な JSONL 行は別に報告する。ページの console 出力をレポートへ転載しない。

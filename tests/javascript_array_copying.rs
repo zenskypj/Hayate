@@ -1,6 +1,6 @@
 //! ECMA-262 change-array-by-copy algorithms:
 //! https://tc39.es/ecma262/2026/multipage/indexed-collections.html
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 fn check(source: &str) {
     assert_eq!(

@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 fn assert_script(source: &str) {
     assert_eq!(

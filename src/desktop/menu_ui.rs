@@ -48,12 +48,12 @@ impl Widgets {
     pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::More.button(c"ブラウザメニュー (Alt+F)");
-            style_class(button, c"kaze-tool-button");
+            style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
 
             let popover = gtk_popover_new(button);
             gtk_popover_set_modal(popover, 0);
-            gtk_widget_set_name(popover, c"kaze-menu".as_ptr());
+            gtk_widget_set_name(popover, c"hayate-menu".as_ptr());
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
@@ -113,7 +113,7 @@ impl Widgets {
             divider(main);
 
             let zoom = gtk_box_new(BOX_HORIZONTAL, 3);
-            style_class(zoom, c"kaze-menu-zoom");
+            style_class(zoom, c"hayate-menu-zoom");
             let zoom_label = gtk_label_new(c"ズーム".as_ptr());
             gtk_label_set_xalign(zoom_label, 0.0);
             gtk_box_pack_start(zoom, zoom_label, 1, 1, 0);
@@ -217,7 +217,7 @@ impl Widgets {
                 (zoom_in, super::zoom_in as Handler),
                 (fullscreen, menu_fullscreen as Handler),
             ] {
-                style_class(control, c"kaze-tool-button");
+                style_class(control, c"hayate-tool-button");
                 gtk_box_pack_start(zoom, control, 0, 0, 0);
                 entries.push((control, handler));
             }
@@ -349,8 +349,8 @@ unsafe fn menu_row(
 ) -> (*mut Widget, *mut Widget) {
     unsafe {
         let button = gtk_button_new();
-        style_class(button, c"kaze-menu-item");
-        style_class(button, c"kaze-menu-action");
+        style_class(button, c"hayate-menu-item");
+        style_class(button, c"hayate-menu-action");
         let row = gtk_box_new(BOX_HORIZONTAL, 9);
         gtk_box_pack_start(row, icon.image(18), 0, 0, 0);
         let label = ctext(label);
@@ -361,7 +361,7 @@ unsafe fn menu_row(
             gtk_box_pack_start(row, Icon::ChevronRight.image(16), 0, 0, 0);
         } else if !shortcut.is_empty() {
             let hint = gtk_label_new(ctext(shortcut).as_ptr());
-            style_class(hint, c"kaze-menu-shortcut");
+            style_class(hint, c"hayate-menu-shortcut");
             gtk_box_pack_start(row, hint, 0, 0, 0);
         }
         gtk_container_add(button, row);
@@ -381,7 +381,7 @@ unsafe fn branch(parent: *mut Widget, icon: Icon, title: &str) -> *mut Widget {
 unsafe fn divider(parent: *mut Widget) {
     unsafe {
         let separator = gtk_separator_new(BOX_HORIZONTAL);
-        style_class(separator, c"kaze-menu-divider");
+        style_class(separator, c"hayate-menu-divider");
         gtk_box_pack_start(parent, separator, 0, 0, 0);
     }
 }
@@ -390,7 +390,7 @@ unsafe fn subpanel(stack: *mut Widget, panel: Panel, title: &str) -> (*mut Widge
     unsafe {
         let list = gtk_box_new(BOX_VERTICAL, 2);
         let (back, _) = menu_row(Icon::Back, title, "", false);
-        style_class(back, c"kaze-menu-back");
+        style_class(back, c"hayate-menu-back");
         atk_object_set_name(
             gtk_widget_get_accessible(back),
             ctext(&format!("{title}からメインメニューに戻る")).as_ptr(),
@@ -411,7 +411,7 @@ pub(super) unsafe fn menu_item(label: &str) -> *mut Widget {
         gtk_box_pack_start(row, text, 1, 1, 0);
         gtk_container_add(button, row);
         gtk_widget_set_halign(button, 0);
-        style_class(button, c"kaze-menu-item");
+        style_class(button, c"hayate-menu-item");
         button
     }
 }
@@ -538,7 +538,7 @@ extern "C" fn menu_settings(_item: *mut Widget, data: *mut c_void) {
 extern "C" fn menu_apps(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
-        state.navigate(Action::Address("kaze:apps".into(), None));
+        state.navigate(Action::Address("hayate:apps".into(), None));
         0
     });
 }
@@ -547,7 +547,7 @@ extern "C" fn menu_install_app(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
         if let Some(page) = state.current_library_page() {
-            let mut manager = url::Url::parse("kaze:apps").unwrap();
+            let mut manager = url::Url::parse("hayate:apps").unwrap();
             manager.query_pairs_mut().append_pair("install", &page.url);
             state.create(manager.into());
         }

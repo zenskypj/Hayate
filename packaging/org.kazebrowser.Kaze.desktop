@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Kaze Browser
-Comment=Browse the Web with the Kaze engine
-Exec=KazeBrowser %U
+Name=Hayate Browser
+Comment=Browse the Web with the Hayate engine
+Exec=HayateBrowser %U
 Icon=org.kazebrowser.Kaze
 Terminal=false
 Categories=Network;WebBrowser;

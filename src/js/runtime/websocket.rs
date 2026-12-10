@@ -174,7 +174,7 @@ impl Realm {
             .as_ref()
             .map(|dom| dom.location.origin().ascii_serialization());
         std::thread::Builder::new()
-            .name("kaze-websocket".into())
+            .name("hayate-websocket".into())
             .spawn(move || {
                 run_socket(
                     thread_target,

@@ -63,7 +63,7 @@ pub(super) fn capture_page_helper(
 
 const PROFILE: &str = "Kaze.Browser.Worker";
 const TIMEOUT_MS: u32 = 5_000;
-const CSS_WORKER: &str = "kaze-css-worker.exe";
+const CSS_WORKER: &str = "hayate-css-worker.exe";
 
 struct Profile(PSID);
 
@@ -260,10 +260,10 @@ pub fn prepare_installed_worker() -> io::Result<()> {
     let bin = exe
         .parent()
         .filter(|path| path.file_name().is_some_and(|name| name == "bin"))
-        .ok_or_else(|| io::Error::other("expected the installed Kaze bin directory"))?;
+        .ok_or_else(|| io::Error::other("expected the installed Hayate bin directory"))?;
     let root = bin
         .parent()
-        .ok_or_else(|| io::Error::other("expected the Kaze installation directory"))?;
+        .ok_or_else(|| io::Error::other("expected the Hayate installation directory"))?;
     let profile = Profile::open(PROFILE)?;
     grant_runtime(bin, root, &exe, &profile)?;
     media_codec::prepare(bin, root)?;
@@ -309,13 +309,13 @@ fn grant_runtime(bin: &Path, root: &Path, exe: &Path, profile: &Profile) -> io::
     // AppContainer must be able to traverse the parents as well: without a
     // traverse ACE on `share`/`etc`, CreateFileW fails with
     // ERROR_PATH_NOT_FOUND even when the file itself is granted.
-    for directory in ["share", "share/kaze", "etc"] {
+    for directory in ["share", "share/hayate", "etc"] {
         let path = root.join(directory);
         if path.is_dir() {
             grant(&path, FILE_TRAVERSE)?;
         }
     }
-    for directory in ["share/kaze/fonts", "etc/fonts"] {
+    for directory in ["share/hayate/fonts", "etc/fonts"] {
         let path = root.join(directory);
         if path.is_dir() {
             grant_tree(&path, profile, 2)?;
@@ -447,7 +447,7 @@ fn worker_environment(profile: &Profile, page: bool) -> io::Result<(Vec<u16>, te
     // this directory so abrupt worker termination also removes downloaded
     // fonts and other temporary page data, including private windows.
     let temporary = tempfile::Builder::new()
-        .prefix("kaze-worker-")
+        .prefix("hayate-worker-")
         .tempdir_in(&temp)?;
     let mut windows = vec![0u16; 260];
     let mut len = unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) };

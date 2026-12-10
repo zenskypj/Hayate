@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn pending_stream_start_handlers_keep_the_stream_alive() {

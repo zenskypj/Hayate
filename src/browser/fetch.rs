@@ -261,7 +261,7 @@ impl FetchContext {
         // Reserve one of the browser-wide slots until the transport is done, also on spawn failure.
         let slot = WorkerSlot(Arc::clone(&network.fetch_workers));
         std::thread::Builder::new()
-            .name("kaze-fetch".into())
+            .name("hayate-fetch".into())
             .spawn(move || {
                 let _slot = slot;
                 let result = exchange(
@@ -709,7 +709,7 @@ mod tests {
         let context = FetchContext::new(
             network,
             Url::parse("http://127.0.0.1:65530/").unwrap(),
-            "Kaze\r\nX-Injected: yes",
+            "Hayate\r\nX-Injected: yes",
         );
         let request = FetchRequest {
             method: Method::GET,

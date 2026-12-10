@@ -22,7 +22,7 @@ const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_BACKGROUND_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Stable host used for `kaze-extension://` URLs of an extension id.
+/// Stable host used for `hayate-extension://` URLs of an extension id.
 pub(crate) fn extension_host(id: &str) -> String {
     if id
         .bytes()

@@ -13,7 +13,7 @@ API の追加数より、既存 API の観測可能な動作を直すことが�
 たとえば元実装の `Map.groupBy([-0, 0], x => x)` は別々の群を作った後に Map の同じキーへ書き込み、先の要素を失う。
 `Object.groupBy(new Set(...), ...)` はイテレーターを使わず、`sendBeacon()` は通信を行わず成功を返す。
 これはページが機能を検出できても正しく動かない原因になる。
-根拠: [元の groupBy](https://github.com/zenskypj/Kaze/blob/00e957a09479ded8c1ea3cf7cf11de0a750ce38f/src/js/runtime/modern.rs#L116-L194)、[元の navigator API](https://github.com/zenskypj/Kaze/blob/00e957a09479ded8c1ea3cf7cf11de0a750ce38f/src/js/runtime/navigator_ext.rs#L399-L521)。
+根拠: [元の groupBy](https://github.com/zenskypj/Hayate/blob/00e957a09479ded8c1ea3cf7cf11de0a750ce38f/src/js/runtime/modern.rs#L116-L194)、[元の navigator API](https://github.com/zenskypj/Hayate/blob/00e957a09479ded8c1ea3cf7cf11de0a750ce38f/src/js/runtime/navigator_ext.rs#L399-L521)。
 
 優先度は P0 = 外部サイトを扱う前提を支える動作保証、P1 = 一般的な Web アプリの正しさ、P2 = 対応範囲拡張とする。以下の規模は相対的な設計見積もりであり、実測工数ではない。
 

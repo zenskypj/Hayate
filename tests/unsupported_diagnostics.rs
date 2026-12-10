@@ -5,7 +5,7 @@ use std::{
 };
 
 fn run(source: &str, path: &Path, enabled: bool, private: bool) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kaze"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hayate"));
     command
         .env_remove("KAZE_LOG")
         .env_remove("KAZE_LOG_URLS")
@@ -48,7 +48,7 @@ fn cli_collects_missing_api_names_without_recording_source() {
     );
     run("({}).unsupportedMethod();", &path, true, false);
     let data = std::fs::read_to_string(path).unwrap();
-    let records: Vec<kaze::diagnostics::Record> = data
+    let records: Vec<hayate::diagnostics::Record> = data
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -89,7 +89,7 @@ fn cli_syntax_records_use_offsets_and_token_classes() {
     let data = std::fs::read_to_string(path).unwrap();
     let records = data
         .lines()
-        .map(|line| serde_json::from_str::<kaze::diagnostics::Record>(line).unwrap())
+        .map(|line| serde_json::from_str::<hayate::diagnostics::Record>(line).unwrap())
         .collect::<Vec<_>>();
     assert!(
         records.len() >= 2,

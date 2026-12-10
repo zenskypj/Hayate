@@ -124,16 +124,16 @@ button {{ flex-shrink:0; width:42px; height:38px; border:0; border-radius:999px;
 svg {{ display:block }}
 .shortcuts b {{ font-size:12px; font-weight:500; color:{muted}; white-space:nowrap }}
 </style></head><body>
-<h1 class="logo">Kaze<em>.</em></h1>
+<h1 class="logo">Hayate<em>.</em></h1>
 <p class="tagline"><span>軽量で高速な</span> <span>Web ブラウザ</span></p>
-<form action="kaze:home" method="get">
+<form action="hayate:home" method="get">
 <input name="q" placeholder="検索または URL を入力" autofocus>
 <button type="submit" aria-label="検索" title="検索">{search}</button>
 </form>
 <div class="shortcuts">
 <a href="https://example.org/"><span class="badge">{website}</span><b>Example</b></a>
 <a href="https://ja.wikipedia.org/"><span class="badge">{wiki}</span><b>Wikipedia</b></a>
-<a href="kaze:settings"><span class="badge">{settings}</span><b>設定</b></a>
+<a href="hayate:settings"><span class="badge">{settings}</span><b>設定</b></a>
 </div>
 </body></html>"#
     )
@@ -153,7 +153,7 @@ pub(super) fn licenses_html(settings: &Settings) -> String {
         .replace("</head>", &format!("{style}</head>"))
         .replacen(
             "<main>",
-            "<main><p><a href=\"kaze:settings\">設定に戻る</a></p>",
+            "<main><p><a href=\"hayate:settings\">設定に戻る</a></p>",
             1,
         )
 }
@@ -257,7 +257,7 @@ a {{ color:{accent}; text-decoration:none }}
 
 fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
     let link = |action: &str| {
-        let mut url = Url::parse("kaze:extensions").unwrap();
+        let mut url = Url::parse("hayate:extensions").unwrap();
         url.query_pairs_mut()
             .append_pair("action", action)
             .append_pair("store", &entry.store)
@@ -283,7 +283,7 @@ fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
     if confirm {
         let _ = write!(
             output,
-            r#"<p>この拡張機能を削除しますか？</p><div class="actions"><a href="{}">削除する</a><a href="kaze:extensions">キャンセル</a></div>"#,
+            r#"<p>この拡張機能を削除しますか？</p><div class="actions"><a href="{}">削除する</a><a href="hayate:extensions">キャンセル</a></div>"#,
             link("remove")
         );
     } else {

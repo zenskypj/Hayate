@@ -59,15 +59,15 @@ impl LibraryWidgets {
         unsafe {
             let star = Icon::Bookmark.button(c"ブックマークに追加 (Ctrl+D)");
             gtk_widget_set_sensitive(star, 0);
-            gtk_widget_set_name(star, c"kaze-address-bookmark".as_ptr());
-            style_class(star, c"kaze-tool-button");
+            gtk_widget_set_name(star, c"hayate-address-bookmark".as_ptr());
+            style_class(star, c"hayate-tool-button");
             gtk_widget_set_halign(star, ALIGN_END);
             gtk_widget_set_valign(star, ALIGN_CENTER);
             gtk_widget_set_margin_end(star, 4);
             gtk_overlay_add_overlay(omnibox, star);
 
             let bookmarks_bar = gtk_box_new(BOX_HORIZONTAL, 4);
-            gtk_widget_set_name(bookmarks_bar, c"kaze-bookmarks-bar".as_ptr());
+            gtk_widget_set_name(bookmarks_bar, c"hayate-bookmarks-bar".as_ptr());
             gtk_widget_set_no_show_all(bookmarks_bar, 1);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
@@ -75,7 +75,7 @@ impl LibraryWidgets {
             gtk_container_add(scroll, bookmark_strip);
             gtk_box_pack_start(bookmarks_bar, scroll, 1, 1, 0);
             let menu = Icon::Bookmarks.button(c"ブックマークと履歴 (Ctrl+Shift+O)");
-            style_class(menu, c"kaze-tool-button");
+            style_class(menu, c"hayate-tool-button");
             gtk_box_pack_start(bookmarks_bar, menu, 0, 0, 0);
             gtk_widget_show_all(scroll);
             gtk_widget_show_all(menu);
@@ -84,7 +84,7 @@ impl LibraryWidgets {
             gtk_popover_set_modal(popover, 0);
             const POS_BOTTOM: c_int = 3;
             gtk_popover_set_position(popover, POS_BOTTOM);
-            gtk_widget_set_name(popover, c"kaze-library".as_ptr());
+            gtk_widget_set_name(popover, c"hayate-library".as_ptr());
 
             let string = g_type_from_name(c"gchararray".as_ptr());
             let columns = [string, string];
@@ -182,7 +182,7 @@ impl LibraryWidgets {
                 let label = gtk_label_new(title.as_ptr());
                 gtk_label_set_ellipsize(label, 3);
                 gtk_label_set_max_width_chars(label, self.bookmark_label_width);
-                style_class(button, c"kaze-bookmark-item");
+                style_class(button, c"hayate-bookmark-item");
                 gtk_widget_set_tooltip_text(
                     button,
                     ctext(&format!("{}\n{}", page.title, page.url)).as_ptr(),
@@ -322,11 +322,11 @@ impl LibraryWidgets {
                 gtk_box_pack_start(pane, scroll, 1, 1, 0);
                 if entries.is_empty() {
                     let message = gtk_label_new(empty.as_ptr());
-                    style_class(message, c"kaze-library-empty");
+                    style_class(message, c"hayate-library-empty");
                     gtk_box_pack_start(list, message, 0, 0, 0);
                 } else {
                     let message = gtk_label_new(c"一致する項目はありません。".as_ptr());
-                    style_class(message, c"kaze-library-empty");
+                    style_class(message, c"hayate-library-empty");
                     self.empty[usize::from(is_history)] = message;
                     gtk_box_pack_start(list, message, 0, 0, 0);
                 }
@@ -335,7 +335,7 @@ impl LibraryWidgets {
                     let row = gtk_box_new(BOX_HORIZONTAL, 3);
                     gtk_box_pack_start(item, row, 0, 0, 0);
                     let open = gtk_button_new();
-                    style_class(open, c"kaze-library-row");
+                    style_class(open, c"hayate-library-row");
                     let text = gtk_label_new(ctext(&page.title).as_ptr());
                     gtk_label_set_xalign(text, 0.0);
                     gtk_label_set_max_width_chars(text, 34);
@@ -368,7 +368,7 @@ impl LibraryWidgets {
                         c"ブックマークを解除"
                     };
                     let remove = Icon::Delete.button(tooltip);
-                    style_class(remove, c"kaze-tab-close");
+                    style_class(remove, c"hayate-tab-close");
                     gtk_box_pack_start(row, remove, 0, 0, 0);
                     self.add_action(
                         remove,
@@ -504,7 +504,7 @@ impl State {
     }
 
     fn library_error(&mut self, error: &rusqlite::Error) {
-        eprintln!("Kaze: {error}");
+        eprintln!("Hayate: {error}");
         if let Some(index) = self.current() {
             self.tabs[index].status = "閲覧データを更新できませんでした。".into();
         }

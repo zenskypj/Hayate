@@ -89,7 +89,7 @@ pub(crate) fn play(
     }
     let permit = Active;
     thread::Builder::new()
-        .name("kaze-audio-output".into())
+        .name("hayate-audio-output".into())
         .spawn(move || {
             let _permit = permit;
             let playing = || loop {
@@ -164,7 +164,7 @@ mod output {
         let stream = unsafe {
             pa_simple_new(
                 std::ptr::null(),
-                c"Kaze".as_ptr().cast(),
+                c"Hayate".as_ptr().cast(),
                 1,
                 std::ptr::null(),
                 c"Web Audio".as_ptr().cast(),

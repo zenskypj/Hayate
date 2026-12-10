@@ -12,10 +12,10 @@
 
 ## ファイルを検証して起動する
 
-1. [GitHub のリリース](https://github.com/zenskypj/Kaze/releases/tag/v0.1.92)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
-2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\KazeBrowser-0.1.92-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。
-3. AppImage は `chmod u+x KazeBrowser-0.1.92-x86_64.AppImage` で実行可能にして起動します。FUSE が使えない場合は同じファイルに `--appimage-extract-and-run` を付けます。deb は `sudo apt install ./kaze-browser_0.1.92_amd64.deb` で導入します。Windows はインストーラーを使い、スタートメニューから起動します。`kaze.exe` だけ別の場所に移して起動しないでください。
-4. URL なしで起動すると、復元可能な前回のタブか `kaze:home` が開きます。特定ページには HTTPS URL を入力します。Ctrl+, で `kaze:settings` を開き、配色・検索先・倍率を確認してからサイトを試せます。
+1. [GitHub のリリース](https://github.com/zenskypj/Hayate/releases/tag/v0.1.93)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
+2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\HayateBrowser-0.1.93-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。
+3. AppImage は `chmod u+x HayateBrowser-0.1.93-x86_64.AppImage` で実行可能にして起動します。FUSE が使えない場合は同じファイルに `--appimage-extract-and-run` を付けます。deb は `sudo apt install ./hayate-browser_0.1.93_amd64.deb` で導入します。Windows はインストーラーを使い、スタートメニューから起動します。`hayate.exe` だけ別の場所に移して起動しないでください。
+4. URL なしで起動すると、復元可能な前回のタブか `hayate:home` が開きます。特定ページには HTTPS URL を入力します。Ctrl+, で `hayate:settings` を開き、配色・検索先・倍率を確認してからサイトを試せます。
 
 実験版なので、提出や決済など中断できない作業には別のブラウザーも用意してください。初回から白画面なら、分離を外して起動するのではなく[起動の切り分け](troubleshooting.md)を参照してください。
 

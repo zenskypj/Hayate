@@ -63,14 +63,14 @@ impl ProfileRules {
         if !self.path.is_file() {
             *cache = Cache::default();
         } else if let Err(error) = self.reload(&mut cache) {
-            eprintln!("Kaze extension rules: {error}");
+            eprintln!("Hayate extension rules: {error}");
             *cache = Cache::default();
         }
         cache.checked = Some(Instant::now());
         cache.rules.clone()
     }
 
-    /// Reads a packaged resource for `kaze-extension://<host>/<path>`.
+    /// Reads a packaged resource for `hayate-extension://<host>/<path>`.
     pub(crate) fn read_resource(&self, host: &str, path: &str) -> Option<(String, Vec<u8>)> {
         let path = path.trim_start_matches('/');
         if path.is_empty() || path.split('/').any(|part| part == "..") {
@@ -119,7 +119,7 @@ impl ProfileRules {
             let mut archive = match package.open(&tx) {
                 Ok(archive) => archive,
                 Err(error) => {
-                    eprintln!("Kaze extension package: {error}");
+                    eprintln!("Hayate extension package: {error}");
                     continue;
                 }
             };

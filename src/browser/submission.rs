@@ -142,7 +142,7 @@ pub(crate) fn prepare(
         return Err(LoadError::UnsupportedForm);
     }
     let mut url = match attribute("formaction", "action").filter(|value| !value.trim().is_empty()) {
-        Some("kaze:settings") if super::is_settings(source) => source.clone(),
+        Some("hayate:settings") if super::is_settings(source) => source.clone(),
         Some(super::HOME) if source.as_str() == super::HOME => source.clone(),
         Some(action) => resource_address(&base, action).ok_or(LoadError::UnsupportedForm)?,
         None if matches!(source.scheme(), "http" | "https") => source.clone(),

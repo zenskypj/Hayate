@@ -7,7 +7,7 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-repo=zenskypj/Kaze
+repo=zenskypj/Hayate
 check=false
 changes=${KAZE_RELEASE_CHANGES:-}
 for argument in "$@"; do

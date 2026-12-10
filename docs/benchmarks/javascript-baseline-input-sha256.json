@@ -35,7 +35,7 @@
   "src/assets/material-symbols/settings.svg": "24e25b8b7cd3de339ac83fbdcfa710e32cbb3b9fb16fea840362fe56e5680c97",
   "src/assets/material-symbols/tab.svg": "3a8586cef37b2258b2bbdf21c388a3dbc697d220bc697f11ffcac537268708f9",
   "src/audio.rs": "841c6eb2dd8dd5045d40b751aab3f8225cad76f8c1b497ee6df34153535e9167",
-  "src/bin/kaze-css-worker.rs": "51232c08b4468102b86b483905d2bb873b2ec3a597a1f37fe09d6ea71c802964",
+  "src/bin/hayate-css-worker.rs": "51232c08b4468102b86b483905d2bb873b2ec3a597a1f37fe09d6ea71c802964",
   "src/browser/apps.rs": "e78d1a0196182cb24db9573f85682b76ba7fa0b025dda0af1a85032e18eea8d8",
   "src/browser/cache.rs": "c535fcdafecd7718c760ec38bff723ea90a039f810575cd7fbd79466ece9dddf",
   "src/browser/cookies/persistence.rs": "b373a4bc31f8d8d0bcba2961ab6014ffef5feb892dddcd11657a7590c76d940b",

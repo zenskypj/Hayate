@@ -421,7 +421,7 @@ mod tests {
                 storage: None,
             }],
             Limits::default(),
-            "Kaze",
+            "Hayate",
             Arc::new(Settings::default()),
             &url::Url::parse("https://example.test/").unwrap(),
             None,

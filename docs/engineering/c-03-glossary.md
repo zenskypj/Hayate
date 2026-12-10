@@ -47,12 +47,12 @@ Start from `https://example.test/one`. `https://example.test/two?x=1#top` has th
 
 ## 4. Questions to ask in a real review
 
-1. Is the claim about the Web standard, this version of Kaze, this device, or this particular test? Write down which.
+1. Is the claim about the Web standard, this version of Hayate, this device, or this particular test? Write down which.
 2. Is it a state difference (in memory or persistent), an event difference (ordering/target), or an artifact difference (bytes changed)?
 3. Which boundary needs a distinct proof? For example a filesystem restriction and cross-origin DOM isolation do not verify one another.
 4. Have you recorded the scope, build, feature flags and one negative case? If not, a different person may be unable to interpret “works.”
 
-Continue with [the hands-on rendering lab](c-01-capstone.md), then [regression design](c-02-regression-design.md). Map these concepts onto [Kaze's source tree](../architecture.md), [diagnostics](../unsupported-diagnostics.md) and [Web platform support](../platform.md).
+Continue with [the hands-on rendering lab](c-01-capstone.md), then [regression design](c-02-regression-design.md). Map these concepts onto [Hayate's source tree](../architecture.md), [diagnostics](../unsupported-diagnostics.md) and [Web platform support](../platform.md).
 
 ---
 

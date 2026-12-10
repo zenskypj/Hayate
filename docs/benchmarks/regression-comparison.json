@@ -401,7 +401,7 @@
     "wikipedia_search_renders_real_results"
   ],
   "existing_passing_tests_preserved": true,
-  "resolved_failure_explanation": "The existing extension CLI test retained the old kaze-extension:// expectation after upstream adopted moz-extension://; the candidate updates the expectation and adds diagnostics.",
+  "resolved_failure_explanation": "The existing extension CLI test retained the old hayate-extension:// expectation after upstream adopted moz-extension://; the candidate updates the expectation and adds diagnostics.",
   "candidate_source_sha256": {
     ".github/workflows/engine-tests.yml": "4ca76889813ba44ef3ec2a1d9a8afe79de034ad160121a87223f5264122e8a30",
     "examples/bench_cascade.rs": "dd6a023af84d0a0f9610babc98cfa12885c01fc49c8a1f9bdd04b485b7070361",

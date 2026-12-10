@@ -26,7 +26,7 @@ impl Picker {
         unsafe {
             let popover = gtk_popover_new(anchor);
             gtk_popover_set_position(popover, 3);
-            style_class(popover, c"kaze-choice-popover");
+            style_class(popover, c"hayate-choice-popover");
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             gtk_scrolled_window_set_propagate_natural_height(scroll, 1);

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Render an explicit local URL list and summarize opt-in Kaze JSONL diagnostics.
+"""Render an explicit local URL list and summarize opt-in Hayate JSONL diagnostics.
 
 No telemetry service is contacted. Rendering visits only the supplied URLs and
-normal resources needed by those pages, using Kaze's ordinary network policy.
+normal resources needed by those pages, using Hayate's ordinary network policy.
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def summarize(path: Path) -> tuple[list[dict], int]:
 
 def render_urls(args: argparse.Namespace) -> list[dict]:
     results = []
-    with tempfile.TemporaryDirectory(prefix="kaze-diagnostics-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="hayate-diagnostics-") as temporary:
         for line_number, raw in enumerate(args.urls.read_text(encoding="utf-8").splitlines(), 1):
             address = raw.strip()
             if not address or address.startswith("#"):
@@ -59,7 +59,7 @@ def render_urls(args: argparse.Namespace) -> list[dict]:
             parsed = urlsplit(address)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError(f"URL list line {line_number}: expected an HTTP(S) URL without credentials")
-            command = [str(args.kaze.resolve()), "--log-unsupported", str(args.log.resolve())]
+            command = [str(args.hayate.resolve()), "--log-unsupported", str(args.log.resolve())]
             if args.full_urls:
                 command.append("--log-unsupported-full-urls")
             command += ["--render-url", address, str(Path(temporary) / "page.png")]
@@ -79,7 +79,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True, type=Path, help="JSONL log to append to or analyze")
     parser.add_argument("--urls", type=Path, help="optional local UTF-8 file, one HTTP(S) URL per line")
-    parser.add_argument("--kaze", type=Path, default=Path("target/release/kaze"), help="Kaze executable for --urls")
+    parser.add_argument("--hayate", type=Path, default=Path("target/release/hayate"), help="Hayate executable for --urls")
     parser.add_argument("--timeout", type=float, default=60, help="per-page timeout in seconds")
     parser.add_argument("--full-urls", action="store_true", help="opt in to recording paths and query strings")
     parser.add_argument("--output", type=Path, help="write JSON report here; otherwise print to stdout")

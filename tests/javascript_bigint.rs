@@ -1,7 +1,7 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 fn check(source: &str) -> Value {
-    let mut realm = kaze::js::Realm::new(Limits::default());
+    let mut realm = hayate::js::Realm::new(Limits::default());
     realm.evaluate(source).unwrap()
 }
 

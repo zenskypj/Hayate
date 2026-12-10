@@ -36,7 +36,7 @@ GTK 親プロセス：表示領域に合成し、入力をワーカーに返す
 | [src/html](../src/html)、[src/css](../src/css)、[src/layout](../src/layout)、[src/raster.rs](../src/raster.rs) | ツリー構築、解析とカスケード、配置と位置判定、描画 |
 | [src/js](../src/js)、[src/extensions](../src/extensions) | JavaScript 実行系、DOM／Web API、拡張パッケージと読み込み方針 |
 | [src/sandbox](../src/sandbox)、[src/pdf.rs](../src/pdf.rs) | ワーカーの権限制限と隔離処理、PDF の画像化 |
-| [kaze](../kaze)、[android](../android) | Python／Android の試作。Rust 版とは別の実装 |
+| [hayate](../hayate)、[android](../android) | Python／Android の試作。Rust 版とは別の実装 |
 
 再現調査では、取得結果・ツリー・スタイル・配置・画素・入力イベント・永続データのどこで初めて期待とずれたかを確認します。ワーカーの起動失敗、API の明示的な拒否、描画結果の差は分けて記録してください。
 

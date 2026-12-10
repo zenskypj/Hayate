@@ -1,4 +1,4 @@
-use kaze::js::{ErrorKind, Realm, Value};
+use hayate::js::{ErrorKind, Realm, Value};
 
 #[test]
 fn for_of_reads_live_values_and_creates_per_iteration_bindings() {

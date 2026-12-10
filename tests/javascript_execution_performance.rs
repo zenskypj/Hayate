@@ -1,4 +1,4 @@
-use kaze::js::{ErrorKind, Limits, Realm, Value};
+use hayate::js::{ErrorKind, Limits, Realm, Value};
 
 fn assert_true(source: &str) {
     let mut realm = Realm::default();
@@ -111,7 +111,7 @@ fn binding_reads_follow_eval_with_and_binding_deletion() {
 
 #[test]
 fn assignment_and_parameter_tdz_errors_keep_the_binding_name() {
-    // Binding names in messages are a Kaze diagnostic contract. ECMAScript
+    // Binding names in messages are a Hayate diagnostic contract. ECMAScript
     // requires the exception classes, but other engines may omit those names.
     assert_true(
         r#"

@@ -26,9 +26,9 @@ cargo test --locked --offline --lib
 
 ```sh
 printf '<p id="msg">before</p><script>document.querySelector("#msg").textContent="after";</script>' \
-  | target/debug/kaze --run-html -
-printf '<!doctype html><p>Kaze</p>' \
-  | target/debug/kaze --render-html - /tmp/kaze-fixture.png 800 600
+  | target/debug/hayate --run-html -
+printf '<!doctype html><p>Hayate</p>' \
+  | target/debug/hayate --render-html - /tmp/hayate-fixture.png 800 600
 ```
 
 Add tests for both accepted and rejected requests when editing permissions, storage or networking. Use an ephemeral profile and a local server for synthetic tests. Some sandbox tests require a supported kernel/OS; report an unsupported environment rather than disabling isolation. GPU evidence must specify whether the adapter is native or software. Keep live-site results distinct from local regressions, especially HTTP challenges and missing API credentials.
@@ -39,7 +39,7 @@ Package the intended commit with [the release script](../packaging/release.sh). 
 
 When an API or menu changes, update both the [English index](README.md) and [Japanese guide](../docs-ja/README.md) as applicable. Describe verified scope, defaults, OS differences and limitations. Link to the implementation and fixture instead of duplicating an unmaintained list of every selector or API alias. Mark older reviews with their scope rather than treating them as the current reference.
 
-The [official site](https://zenskypj.github.io/Kaze/) uses GitHub Pages from `main:/docs`. The landing pages are `docs/index.html` and `docs/en/index.html`, with shared assets in `docs/assets/`. They link to the canonical Markdown guides on GitHub. When changing the featured version, update the version label, three download URLs, checksum URL and release notes URL on both homepages together. Keep preview notices if the featured release is experimental. See [GitHub’s Pages source guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+The [official site](https://zenskypj.github.io/Hayate/) uses GitHub Pages from `main:/docs`. The landing pages are `docs/index.html` and `docs/en/index.html`, with shared assets in `docs/assets/`. They link to the canonical Markdown guides on GitHub. When changing the featured version, update the version label, three download URLs, checksum URL and release notes URL on both homepages together. Keep preview notices if the featured release is experimental. See [GitHub’s Pages source guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
 
 ---
 

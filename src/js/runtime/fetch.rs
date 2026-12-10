@@ -653,7 +653,7 @@ impl Realm {
             Some(bytes)
         };
         if let Ok(extension) = url::Url::parse(&address)
-            && matches!(extension.scheme(), "moz-extension" | "kaze-extension")
+            && matches!(extension.scheme(), "moz-extension" | "hayate-extension")
         {
             let resource = self
                 .fetch

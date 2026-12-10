@@ -11,8 +11,8 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 source=$(CDPATH='' cd -- "$1" && pwd)
 destination="$root/dist"
-linux=KazeBrowser-development.AppImage
-windows=KazeBrowser-Windows-x64.exe
+linux=HayateBrowser-development.AppImage
+windows=HayateBrowser-Windows-x64.exe
 test -s "$source/$linux"
 test -x "$source/$linux"
 test -s "$source/$windows"

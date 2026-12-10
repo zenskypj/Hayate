@@ -1777,7 +1777,7 @@ impl Realm {
             eprintln!("{label}, allocated {}", self.allocations);
         }
         if self.trace_enabled {
-            let path = format!("/tmp/kaze-script-{}.js", source.len());
+            let path = format!("/tmp/hayate-script-{}.js", source.len());
             let _ = std::fs::write(&path, source);
             eprintln!("KAZE_SCRIPT {} {} {}", source.len(), path, label);
         }
@@ -2185,7 +2185,7 @@ impl Realm {
             .insert("supports".into(), Value::Object(supports));
         self.define_global("CSS", css);
         // Chrome Web Store's install button drives chrome.webstore.install();
-        // expose the same shape so the page can hand the install to Kaze.
+        // expose the same shape so the page can hand the install to Hayate.
         let webstore = self.builtin(ObjectKind::Ordinary);
         let install = self.function_builtin("install", 3, Native::WebstoreInstall);
         self.install_builtin_method(webstore, "install", install);
@@ -4868,7 +4868,7 @@ impl Realm {
         ) {
             return Err(Error::new(ErrorKind::Type, "Document receiver required").into());
         }
-        // Kaze's document requests currently omit the Referer header.
+        // Hayate's document requests currently omit the Referer header.
         Ok(Value::String("".into()))
     }
 

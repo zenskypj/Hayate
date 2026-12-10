@@ -430,7 +430,7 @@ pub(super) fn start(
     }));
     let (snapshots, view) = mpsc::channel();
     std::thread::Builder::new()
-        .name("kaze-tab".to_owned())
+        .name("hayate-tab".to_owned())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
             let mut session = Session::new(snapshots, network, zoom);
@@ -1433,7 +1433,7 @@ impl Session {
         self.address = self
             .page
             .as_ref()
-            .filter(|page| page.url().as_str() != "kaze:home")
+            .filter(|page| page.url().as_str() != "hayate:home")
             .map_or_else(String::new, |page| page.url().to_string());
     }
 
@@ -1593,7 +1593,7 @@ impl Session {
             }
         }
         let page = self.page.as_ref().unwrap();
-        self.address = if page.url().as_str() == "kaze:home" {
+        self.address = if page.url().as_str() == "hayate:home" {
             String::new()
         } else {
             page.url().as_str().to_owned()
@@ -2654,7 +2654,7 @@ impl Session {
             title: self
                 .page
                 .as_ref()
-                .map_or_else(|| "Kaze Browser".to_owned(), Page::title),
+                .map_or_else(|| "Hayate Browser".to_owned(), Page::title),
             status: self.status.clone(),
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),
@@ -2681,7 +2681,7 @@ impl Session {
                     match page.url().scheme() {
                         "https" if page.status().is_some() => ConnectionSecurity::Encrypted,
                         "http" if page.status().is_some() => ConnectionSecurity::Unencrypted,
-                        "kaze" => ConnectionSecurity::Internal,
+                        "hayate" => ConnectionSecurity::Internal,
                         _ => ConnectionSecurity::Unconfirmed,
                     }
                 }),
@@ -2748,7 +2748,7 @@ impl Session {
             home: self
                 .page
                 .as_ref()
-                .is_some_and(|page| page.url().as_str() == "kaze:home"),
+                .is_some_and(|page| page.url().as_str() == "hayate:home"),
             find: self.find_update.take(),
             download: self.download.take(),
             new_tab: self.new_tab.take(),
@@ -2968,7 +2968,7 @@ mod history_tests {
         let (tx, _rx) = mpsc::channel();
         let mut session = Session::new(tx, net.clone(), 100);
         session.page = Some(
-            net.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+            net.load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
                 .unwrap(),
         );
         let doc = session.document;
@@ -3013,7 +3013,7 @@ mod history_tests {
         let mut session = Session::new(sender, network.clone(), 100);
         session.page = Some(
             network
-                .load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+                .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
                 .unwrap(),
         );
         let page = session.page.as_mut().unwrap();
@@ -3067,7 +3067,7 @@ mod history_tests {
         let mut session = Session::new(sender, network.clone(), 100);
         let home = || {
             network
-                .load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+                .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
                 .unwrap()
         };
         session.page = Some(home());
@@ -3320,7 +3320,7 @@ mod history_tests {
                             history.pushState(state, '', '/phase#one');
                             state.step = 99;
                             history.replaceState({step: history.state.step}, '', '/phase#two');
-                            history.pushState({step: 2}, '', '/final?q=Kaze');
+                            history.pushState({step: 2}, '', '/final?q=Hayate');
                             document.querySelector('#marker').textContent = 'preserved';
                         }
                     </script>"#;
@@ -3341,7 +3341,7 @@ mod history_tests {
         );
         session.poll_history();
         assert_eq!(session.history.len(), 3);
-        assert_eq!(session.address, format!("{origin}/final?q=Kaze"));
+        assert_eq!(session.address, format!("{origin}/final?q=Hayate"));
         assert_eq!(received.try_recv().unwrap(), "/start");
 
         let evaluate = |session: &mut Session, script| {
@@ -3386,7 +3386,7 @@ mod history_tests {
         );
         evaluate(&mut session, "history.forward()");
         session.poll_history();
-        assert_eq!(session.address, format!("{origin}/final?q=Kaze"));
+        assert_eq!(session.address, format!("{origin}/final?q=Hayate"));
         assert_eq!(
             evaluate(&mut session, "events.join(',')"),
             Value::String("1,2".into())
@@ -3403,7 +3403,7 @@ mod history_tests {
         );
         session.navigate(Action::Back, 0.0, &cancel);
         assert_eq!(received.try_recv().unwrap(), "/other");
-        assert_eq!(received.try_recv().unwrap(), "/final?q=Kaze");
+        assert_eq!(received.try_recv().unwrap(), "/final?q=Hayate");
         assert_eq!(
             evaluate(&mut session, "bootState.step === 2 && history.length === 4"),
             Value::Boolean(true)

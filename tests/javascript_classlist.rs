@@ -1,4 +1,4 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 #[test]
 fn class_list_is_live_ordered_indexed_and_put_forward() {

@@ -10,11 +10,11 @@
 
 ## デバイスを使わずループバック試験
 
-テストサーバーの正確なオリジンが `http://127.0.0.1:8787` なら、Kaze を起動する環境に `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787` を設定します。実際のポートを指定してください。この例の数値オリジンは `localhost` とは別です。設定を外して再起動すると既定の状態に戻ります。実験的な Peer API は既定では公開しません。Linux でビルド後、既存の合成テストを実行できます。
+テストサーバーの正確なオリジンが `http://127.0.0.1:8787` なら、Hayate を起動する環境に `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787` を設定します。実際のポートを指定してください。この例の数値オリジンは `localhost` とは別です。設定を外して再起動すると既定の状態に戻ります。実験的な Peer API は既定では公開しません。Linux でビルド後、既存の合成テストを実行できます。
 
 ```sh
-python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --cross-tab
-python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --disabled
+python3 tools/test_rtc_desktop_loopback.py target/debug/hayate --cross-tab
+python3 tools/test_rtc_desktop_loopback.py target/debug/hayate --disabled
 ```
 
 先に別々の2タブでデータ交換を確認し、後に機能を有効化しない場合は API がないことを確認します。どちらも実機のマイク・カメラは開きません。

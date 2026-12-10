@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kaze::{browser::Network, js::Value};
+use hayate::{browser::Network, js::Value};
 
 const CACHE_FIXTURE: &str =
     "<!doctype html><title>Cache comparison</title><p>Identical document contents</p>";
@@ -203,7 +203,7 @@ fn fresh_navigation_avoids_transport_and_revalidation_reuses_the_document() {
             assert_eq!(page.title(), "cached document");
             assert!(
                 page.document()
-                    .text_content(kaze::html::Document::ROOT)
+                    .text_content(hayate::html::Document::ROOT)
                     .contains("retained body")
             );
         }
@@ -316,7 +316,7 @@ fn submitted_form_redirect_invalidates_fresh_navigation() {
     let request = page.form_submission(form, None).unwrap().unwrap();
     let result = network.submit(request, &cancel).unwrap();
     assert_eq!(
-        result.document().text_content(kaze::html::Document::ROOT),
+        result.document().text_content(hayate::html::Document::ROOT),
         "updated body"
     );
     assert_eq!(server.count("/fresh"), 2);

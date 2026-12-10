@@ -4,10 +4,10 @@ import unittest
 
 import cairo
 
-from kaze.document import Cascade, parse
-from kaze.forms import form_for, request_for
-from kaze.layout import Layout
-from kaze.network import Loader, Page, address, http_url
+from hayate.document import Cascade, parse
+from hayate.forms import form_for, request_for
+from hayate.layout import Layout
+from hayate.network import Loader, Page, address, http_url
 
 
 class DocumentTest(unittest.TestCase):
@@ -117,8 +117,8 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(link.ink, "green")
 
     def test_post_and_http_error_body(self):
-        page = self.loader.load(self.base + "/form", data=b"q=kaze")
-        self.assertEqual(page.tree.text(), "q=kaze")
+        page = self.loader.load(self.base + "/form", data=b"q=hayate")
+        self.assertEqual(page.tree.text(), "q=hayate")
         page = self.loader.load(self.base + "/missing")
         self.assertEqual(page.status, "HTTP 404")
         self.assertEqual(page.tree.text(), "missing")

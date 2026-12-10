@@ -25,7 +25,7 @@ non-sensitive camera scene; do not send or upload the captured media.
 1. Request video and deny permission: no preview and no live capture indicator.
 2. Allow video, then confirm real motion, image orientation and colors. Stop
    the track; the indicator and camera light should turn off.
-3. Allow microphone separately, record a short test phrase with Kaze's WAV
+3. Allow microphone separately, record a short test phrase with Hayate's WAV
    MediaRecorder path and play it locally. Check that the signal is not silent,
    distorted or at the wrong speed.
 4. Request both, then revoke camera permission, navigate away and close the tab
@@ -34,7 +34,7 @@ non-sensitive camera scene; do not send or upload the captured media.
    request must fail, never returning a silent or synthetic “live” stream.
 
 The C conversion unit test is hardware-independent:
-`cc -Wall -Wextra -Werror tools/test_windows_media_samples.c -o /tmp/kaze-media-samples && /tmp/kaze-media-samples`.
+`cc -Wall -Wextra -Werror tools/test_windows_media_samples.c -o /tmp/hayate-media-samples && /tmp/hayate-media-samples`.
 A cross-build or a no-device Wine smoke test does not verify a Windows device.
 
 ## Fixed-format Windows H.264 codec bridge
@@ -45,7 +45,7 @@ Start on a background thread. It can take five seconds or fail if the installed
 OS lacks a synchronous Media Foundation H.264 MFT or disallows it in a restricted
 worker. No unrestricted fallback exists. The worker opens no devices or sockets.
 
-The installed helper is `bin/kaze-media-codec.exe encode|decode`. Production
+The installed helper is `bin/hayate-media-codec.exe encode|decode`. Production
 refuses direct launch outside an AppContainer job. The parent creates a dedicated
 zero-capability AppContainer, assigns a kill-on-close job, verifies the SID/job
 before resuming the process, and inherits only the three stdio handles. The

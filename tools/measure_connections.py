@@ -147,9 +147,9 @@ def serving(assets=24, delay=0.01, close=False, context=None, bind="127.0.0.1"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"))
+    parser.add_argument("--binary", type=Path, default=Path("target/debug/hayate"))
     parser.add_argument("--client-command-json", help="alternative client's argument array; {url}, {output}, {profile} placeholders")
-    parser.add_argument("--label", default="Kaze")
+    parser.add_argument("--label", default="Hayate")
     parser.add_argument("--assets", type=int, default=24)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--delay-ms", type=float, default=10)
@@ -188,7 +188,7 @@ def main():
               "assets": args.assets, "delay_ms": args.delay_ms, "server_closes_connections": args.close_connections,
               "runs": []}
     with serving(args.assets, args.delay_ms / 1000, args.close_connections, context, args.bind) as server:
-        with TemporaryDirectory(prefix="kaze-connection-fixture-") as temporary:
+        with TemporaryDirectory(prefix="hayate-connection-fixture-") as temporary:
             directory = Path(temporary)
             for index in range(args.runs):
                 run = f"sample-{index}"

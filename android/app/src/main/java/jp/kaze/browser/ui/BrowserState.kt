@@ -130,7 +130,7 @@ class BrowserState(private val context: Context) {
                 allowContentAccess = false
                 javaScriptCanOpenWindowsAutomatically = false
                 setSupportMultipleWindows(false)
-                userAgentString = "$userAgentString KazeMobile/0.1.7"
+                userAgentString = "$userAgentString HayateMobile/0.1.7"
                 builtInZoomControls = true
                 displayZoomControls = false
                 loadWithOverviewMode = true

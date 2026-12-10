@@ -1,6 +1,6 @@
-# Kaze for Android
+# Hayate for Android
 
-Kaze のモバイル版（APK）。現時点では **UI シェル + Android WebView のレンダリング** で、
+Hayate のモバイル版（APK）。現時点では **UI シェル + Android WebView のレンダリング** で、
 タブ・アドレスバー・ホーム・設定（デスクトップ版サイト切り替え）まで動く状態です。
 最終形は Rust エンジン（`../src`）を JNI 経由で載せ替え、uBlock Origin などの
 MV2 拡張をそのまま使えるフル機能版にします。
@@ -28,7 +28,7 @@ cd android
 | `app/src/main/java/jp/kaze/browser/MainActivity.kt` | エントリポイント。`enableEdgeToEdge()` と Compose のセットアップ |
 | `ui/BrowserApp.kt` | アドレスバー、タブストリップ、ホーム、下部ツールバー、メニューシート |
 | `ui/BrowserState.kt` | タブモデルと WebView プール。URL 正規化（入力が URL か検索語か）もここ |
-| `ui/Theme.kt` | Kaze のダーク/ライト配色とタイポグラフィ |
+| `ui/Theme.kt` | Hayate のダーク/ライト配色とタイポグラフィ |
 | `ui/PageSurface.kt`（未作成） | 将来のエンジン描画サーフェス。現在は `BrowserApp.kt` 内の `PageSurface` が WebView をホスト |
 
 `PageSurface` は「タブごとのビューを親コンテナへ付け替える」だけの薄い層にしてあるので、
@@ -38,11 +38,11 @@ Rust エンジンの `SurfaceView`（RGBA フレーム + 入力イベント）�
 ## エンジン統合の計画
 
 1. **JNI ブリッジ** (`android/app/src/main/cpp/kaze_jni.c`)
-   - `kaze_engine_create(width, height) -> handle`
-   - `kaze_engine_load(handle, url)`
-   - `kaze_engine_render(handle, buffer)`（RGBA8888、`Surface` の `lockCanvas` か `ImageReader` へ）
-   - `kaze_engine_pointer(handle, x, y, action)` / `kaze_engine_scroll` / `kaze_engine_key`
-   - `kaze_engine_tab_new/close/select`
+   - `hayate_engine_create(width, height) -> handle`
+   - `hayate_engine_load(handle, url)`
+   - `hayate_engine_render(handle, buffer)`（RGBA8888、`Surface` の `lockCanvas` か `ImageReader` へ）
+   - `hayate_engine_pointer(handle, x, y, action)` / `hayate_engine_scroll` / `hayate_engine_key`
+   - `hayate_engine_tab_new/close/select`
 2. **Rust ターゲット** (`aarch64-linux-android`, `x86_64-linux-android`)
    - NDK の clang を linker に指定し、`rusqlite`（bundled）と `ring` をクロスビルド
    - 現在の描画は Cairo/Pango を FFI で叩くため、Android では

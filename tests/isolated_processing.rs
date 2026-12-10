@@ -5,7 +5,7 @@ use std::process::Command;
 use std::process::Stdio;
 
 fn command() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_kaze"))
+    Command::new(env!("CARGO_BIN_EXE_hayate"))
 }
 
 fn archive() -> Vec<u8> {
@@ -101,7 +101,7 @@ fn runs_html_and_extension_background_in_the_isolated_worker() {
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn network_image_is_decoded_in_the_cli_worker() {
-    check_network_image("image/png", include_bytes!("../packaging/kaze-icon.png"));
+    check_network_image("image/png", include_bytes!("../packaging/hayate-icon.png"));
     check_network_image(
         "image/svg+xml",
         br##"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">

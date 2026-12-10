@@ -304,7 +304,7 @@ impl Page {
             }));
         }
         let target = link.target.map(str::to_owned);
-        if url.scheme() == "kaze"
+        if url.scheme() == "hayate"
             || target.as_deref().is_some_and(|target| {
                 target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent")
             })

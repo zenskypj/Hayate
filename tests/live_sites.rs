@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kaze::{
+use hayate::{
     browser::{Network, Page, address},
     css::Viewport,
     layout::FragmentKind,
@@ -225,18 +225,18 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
     if !compact(&first_viewports).contains(&compact(site.content)) {
         let verification_page =
             page.document()
-                .walk(kaze::html::Document::ROOT)
+                .walk(hayate::html::Document::ROOT)
                 .any(|(_, node)| {
                     node.attribute("href")
                         .is_some_and(|href| href.contains("/httpservice/retry/enablejs"))
-                        || matches!(&node.kind, kaze::html::NodeKind::Text(text)
+                        || matches!(&node.kind, hayate::html::NodeKind::Text(text)
                     if text.contains("/httpservice/retry/enablejs"))
                 });
         let response_text = page
             .document()
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .filter_map(|(_, node)| match &node.kind {
-                kaze::html::NodeKind::Text(text) => Some(text.as_str()),
+                hayate::html::NodeKind::Text(text) => Some(text.as_str()),
                 _ => None,
             })
             .collect::<String>()
@@ -268,7 +268,7 @@ fn challenge_responses_are_classified_separately_from_browser_failures() {
 }
 
 fn assert_sites_render(sites: &[Site]) {
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let mut measure = RasterMeasurer::new().expect("initialize browser fonts");
     let mut failures = Vec::new();
     for site in sites {
@@ -283,7 +283,7 @@ fn assert_sites_render(sites: &[Site]) {
 
 #[test]
 fn abe_legacy_frames_render_menu_and_content() {
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let width = 1100.0;
     let viewport = Viewport {
         width,
@@ -345,9 +345,9 @@ fn wikipedia_search_renders_real_results() {
 
 #[test]
 fn wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths() {
-    use kaze::{css::compile_selectors, html::Document, js::Value};
+    use hayate::{css::compile_selectors, html::Document, js::Value};
 
-    fn find(page: &Page, selector: &str) -> kaze::html::NodeId {
+    fn find(page: &Page, selector: &str) -> hayate::html::NodeId {
         let selectors = compile_selectors(selector).unwrap();
         page.document()
             .walk(Document::ROOT)
@@ -355,7 +355,7 @@ fn wikipedia_language_menu_links_receive_clicks_at_desktop_and_narrow_widths() {
             .unwrap_or_else(|| panic!("{selector} missing"))
     }
 
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let mut measure = RasterMeasurer::new().unwrap();
     let cancel = AtomicBool::new(false);
     for width in [1366.0, 412.0] {
@@ -510,9 +510,9 @@ fn configured_sitemap_pages_render_and_the_search_form_submits() {
 }
 
 fn check_sitemap_and_search(site: &str) {
-    use kaze::{css::compile_selectors, html::Document};
+    use hayate::{css::compile_selectors, html::Document};
 
-    fn find(page: &Page, selector: &str) -> kaze::html::NodeId {
+    fn find(page: &Page, selector: &str) -> hayate::html::NodeId {
         let selectors = compile_selectors(selector).unwrap();
         page.document()
             .walk(Document::ROOT)
@@ -550,7 +550,7 @@ fn check_sitemap_and_search(site: &str) {
         .body_mut()
         .read_to_string()
         .unwrap();
-    let document = kaze::html::parse(&html);
+    let document = hayate::html::parse(&html);
     let (main, _) = document
         .walk(Document::ROOT)
         .find(|(_, node)| node.name() == Some("main"))
@@ -573,7 +573,7 @@ fn check_sitemap_and_search(site: &str) {
         "Sitemap coverage: {xml_count} XML entries, {} additional HTML pages",
         urls.len() - xml_count
     );
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let cancel = AtomicBool::new(false);
     let mut measure = RasterMeasurer::new().unwrap();
     for width in [1366.0, 390.0] {

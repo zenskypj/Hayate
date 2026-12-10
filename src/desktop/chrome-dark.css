@@ -1,69 +1,69 @@
-#kaze-tabs, #kaze-window-titlebar { background-color: #141e1b; }
-.kaze-tab:hover { background-color: #293b34; }
-.kaze-tab.active {
+#hayate-tabs, #hayate-window-titlebar { background-color: #141e1b; }
+.hayate-tab:hover { background-color: #293b34; }
+.hayate-tab.active {
   background-image: linear-gradient(to right, #36594b, #293e35 80%);
   border-color: #789c8d;
   box-shadow: inset 0 -2px #9de4ce;
 }
-.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab { color: #d5e5de; }
-.kaze-tab-button { font-size: 13px; }
-.active .kaze-tab-button { color: #f1f7f4; }
-.kaze-tab.discarded { opacity: 1; }
-.kaze-tab.discarded .kaze-tab-button { color: #b7cac2; font-style: italic; }
-.kaze-tab-button:hover, .kaze-tab-close:hover, .kaze-tool-button:hover, #kaze-new-tab:hover {
+.hayate-tab-button, .hayate-tab-close, .hayate-tool-button, #hayate-new-tab { color: #d5e5de; }
+.hayate-tab-button { font-size: 13px; }
+.active .hayate-tab-button { color: #f1f7f4; }
+.hayate-tab.discarded { opacity: 1; }
+.hayate-tab.discarded .hayate-tab-button { color: #b7cac2; font-style: italic; }
+.hayate-tab-button:hover, .hayate-tab-close:hover, .hayate-tool-button:hover, #hayate-new-tab:hover {
   background-color: #324b40;
 }
-.kaze-tab:hover .kaze-tab-button:hover, .kaze-tab:hover .kaze-tab-close:hover {
+.hayate-tab:hover .hayate-tab-button:hover, .hayate-tab:hover .hayate-tab-close:hover {
   background-color: #3f5c50;
 }
-.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus,
-#kaze-window-titlebar button.titlebutton:focus {
+.hayate-tab-button:focus, .hayate-tab-close:focus, .hayate-tool-button:focus, #hayate-new-tab:focus,
+#hayate-window-titlebar button.titlebutton:focus {
   border-color: #9de4ce;
   box-shadow: inset 0 0 0 1px #9de4ce;
 }
-.kaze-tool-button:disabled { color: #8ca49a; }
-#kaze-window-titlebar button.titlebutton { color: #d5e5de; }
-#kaze-toolbar { background-color: #141e1b; border-bottom-color: #4c635a; }
-#kaze-address {
+.hayate-tool-button:disabled { color: #8ca49a; }
+#hayate-window-titlebar button.titlebutton { color: #d5e5de; }
+#hayate-toolbar { background-color: #141e1b; border-bottom-color: #4c635a; }
+#hayate-address {
   background: #23332d;
   color: #f1f7f4;
   border-color: #859f94;
   caret-color: #f1f7f4;
   font-size: 14px;
 }
-#kaze-address:focus { border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
-#kaze-address selection { color: #13231e; background-color: #9de4ce; }
-#kaze-address progress { background-color: #9de4ce; border-color: #9de4ce; }
-#kaze-address-bookmark.saved { color: #9de4ce; }
-#kaze-bookmarks-bar { background: #202e29; border-color: #4c635a; }
-.kaze-bookmark-item { color: #f1f7f4; }
-.kaze-bookmark-item:hover { background: #324b40; }
-.kaze-bookmark-item:focus { border-color: #9de4ce; }
-#kaze-status { background-color: #23332d; color: #f1f7f4; border-color: #789c8d; }
+#hayate-address:focus { border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
+#hayate-address selection { color: #13231e; background-color: #9de4ce; }
+#hayate-address progress { background-color: #9de4ce; border-color: #9de4ce; }
+#hayate-address-bookmark.saved { color: #9de4ce; }
+#hayate-bookmarks-bar { background: #202e29; border-color: #4c635a; }
+.hayate-bookmark-item { color: #f1f7f4; }
+.hayate-bookmark-item:hover { background: #324b40; }
+.hayate-bookmark-item:focus { border-color: #9de4ce; }
+#hayate-status { background-color: #23332d; color: #f1f7f4; border-color: #789c8d; }
 
-#kaze-library, #kaze-downloads, #kaze-menu, #kaze-site-popover {
+#hayate-library, #hayate-downloads, #hayate-menu, #hayate-site-popover {
   background: #202e29;
   color: #f1f7f4;
 }
-#kaze-library .kaze-library-row { color: #f1f7f4; }
-#kaze-library .kaze-library-row:hover { background: #324b40; }
-#kaze-library .kaze-library-row:focus { border-color: #9de4ce; }
-#kaze-library .kaze-library-empty { color: #b7cac2; }
-#kaze-menu .kaze-menu-item { color: #f1f7f4; }
-#kaze-menu .kaze-menu-item:hover { background: #324b40; }
-#kaze-menu .kaze-menu-shortcut { color: #b7cac2; }
-#kaze-menu .kaze-menu-divider { background: #4c635a; }
-#kaze-menu .kaze-menu-item:focus { border-color: #9de4ce; }
-#kaze-menu list row { color: #f1f7f4; }
-#kaze-menu list row:hover { background: #324b40; }
-#kaze-menu list row:selected { background: #36594b; color: #f1f7f4; }
-#kaze-menu list row:selected label { color: #f1f7f4; }
-#kaze-find { background-color: #202e29; color: #f1f7f4; border-bottom-color: #4c635a; }
+#hayate-library .hayate-library-row { color: #f1f7f4; }
+#hayate-library .hayate-library-row:hover { background: #324b40; }
+#hayate-library .hayate-library-row:focus { border-color: #9de4ce; }
+#hayate-library .hayate-library-empty { color: #b7cac2; }
+#hayate-menu .hayate-menu-item { color: #f1f7f4; }
+#hayate-menu .hayate-menu-item:hover { background: #324b40; }
+#hayate-menu .hayate-menu-shortcut { color: #b7cac2; }
+#hayate-menu .hayate-menu-divider { background: #4c635a; }
+#hayate-menu .hayate-menu-item:focus { border-color: #9de4ce; }
+#hayate-menu list row { color: #f1f7f4; }
+#hayate-menu list row:hover { background: #324b40; }
+#hayate-menu list row:selected { background: #36594b; color: #f1f7f4; }
+#hayate-menu list row:selected label { color: #f1f7f4; }
+#hayate-find { background-color: #202e29; color: #f1f7f4; border-bottom-color: #4c635a; }
 
-.kaze-choice-popover { background: #202e29; color: #f1f7f4; }
-.kaze-choice-popover row:hover { background: #324b40; }
-.kaze-choice-popover row:selected { background: #36594b; color: #f1f7f4; }
-.kaze-choice-popover row:selected label { color: #f1f7f4; }
+.hayate-choice-popover { background: #202e29; color: #f1f7f4; }
+.hayate-choice-popover row:hover { background: #324b40; }
+.hayate-choice-popover row:selected { background: #36594b; color: #f1f7f4; }
+.hayate-choice-popover row:selected label { color: #f1f7f4; }
 
-.kaze-permission-unavailable { color: #b7cac2; }
-#kaze-site-notice { background: #202e29; color: #f1f7f4; }
+.hayate-permission-unavailable { color: #b7cac2; }
+#hayate-site-notice { background: #202e29; color: #f1f7f4; }

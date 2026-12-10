@@ -48,7 +48,7 @@ def fetch_file(destination, revision, name, expected, offline=False):
     if offline:
         raise ValueError(f"offline file is missing or differs: {name}")
     request = Request(f"https://raw.githubusercontent.com/tc39/test262/{revision}/{quote(name, safe='/')}",
-                      headers={"User-Agent": "Kaze-Test262-Subset/1"})
+                      headers={"User-Agent": "Hayate-Test262-Subset/1"})
     with urlopen(request, timeout=30) as response:
         data = response.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES or hashlib.sha256(data).hexdigest() != expected:

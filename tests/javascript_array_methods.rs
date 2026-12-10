@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn sort_is_stable_and_keeps_undefined_before_holes() {
@@ -62,7 +62,7 @@ fn array_methods_handle_holes_inherited_values_and_mutation() {
 }
 #[test]
 fn array_mutators_accept_array_like_receivers_and_splice_preserves_holes() {
-    let result = kaze::js::Realm::default()
+    let result = hayate::js::Realm::default()
         .evaluate(
             r#"
             const object = { 0: 'first', length: 1 };
@@ -92,11 +92,11 @@ fn array_mutators_accept_array_like_receivers_and_splice_preserves_holes() {
         "#,
         )
         .unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
 }
 #[test]
 fn array_from_supports_iterables_and_closes_on_mapper_failure() {
-    let result = kaze::js::Realm::default()
+    let result = hayate::js::Realm::default()
         .evaluate(
             r#"
         let closed = false;
@@ -116,5 +116,5 @@ fn array_from_supports_iterables_and_closes_on_mapper_failure() {
     "#,
         )
         .unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
 }

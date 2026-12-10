@@ -1,4 +1,4 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 fn page() -> ScriptPage {
     ScriptPage::parse("<!doctype html><body></body>", Limits::default())

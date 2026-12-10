@@ -1,4 +1,4 @@
-"""Run Test262 script variants through Kaze's isolated, phase-aware adapter.
+"""Run Test262 script variants through Hayate's isolated, phase-aware adapter.
 
 Build with `cargo build --example test262`. --binary retains its previous CLI
 syntax as a build-profile hint; use --adapter for an explicit adapter path.
@@ -288,8 +288,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("groups", nargs="*", help="paths relative to the Test262 checkout")
-    parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"),
-                        help="legacy Kaze CLI path; locate the adapter in its sibling examples directory")
+    parser.add_argument("--binary", type=Path, default=Path("target/debug/hayate"),
+                        help="legacy Hayate CLI path; locate the adapter in its sibling examples directory")
     parser.add_argument("--adapter", type=Path, help="explicit path to the test262 example executable")
     parser.add_argument("--manifest", type=Path,
                         help="pinned JSON subset or legacy newline-delimited fixture paths")
@@ -335,8 +335,8 @@ def main():
         capabilities = subprocess.run([str(adapter), "--capabilities"], capture_output=True,
                                       check=True, timeout=args.timeout)
         info = json.loads(capabilities.stdout)
-        if not isinstance(info, dict) or info.get("protocol") != 1 or info.get("name") != "kaze-test262":
-            raise ValueError("--adapter is not the Kaze Test262 protocol executable")
+        if not isinstance(info, dict) or info.get("protocol") != 1 or info.get("name") != "hayate-test262":
+            raise ValueError("--adapter is not the Hayate Test262 protocol executable")
     except (OSError, ValueError, KeyError, yaml.YAMLError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     results = []

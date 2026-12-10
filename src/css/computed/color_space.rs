@@ -2,7 +2,7 @@
 //! transfer curves and chromatic adaptation follow the Color 4 reference:
 //! https://www.w3.org/TR/css-color-4/#color-conversion-code
 //! Keep floats (including out-of-gamut channels) through nested interpolation;
-//! only the final paint color is gamut mapped and quantized to Kaze's sRGB RGBA.
+//! only the final paint color is gamut mapped and quantized to Hayate's sRGB RGBA.
 
 use super::{
     Color, Component, NAMED, Numeric, Token, angle, canonical_number, ident, non_space, number,

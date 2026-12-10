@@ -372,7 +372,7 @@ impl Realm {
     ) -> RuntimeResult<ModuleId> {
         self.charge(1 + source.len() / 16)?;
         if self.trace_enabled {
-            let path = format!("/tmp/kaze-script-{}.js", source.len());
+            let path = format!("/tmp/hayate-script-{}.js", source.len());
             if std::fs::write(&path, source).is_ok() {
                 eprintln!("KAZE_SCRIPT {} {} module {}", source.len(), path, base);
             }

@@ -1,6 +1,6 @@
-# Kaze Browser ドキュメント
+# Hayate Browser ドキュメント
 
-Rust デスクトップ版の v0.1.92 を基準に、利用手順・内部実装・制限を整理したガイドです。Linux／Windows の配布版、Python 試作版、Android の WebView シェルは、同じ機能と互換性を持つわけではありません。「一部対応」「実験的」とある機能は、その API を使うサイトすべてでの動作を保証しません。
+Rust デスクトップ版の v0.1.93 を基準に、利用手順・内部実装・制限を整理したガイドです。Linux／Windows の配布版、Python 試作版、Android の WebView シェルは、同じ機能と互換性を持つわけではありません。「一部対応」「実験的」とある機能は、その API を使うサイトすべてでの動作を保証しません。
 
 読む目的で入口を選べます。
 
@@ -21,7 +21,7 @@ Rust デスクトップ版の v0.1.92 を基準に、利用手順・内部実装
 
 ### 参照資料
 
-- [CI と配布](../docs/ci-and-release.md)、[通信の計測記録](../docs/network-measurement.md)、[ローカル診断ログ](../docs/unsupported-diagnostics.md)、[v0.1.92 の変更内容](../docs/releases/v0.1.92.md)。
+- [CI と配布](../docs/ci-and-release.md)、[通信の計測記録](../docs/network-measurement.md)、[ローカル診断ログ](../docs/unsupported-diagnostics.md)、[v0.1.93 の変更内容](../docs/releases/v0.1.93.md)。
 - [Issue 対応表](../docs/issue-implementation.md)、[日常機能の査読](../docs/review-browser-features.md)、[Web プラットフォームの拡張](../docs/web-platform-expansion.md)、[JavaScript エンジン査読](../docs/javascript-engine-review-ja.md)、[当時の検証記録](../docs/validation-2026-12-09.md)は、各文書に記された時点の記録です。現行の説明は上のガイドから確認してください。
 - [リポジトリの README](../README.md)、[本体のライセンス](../LICENSE)、[同梱する第三者ライセンス](../OPEN_SOURCE_LICENSES.html)。
 

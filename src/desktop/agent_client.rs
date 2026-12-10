@@ -790,7 +790,7 @@ mod tests {
         for (url, valid) in [
             ("https://example.test/query?q=one", true),
             ("https://name:secret@example.test/", false),
-            ("kaze:settings", false),
+            ("hayate:settings", false),
             ("file:///tmp/private", false),
             ("javascript:alert(1)", false),
         ] {

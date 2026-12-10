@@ -8,7 +8,7 @@
 2. Read the available rows for **Notifications** (通知), **Location** (位置情報), **Camera** (カメラ), **Microphone** (マイク), and text clipboard access. Choose **Ask** (確認する), **Allow** (許可), or **Block** (ブロック). Leave **Ask** on if you only need the feature occasionally. **Unsupported** (未対応) means there isn't a permission you can simply switch on to fix it.
 3. If a site was blocked but now needs to ask again, change its row to **Ask**, then retry the site's action. If a mic or camera is already running, use the capture stop button before changing permission. Decisions apply to the displayed origin (scheme, host, and port), not all related domains.
 
-Kaze can show site notifications inside the browser; don't assume they will appear in the operating system's notification center. A browser permission also doesn't replace an OS permission.
+Hayate can show site notifications inside the browser; don't assume they will appear in the operating system's notification center. A browser permission also doesn't replace an OS permission.
 
 ## Choose the smallest cleanup that solves the problem
 
@@ -22,7 +22,7 @@ The dialog offers **1 hour** (1 時間), **24 hours** (24 時間), and **all tim
 
 ## When an HTTP site fails to open
 
-In **Settings → Secure connections and embedded content** (設定 → 安全な接続と埋め込み), **HTTPS-only mode** (HTTPS のみモード) asks Kaze to try an encrypted connection for eligible addresses. For sign-in, payment, or personal data, don't accept an HTTP fallback or ignore a certificate warning. Use the correct official HTTPS address instead.
+In **Settings → Secure connections and embedded content** (設定 → 安全な接続と埋め込み), **HTTPS-only mode** (HTTPS のみモード) asks Hayate to try an encrypted connection for eligible addresses. For sign-in, payment, or personal data, don't accept an HTTP fallback or ignore a certificate warning. Use the correct official HTTPS address instead.
 
 ## Try a fresh session without disturbing your normal one
 

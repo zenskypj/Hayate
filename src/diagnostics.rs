@@ -53,7 +53,7 @@ pub fn initialize(worker: bool, private: bool) {
         .unwrap_or_else(|| {
             crate::desktop::profile_directory()
                 .map(|root| root.join("unsupported.jsonl"))
-                .unwrap_or_else(|| PathBuf::from("kaze-unsupported.jsonl"))
+                .unwrap_or_else(|| PathBuf::from("hayate-unsupported.jsonl"))
         });
     let _ = CONFIG.set(Config {
         output,
@@ -190,7 +190,7 @@ pub struct FlushOnExit;
 impl Drop for FlushOnExit {
     fn drop(&mut self) {
         if let Err(error) = append(&drain()) {
-            eprintln!("Kaze diagnostic log: {error}");
+            eprintln!("Hayate diagnostic log: {error}");
         }
     }
 }

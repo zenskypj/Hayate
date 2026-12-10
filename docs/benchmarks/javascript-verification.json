@@ -126,7 +126,7 @@
       "full": {
         "label": "baseline",
         "stage": "full",
-        "root": "/workspace/scratch/c13ea2d71629/Kaze-js-baseline",
+        "root": "/workspace/scratch/c13ea2d71629/Hayate-js-baseline",
         "command": [
           "cargo",
           "test",
@@ -142,7 +142,7 @@
         "environment": {
           "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
           "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
-          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Hayate-target",
           "CARGO_BUILD_JOBS": "2",
           "CARGO_INCREMENTAL": "0",
           "CARGO_PROFILE_DEV_DEBUG": "0",
@@ -152,7 +152,7 @@
       "adapter-build": {
         "label": "baseline",
         "stage": "adapter-build",
-        "root": "/workspace/scratch/c13ea2d71629/Kaze-js-baseline",
+        "root": "/workspace/scratch/c13ea2d71629/Hayate-js-baseline",
         "command": [
           "cargo",
           "build",
@@ -169,7 +169,7 @@
         "environment": {
           "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
           "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
-          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Hayate-target",
           "CARGO_BUILD_JOBS": "2",
           "CARGO_INCREMENTAL": "0",
           "CARGO_PROFILE_DEV_DEBUG": "0",
@@ -183,7 +183,7 @@
       "full": {
         "label": "candidate",
         "stage": "full",
-        "root": "/workspace/scratch/c13ea2d71629/Kaze-js",
+        "root": "/workspace/scratch/c13ea2d71629/Hayate-js",
         "command": [
           "cargo",
           "test",
@@ -199,7 +199,7 @@
         "environment": {
           "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
           "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
-          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Hayate-target",
           "CARGO_BUILD_JOBS": "2",
           "CARGO_INCREMENTAL": "0",
           "CARGO_PROFILE_DEV_DEBUG": "0",
@@ -209,7 +209,7 @@
       "adapter-build": {
         "label": "candidate",
         "stage": "adapter-build",
-        "root": "/workspace/scratch/c13ea2d71629/Kaze-js",
+        "root": "/workspace/scratch/c13ea2d71629/Hayate-js",
         "command": [
           "cargo",
           "build",
@@ -226,7 +226,7 @@
         "environment": {
           "CARGO_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/cargo",
           "RUSTUP_HOME": "/workspace/scratch/c13ea2d71629/rust-cache/rustup",
-          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Kaze-target",
+          "CARGO_TARGET_DIR": "/workspace/scratch/c13ea2d71629/Hayate-target",
           "CARGO_BUILD_JOBS": "2",
           "CARGO_INCREMENTAL": "0",
           "CARGO_PROFILE_DEV_DEBUG": "0",

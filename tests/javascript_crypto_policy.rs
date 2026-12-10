@@ -1,6 +1,6 @@
 //! Web Crypto key policy regressions. The primitive operations use real ring
 //! implementations; rejecting the wrong key must happen before invoking them.
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 fn check(source: &str) {
     let mut page = ScriptPage::parse("<!doctype html><body></body>", Limits::default());

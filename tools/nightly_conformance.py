@@ -135,7 +135,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wpt", type=Path, required=True)
     parser.add_argument("--test262", type=Path, required=True)
-    parser.add_argument("--binary", type=Path, default=Path("target/debug/kaze"))
+    parser.add_argument("--binary", type=Path, default=Path("target/debug/hayate"))
     parser.add_argument("--output", type=Path, default=Path("conformance-results"))
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()

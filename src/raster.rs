@@ -1485,7 +1485,7 @@ impl Frame {
             cairo_scale(cairo, scale, scale);
         }
         if let Err(error) = paint_page(&self.layout, &context) {
-            eprintln!("Kaze: {error}");
+            eprintln!("Hayate: {error}");
         }
         unsafe { cairo_restore(cairo) };
     }

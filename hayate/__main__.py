@@ -6,7 +6,7 @@ from .network import HOME, HOME_HTML, Loader, Page, address
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="kaze")
+    parser = argparse.ArgumentParser(prog="hayate")
     parser.add_argument("url", nargs="*", help="open URLs in separate tabs")
     parser.add_argument("--render", type=Path, metavar="PNG", help="render a page without a display")
     parser.add_argument("--html", type=Path, metavar="FILE", help="render a local UTF-8 HTML file")

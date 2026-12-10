@@ -1,4 +1,4 @@
-"""Stage the Kaze AppDir on a Debian-family build host."""
+"""Stage the Hayate AppDir on a Debian-family build host."""
 import argparse
 from hashlib import sha256
 import json
@@ -50,7 +50,7 @@ def stage(appdir):
     python_lib = lib / f"python{sys.version_info.major}.{sys.version_info.minor}"
     bin_dir = runtime / "bin"
     share = runtime / "share"
-    source = share / "kaze"
+    source = share / "hayate"
     typelibs = lib / "girepository-1.0"
     plugins = lib / "pixbuf-loaders"
     schemas = share / "glib-2.0" / "schemas"
@@ -66,13 +66,13 @@ def stage(appdir):
     for name in ("gi", "cairo"):
         spec = find_spec(name)
         shutil.copytree(spec.submodule_search_locations[0], site / name, ignore=ignore)
-    shutil.copytree(ROOT / "kaze", source / "kaze", ignore=ignore)
+    shutil.copytree(ROOT / "hayate", source / "hayate", ignore=ignore)
     (source / "launch.py").write_text(
         "import sys\nfrom pathlib import Path\n"
         "version = f'python{sys.version_info.major}.{sys.version_info.minor}'\n"
         "sys.path.insert(0, str(Path(sys.prefix) / 'lib' / version / 'site-packages'))\n"
         "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
-        "from kaze.__main__ import main\nraise SystemExit(main())\n", encoding="utf-8",
+        "from hayate.__main__ import main\nraise SystemExit(main())\n", encoding="utf-8",
     )
     for name in TYPELIBS:
         filename = name + ".typelib"
@@ -104,7 +104,7 @@ def stage_desktop(appdir, launcher):
     desktop = ROOT / "packaging" / (DESKTOP + ".desktop")
     shutil.copy2(desktop, appdir / desktop.name)
     icon = appdir / (DESKTOP + ".png")
-    shutil.copy2(ROOT / "packaging" / "kaze-icon.png", icon)
+    shutil.copy2(ROOT / "packaging" / "hayate-icon.png", icon)
     (appdir / ".DirIcon").symlink_to(icon.name)
     applications = share / "applications"
     applications.mkdir()
@@ -112,12 +112,12 @@ def stage_desktop(appdir, launcher):
     icons = share / "icons" / "hicolor" / "256x256" / "apps"
     icons.mkdir(parents=True)
     shutil.copy2(icon, icons / icon.name)
-    (appdir / "usr" / "bin" / "KazeBrowser").symlink_to("../../AppRun")
+    (appdir / "usr" / "bin" / "HayateBrowser").symlink_to("../../AppRun")
 
 
 def stage_licenses(destination, libraries, schemas):
     shutil.copytree(ROOT / "LICENSES", destination)
-    shutil.copy2(ROOT / "LICENSE", destination / "Kaze-MPL-2.0.txt")
+    shutil.copy2(ROOT / "LICENSE", destination / "Hayate-MPL-2.0.txt")
     shutil.copy2(
         Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
         destination / "OPEN_SOURCE_LICENSES.html",
@@ -182,18 +182,18 @@ def stage_rust(appdir, binary):
     appdir.mkdir(parents=True, exist_ok=False)
     for folder in (bin_dir, lib, schemas):
         folder.mkdir(parents=True)
-    destination = bin_dir / "kaze"
+    destination = bin_dir / "hayate"
     shutil.copy2(binary, destination)
     if not os.access(destination, os.X_OK):
         raise RuntimeError(f"{binary} is not executable")
     libraries = collect_libraries([destination], lib)
     schema_sources = stage_schemas(schemas)
-    fonts = runtime / "share" / "kaze" / "fonts"
+    fonts = runtime / "share" / "hayate" / "fonts"
     fonts.mkdir(parents=True)
     for file in (ROOT / "packaging" / "fonts").iterdir():
         shutil.copy2(file, fonts / file.name)
     stage_desktop(appdir, "AppRun-rust")
-    stage_licenses(runtime / "share" / "doc" / "kaze" / "licenses", libraries, schema_sources)
+    stage_licenses(runtime / "share" / "doc" / "hayate" / "licenses", libraries, schema_sources)
 
 
 def main():

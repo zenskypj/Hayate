@@ -4416,7 +4416,7 @@ impl Realm {
                     }
                     "別の拡張機能のインストールを確認中です。"
                 } else {
-                    "Kaze はこのサイトの拡張機能をインストールできません。"
+                    "Hayate はこのサイトの拡張機能をインストールできません。"
                 };
                 if self.callable(&failure) {
                     self.call(

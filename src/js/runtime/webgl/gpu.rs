@@ -74,7 +74,7 @@ fn device() -> Option<&'static Device> {
                 }))
                 .ok()?;
             device.on_uncaptured_error(std::sync::Arc::new(|error| {
-                eprintln!("Kaze WebGL: {error}")
+                eprintln!("Hayate WebGL: {error}")
             }));
             Some(Device { device, queue })
         })
@@ -84,9 +84,9 @@ fn device() -> Option<&'static Device> {
 impl State {
     pub(super) fn renderer(&self) -> &'static str {
         if self.gpu_used {
-            "Kaze Vulkan renderer"
+            "Hayate Vulkan renderer"
         } else {
-            "Kaze software color buffer"
+            "Hayate software color buffer"
         }
     }
 }
@@ -184,11 +184,11 @@ fn shader_source(shader: &Shader, webgl2: bool) -> Result<String, String> {
     let body = builtins.replace_all(body, |found: &regex::Captures<'_>| match &found[0] {
         "gl_VertexID" => "gl_VertexIndex",
         "gl_InstanceID" => "gl_InstanceIndex",
-        _ => "_kaze_fragment_color",
+        _ => "_hayate_fragment_color",
     });
     if shader.stage == FRAGMENT_SHADER && version == "100" {
         return Ok(format!(
-            "#version 450\nlayout(location = 0) out vec4 _kaze_fragment_color;\n{body}"
+            "#version 450\nlayout(location = 0) out vec4 _hayate_fragment_color;\n{body}"
         ));
     }
     Ok(format!("#version 450\n{body}"))

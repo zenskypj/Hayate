@@ -21,7 +21,7 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
         .ok_or_else(|| io::Error::other("missing engine binary directory"))?;
     let mut runtime = vec![
         executable.clone(),
-        binary_dir.join("kaze-css-worker"),
+        binary_dir.join("hayate-css-worker"),
         PathBuf::from("/usr/lib"),
         PathBuf::from("/usr/lib64"),
         PathBuf::from("/usr/local/lib"),
@@ -75,7 +75,7 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
     }
     read_only.extend([
         binary_dir.join("fonts"),
-        binary_dir.join("../share/kaze/fonts"),
+        binary_dir.join("../share/hayate/fonts"),
         binary_dir.join("../../packaging/fonts"),
     ]);
 

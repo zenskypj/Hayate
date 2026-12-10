@@ -1,4 +1,4 @@
-use kaze::js::{Limits, Realm, Value};
+use hayate::js::{Limits, Realm, Value};
 
 fn check(source: &str) -> Value {
     Realm::new(Limits::default()).evaluate(source).unwrap()

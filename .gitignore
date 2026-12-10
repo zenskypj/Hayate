@@ -8,7 +8,7 @@ dist/
 /.codex/
 /cache/
 /HANDOFF-*.md
-/packaging/kaze-base-lan.service
+/packaging/hayate-base-lan.service
 /og2.js
 /pid
 .env

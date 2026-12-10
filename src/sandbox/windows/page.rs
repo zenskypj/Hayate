@@ -193,8 +193,8 @@ pub(super) fn label_writable_directory(directory: &OwnedHandle) -> io::Result<()
 pub(super) fn prepare_installed_worker(bin: &Path, root: &Path, exe: &Path) -> io::Result<()> {
     let profile = Profile::open(PAGE_PROFILE)?;
     grant_runtime(bin, root, exe, &profile)?;
-    let fonts = root.join("share").join("kaze").join("fonts");
-    for directory in [root.join("share"), root.join("share").join("kaze")] {
+    let fonts = root.join("share").join("hayate").join("fonts");
+    for directory in [root.join("share"), root.join("share").join("hayate")] {
         grant_worker_access(&directory, &profile, FILE_TRAVERSE)?;
     }
     grant_worker_access(&fonts, &profile, FILE_GENERIC_READ | FILE_TRAVERSE)?;
@@ -264,7 +264,7 @@ fn spawn_page(executable: &Path, arguments: &[OsString], profile: &Profile) -> i
     )?;
     drop((writer, reader));
     std::thread::Builder::new()
-        .name("kaze-decoder-broker".into())
+        .name("hayate-decoder-broker".into())
         .spawn(move || {
             let _ = helper_broker::serve(requests, replies);
         })?;
@@ -305,7 +305,7 @@ pub(crate) fn start_page_worker(
         mut stderr,
     } = spawn_page(executable, &arguments, &profile)?;
     std::thread::Builder::new()
-        .name("kaze-engine-errors".into())
+        .name("hayate-engine-errors".into())
         .spawn(move || {
             let _ = io::copy(&mut stderr, &mut io::stderr());
         })?;
@@ -413,7 +413,7 @@ pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::other("missing installation directory"))?
-        .join("share/kaze/fonts/fonts.conf");
+        .join("share/hayate/fonts/fonts.conf");
     fs::File::open(&fonts).map_err(|error| io::Error::other(format!("read {fonts:?}: {error}")))?;
     if !matches!(fs::OpenOptions::new().append(true).open(fonts), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
     {

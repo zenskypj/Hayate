@@ -80,7 +80,7 @@ extern "C" fn response(dialog: *mut Widget, response: i32, data: *mut c_void) {
         let id = selection.id;
         let version = selection.version;
         if std::thread::Builder::new()
-            .name("kaze-file-selection".into())
+            .name("hayate-file-selection".into())
             .spawn(move || {
                 let result = paths.and_then(read_files);
                 let (files, error) = match result {

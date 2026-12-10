@@ -16,16 +16,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-val KazeTeal = Color(0xFF5EEAD4)
-val KazeBlue = Color(0xFF38BDF8)
-val KazeInk = Color(0xFF0B1220)
-val KazeMist = Color(0xFFF4F7FB)
+val HayateTeal = Color(0xFF5EEAD4)
+val HayateBlue = Color(0xFF38BDF8)
+val HayateInk = Color(0xFF0B1220)
+val HayateMist = Color(0xFFF4F7FB)
 
 private val DarkColors = darkColorScheme(
-    primary = KazeTeal,
+    primary = HayateTeal,
     onPrimary = Color(0xFF042F2E),
-    secondary = KazeBlue,
-    background = KazeInk,
+    secondary = HayateBlue,
+    background = HayateInk,
     onBackground = Color(0xFFE6EDF7),
     surface = Color(0xFF111A2B),
     onSurface = Color(0xFFE6EDF7),
@@ -38,7 +38,7 @@ private val LightColors = lightColorScheme(
     primary = Color(0xFF0F766E),
     onPrimary = Color.White,
     secondary = Color(0xFF0369A1),
-    background = KazeMist,
+    background = HayateMist,
     onBackground = Color(0xFF101828),
     surface = Color.White,
     onSurface = Color(0xFF101828),
@@ -47,7 +47,7 @@ private val LightColors = lightColorScheme(
     outline = Color(0xFFCBD5E1),
 )
 
-private val KazeTypography = Typography(
+private val HayateTypography = Typography(
     headlineLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 34.sp, letterSpacing = (-0.5).sp),
     titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp),
     titleMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 16.sp),
@@ -56,7 +56,7 @@ private val KazeTypography = Typography(
 )
 
 @Composable
-fun KazeTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun HayateTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val colors = if (dark) DarkColors else LightColors
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -68,5 +68,5 @@ fun KazeTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
             WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
         }
     }
-    MaterialTheme(colorScheme = colors, typography = KazeTypography, content = content)
+    MaterialTheme(colorScheme = colors, typography = HayateTypography, content = content)
 }

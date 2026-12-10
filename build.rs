@@ -8,10 +8,10 @@ fn main() {
     std::fs::copy(licenses, output.join("open-source-licenses.html"))
         .expect("stage the browser license document");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed=packaging/kaze-icon.rc");
-        println!("cargo:rerun-if-changed=packaging/kaze-icon.ico");
-        embed_resource::compile_for("packaging/kaze-icon.rc", ["kaze"], embed_resource::NONE)
+        println!("cargo:rerun-if-changed=packaging/hayate-icon.rc");
+        println!("cargo:rerun-if-changed=packaging/hayate-icon.ico");
+        embed_resource::compile_for("packaging/hayate-icon.rc", ["hayate"], embed_resource::NONE)
             .manifest_required()
-            .expect("compile the Kaze executable icon");
+            .expect("compile the Hayate executable icon");
     }
 }

@@ -1,34 +1,36 @@
-# Kaze Browser
+# Hayate Browser
+
+旧称は Kaze Browser です。v0.1.93 から Hayate に改名しました。
 
 Linux と Windows 向けの独自エンジンブラウザです。Rust で開発しているエンジンと、描画・操作を試せる Python 試作版があります。
 
-**[公式サイト](https://zenskypj.github.io/Kaze/)** · **ドキュメント:** [日本語](docs-ja/README.md) · [English](docs/README.md)
+**[公式サイト](https://zenskypj.github.io/Hayate/)** · **ドキュメント:** [日本語](docs-ja/README.md) · [English](docs/README.md)
 
 操作手順、対応範囲、内部構成、検証方法は日英のガイドから確認できます。
 
 ## 📣 機能提案・不具合報告は Issue へ！
 
-**思いついたら、とりあえず [Issue に投げまくってください！！](https://github.com/zenskypj/Kaze/issues)**
+**思いついたら、とりあえず [Issue に投げまくってください！！](https://github.com/zenskypj/Hayate/issues)**
 
 「このサイトが崩れる」「この機能がほしい」「こう動いてほしい」など、小さなことでも大歓迎です。再現手順がまとまっていなくても大丈夫です。スクリーンショットや URL、使っていて気づいたことをそのまま書いてもらえれば、こちらで確認します。どんどん送ってください！
 
 ## お試し版について
 
-Kaze は動作確認を目的とした実験版です。現状のまま無保証で提供します。法律が許す範囲で、利用や利用できないことによって生じた損害について開発者は責任を負いません。
+Hayate は動作確認を目的とした実験版です。現状のまま無保証で提供します。法律が許す範囲で、利用や利用できないことによって生じた損害について開発者は責任を負いません。
 
 Windows 版はコード署名証明書の費用を確保できていないため、署名されていません。Microsoft Defender SmartScreen やセキュリティ対策ソフトが警告を表示したり、実行をブロックしたりすることがあります。
 
 ## ダウンロードと新バージョンの通知
 
-[GitHub Releases](https://github.com/zenskypj/Kaze/releases) の公開済みリリースを開き、**Assets** から環境に合うファイルを選びます。
+[GitHub Releases](https://github.com/zenskypj/Hayate/releases) の公開済みリリースを開き、**Assets** から環境に合うファイルを選びます。
 
 | 環境 | ファイル | 使い方 |
 | --- | --- | --- |
-| Linux x86-64 | `KazeBrowser-…-x86_64.AppImage` | ファイルに実行権限を付けて起動します。 |
-| Debian / Ubuntu amd64 | `kaze-browser_…_amd64.deb` | ダウンロードしたファイルを `sudo apt install ./ファイル名.deb` でインストールします。 |
-| Windows x64 | `KazeBrowser-…-Windows-x64.exe` | インストーラーを起動します。 |
+| Linux x86-64 | `HayateBrowser-…-x86_64.AppImage` | ファイルに実行権限を付けて起動します。 |
+| Debian / Ubuntu amd64 | `hayate-browser_…_amd64.deb` | ダウンロードしたファイルを `sudo apt install ./ファイル名.deb` でインストールします。 |
+| Windows x64 | `HayateBrowser-…-Windows-x64.exe` | インストーラーを起動します。 |
 
-各リリースには変更内容、`SHA256SUMS`、オープンソースライセンス一覧を掲載します。更新通知を受けるには、リポジトリ上部の **Watch → Custom → Releases** を選ぶか、[リリースのAtomフィード](https://github.com/zenskypj/Kaze/releases.atom) を購読してください。
+各リリースには変更内容、`SHA256SUMS`、オープンソースライセンス一覧を掲載します。更新通知を受けるには、リポジトリ上部の **Watch → Custom → Releases** を選ぶか、[リリースのAtomフィード](https://github.com/zenskypj/Hayate/releases.atom) を購読してください。
 
 ## Rust 版
 
@@ -39,16 +41,16 @@ cargo fetch --locked
 cargo fmt --check
 cargo test --locked --offline
 cargo build --release --locked --offline
-target/release/kaze --browse https://example.org/
-printf '<!doctype html><p>Hello &amp; Kaze</p>' | target/release/kaze --parse-html -
-printf '<tr><td>表のセル' | target/release/kaze --parse-fragment table -
-printf 'const twice = x => x * 2; twice(21);' | target/release/kaze --run-js -
-printf '<p id="out"></p><script>document.getElementById("out").textContent = "Kaze";</script>' \
-  | target/release/kaze --run-html -
-target/release/kaze --render-html ./example.html /tmp/kaze-page.png 800 600
-target/release/kaze --render-url https://example.org/ /tmp/kaze-site.png 800 600
-target/release/kaze --probe-url https://example.org/ --seconds 3 \
-  --eval-before setup.js --click 40,30 --shot /tmp/kaze-probe.png --eval check.js
+target/release/hayate --browse https://example.org/
+printf '<!doctype html><p>Hello &amp; Hayate</p>' | target/release/hayate --parse-html -
+printf '<tr><td>表のセル' | target/release/hayate --parse-fragment table -
+printf 'const twice = x => x * 2; twice(21);' | target/release/hayate --run-js -
+printf '<p id="out"></p><script>document.getElementById("out").textContent = "Hayate";</script>' \
+  | target/release/hayate --run-html -
+target/release/hayate --render-html ./example.html /tmp/hayate-page.png 800 600
+target/release/hayate --render-url https://example.org/ /tmp/hayate-site.png 800 600
+target/release/hayate --probe-url https://example.org/ --seconds 3 \
+  --eval-before setup.js --click 40,30 --shot /tmp/hayate-probe.png --eval check.js
 ```
 
 `--probe-url` はページを読み込んで指定秒数だけタスクを回し、`--click X,Y` でビューポート座標をクリック（インラインフレームの中まで届きます）、`--shot` でその時点の PNG を保存します。`--eval-before` はクリック前に、`--eval` はクリック後にスクリプトを実行するので、メニューを開く・チェックボックスを押すといった操作の前後を1回の実行で調べられます。
@@ -150,7 +152,7 @@ Web Storage はオリジンごとに管理します。通常ウィンドウの `
 
 ツールバーの `⋮` メニューから新しいタブ、ブックマークと履歴、ダウンロード、設定、全画面表示、終了を選べます。メニューやポップオーバーは外側をクリックすると閉じます。
 
-`Ctrl+,` または `⋮` → 設定で `kaze:settings` を開きます。ライト／ダークの配色と、新しく開くタブの既定ズームを選べます。設定はプロファイルの `settings.json` に保存され、配色は開いているウィンドウへ即時反映されます。URL を指定せずに開くタブは、検索ボックス付きの `kaze:home` を表示します。
+`Ctrl+,` または `⋮` → 設定で `hayate:settings` を開きます。ライト／ダークの配色と、新しく開くタブの既定ズームを選べます。設定はプロファイルの `settings.json` に保存され、配色は開いているウィンドウへ即時反映されます。URL を指定せずに開くタブは、検索ボックス付きの `hayate:home` を表示します。
 
 `Ctrl+F` またはツールバーの検索ボタンでページ内検索を開きます。描画された本文の一致箇所を強調表示し、`Enter` または `F3` で次へ、`Shift+F3` で前へ移動します。
 
@@ -166,15 +168,15 @@ JavaScript 実行系は AST を評価する構成です。関数の宣言情報�
 
 ### 拡張機能のダウンロードと開発
 
-Firefox Add-ons または Chrome Web Store で公開されている拡張機能の詳細ページを開くと、ツールバーに「拡張機能を保存」が表示されます。クリックすると Kaze の保存先ダイアログが開き、Firefox 用の XPI または Chrome 用の CRX3 を保存できます。Kaze は両ストアの HTTPS ナビゲーションとパッケージ取得に対応する User-Agent を使用します。
+Firefox Add-ons または Chrome Web Store で公開されている拡張機能の詳細ページを開くと、ツールバーに「拡張機能を保存」が表示されます。クリックすると Hayate の保存先ダイアログが開き、Firefox 用の XPI または Chrome 用の CRX3 を保存できます。Hayate は両ストアの HTTPS ナビゲーションとパッケージ取得に対応する User-Agent を使用します。
 
 ```sh
-target/debug/kaze --download-extension https://addons.mozilla.org/firefox/addon/ublock-origin/ ./ublock-origin.xpi
-target/debug/kaze --inspect-extension ./ublock-origin.xpi
-target/debug/kaze --run-extension ./my-unpacked-extension
-target/debug/kaze --install-extension https://addons.mozilla.org/firefox/addon/ublock-origin/
-target/debug/kaze --list-extensions
-target/debug/kaze --enable-extension firefox uBlock0@raymondhill.net
+target/debug/hayate --download-extension https://addons.mozilla.org/firefox/addon/ublock-origin/ ./ublock-origin.xpi
+target/debug/hayate --inspect-extension ./ublock-origin.xpi
+target/debug/hayate --run-extension ./my-unpacked-extension
+target/debug/hayate --install-extension https://addons.mozilla.org/firefox/addon/ublock-origin/
+target/debug/hayate --list-extensions
+target/debug/hayate --enable-extension firefox uBlock0@raymondhill.net
 ```
 
 `--inspect-extension` は展開済みディレクトリ、XPI、CRX3 の Manifest V2/V3 を読み取ります。`--run-extension` はローカルで指定したパッケージのバックグラウンドスクリプト（クラシック／ES モジュール）を分離ワーカーで実行します。両方の名前空間で `runtime.id`、`runtime.getManifest()`、`runtime.getURL()`、`runtime.getPlatformInfo()` を使えます。Chrome Web Store のパッケージを保存する際は、配布元と開発者の CRX3 署名を検証し、拡張 ID が詳細 URL と一致することを確認します。Firefox Add-ons の XPI は、Mozilla の公開ルートへの署名チェーン、詳細 URL に対応する拡張 ID、署名済み JAR マニフェストが列挙する各ファイルの SHA-256 を照合します。詳細ページの「拡張機能をインストール」または `--install-extension` は、署名検証後に要求するサイト権限・API と任意権限を表示し、許可後に保存・有効化します。任意権限はこの操作では許可しません。すべてのサイトへのアクセスやネットワーク要求の検査などの強い権限は再確認します。CLI は対話端末で確認し、確認を省略する場合だけ `--yes` を明示します。キャンセルした場合は登録しません。従来の版で登録済みの拡張機能は、ツールバーの「拡張機能」から個別に有効にできます。更新時は署名を再検証し、以前より古いバージョンへの置き換えを拒否します。権限が増えない更新は前の有効状態を引き継ぎ、権限が増える更新は再確認後に無効の状態で保存します。確認中に別ウィンドウが登録を変更した場合は更新を拒否し、再操作を求めます。`--list-extensions` で JSON の一覧を表示します。`--enable-extension`、`--disable-extension`、`--remove-extension` には `<chrome|firefox> <id>` を指定します。
@@ -188,7 +190,7 @@ target/debug/kaze --enable-extension firefox uBlock0@raymondhill.net
 ### 分離ワーカー
 
 ```sh
-printf '<p>test</p><script>document.querySelector("p").textContent = "ok"</script>' | target/debug/kaze --sandbox --run-html -
+printf '<p>test</p><script>document.querySelector("p").textContent = "ok"</script>' | target/debug/hayate --sandbox --run-html -
 ```
 
 `--sandbox` は HTML 文書・断片の解析と HTML／JavaScript のコマンドライン実行を対象にします。Linux x86-64 では seccomp でシステムコールを制限し、Windows では追加のケイパビリティを付与しない AppContainer と Job Object を使います。両者ともメモリと実行時間に上限があり、分離を確立できなければ実行を中止します。
@@ -203,7 +205,7 @@ Linux x86-64 では Landlock を有効にした Linux 5.13 以降が必要です
 
 設定ページ、メニュー、Ctrl+Shift+Delete から閲覧データの消去ダイアログを開きます。Cookie、履歴、Web Storage、HTTP キャッシュを選択でき、Cookie／履歴／Web Storage は1時間・24時間・全期間を指定できます。HTTP キャッシュは全期間が対象です。同じウィンドウの動作中のタブから消去完了を受け取ってから結果を表示します。別プロセスで開いた通常ウィンドウへの同時消去通知は未対応です。
 
-Ctrl+Shift+N または `kaze --private --browse URL` でプライベートウィンドウを開きます。専用のメモリ Cookie・Web Storage・履歴を使い、セッション、設定、診断ログを保存しません。通常ウィンドウとは Cookie を共有せず、拡張機能と AI サイドバーを起動しません。暗い配色とタイトルの「プライベート」で区別します。パスワード保管庫は開きません。利用者が保存ダイアログで選んだダウンロードファイルはウィンドウを閉じた後も残ります。
+Ctrl+Shift+N または `hayate --private --browse URL` でプライベートウィンドウを開きます。専用のメモリ Cookie・Web Storage・履歴を使い、セッション、設定、診断ログを保存しません。通常ウィンドウとは Cookie を共有せず、拡張機能と AI サイドバーを起動しません。暗い配色とタイトルの「プライベート」で区別します。パスワード保管庫は開きません。利用者が保存ダイアログで選んだダウンロードファイルはウィンドウを閉じた後も残ります。
 
 タブ上限は設定から12～256の選択肢で変更でき、既定は64です。背景タブの自動休止は既定で無効で、5／15／30／60分から有効にできます。読み込み、入力内容、POST の結果、音声、埋め込みフレーム、未処理の通信や終了確認などを確認し、休止可能なタブのプロセスを終了します。選択時に URL・倍率・スクロールを復元します。破棄したページの JavaScript 状態やタブ内の履歴全体は復元しません。実機の RSS・起動待ち時間の比較は継続検証事項です。
 
@@ -219,7 +221,7 @@ HTTPS のみモードは設定から有効にできます。公開 HTTP サイ�
 
 「接続設定」でプロバイダーごとに API のベース URL を保存できます。CLI の接続では使用する実行ファイルも指定できます。「接続設定を保存」で API キーと選択中の接続を保存し、再起動後も使えます。Windows の認証情報は DPAPI で保護し、Linux ではページ処理から分離したユーザー専用設定ファイルに保存します。モデル一覧は接続先から取得し、一覧を提供しない接続先ではモデル ID を手入力できます。
 
-ChatGPT を選び、「ChatGPT で続行」を押すと外部ブラウザが開きます。OS の既定ブラウザが Kaze の場合は、接続設定で Firefox、Chrome、Edge などの実行ファイルを指定できます。認証後はアカウントで利用できるモデルが表示されます。[OpenAI のサインイン仕様](https://developers.openai.com/siwc/token-sharing-open-source)
+ChatGPT を選び、「ChatGPT で続行」を押すと外部ブラウザが開きます。OS の既定ブラウザが Hayate の場合は、接続設定で Firefox、Chrome、Edge などの実行ファイルを指定できます。認証後はアカウントで利用できるモデルが表示されます。[OpenAI のサインイン仕様](https://developers.openai.com/siwc/token-sharing-open-source)
 
 ### 開発用 AppImage
 
@@ -228,10 +230,10 @@ x86_64 の Debian・Ubuntu 系ビルドホストで作成できます。ビル�
 ```sh
 packaging/install-build-tools.sh
 PATH="$PWD/.build-tools/bin:$PATH" /usr/bin/python3 packaging/build.py \
-  dist/Kaze-rust-development.AppDir --rust-binary target/release/kaze \
-  --appimage dist/KazeBrowser-development.AppImage
-GDK_BACKEND=wayland dist/KazeBrowser-development.AppImage --appimage-extract-and-run
-GDK_BACKEND=x11 dist/KazeBrowser-development.AppImage --appimage-extract-and-run
+  dist/Hayate-rust-development.AppDir --rust-binary target/release/hayate \
+  --appimage dist/HayateBrowser-development.AppImage
+GDK_BACKEND=wayland dist/HayateBrowser-development.AppImage --appimage-extract-and-run
+GDK_BACKEND=x11 dist/HayateBrowser-development.AppImage --appimage-extract-and-run
 ```
 
 ### 互換性テスト
@@ -240,7 +242,7 @@ GDK_BACKEND=x11 dist/KazeBrowser-development.AppImage --appimage-extract-and-run
 
 ```sh
 python3 tools/check_html.py /path/to/wpt/html/syntax/parsing/resources \
-  --binary target/release/kaze --run-scripted
+  --binary target/release/hayate --run-scripted
 ```
 
 HTML テストはツリー構造を比較します。`--run-scripted` を付けると、スクリプトを実行した結果も照合します。[Test262](https://github.com/tc39/test262) は専用 adapter を使い、metadata に従って sloppy / strict の各 variant を別プロセスで検証します。harness と本体を別 Script として評価し、解析段階と実行段階の例外を区別します。metadata の読み取りには PyYAML が必要です。
@@ -265,7 +267,7 @@ python3 tools/check_js.py /path/to/test262 --adapter target/release/examples/tes
 固定した WPT リビジョン `57bdb7f88a` に対し、マニフェストに記載した63件の画像比較とJavaScriptによるレイアウト検証を実行できます。実行には Pillow が必要です。ループバック上の一時 HTTP サーバーから HTML・XHTML、外部CSS、インポートしたCSSを読み込みます。描画参照もテストハーネスもないケースや、ハーネスが完了を報告しないケースは失敗として報告します。WPT の Ahem フォントがチェックアウトにあれば、テストのプロセスに登録します。
 
 ```sh
-python3 tools/check_layout.py /path/to/wpt tools/layout_wpt_cases.txt --binary target/release/kaze
+python3 tools/check_layout.py /path/to/wpt tools/layout_wpt_cases.txt --binary target/release/hayate
 ```
 
 未実施や不一致がある場合は非ゼロで終了します。
@@ -284,15 +286,15 @@ cargo test --locked --offline --test live_sites -- --nocapture
 `KAZE_SIGNING_KEY` に署名用の秘密鍵のパスを設定して `packaging/publish-development.sh` または `packaging/publish-pair.sh` を実行すると、配布ファイルに対応する `.sha256` と `.sha256.sig` が生成されます。サービスは署名とファイルのハッシュを検証してから配信します。受信側でも、実行前に次のように検証できます。
 
 ```sh
-openssl dgst -sha256 -verify signing.pub -signature KazeBrowser-development.AppImage.sha256.sig KazeBrowser-development.AppImage.sha256
-sha256sum -c KazeBrowser-development.AppImage.sha256
+openssl dgst -sha256 -verify signing.pub -signature HayateBrowser-development.AppImage.sha256.sig HayateBrowser-development.AppImage.sha256
+sha256sum -c HayateBrowser-development.AppImage.sha256
 ```
 
 ユーザーサービスとして運用する場合は、各環境のホストとパスに合わせてユニットを作成してください。
 
 ### Windows x64 版
 
-同じ LAN の Windows PC で配布サーバーの `/windows` を開くと、`KazeBrowser-Windows-x64.exe` を取得できます。インストーラーはユーザーの `%LOCALAPPDATA%\Programs\Kaze Browser` にブラウザと GTK の DLL を配置し、スタートメニューに登録します。Windows 版のローカルストレージは `%LOCALAPPDATA%\kaze\page-data\webstorage\local.sqlite3` に保存します。初回起動時に既存のページ用データをコピーします。インストーラーはワーカーに同梱ランタイムの読み取り・実行権限を設定し、CSS ワーカーの起動、ページワーカーのファイル・プロセス権限、通常のページ処理の起動を確認します。確認に失敗した場合は、インストール先の `css-sandbox-install.log` で詳細を確認できます。インストール済みの `bin\kaze.exe --check-page-sandbox` でもページワーカーの分離を再確認できます。AppContainer のネットワーク制約により、Windows 版のページワーカーからホストの localhost への接続は制限されます。
+同じ LAN の Windows PC で配布サーバーの `/windows` を開くと、`HayateBrowser-Windows-x64.exe` を取得できます。インストーラーはユーザーの `%LOCALAPPDATA%\Programs\Kaze Browser` にブラウザと GTK の DLL を配置し、スタートメニューに登録します。Windows 版のローカルストレージは `%LOCALAPPDATA%\kaze\page-data\webstorage\local.sqlite3` に保存します。初回起動時に既存のページ用データをコピーします。インストーラーはワーカーに同梱ランタイムの読み取り・実行権限を設定し、CSS ワーカーの起動、ページワーカーのファイル・プロセス権限、通常のページ処理の起動を確認します。確認に失敗した場合は、インストール先の `css-sandbox-install.log` で詳細を確認できます。インストール済みの `bin\hayate.exe --check-page-sandbox` でもページワーカーの分離を再確認できます。AppContainer のネットワーク制約により、Windows 版のページワーカーからホストの localhost への接続は制限されます。
 
 実験的なマイク・カメラ通話は [WebRTC の設定](docs/webrtc.md) を参照してください。WebRTC は既定で無効で、明示的に指定したオリジン用です。一般の会議サービスでの動作は保証しません。
 
@@ -306,13 +308,13 @@ CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo build --release --locked --offline --target x86_64-pc-windows-gnu
 python3 packaging/build-windows.py \
-  --binary target/x86_64-pc-windows-gnu/release/kaze.exe \
-  --msys-prefix /path/to/mingw64 /tmp/KazeBrowser-Windows-x64.exe
+  --binary target/x86_64-pc-windows-gnu/release/hayate.exe \
+  --msys-prefix /path/to/mingw64 /tmp/HayateBrowser-Windows-x64.exe
 ```
 
-検証後に `dist/KazeBrowser-Windows-x64.exe` に配置すると、ポート 3322 の Windows 用 URL に反映されます。
+検証後に `dist/HayateBrowser-Windows-x64.exe` に配置すると、ポート 3322 の Windows 用 URL に反映されます。
 
-Linux と Windows を同じ開発段階で更新する場合は、検証済みの `KazeBrowser-development.AppImage` と `KazeBrowser-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `KAZE_SIGNING_KEY` に指定します。
+Linux と Windows を同じ開発段階で更新する場合は、検証済みの `HayateBrowser-development.AppImage` と `HayateBrowser-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `KAZE_SIGNING_KEY` に指定します。
 
 ## Python 試作版
 
@@ -323,15 +325,15 @@ GTK 3 はウィンドウと入力、Pango と Cairo は文字と図形の描画�
 Debian・Ubuntu 系では `python3-gi`、`python3-gi-cairo`、`gir1.2-gtk-3.0` が必要です。グラフィカルセッションのターミナルで実行します。
 
 ```sh
-/usr/bin/python3 -m kaze
-/usr/bin/python3 -m kaze https://example.org/
+/usr/bin/python3 -m hayate
+/usr/bin/python3 -m hayate https://example.org/
 ```
 
 GTK がデスクトップに応じて Wayland または X11 を選びます。バックエンドを指定して確認する場合は次のように起動します。
 
 ```sh
-GDK_BACKEND=wayland /usr/bin/python3 -m kaze
-GDK_BACKEND=x11 /usr/bin/python3 -m kaze
+GDK_BACKEND=wayland /usr/bin/python3 -m hayate
+GDK_BACKEND=x11 /usr/bin/python3 -m hayate
 ```
 
 ### 現在の機能
@@ -348,8 +350,8 @@ JavaScript、Flexbox、Grid、メディアクエリ、動画、サイト分離�
 `packaging/build.py` はビルドホストの Python・GTK ランタイムと依存ライブラリを含む AppDir を作ります。対象は Debian・Ubuntu 系のビルドホストです。配布対象を広げるときはサポート範囲の最古に当たる環境でビルドし、Wayland と Xorg で起動確認します。
 
 ```sh
-/usr/bin/python3 packaging/build.py dist/Kaze.AppDir
-dist/Kaze.AppDir/AppRun
+/usr/bin/python3 packaging/build.py dist/Hayate.AppDir
+dist/Hayate.AppDir/AppRun
 ```
 
 x86_64 では、ビルドツールと Type 2 ランタイムをワークスペースに入れられます。取得元のアセットと SHA-256 はインストーラーに固定しています。取得後は FUSE とネットワーク接続なしでパッケージ化できます。
@@ -357,15 +359,15 @@ x86_64 では、ビルドツールと Type 2 ランタイムをワークスペ�
 ```sh
 packaging/install-build-tools.sh
 PATH="$PWD/.build-tools/bin:$PATH" /usr/bin/python3 packaging/build.py \
-  dist/Kaze-prototype.AppDir --appimage dist/KazeBrowser-prototype.AppImage
+  dist/Hayate-prototype.AppDir --appimage dist/HayateBrowser-prototype.AppImage
 ```
 
 ### 試作版のテスト
 
 ```sh
 /usr/bin/python3 -m unittest discover -s tests -v
-/usr/bin/python3 -m kaze --render /tmp/kaze-home.png
-/usr/bin/python3 -m kaze --html ./example.html --render /tmp/kaze-page.png
+/usr/bin/python3 -m hayate --render /tmp/hayate-home.png
+/usr/bin/python3 -m hayate --html ./example.html --render /tmp/hayate-page.png
 ```
 
 ネットワークテストはループバック上に一時 HTTP サーバーを起動します。PNG 出力はディスプレイなしで動き、出力の高さは最大 8192 ピクセルです。
@@ -384,7 +386,7 @@ PATH="$PWD/.build-tools/bin:$PATH" /usr/bin/python3 packaging/build.py \
 
 Rust 版の DOM は `DocumentFragment` と `template.content` の分離、`Node` の移動・置換・削除、`append()`・`before()`・`after()`・`replaceWith()`・`replaceChildren()`、静的な `querySelectorAll()` とライブな `childNodes`・`children`・`getElementsByTagName()`・`getElementsByClassName()` を実装しています。`compareDocumentPosition()` は文書内の順序、包含関係、切り離されたノードを識別します。異なる文書のノードを挿入する場合は所有文書を更新し、階層制約と参照ノードの検証に失敗した操作は `DOMException` を送出します。`tests/javascript.rs` の DOM テストで動作を検証します。
 
-ページ内の `overflow-x: auto` と `overflow-x: scroll` は横スクロールバーを描画し、トラックのクリックとつまみのドラッグに対応します。幅 310 px の開閉式のないタブ列を同じ HTML で検証し、Kaze と Chrome の双方で高さ 15 px のスクロールバーを確保し、ドラッグ後に隠れていたリンクへクリックが届くことを確認しました。
+ページ内の `overflow-x: auto` と `overflow-x: scroll` は横スクロールバーを描画し、トラックのクリックとつまみのドラッグに対応します。幅 310 px の開閉式のないタブ列を同じ HTML で検証し、Hayate と Chrome の双方で高さ 15 px のスクロールバーを確保し、ドラッグ後に隠れていたリンクへクリックが届くことを確認しました。
 
 `Element.matches()` と `closest()` は描画と共通のセレクター照合器を使います。`:first-of-type`、`:last-of-type`、`:only-of-type` に対応しています。
 
@@ -394,9 +396,9 @@ WebAssembly は `validate()`、`Module`、`Instance`、`compile()`、`instantiat
 
 ## ライセンス
 
-Kaze 本体のソースコードは [Mozilla Public License 2.0](LICENSE) の下で提供します。
+Hayate 本体のソースコードは [Mozilla Public License 2.0](LICENSE) の下で提供します。
 第三者のコード、素材、データには [オープンソースライセンス一覧](OPEN_SOURCE_LICENSES.html) に記載した各ライセンスが適用されます。
-ブラウザでは **設定 → ライセンス → オープンソースライセンスを表示**（`kaze:licenses`）から読めます。
+ブラウザでは **設定 → ライセンス → オープンソースライセンスを表示**（`hayate:licenses`）から読めます。
 
 依存関係や同梱素材を更新したら、cargo-about 0.9.3 で公開用の HTML を再生成します。
 
@@ -408,7 +410,7 @@ python3 tools/generate_licenses.py --offline
 
 GitHub Actions が生成結果を検証し、GitHub Release の公開時に同じ HTML を添付します。
 配布ビルドでは固定された依存関係から HTML を再生成してブラウザと各配布物に組み込みます。AppImage と Windows インストーラーには、そのビルドで使用したネイティブライブラリの通知も同梱します。deb はシステムの共有ライブラリを利用します。
-配布版に対応するソースは [Kaze リポジトリのタグ](https://github.com/zenskypj/Kaze/tags) から入手できます。
+配布版に対応するソースは [Hayate リポジトリのタグ](https://github.com/zenskypj/Hayate/tags) から入手できます。
 
 ## リリース担当者向け
 
@@ -425,7 +427,7 @@ export KAZE_MSYS_PACKAGE_MANIFEST=/path/to/msys2-packages.txt
 公開時は、監査済みのソースを GitHub の `main` に送り、そのコミットをクリーンな状態でチェックアウトします。GitHub CLI にログインして gitleaks を利用できる環境で実行します。配布するネイティブライブラリの対応ソースの取得先は `KAZE_NATIVE_SOURCE_URL` に指定します。取得先をまとめた Markdown をリリースに添付する場合は `KAZE_NATIVE_SOURCES_FILE` に指定できます。
 
 ```sh
-export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
+export KAZE_NATIVE_SOURCE_URL=https://your-host.example/hayate-native-sources/
 ./packaging/release.sh --publish
 ```
 

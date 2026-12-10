@@ -21,14 +21,14 @@ Each arrow is a claim. “The HTML arrived” does not imply that a listener ran
 
 ## 2. Build the fixture
 
-In a shell at the repository root, choose the Kaze executable you want to test. Use a fresh temporary directory rather than one that holds private files.
+In a shell at the repository root, choose the Hayate executable you want to test. Use a fresh temporary directory rather than one that holds private files.
 
 ```sh
-KAZE_BIN="$PWD/target/debug/kaze"
+KAZE_BIN="$PWD/target/debug/hayate"
 lab="$(mktemp -d)"
 cat > "$lab/index.html" <<'HTML'
 <!doctype html>
-<title>Kaze rendering lab</title>
+<title>Hayate rendering lab</title>
 <style>
 body { margin: 16px; }
 #toggle { display: block; width: 160px; height: 60px; }

@@ -28,7 +28,7 @@ pub(super) extern "C" fn press(
         let tab_id = tab.id;
         unsafe {
             let widget = gtk_popover_new(selector);
-            gtk_widget_set_name(widget, c"kaze-menu".as_ptr());
+            gtk_widget_set_name(widget, c"hayate-menu".as_ptr());
             let items = gtk_box_new(BOX_VERTICAL, 2);
             gtk_container_add(widget, items);
             type Handler = extern "C" fn(*mut Widget, *mut c_void);

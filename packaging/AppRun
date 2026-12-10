@@ -13,4 +13,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 export GDK_PIXBUF_MODULE_FILE="$cache_file"
 "$appdir/usr/bin/gdk-pixbuf-query-loaders" "$appdir"/usr/lib/pixbuf-loaders/*.so > "$cache_file"
-"$appdir/usr/bin/python3" -I -B "$appdir/usr/share/kaze/launch.py" "$@"
+"$appdir/usr/bin/python3" -I -B "$appdir/usr/share/hayate/launch.py" "$@"

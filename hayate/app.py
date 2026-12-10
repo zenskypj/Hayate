@@ -44,7 +44,7 @@ class Browser(Gtk.Application):
         super().__init__(application_id="org.kazebrowser.Kaze")
         self.startup = startup
         self.loader = Loader()
-        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kaze-http")
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="hayate-http")
         self.tabs = {}
         self.connect("activate", self.activate_window)
         self.connect("shutdown", self.stop_workers)
@@ -59,7 +59,7 @@ class Browser(Gtk.Application):
         if self.get_active_window():
             self.get_active_window().present()
             return
-        self.window = Gtk.ApplicationWindow(application=self, title="Kaze Browser")
+        self.window = Gtk.ApplicationWindow(application=self, title="Hayate Browser")
         self.window.set_default_size(1060, 730)
         self.window.connect("key-press-event", self.keypress)
         shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -151,7 +151,7 @@ class Browser(Gtk.Application):
         if update_address:
             self.entry.set_text("" if url == HOME else url)
         self.status.set_text("読み込み中…" if tab.pending else tab.page.status)
-        self.window.set_title(tab.page.title + " — Kaze Browser")
+        self.window.set_title(tab.page.title + " — Hayate Browser")
         self.back.set_sensitive(tab.index > 0)
         self.forward.set_sensitive(tab.index + 1 < len(tab.history))
         self.reload.set_label("×" if tab.pending else "↻")
@@ -222,7 +222,7 @@ class Browser(Gtk.Application):
             except Cancelled:
                 return
             except Exception as error:
-                print(f"Kaze: {error}", file=sys.stderr)
+                print(f"Hayate: {error}", file=sys.stderr)
                 page = Page.from_html("<h1>ページを読み込めませんでした</h1>", url, status="読み込みエラー")
             GLib.idle_add(self.finish, tab, token, page, replace)
 
@@ -426,6 +426,6 @@ class Browser(Gtk.Application):
 
 def launch(urls):
     if not Gtk.init_check()[0]:
-        print("Kaze: Wayland または X11 のディスプレイに接続できません。", file=sys.stderr)
+        print("Hayate: Wayland または X11 のディスプレイに接続できません。", file=sys.stderr)
         return 1
     return Browser(urls).run([sys.argv[0]])

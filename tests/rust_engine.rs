@@ -1,4 +1,4 @@
-use kaze::{
+use hayate::{
     css::{
         Cascade, Component, Rule, Token as CssToken, Tokenizer as CssTokenizer, parse_declarations,
         parse_stylesheet,
@@ -120,7 +120,7 @@ fn css_declarations_keep_nested_values_and_cascade_against_html() {
         p { width: calc(2em + var(--unit)); width: 14px }
         :where(#test) { color: orange }
         </style><template><style>#test {color: black !important}</style></template>
-        <main><p data-label="demo"></p><p id=test style="color: blue; --unit: 2px">Kaze</p></main>"#,
+        <main><p data-label="demo"></p><p id=test style="color: blue; --unit: 2px">Hayate</p></main>"#,
     );
     let id = document.element_by_id("test").unwrap();
     let style = Cascade::from_document(&document).declarations(&document, id);

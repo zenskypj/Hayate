@@ -28,7 +28,7 @@ The test navigates three times to each of two paths and asserts the page title a
 
 ## Two ways to get two requests
 
-Two visits to a no-store fixture must both contact the server. So do two visits to this implementation’s cookie-setting fixture, even though it sends a positive max-age. The reasons are different: one response specifies no-store; the other exercises Kaze’s conservative treatment of cookie-bearing responses. Crucially, the second cookie request **does** contain session=private. Not reusing the response body did not undo storage of the cookie. Check the request headers separately rather than interpreting “two requests” as a complete explanation.
+Two visits to a no-store fixture must both contact the server. So do two visits to this implementation’s cookie-setting fixture, even though it sends a positive max-age. The reasons are different: one response specifies no-store; the other exercises Hayate’s conservative treatment of cookie-bearing responses. Crucially, the second cookie request **does** contain session=private. Not reusing the response body did not undo storage of the cookie. Check the request headers separately rather than interpreting “two requests” as a complete explanation.
 
 ## Distinguish document state from fetch policy
 

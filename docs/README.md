@@ -1,6 +1,6 @@
-# Kaze Browser documentation
+# Hayate Browser documentation
 
-This guide describes the Rust desktop browser at the v0.1.92 source baseline. Linux and Windows release packages, the Python prototype, and the Android WebView shell are different products for compatibility purposes. A feature marked partial or experimental is not a promise that all websites using the API work.
+This guide describes the Rust desktop browser at the v0.1.93 source baseline. Linux and Windows release packages, the Python prototype, and the Android WebView shell are different products for compatibility purposes. A feature marked partial or experimental is not a promise that all websites using the API work.
 
 An index for each audience:
 
@@ -21,7 +21,7 @@ An index for each audience:
 
 ### Reference and historical material
 
-- [CI and release policy](ci-and-release.md), [network measurements](network-measurement.md), [local diagnostics](unsupported-diagnostics.md), and [release notes](releases/v0.1.92.md).
+- [CI and release policy](ci-and-release.md), [network measurements](network-measurement.md), [local diagnostics](unsupported-diagnostics.md), and [release notes](releases/v0.1.93.md).
 - [Issue implementation log](issue-implementation.md), [feature review](review-browser-features.md), [web-platform expansion](web-platform-expansion.md), [JavaScript engine review](javascript-engine-review-ja.md), and [historical validation](validation-2026-12-09.md) describe the revisions named in those documents. For current behavior, start with the guides above.
 - [Project README](../README.md), [source license](../LICENSE), and [third-party notices](../OPEN_SOURCE_LICENSES.html).
 

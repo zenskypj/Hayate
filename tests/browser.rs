@@ -9,13 +9,13 @@ use std::{
     time::Duration,
 };
 
-use image::{ImageEncoder, codecs::png::PngEncoder};
-use kaze::{
+use hayate::{
     browser::{LoadError, Network, address},
     css::Viewport,
     layout::{FragmentKind, layout_with_resources},
     raster::RasterMeasurer,
 };
+use image::{ImageEncoder, codecs::png::PngEncoder};
 
 struct Server {
     address: SocketAddr,
@@ -92,7 +92,7 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 referer = value.trim().to_owned();
             } else if name.eq_ignore_ascii_case("Origin") {
                 origin = value.trim().to_owned();
-            } else if name.eq_ignore_ascii_case("X-Kaze-Test") {
+            } else if name.eq_ignore_ascii_case("X-Hayate-Test") {
                 custom = value.trim().to_owned();
             } else if name.eq_ignore_ascii_case("Authorization") {
                 authorization = value.trim().to_owned();
@@ -116,11 +116,11 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             use base64::{Engine, engine::general_purpose::STANDARD};
             use sha2::{Digest, Sha256};
             let integrity = STANDARD.encode(Sha256::digest(b"window.verified = true;"));
-            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-kaze-test'".into()));
-            headers.push(("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-kaze-test'".into()));
+            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-hayate-test'".into()));
+            headers.push(("Content-Security-Policy", "default-src 'none'; script-src 'self' 'nonce-hayate-test'".into()));
             let page = format!(r#"<!doctype html>
                 <script>window.unexpectedInline = true;</script>
-                <script nonce="kaze-test">
+                <script nonce="hayate-test">
                     window.allowedInline = true;
                     window.rejected = 0;
                     for (const compile of [() => eval('1'), () => Function('return 1'), () => setTimeout('1')]) {{
@@ -141,10 +141,10 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
         "/integrity-other.js" => ("200 OK", "text/javascript", b"window.unexpectedClassic = true;".to_vec()),
         "/integrity-module.js" => ("200 OK", "text/javascript", b"window.unexpectedModule = true;".to_vec()),
         "/strict-dynamic-script-policy" => {
-            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-kaze-test' 'strict-dynamic'".into()));
+            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-hayate-test' 'strict-dynamic'".into()));
             ("200 OK", "text/html", br#"<!doctype html>
                 <script src="/integrity-other.js"></script>
-                <script nonce="kaze-test">
+                <script nonce="hayate-test">
                     const script = document.createElement('script');
                     script.src = '/integrity-valid.js';
                     document.head.appendChild(script);
@@ -157,7 +157,7 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             <script>window.unexpectedInline = true;</script>
         "#.to_vec()),
         "/xhr-response" => {
-            headers.push(("X-Kaze-Test", "present".into()));
+            headers.push(("X-Hayate-Test", "present".into()));
             ("200 OK", "application/json", br#"{"ready":true}"#.to_vec())
         }
         "/embed-observer-parent" => (
@@ -227,7 +227,7 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 String::new()
             };
             if referer == expected {
-                ("200 OK", "image/png", include_bytes!("../packaging/kaze-icon.png").to_vec())
+                ("200 OK", "image/png", include_bytes!("../packaging/hayate-icon.png").to_vec())
             } else {
                 ("403 Forbidden", "text/plain", Vec::new())
             }
@@ -772,7 +772,7 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 var trace = 'sync';
                 fetch('redirect', {
                     method: 'post', body: 'payload',
-                    headers: [['X-Kaze-Test', ' custom '], ['Cookie', 'forged=1']]
+                    headers: [['X-Hayate-Test', ' custom '], ['Cookie', 'forged=1']]
                 }).then(response => {
                     if (trace !== 'sync,microtask' || response.status !== 404 ||
                         response.ok || !response.redirected || response.bodyUsed ||
@@ -823,7 +823,7 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                     return response.text();
                 }});
                 var write = get.then(payload => fetch(remote + '/cors-write', {{
-                    method:'PUT', headers:{{'X-Kaze-Test':'preflight', 'Content-Type':'application/json'}},
+                    method:'PUT', headers:{{'X-Hayate-Test':'preflight', 'Content-Type':'application/json'}},
                     credentials:'include', body: JSON.stringify({{ok:payload === 'default'}})
                 }})).then(response => response.text());
                 var denied = (promise) => promise.then(() => 'unexpected', error => error.name);
@@ -848,13 +848,13 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             ("200 OK", "text/plain", if cookies.is_empty() {b"default".to_vec()} else {b"credentialed".to_vec()})
         }
         "/cors-write" if method == "OPTIONS" && cookies.is_empty()
-            && requested_method == "PUT" && requested_headers == "content-type,x-kaze-test"
+            && requested_method == "PUT" && requested_headers == "content-type,x-hayate-test"
             && origin == format!("http://127.0.0.1:{port}") => {
             headers.extend([
                 ("Access-Control-Allow-Origin", origin),
                 ("Access-Control-Allow-Credentials", "true".into()),
                 ("Access-Control-Allow-Methods", "PUT".into()),
-                ("Access-Control-Allow-Headers", "Content-Type, X-Kaze-Test".into()),
+                ("Access-Control-Allow-Headers", "Content-Type, X-Hayate-Test".into()),
             ]);
             ("204 No Content", "text/plain", Vec::new())
         }
@@ -932,7 +932,7 @@ fn installed_site_apps_persist_and_require_browser_initiated_installation() {
     let source = server.url("/test-app/");
     let cancel = AtomicBool::new(false);
     let network = Network::default().with_extension_profile(profile.path());
-    let mut install = address("kaze:apps").unwrap();
+    let mut install = address("hayate:apps").unwrap();
     install
         .query_pairs_mut()
         .append_pair("install", source.as_str());
@@ -942,7 +942,7 @@ fn installed_site_apps_persist_and_require_browser_initiated_installation() {
     assert!(
         !unauthorized
             .document()
-            .text_content(kaze::html::Document::ROOT)
+            .text_content(hayate::html::Document::ROOT)
             .contains("Sample App")
     );
     assert!(
@@ -950,17 +950,17 @@ fn installed_site_apps_persist_and_require_browser_initiated_installation() {
             .load(install, &cancel)
             .unwrap()
             .document()
-            .text_content(kaze::html::Document::ROOT)
+            .text_content(hayate::html::Document::ROOT)
             .contains("追加しました")
     );
     let reopened = Network::default().with_extension_profile(profile.path());
     let manager = reopened
-        .load(address("kaze:apps").unwrap(), &cancel)
+        .load(address("hayate:apps").unwrap(), &cancel)
         .unwrap();
     let start = server.url("/test-app/home");
     let link = manager
         .document()
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find_map(|(id, node)| (node.attribute("href") == Some(start.as_str())).then_some(id))
         .unwrap();
     let launch = manager.link(link).unwrap();
@@ -975,7 +975,7 @@ fn installed_site_apps_persist_and_require_browser_initiated_installation() {
 
 #[test]
 fn initial_scripts_see_the_redirected_location_and_can_navigate() {
-    use kaze::js::Value;
+    use hayate::js::Value;
 
     let server = Server::start();
     let mut page = Network::default()
@@ -1028,7 +1028,7 @@ fn http_document_uses_final_url_charsets_assets_and_script_order() {
         &mut shaper,
     );
     assert!(layout.fragments().any(|(_, fragment)| {
-        matches!(&fragment.kind, FragmentKind::Text(paint) if paint.color == kaze::css::Color(255,0,0,255) && paint.text == "after")
+        matches!(&fragment.kind, FragmentKind::Text(paint) if paint.color == hayate::css::Color(255,0,0,255) && paint.text == "after")
     }));
     assert!(layout.fragments().any(|(rect, fragment)| {
         matches!(fragment.kind, FragmentKind::Image(_)) && rect.width == 24.0 && rect.height == 13.0
@@ -1056,7 +1056,7 @@ fn real_search_result_fixture_runs_scripts_and_renders_result_text() {
         .unwrap();
     let document = page.document();
     let results = document
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .filter(|(_, node)| node.attribute("class") == Some("result"))
         .collect::<Vec<_>>();
     assert_eq!(results.len(), 2);
@@ -1114,7 +1114,7 @@ fn google_result_fixture_covers_result_cards_and_number_formatting() {
         .unwrap();
     let document = page.document();
     let cards = document
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .filter(|(_, node)| node.attribute("class") == Some("MjjYud"))
         .collect::<Vec<_>>();
     assert_eq!(cards.len(), 2);
@@ -1142,34 +1142,34 @@ fn google_result_fixture_covers_result_cards_and_number_formatting() {
 
 #[test]
 fn builtin_settings_page_is_addressable_and_renders() {
-    for input in ["kaze:settings", "kaze:settings?theme=dark"] {
+    for input in ["hayate:settings", "hayate:settings?theme=dark"] {
         let url = address(input).unwrap();
-        assert_eq!(url.scheme(), "kaze");
+        assert_eq!(url.scheme(), "hayate");
         assert_eq!(url.path(), "settings");
     }
     assert!(matches!(
-        address("kaze:unknown"),
+        address("hayate:unknown"),
         Err(LoadError::UnsupportedScheme)
     ));
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let page = network
-        .load(address("kaze:settings").unwrap(), &cancel)
+        .load(address("hayate:settings").unwrap(), &cancel)
         .unwrap();
-    let text = page.document().text_content(kaze::html::Document::ROOT);
+    let text = page.document().text_content(hayate::html::Document::ROOT);
     assert!(text.contains("設定"), "{text}");
     assert!(text.contains("外観"), "{text}");
     let link = page
         .document()
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .filter_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
         .find(|link| link.query().is_some_and(|query| query.contains("theme=")))
         .expect("a settings option link");
-    assert_eq!(link.scheme(), "kaze");
+    assert_eq!(link.scheme(), "hayate");
     assert_eq!(link.path(), "settings");
     assert!(link.query().is_some_and(|query| query.contains("theme=")));
     let clear = network
-        .load(address("kaze:settings?clear_data=1").unwrap(), &cancel)
+        .load(address("hayate:settings?clear_data=1").unwrap(), &cancel)
         .unwrap();
     assert_eq!(
         clear.url().query(),
@@ -1183,52 +1183,52 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let tabs = network
-        .load(address("kaze:settings?section=tabs").unwrap(), &cancel)
+        .load(address("hayate:settings?section=tabs").unwrap(), &cancel)
         .unwrap();
     assert_eq!(tabs.url().query(), Some("section=tabs"));
     let tabs_document = tabs.document();
     assert!(
         tabs_document
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .any(|(_, node)| {
                 node.attribute("name") == Some("section") && node.attribute("value") == Some("tabs")
             })
     );
     assert!(
         !tabs_document
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .any(|(_, node)| { node.attribute("id") == Some("search_engine") })
     );
 
     let search = network
-        .load(address("kaze:settings?q=COOKIE").unwrap(), &cancel)
+        .load(address("hayate:settings?q=COOKIE").unwrap(), &cancel)
         .unwrap();
     let document = search.document();
-    let text = document.text_content(kaze::html::Document::ROOT);
+    let text = document.text_content(hayate::html::Document::ROOT);
     assert!(
         text.contains("設定の検索結果") && text.contains("閲覧データを消去"),
         "{text}"
     );
     assert!(
         document
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .filter_map(|(id, _)| search.link(id))
             .any(|url| url.query() == Some("clear_data=1"))
     );
     assert!(!text.contains("タブの休止と上限"), "{text}");
 
     let unmatched = network
-        .load(address("kaze:settings?q=%3Cscript%3E").unwrap(), &cancel)
+        .load(address("hayate:settings?q=%3Cscript%3E").unwrap(), &cancel)
         .unwrap();
     let document = unmatched.document();
     assert!(
         document
-            .text_content(kaze::html::Document::ROOT)
+            .text_content(hayate::html::Document::ROOT)
             .contains("一致する設定がありません")
     );
     assert!(
         !document
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .any(|(_, node)| node.name() == Some("script"))
     );
 }
@@ -1238,18 +1238,23 @@ fn builtin_licenses_page_opens_from_settings() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let settings = network
-        .load(address("kaze:settings").unwrap(), &cancel)
+        .load(address("hayate:settings").unwrap(), &cancel)
         .unwrap();
     let link = settings
         .document()
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .filter_map(|(id, _)| settings.link(id))
         .find(|url| url.path() == "licenses")
         .expect("license link in settings");
-    assert_eq!(link, address("kaze:licenses").unwrap());
+    assert_eq!(link, address("hayate:licenses").unwrap());
     let licenses = network.load(link, &cancel).unwrap();
-    assert_eq!(licenses.title(), "オープンソースライセンス – Kaze Browser");
-    let text = licenses.document().text_content(kaze::html::Document::ROOT);
+    assert_eq!(
+        licenses.title(),
+        "オープンソースライセンス – Hayate Browser"
+    );
+    let text = licenses
+        .document()
+        .text_content(hayate::html::Document::ROOT);
     assert!(text.contains("Mozilla Public License Version 2.0"));
     assert!(text.contains("Material Symbols"));
     assert!(text.contains("rustls"));
@@ -1262,7 +1267,7 @@ fn scheme_redirect_cancel_and_plain_text_are_handled() {
     let stop = AtomicBool::new(false);
     let plain = network.load(server.url("/plain"), &stop).unwrap();
     assert_eq!(
-        plain.document().text_content(kaze::html::Document::ROOT),
+        plain.document().text_content(hayate::html::Document::ROOT),
         "<script>bad</script>&\n"
     );
     assert!(matches!(
@@ -1315,7 +1320,7 @@ fn navigation_timing_exposes_the_actual_network_and_document_milestones() {
     "#,
         )
         .unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
 }
 
 #[test]
@@ -1324,7 +1329,7 @@ fn native_form_submission_serializes_controls_dispatches_submit_and_follows_redi
     let network = Network::default();
     let cancel = AtomicBool::new(false);
     let mut page = network.load(server.url("/forms"), &cancel).unwrap();
-    let node = |page: &kaze::browser::Page, id| page.document().element_by_id(id).unwrap();
+    let node = |page: &hayate::browser::Page, id| page.document().element_by_id(id).unwrap();
     let form = node(&page, "form");
     assert!(page.scripts().errors().is_empty());
 
@@ -1342,7 +1347,9 @@ fn native_form_submission_serializes_controls_dispatches_submit_and_follows_redi
     let results = network.submit(request, &cancel).unwrap();
     assert_eq!(results.url().fragment(), Some("keep"));
     assert_eq!(
-        results.document().text_content(kaze::html::Document::ROOT),
+        results
+            .document()
+            .text_content(hayate::html::Document::ROOT),
         format!("GET {target} length=0")
     );
 
@@ -1351,7 +1358,9 @@ fn native_form_submission_serializes_controls_dispatches_submit_and_follows_redi
     let results = network.submit(request, &cancel).unwrap();
     assert_eq!(results.status(), Some(200));
     assert_eq!(
-        results.document().text_content(kaze::html::Document::ROOT),
+        results
+            .document()
+            .text_content(hayate::html::Document::ROOT),
         "q=before\ncheck=on\n_charset_=UTF-8\nlegend=ok\nlines=1\n2\nchoice=two\nwhich=plain\ntail=last\n"
     );
 
@@ -1361,7 +1370,7 @@ fn native_form_submission_serializes_controls_dispatches_submit_and_follows_redi
     let result = network.submit(request, &cancel).unwrap();
     assert_eq!(result.url(), &server.url("/echo?post=ok"));
     assert_eq!(
-        result.document().text_content(kaze::html::Document::ROOT),
+        result.document().text_content(hayate::html::Document::ROOT),
         "GET /echo?post=ok length=0"
     );
 }
@@ -1373,7 +1382,7 @@ fn http_stylesheet_imports_keep_their_origin_order_media_and_final_url() {
     let cancel = AtomicBool::new(false);
     let mut page = network.load(server.url("/import-page"), &cancel).unwrap();
     let target = page.document().element_by_id("target").unwrap();
-    let bounds = |page: &kaze::browser::Page, width| {
+    let bounds = |page: &hayate::browser::Page, width| {
         let mut measure = RasterMeasurer::new().unwrap();
         page.layout(
             Viewport {
@@ -1387,7 +1396,7 @@ fn http_stylesheet_imports_keep_their_origin_order_media_and_final_url() {
     };
     assert_eq!(
         page.scripts().evaluate("document.cookie").unwrap(),
-        kaze::js::Value::String("".into())
+        hayate::js::Value::String("".into())
     );
     let wide = bounds(&page, 500.0);
     assert_eq!(wide.width, 37.0);
@@ -1434,12 +1443,12 @@ fn xhtml_loading_uses_xml_namespaces_encoding_and_empty_elements() {
 
 #[test]
 fn cookies_survive_redirects_and_follow_navigation_and_script_scope() {
-    use kaze::html::Document;
+    use hayate::html::Document;
     let server = Server::start();
     let network = Network::default();
     let open_tab = network.clone();
     let cancel = AtomicBool::new(false);
-    let text = |page: &kaze::browser::Page, id| {
+    let text = |page: &hayate::browser::Page, id| {
         let doc = page.document();
         doc.text_content(doc.element_by_id(id).unwrap())
     };
@@ -1515,7 +1524,7 @@ fn scripts_obey_document_csp_and_external_integrity() {
             [typeof unexpectedInline, typeof unexpectedDynamic, typeof unexpectedOnload,
              typeof unexpectedClassic, typeof unexpectedModule].every(value => value === 'undefined')
         "#).unwrap(),
-        kaze::js::Value::Boolean(true),
+        hayate::js::Value::Boolean(true),
     );
     let mut page = network
         .load(server.url("/strict-dynamic-script-policy"), &cancel)
@@ -1524,7 +1533,7 @@ fn scripts_obey_document_csp_and_external_integrity() {
         page.scripts()
             .evaluate("verified && typeof unexpectedClassic === 'undefined'")
             .unwrap(),
-        kaze::js::Value::Boolean(true),
+        hayate::js::Value::Boolean(true),
     );
     let mut page = network
         .load(server.url("/meta-script-policy"), &cancel)
@@ -1533,13 +1542,13 @@ fn scripts_obey_document_csp_and_external_integrity() {
         page.scripts()
             .evaluate("typeof verified === 'undefined' && typeof unexpectedInline === 'undefined'")
             .unwrap(),
-        kaze::js::Value::Boolean(true),
+        hayate::js::Value::Boolean(true),
     );
 }
 
 #[test]
 fn browser_modules_link_live_exports_in_document_order_and_enforce_cors() {
-    use kaze::js::Value;
+    use hayate::js::Value;
 
     let server = Server::start();
     let network = Network::default();
@@ -1581,7 +1590,7 @@ fn fetch_resumes_scripts_with_cookies_and_checks_each_redirect_origin() {
     let mut page = network.load(server.url("/fetch"), &cancel).unwrap();
     let marker = page.document().element_by_id("marker").unwrap();
     assert_eq!(page.document().text_content(marker), "initial");
-    let settle = |page: &mut kaze::browser::Page| {
+    let settle = |page: &mut hayate::browser::Page| {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while page.has_pending_fetch() && std::time::Instant::now() < deadline {
             if !page.scripts().poll_fetch() {
@@ -1599,7 +1608,7 @@ fn fetch_resumes_scripts_with_cookies_and_checks_each_redirect_origin() {
     assert_eq!(page.document().text_content(marker), "TypeError");
     assert_eq!(
         page.scripts().evaluate("document.cookie").unwrap(),
-        kaze::js::Value::String("api_result=stored".into())
+        hayate::js::Value::String("api_result=stored".into())
     );
     let button = page.document().element_by_id("go").unwrap();
     page.scripts().click(button).unwrap();
@@ -1825,7 +1834,7 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
             .scripts()
             .evaluate("remoteResult !== undefined && localResult !== undefined")
             .unwrap()
-            == kaze::js::Value::Boolean(true)
+            == hayate::js::Value::Boolean(true)
         {
             break;
         }
@@ -1840,7 +1849,7 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
     page.scripts().poll_timer();
     assert_eq!(page.scripts().evaluate(
         "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && ticks === 1"
-    ).unwrap(), kaze::js::Value::Boolean(true));
+    ).unwrap(), hayate::js::Value::Boolean(true));
 }
 
 #[test]
@@ -1870,7 +1879,7 @@ fn workers_import_scripts_and_transfer_message_ports_both_ways() {
             .scripts()
             .evaluate("ready !== undefined && reply !== undefined")
             .unwrap()
-            == kaze::js::Value::Boolean(true)
+            == hayate::js::Value::Boolean(true)
         {
             break;
         }
@@ -1885,14 +1894,16 @@ fn workers_import_scripts_and_transfer_message_ports_both_ways() {
         page.scripts()
             .evaluate("ready === 7 && reply === 'pong:ping'")
             .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
 }
 
 #[test]
 fn audio_context_decodes_wav_and_resumes_after_a_trusted_pointer_click() {
-    let mut page =
-        kaze::js::ScriptPage::parse("<button id=play>Play</button>", kaze::js::Limits::default());
+    let mut page = hayate::js::ScriptPage::parse(
+        "<button id=play>Play</button>",
+        hayate::js::Limits::default(),
+    );
     page.evaluate(
         r#"
         var resumed = false, decoded;
@@ -1914,17 +1925,17 @@ fn audio_context_decodes_wav_and_resumes_after_a_trusted_pointer_click() {
     .unwrap();
     assert_eq!(page.evaluate(
         "context.state === 'suspended' && !resumed && decoded.length === 2 && decoded.getChannelData(0)[1] === -0.5"
-    ).unwrap(), kaze::js::Value::Boolean(true));
+    ).unwrap(), hayate::js::Value::Boolean(true));
     let button = page.document().element_by_id("play").unwrap();
     page.click(button).unwrap();
     assert_eq!(
         page.evaluate("context.state === 'running' && resumed")
             .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
     assert_eq!(
         page.evaluate("context.close(); context.state").unwrap(),
-        kaze::js::Value::String("closed".into())
+        hayate::js::Value::String("closed".into())
     );
 }
 
@@ -1950,10 +1961,10 @@ fn image_constructor_and_performance_are_available_to_documents() {
             picture.getAttribute('width') === '16' && picture.height === 24 &&
             picture.getAttribute('alt') === 'example'
     "#).unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
     assert_eq!(
         page.scripts().evaluate("source").unwrap(),
-        kaze::js::Value::String(server.url("/assets/replacement.png").as_str().into()),
+        hayate::js::Value::String(server.url("/assets/replacement.png").as_str().into()),
     );
     page.scripts()
         .evaluate("document.body.appendChild(picture)")
@@ -2000,7 +2011,9 @@ fn fetch_binary_bodies_and_wasm_streaming() {
     assert!(!page.has_pending_fetch());
     assert_eq!(
         page.scripts().evaluate("wasmResults").unwrap(),
-        kaze::js::Value::String("true|true|42|true|TypeError|TypeError|TypeError|original".into())
+        hayate::js::Value::String(
+            "true|true|42|true|TypeError|TypeError|TypeError|original".into()
+        )
     );
 }
 
@@ -2029,19 +2042,19 @@ fn cors_filters_responses_and_preflights_credentialed_requests() {
         .load(seed.join("/cookie-echo").unwrap(), &cancel)
         .unwrap();
     assert_eq!(
-        seeded.document().text_content(kaze::html::Document::ROOT),
+        seeded.document().text_content(hayate::html::Document::ROOT),
         "cross=permitted"
     );
 }
 
 #[test]
 fn web_storage_survives_navigation_and_isolates_tabs_and_origins() {
-    use kaze::js::Value;
+    use hayate::js::Value;
 
     let server = Server::start();
     let other_origin = Server::start();
     let profile = std::env::temp_dir().join(format!(
-        "kaze-profile-test-{}-{}",
+        "hayate-profile-test-{}-{}",
         std::process::id(),
         server.address.port()
     ));
@@ -2150,7 +2163,7 @@ fn web_storage_survives_navigation_and_isolates_tabs_and_origins() {
 
 #[test]
 fn opaque_documents_deny_storage_access() {
-    let mut page = kaze::js::ScriptPage::parse("<!doctype html>", Default::default());
+    let mut page = hayate::js::ScriptPage::parse("<!doctype html>", Default::default());
     assert_eq!(
         page.evaluate(
             r#"
@@ -2161,13 +2174,13 @@ fn opaque_documents_deny_storage_access() {
     "#
         )
         .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
 }
 
 #[test]
 fn storage_events_are_asynchronous_and_scoped_to_other_documents() {
-    use kaze::js::Value;
+    use hayate::js::Value;
 
     let server = Server::start();
     let other_origin = Server::start();
@@ -2269,13 +2282,13 @@ fn layered_imports_keep_named_order_nested_rules_and_media_conditions() {
     assert_eq!(bounds(500.0).height, 10.0);
     assert_eq!(
         page.scripts().evaluate("document.cookie").unwrap(),
-        kaze::js::Value::String("".into())
+        hayate::js::Value::String("".into())
     );
 }
 
 #[test]
 fn computed_style_reads_loaded_styles_during_parsing_and_is_live_after_dom_updates() {
-    use kaze::js::Value;
+    use hayate::js::Value;
 
     let server = Server::start();
     let network = Network::default().with_viewport(Viewport {
@@ -2381,7 +2394,7 @@ fn aborting_fetch_rejects_pending_requests_and_unread_bodies() {
         page.scripts()
             .evaluate("output.join(',') + ':' + document.cookie")
             .unwrap(),
-        kaze::js::Value::String("before,pending,invalid,body:".into())
+        hayate::js::Value::String("before,pending,invalid,body:".into())
     );
 }
 
@@ -2401,14 +2414,14 @@ fn dynamic_classic_scripts_load_once_and_report_the_current_script() {
     assert_eq!(page.scripts().evaluate(
         r#"JSON.stringify([marker.dataset.initial, marker.dataset.external, marker.dataset.loaded,
                            marker.dataset.after, marker.dataset.handler, "inert" in marker.dataset])"#
-    ).unwrap(), kaze::js::Value::String(r#"["initial","external","yes","null","yes",false]"#.into()));
+    ).unwrap(), hayate::js::Value::String(r#"["initial","external","yes","null","yes",false]"#.into()));
     page.scripts()
         .evaluate("document.getElementById('external').remove(); marker.dataset.external = 'once';")
         .unwrap();
     network.refresh_assets(&mut page, &cancel);
     assert_eq!(
         page.scripts().evaluate("marker.dataset.external").unwrap(),
-        kaze::js::Value::String("once".into())
+        hayate::js::Value::String("once".into())
     );
 }
 
@@ -2417,7 +2430,7 @@ fn url_capture_waits_for_frames_beyond_the_initial_render() {
     let server = Server::start();
     let profile = tempfile::tempdir().unwrap();
     let capture = profile.path().join("capture.png");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kaze"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hayate"))
         .env("XDG_DATA_HOME", profile.path())
         .env("LOCALAPPDATA", profile.path())
         .arg("--render-url")
@@ -2470,12 +2483,12 @@ fn xhr_reads_response_headers_and_fires_async_events() {
                 r#"
         states.join() === "1,2,3,4" && events.join() === "load,end" &&
         xhr.status === 200 && JSON.parse(xhr.responseText).ready &&
-        xhr.getResponseHeader("x-kaze-test") === "present" &&
+        xhr.getResponseHeader("x-hayate-test") === "present" &&
         xhr.getAllResponseHeaders().includes("content-type: application/json")
     "#
             )
             .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
 }
 
@@ -2504,7 +2517,7 @@ fn detached_image_loads_and_notifies_with_intrinsic_dimensions() {
     assert!(page.scripts().poll_timer());
     assert_eq!(
         page.scripts().evaluate("ready").unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
     assert!(page.scripts().errors().is_empty());
 }
@@ -2514,7 +2527,7 @@ fn url_capture_waits_for_an_embedded_observer_and_its_image_callback() {
     let server = Server::start();
     let profile = tempfile::tempdir().unwrap();
     let capture = profile.path().join("frame-observer.png");
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kaze"))
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_hayate"))
         .env("XDG_DATA_HOME", profile.path())
         .env("LOCALAPPDATA", profile.path())
         .arg("--render-url")

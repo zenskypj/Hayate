@@ -300,7 +300,9 @@ impl Client {
         #[cfg(windows)]
         let (child, stdout, stdin) = crate::sandbox::start_page_worker(Path::new(binary), profile)?;
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        let temporary = tempfile::Builder::new().prefix("kaze-engine-").tempdir()?;
+        let temporary = tempfile::Builder::new()
+            .prefix("hayate-engine-")
+            .tempdir()?;
         #[cfg(not(windows))]
         let (child, stdout, stdin) = {
             let mut process = Process::new(binary);
@@ -345,7 +347,7 @@ impl Client {
         let process = Arc::downgrade(&client.process);
         let (ready, startup) = mpsc::sync_channel(1);
         thread::Builder::new()
-            .name("kaze-engine-receive".into())
+            .name("hayate-engine-receive".into())
             .spawn(move || {
                 let reply = read_packet(&mut input, COMMAND_LIMIT).ok().flatten();
                 let online = matches!(
@@ -365,7 +367,7 @@ impl Client {
             })?;
         let writer = Arc::downgrade(&client.connection);
         thread::Builder::new()
-            .name("kaze-engine-send".into())
+            .name("hayate-engine-send".into())
             .spawn(move || {
                 while let Ok(request) = outgoing.recv() {
                     if write_packet(&mut output, &request, COMMAND_LIMIT).is_err() {
@@ -395,7 +397,7 @@ impl Client {
         } else {
             let process = Arc::downgrade(&client.process);
             let connection = Arc::downgrade(&client.connection);
-            thread::Builder::new().name("kaze-engine-startup".into()).spawn(move || {
+            thread::Builder::new().name("hayate-engine-startup".into()).spawn(move || {
                 if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid) {
                     if let Some(connection) = connection.upgrade() { connection.close(); }
                     if let Some(process) = process.upgrade() { process.stop(); }
@@ -523,7 +525,7 @@ fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply
             download,
         } => {
             if let Err(error) = crate::diagnostics::append(&std::mem::take(&mut view.diagnostics)) {
-                eprintln!("Kaze diagnostic log: {error}");
+                eprintln!("Hayate diagnostic log: {error}");
             }
             let sender = connection
                 .mail
@@ -706,7 +708,7 @@ pub(super) fn check_installed_protocol() -> io::Result<()> {
         let mut client = Client::start(None)?;
         let (tab, updates) = client.open(100)?;
         tab.send(Command::Navigate {
-            action: session::Action::Address("kaze:home".into(), None),
+            action: session::Action::Address("hayate:home".into(), None),
             version: 1,
             scroll: 0.0,
             cancel: Arc::default(),
@@ -898,7 +900,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 let paint_frame = Arc::clone(&frame);
                 let paint_output = Arc::clone(&output);
                 thread::Builder::new()
-                    .name("kaze-view-paint".into())
+                    .name("hayate-view-paint".into())
                     .spawn(move || {
                         while painting.recv().is_ok() {
                             let Some(request) =
@@ -938,7 +940,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 let downloads = Arc::clone(&downloads);
                 let next_download = Arc::clone(&next_download);
                 thread::Builder::new()
-                    .name("kaze-tab-snapshots".into())
+                    .name("hayate-tab-snapshots".into())
                     .spawn(move || {
                         for mut view in views {
                             if let Some(next) = view.frame.take() {
@@ -1031,7 +1033,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                     .cloned();
                 let output = Arc::clone(&output);
                 thread::Builder::new()
-                    .name("kaze-download-chunk".into())
+                    .name("hayate-download-chunk".into())
                     .spawn(move || {
                         let data = (|| {
                             let stream = stream

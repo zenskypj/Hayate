@@ -5,7 +5,7 @@
 ## Narrow down the problem before changing settings
 
 1. Write down the version from the download or release you installed, the OS, and the package type. Save any work you still have on-screen before restarting.
-2. Try one simple public HTTPS page. If nothing loads or every tab is blank, follow the startup checks below. If one page fails, try it in your fallback browser. A site can fail in both browsers for reasons unrelated to Kaze, such as an outage.
+2. Try one simple public HTTPS page. If nothing loads or every tab is blank, follow the startup checks below. If one page fails, try it in your fallback browser. A site can fail in both browsers for reasons unrelated to Hayate, such as an outage.
 3. For a non-sensitive page, compare a fresh private window and a normal window. Don't expect either to inherit the other's login. If only the normal window fails, try disabling one extension at a time or refreshing the cache. If authentication itself is broken, test the site's supported browser before clearing cookies or resetting your profile.
 4. Change only one thing between attempts. Write down which step changed the result. Don't work around certificate warnings or process-isolation checks to make a test pass.
 
@@ -21,6 +21,6 @@
 
 ## Send a report someone else can check
 
-Use [GitHub Issues](https://github.com/zenskypj/Kaze/issues) for a public report after checking for an existing issue. Include Kaze version, OS and package type, the shortest safe steps, what you expected, what happened, whether a private window or another browser behaved differently, and the exact message if any. If you can show the same behavior using a simple public or test page, prefer that to a real account.
+Use [GitHub Issues](https://github.com/zenskypj/Hayate/issues) for a public report after checking for an existing issue. Include Hayate version, OS and package type, the shortest safe steps, what you expected, what happened, whether a private window or another browser behaved differently, and the exact message if any. If you can show the same behavior using a simple public or test page, prefer that to a real account.
 
 Crop or cover names, forms, account details, personal paths, invitation links and full addresses with query strings before sharing a screenshot. Never include passwords, keys or session cookies. If you can't report the problem without exposing private data, describe the symptom and conditions without the attachments. A compatibility report doesn't require printing your entire activity history.

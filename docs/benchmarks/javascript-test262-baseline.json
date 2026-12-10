@@ -12,7 +12,7 @@
       "print"
     ],
     "module": false,
-    "name": "kaze-test262",
+    "name": "hayate-test262",
     "protocol": 1,
     "script": true,
     "thrown_constructor": false

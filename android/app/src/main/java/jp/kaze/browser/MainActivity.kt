@@ -8,14 +8,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import jp.kaze.browser.ui.BrowserApp
-import jp.kaze.browser.ui.KazeTheme
+import jp.kaze.browser.ui.HayateTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            KazeTheme {
+            HayateTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     BrowserApp(initialUrl = intent?.dataString)
                 }

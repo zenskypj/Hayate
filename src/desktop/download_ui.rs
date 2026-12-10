@@ -57,12 +57,12 @@ impl Downloads {
     pub unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::Download.button(c"ダウンロード (Ctrl+J)");
-            style_class(button, c"kaze-tool-button");
+            style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
 
             let panel = gtk_popover_new(button);
             gtk_popover_set_modal(panel, 0);
-            gtk_widget_set_name(panel, c"kaze-downloads".as_ptr());
+            gtk_widget_set_name(panel, c"hayate-downloads".as_ptr());
             let content = gtk_box_new(BOX_VERTICAL, 6);
             let notice = gtk_label_new(c"ダウンロードはまだありません".as_ptr());
             gtk_box_pack_start(content, notice, 0, 0, 0);
@@ -215,7 +215,7 @@ impl Downloads {
             let cancelled = Arc::clone(&cancelled);
             let bytes = Arc::clone(&bytes);
             thread::Builder::new()
-                .name("kaze-download".into())
+                .name("hayate-download".into())
                 .spawn(move || {
                     let result = download.save(&path, replace, &cancelled, |value| {
                         bytes.store(value, Ordering::Relaxed);

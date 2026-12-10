@@ -36,7 +36,7 @@ GTK desktop composites the viewport and routes input back to the worker
 | [src/html](../src/html), [src/css](../src/css), [src/layout](../src/layout), [src/raster.rs](../src/raster.rs) | Tree construction, parsing/cascade, layout, hit-testing support and rasterization |
 | [src/js](../src/js), [src/extensions](../src/extensions) | JS AST/runtime, DOM/Web API bindings, extension packages and load policies |
 | [src/sandbox](../src/sandbox), [src/pdf.rs](../src/pdf.rs) | Process policies, isolated work and PDF raster path |
-| [kaze](../kaze), [android](../android) | Separate Python and Android prototypes; do not infer Rust desktop support from them |
+| [hayate](../hayate), [android](../android) | Separate Python and Android prototypes; do not infer Rust desktop support from them |
 
 To trace a regression, choose the first place where expected and observed behavior differ: fetch result, tree, computed style, layout box, pixel, input event, or persistence. A worker failure, an API rejection and a valid but different rendering are three separate results.
 

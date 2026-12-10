@@ -1,4 +1,4 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 #[test]
 fn rtc_signaling_values_round_trip_without_advertising_peer_transport() {

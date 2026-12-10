@@ -55,10 +55,10 @@ Local use after checking out the pinned corpora:
 ```sh
 cargo build --locked --bins --example test262
 python3 tools/nightly_conformance.py --wpt /path/to/wpt --test262 /path/to/test262 \
-  --binary target/debug/kaze --output /tmp/kaze-conformance
+  --binary target/debug/hayate --output /tmp/hayate-conformance
 python3 tools/nightly_conformance.py --wpt /path/to/wpt --test262 /path/to/test262 \
-  --binary target/debug/kaze --output /tmp/kaze-next-conformance \
-  --previous /tmp/kaze-conformance/results.json
+  --binary target/debug/hayate --output /tmp/hayate-next-conformance \
+  --previous /tmp/hayate-conformance/results.json
 python3 -m unittest discover -s tools -p 'test_*.py'
 ```
 

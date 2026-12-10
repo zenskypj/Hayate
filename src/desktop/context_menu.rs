@@ -77,7 +77,7 @@ impl State {
         }
         unsafe {
             let widget = gtk_popover_new(canvas);
-            gtk_widget_set_name(widget, c"kaze-menu".as_ptr());
+            gtk_widget_set_name(widget, c"hayate-menu".as_ptr());
             gtk_popover_set_pointing_to(
                 widget,
                 &GdkRectangle {
@@ -93,7 +93,7 @@ impl State {
             for (index, group) in groups.into_iter().enumerate() {
                 if index != 0 {
                     let separator = gtk_separator_new(BOX_HORIZONTAL);
-                    super::style_class(separator, c"kaze-menu-divider");
+                    super::style_class(separator, c"hayate-menu-divider");
                     gtk_box_pack_start(rows, separator, 0, 0, 0);
                 }
                 for (label, handler, enabled) in group {

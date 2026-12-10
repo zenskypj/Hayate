@@ -117,8 +117,8 @@ impl OutgoingTracks {
             let _ = pc.remove_track(&previous.sender).await;
         }
         let track_id = match kind {
-            Kind::Microphone => format!("kaze-mic-{id}"),
-            _ => format!("kaze-camera-{id}"),
+            Kind::Microphone => format!("hayate-mic-{id}"),
+            _ => format!("hayate-camera-{id}"),
         };
         let mut random = [0u8; 4];
         getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
@@ -126,7 +126,7 @@ impl OutgoingTracks {
         let (source, sender) = match kind {
             Kind::Microphone => {
                 let device =
-                    PcmuTrack::new("kaze-capture", &track_id, ssrc).map_err(|e| e.to_string())?;
+                    PcmuTrack::new("hayate-capture", &track_id, ssrc).map_err(|e| e.to_string())?;
                 let sender = pc
                     .add_track(device.track.clone())
                     .await
@@ -134,7 +134,7 @@ impl OutgoingTracks {
                 (Source::Mic(device), sender)
             }
             Kind::Camera => {
-                let device = H264CameraTrack::new("kaze-capture", &track_id, ssrc)
+                let device = H264CameraTrack::new("hayate-capture", &track_id, ssrc)
                     .map_err(|e| e.to_string())?;
                 let sender = pc
                     .add_track(device.track.clone())

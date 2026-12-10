@@ -24,7 +24,7 @@ esac
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-repo=zenskypj/Kaze
+repo=zenskypj/Hayate
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || {
     echo "Unsupported release version in Cargo.toml." >&2; exit 1;
@@ -75,8 +75,8 @@ mkdir "$scratch/assets"
 
 export CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$root/target/release-packaging}")
 cargo_dir=${CARGO_HOME:-$HOME/.cargo}
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=/kaze"$'\x1f'"--remap-path-prefix=$CARGO_TARGET_DIR=/cargo-build"$'\x1f'"--remap-path-prefix=$cargo_dir=/cargo"
-export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$(pwd)=/kaze -ffile-prefix-map=$CARGO_TARGET_DIR=/cargo-build -ffile-prefix-map=$cargo_dir=/cargo"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=/hayate"$'\x1f'"--remap-path-prefix=$CARGO_TARGET_DIR=/cargo-build"$'\x1f'"--remap-path-prefix=$cargo_dir=/cargo"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$(pwd)=/hayate -ffile-prefix-map=$CARGO_TARGET_DIR=/cargo-build -ffile-prefix-map=$cargo_dir=/cargo"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 
@@ -103,24 +103,24 @@ home = Path.home()
 private = [root, prefix, target, cargo_dir, str(home)]
 checks = [p.encode() for p in private if len(p) > 5 and p not in {"/usr/local", "/usr/share"}]
 for binary in (
-    Path(target) / "release/kaze",
-    Path(target) / "x86_64-pc-windows-gnu/release/kaze.exe",
-    Path(target) / "x86_64-pc-windows-gnu/release/kaze-css-worker.exe",
+    Path(target) / "release/hayate",
+    Path(target) / "x86_64-pc-windows-gnu/release/hayate.exe",
+    Path(target) / "x86_64-pc-windows-gnu/release/hayate-css-worker.exe",
 ):
     data = binary.read_bytes()
     if any(p in data or os.fsdecode(p).encode("utf-16-le") in data for p in checks):
         raise SystemExit(f"Local build path found in {binary.name}.")
 PY
 
-appimage=KazeBrowser-$version-x86_64.AppImage
-deb=kaze-browser_${version}_amd64.deb
+appimage=HayateBrowser-$version-x86_64.AppImage
+deb=hayate-browser_${version}_amd64.deb
 deb_version=${version/-/\~}
-exe=KazeBrowser-$version-Windows-x64.exe
+exe=HayateBrowser-$version-Windows-x64.exe
 APPIMAGE_EXTRACT_AND_RUN=1 VERSION="$version" PATH="$(dirname -- "$appimagetool"):$PATH" \
-    python3 packaging/build.py "$scratch/Kaze.AppDir" \
-    --rust-binary "$CARGO_TARGET_DIR/release/kaze" --appimage "$scratch/assets/$appimage" \
+    python3 packaging/build.py "$scratch/Hayate.AppDir" \
+    --rust-binary "$CARGO_TARGET_DIR/release/hayate" --appimage "$scratch/assets/$appimage" \
     --appimagetool "$appimagetool"
-python3 packaging/build-deb.py --binary "$CARGO_TARGET_DIR/release/kaze" --version "$deb_version" \
+python3 packaging/build-deb.py --binary "$CARGO_TARGET_DIR/release/hayate" --version "$deb_version" \
     "$scratch/assets/$deb"
 windows=()
 if [[ -n "$msys_manifest" ]]; then windows+=(--package-manifest "$msys_manifest"); fi
@@ -128,9 +128,9 @@ if [[ -d "$root/.build-tools/nsis/usr" ]]; then
     export KAZE_NSIS_ROOT="$root/.build-tools/nsis/usr"
 fi
 python3 packaging/build-windows.py \
-    --binary "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/kaze.exe" --msys-prefix "$msys_prefix" \
+    --binary "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/hayate.exe" --msys-prefix "$msys_prefix" \
     --licenses-output "$scratch/notices/Windows" "${windows[@]}" "$scratch/assets/$exe"
-cp -a "$scratch/Kaze.AppDir/usr/share/doc/kaze/licenses" "$scratch/notices/AppImage"
+cp -a "$scratch/Hayate.AppDir/usr/share/doc/hayate/licenses" "$scratch/notices/AppImage"
 {
     "$scratch/assets/$appimage" --appimage-version
     "$scratch/assets/$appimage" --appimage-help | sed -n '/^License:$/,$p'
@@ -148,7 +148,7 @@ fi
     sha256sum "${assets[@]}" > SHA256SUMS
 )
 cat > "$scratch/assets/RELEASE_NOTES.md" <<EOF
-Kaze Browser $version は、動作確認を目的とした実験版です。無保証で提供します。
+Hayate Browser $version は、動作確認を目的とした実験版です。無保証で提供します。
 法律が許す範囲で、利用によって発生した損害について開発者は責任を負いません。
 
 ### ダウンロード
@@ -162,7 +162,7 @@ SmartScreen やセキュリティ対策ソフトで警告・ブロックが発�
 
 各ファイルはこのページの **Assets** にあります。SHA-256 は **SHA256SUMS**、
 ライセンスは **OPEN_SOURCE_LICENSES.html** と **NATIVE_LICENSE_NOTICES.tar.gz** をご覧ください。
-Kaze のソースは [リリースタグ](https://github.com/$repo/tree/$tag) にあります。
+Hayate のソースは [リリースタグ](https://github.com/$repo/tree/$tag) にあります。
 EOF
 if [[ -n "$changes" ]]; then
     printf '\n### 変更内容\n\n' >> "$scratch/assets/RELEASE_NOTES.md"

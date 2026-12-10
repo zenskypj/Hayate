@@ -38,7 +38,7 @@ Background execution in this implementation is tied to a document; don't design 
 
 ## Evidence and exercises
 
-Use locally written packages and test pages with no external side effects. Record archive hash, exact Kaze commit, platform, enabled/disabled state, manifest version, test URL, request kind, whether the request left the browser, and whether disable/uninstall changed the result. [Content-script matching](../../src/extensions/content_scripts.rs), [execution-world code](../../src/js/runtime/dom/extension_worlds.rs), and [the integration guide](../integrations.md) cover distinct layers.
+Use locally written packages and test pages with no external side effects. Record archive hash, exact Hayate commit, platform, enabled/disabled state, manifest version, test URL, request kind, whether the request left the browser, and whether disable/uninstall changed the result. [Content-script matching](../../src/extensions/content_scripts.rs), [execution-world code](../../src/js/runtime/dom/extension_worlds.rs), and [the integration guide](../integrations.md) cover distinct layers.
 
 1. A content script modifies a paragraph but the extension icon's popup never opens. What is demonstrated? Only the matching content-script path and DOM mutation, not popup handling.
 2. A new version moves a host from optional to required; the string already existed in the manifest. Is consent needed? It is new in (R), so it is a required-set increase.

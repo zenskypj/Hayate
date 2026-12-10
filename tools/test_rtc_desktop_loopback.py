@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise real Kaze UI, renderer process, parent IPC and UDP with no external endpoints.
-Pass a built Kaze executable. Uses GTK Linux Broadway if DISPLAY isn't set.
+"""Exercise real Hayate UI, renderer process, parent IPC and UDP with no external endpoints.
+Pass a built Hayate executable. Uses GTK Linux Broadway if DISPLAY isn't set.
 Runs an isolated profile and ephemeral numeric-loopback HTTP fixture only.
 """
 import argparse
@@ -19,7 +19,7 @@ import time
 from urllib.parse import urlsplit
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>RTC loopback QA</title>
-<body>Kaze RTC test
+<body>Hayate RTC test
 <script>
 function report(s){location.href='/result/'+s;}
 if(typeof RTCPeerConnection!=='function'){report('not-enabled');}
@@ -73,7 +73,7 @@ def run(exe, expect_disabled=False, cross_tab=False):
             descriptions[self.path]=body
             self.send_response(200);self.send_header('Content-Length','0');self.end_headers()
         def log_message(self,*_):pass
-    with tempfile.TemporaryDirectory(prefix='kaze-rtc-desktop-') as root, http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as httpd:
+    with tempfile.TemporaryDirectory(prefix='hayate-rtc-desktop-') as root, http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as httpd:
         origin='http://127.0.0.1:'+str(httpd.server_port)
         env=os.environ.copy()
         for key in ('HOME','XDG_DATA_HOME','XDG_CONFIG_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR'):
@@ -97,7 +97,7 @@ def run(exe, expect_disabled=False, cross_tab=False):
             while time.monotonic()<deadline:
                 try:actual=result.get(timeout=.15);break
                 except queue.Empty:
-                    if proc.poll() is not None:raise RuntimeError('Kaze exited '+str(proc.returncode))
+                    if proc.poll() is not None:raise RuntimeError('Hayate exited '+str(proc.returncode))
             else:raise RuntimeError('No page result before timeout')
             expected='/result/not-enabled' if expect_disabled else '/result/cross-tab-pass' if cross_tab else '/result/pass'
             if actual!=expected:raise RuntimeError('expected '+expected+', got '+actual)

@@ -29,7 +29,7 @@ The contract in [`permissions.rs`](../../src/browser/permissions.rs) is fixed an
 
 One RGB frame is (320 × 240 × 3 = 230,400) bytes; eight per second yield 1,843,200 B/s before encoding or copying. The microphone delivers (16,000 / 10 = 1,600) samples per 100 ms, or 3,200 bytes per chunk. Neither number predicts TURN bandwidth. A raw PCM chunk is not an RTP packet: the PCMU path changes representation and timing before transport.
 
-On Windows x64, Media Foundation helpers provide capture and codec work and WinMM provides playout. Device selection uses the first listed device; Windows N can lack Media Foundation components. On Linux x86-64, Kaze uses system FFmpeg and Bubblewrap for isolated video codecs and `paplay` with a local PulseAudio-compatible server for playout; if required codec isolation cannot be established, it refuses that path. See [Windows capture](../windows-media-capture.md), [Linux codec](../../src/browser/rtc_linux_codec.rs), [Linux playout](../../src/browser/rtc_linux_playout.rs) and [WinMM](../../src/browser/rtc_wave_out.rs).
+On Windows x64, Media Foundation helpers provide capture and codec work and WinMM provides playout. Device selection uses the first listed device; Windows N can lack Media Foundation components. On Linux x86-64, Hayate uses system FFmpeg and Bubblewrap for isolated video codecs and `paplay` with a local PulseAudio-compatible server for playout; if required codec isolation cannot be established, it refuses that path. See [Windows capture](../windows-media-capture.md), [Linux codec](../../src/browser/rtc_linux_codec.rs), [Linux playout](../../src/browser/rtc_linux_playout.rs) and [WinMM](../../src/browser/rtc_wave_out.rs).
 
 ## Signaling is not delivery
 

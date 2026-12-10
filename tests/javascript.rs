@@ -1,4 +1,4 @@
-use kaze::js::{ErrorKind, JsString, Limits, Realm, ScriptPage, Value};
+use hayate::js::{ErrorKind, JsString, Limits, Realm, ScriptPage, Value};
 
 #[test]
 fn own_property_descriptors_preserve_symbols_accessors_and_proxy_order() {
@@ -165,7 +165,7 @@ fn nested_scripts_can_use_a_small_host_stack_and_keep_a_syntax_limit() {
         .spawn(|| {
             let expression = format!("{}42{}", "identity(".repeat(280), ")".repeat(280));
             let source = format!("function identity(x) {{ return x; }} {expression};");
-            kaze::js::check_script(&source).unwrap();
+            hayate::js::check_script(&source).unwrap();
             let mut realm = Realm::new(Limits::default());
             assert_eq!(realm.evaluate(&source).unwrap(), Value::Number(42.0));
             let dynamic = format!("new Function('return {expression}')()");
@@ -173,7 +173,7 @@ fn nested_scripts_can_use_a_small_host_stack_and_keep_a_syntax_limit() {
             let statements = format!("{}42;{}", "{".repeat(280), "}".repeat(280));
             assert_eq!(realm.evaluate(&statements).unwrap(), Value::Number(42.0));
             let excessive = format!("{}42{}", "identity(".repeat(600), ")".repeat(600));
-            let error = kaze::js::check_script(&excessive).unwrap_err();
+            let error = hayate::js::check_script(&excessive).unwrap_err();
             assert_eq!(error.kind, ErrorKind::Syntax);
             assert_eq!(error.message, "syntax nesting limit exceeded");
         })
@@ -629,8 +629,8 @@ fn classes_inherit_from_arrays_and_support_super_and_accessors() {
         )
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
-    assert!(kaze::js::check_script("class Bad { constructor() {} constructor() {} }").is_err());
-    assert!(kaze::js::check_script("class Bad { method() { super(); } }").is_err());
+    assert!(hayate::js::check_script("class Bad { constructor() {} constructor() {} }").is_err());
+    assert!(hayate::js::check_script("class Bad { method() { super(); } }").is_err());
 }
 
 #[test]
@@ -1227,7 +1227,7 @@ fn parser_handles_nested_scripts_written_into_input() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let document = page.document();
     let body = document
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -1235,7 +1235,7 @@ fn parser_handles_nested_scripts_written_into_input() {
         .children
         .iter()
         .filter_map(|&child| match &document.node(child).kind {
-            kaze::html::NodeKind::Text(value) => Some(value.as_str()),
+            hayate::html::NodeKind::Text(value) => Some(value.as_str()),
             _ => None,
         })
         .collect::<String>();
@@ -1801,11 +1801,11 @@ fn optional_chains_skip_the_rest_of_the_chain_and_preserve_method_receivers() {
         "new Target?.()",
     ] {
         assert_eq!(
-            kaze::js::check_script(source).unwrap_err().kind,
+            hayate::js::check_script(source).unwrap_err().kind,
             ErrorKind::Syntax
         );
     }
-    assert!(kaze::js::check_script("new (target?.constructor)();").is_ok());
+    assert!(hayate::js::check_script("new (target?.constructor)();").is_ok());
 }
 
 #[test]
@@ -1827,7 +1827,7 @@ b` === 'a\nb';
     assert_eq!(result, Value::Boolean(true));
     for invalid in [r"`\xZ`", r"`\1`", r"`a${1`", "`${}`", "obj?.prop`text`"] {
         assert_eq!(
-            kaze::js::check_script(invalid).unwrap_err().kind,
+            hayate::js::check_script(invalid).unwrap_err().kind,
             ErrorKind::Syntax
         );
     }
@@ -1864,7 +1864,7 @@ fn tagged_templates_reuse_immutable_arrays_and_pass_raw_substitutions() {
 
 #[test]
 fn media_queries_share_css_matching_and_notify_when_the_viewport_crosses_thresholds() {
-    use kaze::css::Viewport;
+    use hayate::css::Viewport;
 
     let mut page = ScriptPage::parse_at_viewport(
         r#"<!doctype html>
@@ -1942,12 +1942,12 @@ fn custom_events_follow_dom_phases_and_preserve_synchronous_dispatch() {
         const outer = document.getElementById("outer");
         const inner = document.getElementById("inner");
         const payload = { count: 42 };
-        const event = new CustomEvent("kaze", { bubbles: true, composed: true, cancelable: true, detail: payload });
+        const event = new CustomEvent("hayate", { bubbles: true, composed: true, cancelable: true, detail: payload });
         const order = [];
         if (!(inner instanceof EventTarget) || !(event instanceof Event) ||
             event.target !== null || event.eventPhase !== Event.NONE || event.isTrusted)
             throw "invalid initial event";
-        const add = (target, label, phase, capture) => target.addEventListener("kaze", function(e) {
+        const add = (target, label, phase, capture) => target.addEventListener("hayate", function(e) {
             if (e !== event || e.detail !== payload || e.target !== inner ||
                 e.currentTarget !== this || e.eventPhase !== phase || !e.composed ||
                 e.composedPath()[0] !== inner || e.composedPath()[1] !== outer ||
@@ -1959,13 +1959,13 @@ fn custom_events_follow_dom_phases_and_preserve_synchronous_dispatch() {
         add(outer, "outer", Event.CAPTURING_PHASE, true);
         add(inner, "target-bubble", Event.AT_TARGET, false);
         add(inner, "target-capture", Event.AT_TARGET, true);
-        outer.addEventListener("kaze", e => {
+        outer.addEventListener("hayate", e => {
             if (e.defaultPrevented) throw "passive listener canceled";
             e.preventDefault();
             order.push("cancel");
             queueMicrotask(() => console.log("microtask", order.join(",")));
         });
-        inner.addEventListener("kaze", e => e.preventDefault(), { passive: true });
+        inner.addEventListener("hayate", e => e.preventDefault(), { passive: true });
         if (inner.dispatchEvent(event) || !event.defaultPrevented || event.currentTarget !== null ||
             event.eventPhase !== Event.NONE || event.composedPath().length !== 0)
             throw "invalid dispatch result";
@@ -2364,7 +2364,7 @@ fn mutation_observers_batch_dom_changes_in_microtask_order() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2416,7 +2416,7 @@ fn canvas_uses_css_fonts_and_measures_ink_and_spacing() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2478,7 +2478,7 @@ fn loop_bindings_stay_per_iteration_only_when_captured() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2511,7 +2511,7 @@ fn the_root_scroll_box_reports_overflowing_content() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2571,7 +2571,7 @@ fn repeated_style_and_geometry_reads_stay_cheap_and_fresh() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2605,7 +2605,7 @@ fn scripts_can_shadow_host_globals_with_lexical_declarations() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2653,7 +2653,7 @@ fn element_animate_interpolates_and_finishes() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(
         page.document()
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .find(|(_, node)| node.name() == Some("body"))
             .unwrap()
             .1
@@ -2742,7 +2742,7 @@ fn logical_border_longhands_map_to_physical_sides() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2808,7 +2808,7 @@ fn path2d_accepts_svg_path_data_and_fills_with_the_current_transform() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2861,7 +2861,7 @@ fn intl_segmenter_and_clipboard_item_match_the_platform_shapes() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -2942,7 +2942,7 @@ fn offscreen_canvas_and_image_bitmap_round_trip_through_draw_image() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -3016,7 +3016,7 @@ fn canvas_draws_images_and_honours_clip_and_alpha() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -3154,7 +3154,7 @@ fn report_error_dispatches_a_cancelable_error_event_without_throwing() {
 
 #[test]
 fn intersection_observers_deliver_crossings_after_layout_in_a_separate_task() {
-    use kaze::{css::Viewport, raster::RasterMeasurer};
+    use hayate::{css::Viewport, raster::RasterMeasurer};
 
     let viewport = Viewport {
         width: 320.0,
@@ -3268,12 +3268,12 @@ fn resize_observers_report_box_geometry_and_relayout_before_paint() {
         "##,
         Limits::default(),
     );
-    let mut measure = kaze::raster::RasterMeasurer::new().unwrap();
-    let layout = page.render_layout(kaze::css::Viewport::default(), &mut measure);
+    let mut measure = hayate::raster::RasterMeasurer::new().unwrap();
+    let layout = page.render_layout(hayate::css::Viewport::default(), &mut measure);
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -3333,7 +3333,7 @@ fn generator_delegation_preserves_iterator_protocol() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -3421,7 +3421,7 @@ fn private_elements_remain_lexical_and_check_the_receiver() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -3754,7 +3754,7 @@ fn for_of_keeps_its_iterator_and_bindings_across_suspension() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     let doc = page.document();
     let body = doc
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .find(|(_, node)| node.name() == Some("body"))
         .unwrap()
         .1;
@@ -4674,7 +4674,7 @@ fn websocket_handshake_send_receive_and_close() {
         let _ = page.evaluate("0");
         let doc = page.document();
         let body = doc
-            .walk(kaze::html::Document::ROOT)
+            .walk(hayate::html::Document::ROOT)
             .find(|(_, node)| node.name() == Some("body"))
             .unwrap()
             .1;

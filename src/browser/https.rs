@@ -24,7 +24,8 @@ pub(super) fn local(url: &Url) -> bool {
 }
 
 pub(super) fn internal(url: &Url) -> bool {
-    url.scheme() == "kaze" && matches!(url.path(), "https-warning" | "https-continue" | "tls-error")
+    url.scheme() == "hayate"
+        && matches!(url.path(), "https-warning" | "https-continue" | "tls-error")
 }
 
 fn escape(value: &str) -> String {
@@ -54,14 +55,14 @@ impl Policy {
     }
 
     pub(super) fn continue_url(&self, url: &Url, source: Option<&Url>) -> Option<Url> {
-        if url.scheme() != "kaze" || url.path() != "https-continue" {
+        if url.scheme() != "hayate" || url.path() != "https-continue" {
             return None;
         }
         let token = url
             .query_pairs()
             .find_map(|(name, value)| (name == "token").then(|| value.into_owned()))?;
         let source = source?;
-        if source.scheme() != "kaze"
+        if source.scheme() != "hayate"
             || source.path() != "https-warning"
             || source.query() != Some(&format!("token={token}"))
         {
@@ -101,13 +102,13 @@ impl Policy {
             r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>安全な接続を確認できません</title>
             <style>body{{font:18px sans-serif;max-width:750px;margin:60px auto;padding:24px}}a{{display:inline-block;padding:16px}}</style>
             <h1>安全な接続を確認できません</h1><p>{}</p><p>HTTPS のみモードで接続できませんでした。HTTP では入力した情報を第三者が読み取る可能性があります。</p>
-            <p>{}</p><a href="kaze:home">戻る</a><a href="kaze:https-continue?token={token}">このサイトに HTTP で続行する</a>
+            <p>{}</p><a href="hayate:home">戻る</a><a href="hayate:https-continue?token={token}">このサイトに HTTP で続行する</a>
             <p>この許可は現在のタブのセッションだけで有効です。フォームの POST 内容は再送信しません。</p></html>"#,
             escape(target.as_str()),
             escape(detail)
         );
         Ok(Page::internal(
-            Url::parse(&format!("kaze:https-warning?token={token}")).unwrap(),
+            Url::parse(&format!("hayate:https-warning?token={token}")).unwrap(),
             markup,
         ))
     }
@@ -115,9 +116,9 @@ impl Policy {
 
 pub(super) fn tls_error(target: &Url, detail: &str) -> Page {
     Page::internal(
-        Url::parse("kaze:tls-error").unwrap(),
+        Url::parse("hayate:tls-error").unwrap(),
         format!(
-            "<!doctype html><html lang=ja><meta charset=utf-8><title>TLS 接続エラー</title><h1>安全な接続を確立できません</h1><p>{}</p><p>{}</p><p>証明書の検証を省略して接続することはできません。</p><a href=\"kaze:home\">新しいタブへ</a></html>",
+            "<!doctype html><html lang=ja><meta charset=utf-8><title>TLS 接続エラー</title><h1>安全な接続を確立できません</h1><p>{}</p><p>{}</p><p>証明書の検証を省略して接続することはできません。</p><a href=\"hayate:home\">新しいタブへ</a></html>",
             escape(target.as_str()),
             escape(detail)
         ),

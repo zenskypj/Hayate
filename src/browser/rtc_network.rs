@@ -585,7 +585,7 @@ mod call_tests {
             "c=IN IP4 0.0.0.0\r\na=setup:actpass\r\na=fingerprint:sha-256 {fp}\r\na=ice-ufrag:ABCD\r\na=ice-pwd:abcdefghijklmnopqrstuvwxyz\r\n"
         );
         let raw = format!(
-            "v=0\r\no=- 123 456 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1 2\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\n{trans}a=mid:0\r\na=rtcp-mux\r\na=rtcp-rsize\r\na=sendrecv\r\na=rtpmap:0 PCMU/8000\r\na=ssrc:4321 cname:kaze\r\na=candidate:12 1 udp 1234 8.8.8.8 40010 typ relay\r\na=candidate:12 2 udp 1233 8.8.8.8 40010 typ relay\r\na=end-of-candidates\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\n{trans}a=mid:1\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n{trans}a=mid:2\r\na=sctp-port:5000\r\n"
+            "v=0\r\no=- 123 456 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1 2\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\n{trans}a=mid:0\r\na=rtcp-mux\r\na=rtcp-rsize\r\na=sendrecv\r\na=rtpmap:0 PCMU/8000\r\na=ssrc:4321 cname:hayate\r\na=candidate:12 1 udp 1234 8.8.8.8 40010 typ relay\r\na=candidate:12 2 udp 1233 8.8.8.8 40010 typ relay\r\na=end-of-candidates\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\n{trans}a=mid:1\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n{trans}a=mid:2\r\na=sctp-port:5000\r\n"
         );
         // Real gatherers can attach a session-level fingerprint and expose local
         // related addresses. Only the locally-minted export route strips these.

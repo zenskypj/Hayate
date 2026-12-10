@@ -29,10 +29,10 @@ impl Widgets {
             let strip = gtk_box_new(BOX_HORIZONTAL, 0);
             let add_button = Icon::Add.button(c"新しいタブ (Ctrl+T)");
             let search_button = Icon::Next.button(c"タブを検索 (Ctrl+Shift+A)");
-            gtk_widget_set_name(bar, c"kaze-tabs".as_ptr());
-            gtk_widget_set_name(scroll, c"kaze-tab-strip".as_ptr());
-            gtk_widget_set_name(add_button, c"kaze-new-tab".as_ptr());
-            style_class(search_button, c"kaze-tool-button");
+            gtk_widget_set_name(bar, c"hayate-tabs".as_ptr());
+            gtk_widget_set_name(scroll, c"hayate-tab-strip".as_ptr());
+            gtk_widget_set_name(add_button, c"hayate-new-tab".as_ptr());
+            style_class(search_button, c"hayate-tool-button");
             gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
             gtk_box_pack_start(strip, add_button, 0, 0, 0);
             gtk_container_add(scroll, strip);

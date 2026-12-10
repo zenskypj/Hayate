@@ -10,7 +10,7 @@
 #define CAPTURE_FPS 8
 #define CAPTURE_RATE 16000
 
-static int kaze_frame(const uint8_t *input, size_t length, unsigned width, unsigned height,
+static int hayate_frame(const uint8_t *input, size_t length, unsigned width, unsigned height,
                       int32_t stride, uint8_t rgb[CAPTURE_H*CAPTURE_W*3]) {
     if (!width || !height || width > 16384 || height > 16384) return 0;
     uint64_t pitch = stride < 0 ? (uint64_t)(-(int64_t)stride) : (uint64_t)stride;
@@ -28,7 +28,7 @@ static int kaze_frame(const uint8_t *input, size_t length, unsigned width, unsig
     return 1;
 }
 
-static int kaze_pcm(FILE *sink, const uint8_t *input, size_t length,
+static int hayate_pcm(FILE *sink, const uint8_t *input, size_t length,
                     unsigned channels, unsigned rate, unsigned *phase) {
     if (!channels || channels>32 || !rate || rate>384000 || length%(channels*2)) return 0;
     for (size_t i=0; i<length; i+=channels*2) {

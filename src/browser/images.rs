@@ -64,7 +64,7 @@ impl PendingImages {
                 Arc::clone(&load.rules),
             );
             let _ = std::thread::Builder::new()
-                .name("kaze-image".into())
+                .name("hayate-image".into())
                 .spawn(move || {
                     while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
                         let index = next.fetch_add(1, Ordering::Relaxed);

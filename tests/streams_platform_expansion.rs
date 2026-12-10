@@ -1,4 +1,4 @@
-use kaze::js::{Limits, ScriptPage, Value};
+use hayate::js::{Limits, ScriptPage, Value};
 
 fn run(source: &str) -> Vec<String> {
     let mut page = ScriptPage::parse("<!doctype html><body></body>", Limits::default());

@@ -10,11 +10,11 @@ Capture and a remote call are separate. A trusted HTTPS page can ask for local c
 
 ## Try loopback without opening a device
 
-Set `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787` in the environment launching Kaze if your test server uses that exact HTTP origin. Supply its actual port; `localhost` is not the numeric origin in this example. Turn the setting off and restart to return to normal. Browser defaults do not expose the experimental peer interface. To run the existing synthetic data-channel test on Linux after building:
+Set `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787` in the environment launching Hayate if your test server uses that exact HTTP origin. Supply its actual port; `localhost` is not the numeric origin in this example. Turn the setting off and restart to return to normal. Browser defaults do not expose the experimental peer interface. To run the existing synthetic data-channel test on Linux after building:
 
 ```sh
-python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --cross-tab
-python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --disabled
+python3 tools/test_rtc_desktop_loopback.py target/debug/hayate --cross-tab
+python3 tools/test_rtc_desktop_loopback.py target/debug/hayate --disabled
 ```
 
 The first opens two independent tabs and checks data exchange. The second checks that the interface is absent without enabling the test origin; neither opens your real microphone or camera.

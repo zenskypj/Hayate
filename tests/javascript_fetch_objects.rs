@@ -1,4 +1,4 @@
-use kaze::js::{Limits, Realm, Value};
+use hayate::js::{Limits, Realm, Value};
 
 fn check(source: &str) -> Value {
     Realm::new(Limits::default()).evaluate(source).unwrap()
@@ -40,7 +40,7 @@ fn headers_constructor_and_mutation_follow_the_fetch_standard() {
 
 #[test]
 fn file_extends_blob_with_name_and_last_modified() {
-    let mut page = kaze::js::ScriptPage::parse("<body></body>", Limits::default());
+    let mut page = hayate::js::ScriptPage::parse("<body></body>", Limits::default());
     let result = page
         .evaluate(
             r#"
@@ -60,7 +60,7 @@ fn file_extends_blob_with_name_and_last_modified() {
 }
 #[test]
 fn file_preserves_line_endings_unless_native_is_requested() {
-    let mut page = kaze::js::ScriptPage::parse("<body></body>", Limits::default());
+    let mut page = hayate::js::ScriptPage::parse("<body></body>", Limits::default());
     let native_size = if cfg!(windows) { 9 } else { 6 };
     let result = page
         .evaluate(&format!(

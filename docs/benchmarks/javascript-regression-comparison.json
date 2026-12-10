@@ -38,7 +38,7 @@
         "failures": []
       },
       {
-        "name": "unittests src/bin/kaze-css-worker.rs",
+        "name": "unittests src/bin/hayate-css-worker.rs",
         "counts": {
           "passed": 0,
           "failed": 0,
@@ -584,7 +584,7 @@
         "failures": []
       },
       {
-        "name": "Doc-tests kaze",
+        "name": "Doc-tests hayate",
         "counts": {
           "passed": 0,
           "failed": 0,
@@ -1306,7 +1306,7 @@
         "failures": []
       },
       {
-        "name": "unittests src/bin/kaze-css-worker.rs",
+        "name": "unittests src/bin/hayate-css-worker.rs",
         "counts": {
           "passed": 0,
           "failed": 0,
@@ -1801,7 +1801,7 @@
         "failures": []
       },
       {
-        "name": "Doc-tests kaze",
+        "name": "Doc-tests hayate",
         "counts": {
           "passed": 0,
           "failed": 0,

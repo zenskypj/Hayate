@@ -134,8 +134,8 @@ impl ManagedRelay {
                 listener: "44.0.0.1:3478".parse().unwrap(),
                 first_port: 42000,
                 last_port: 42099,
-                username: "kaze-local-test".into(),
-                credential: "kaze-isolated-fixture".into(),
+                username: "hayate-local-test".into(),
+                credential: "hayate-isolated-fixture".into(),
             })
             .unwrap(),
         )

@@ -3,12 +3,12 @@
 ## Extensions
 
 1. Open an extension's listing on Firefox Add-ons or the Chrome Web Store. **拡張機能を保存** saves the package; **拡張機能をインストール** requests installation. Saving alone does not enable it.
-2. Read the requested sites and API permissions. Allow only an extension you trust. Optional permissions are not granted by this installation flow. Use `kaze:extensions` to enable, disable or remove entries; an update requesting more rights may be left disabled pending review.
+2. Read the requested sites and API permissions. Allow only an extension you trust. Optional permissions are not granted by this installation flow. Use `hayate:extensions` to enable, disable or remove entries; an update requesting more rights may be left disabled pending review.
 3. Check the exact operation on a test page. MV2/MV3 manifest inspection, matching top-level content scripts, some background execution and static declarativeNetRequest have implementations. This does not imply full compatibility with either store or every extension.
 
 The store installer verifies package identity and signatures. Content scripts have a separate JavaScript world but share the page DOM. Background work is attached to a document, not a persistent cross-tab service. Blocking webRequest is wired to selected resource paths; it does not cover all page fetch/XHR or CSS backgrounds. Several API names exist without full behavior, including parts of tabs, alarms, privacy, DNS, ports and storage-area separation. Popup UI and automatic update support are not equivalent to a production extension platform.
 
-For local work on your own code: `kaze --inspect-extension ./my-extension` examines the manifest; `kaze --run-extension ./my-extension` exercises its background path in isolation. Do not use this command to run untrusted packages. `kaze --list-extensions` emits JSON, and `--enable-extension`, `--disable-extension` and `--remove-extension` take `<chrome|firefox> <id>`.
+For local work on your own code: `hayate --inspect-extension ./my-extension` examines the manifest; `hayate --run-extension ./my-extension` exercises its background path in isolation. Do not use this command to run untrusted packages. `hayate --list-extensions` emits JSON, and `--enable-extension`, `--disable-extension` and `--remove-extension` take `<chrome|firefox> <id>`.
 
 ## Site apps
 

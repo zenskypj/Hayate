@@ -60,7 +60,7 @@ impl PendingFonts {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
         std::thread::Builder::new()
-            .name("kaze-web-font".into())
+            .name("hayate-web-font".into())
             .spawn(move || {
                 let mut budget = DOCUMENT_FONT_LIMIT;
                 for (key, face) in request {

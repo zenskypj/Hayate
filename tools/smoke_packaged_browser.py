@@ -83,6 +83,13 @@ def verify_render(data):
 
 def run(args):
     binary = args.binary.resolve()
+    # The existing Windows workflow invokes the upgrade alias. Check that it
+    # contains the same bytes, then exercise the executable the new shortcut uses.
+    if sys.platform == "win32" and binary.name.lower() == "kaze.exe":
+        renamed = binary.with_name("hayate.exe")
+        if renamed.read_bytes() != binary.read_bytes():
+            raise ValueError("legacy and canonical Windows executables differ")
+        binary = renamed
     fixture = Path(__file__).resolve().parent / "ci/package-smoke.html"
     args.output.mkdir(parents=True, exist_ok=True)
     screenshot = (args.output / "render.png").resolve()
@@ -100,7 +107,7 @@ def run(args):
     ready_file.unlink(missing_ok=True)
     environment = dict(os.environ, KAZE_PACKAGE_SMOKE_REPORT=str(ready_file))
     with (args.output / "desktop.log").open("w", encoding="utf-8") as log:
-        process = subprocess.Popen([str(binary), "--private", "kaze:licenses"], stdout=log,
+        process = subprocess.Popen([str(binary), "--private", "hayate:licenses"], stdout=log,
                                    stderr=subprocess.STDOUT, env=environment,
                                    start_new_session=sys.platform != "win32")
         try:
@@ -108,12 +115,12 @@ def run(args):
             while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise ValueError(f"desktop exited during startup: {process.returncode}")
-                if ready_file.is_file() and ready_file.read_bytes() == b"kaze:licenses\n":
+                if ready_file.is_file() and ready_file.read_bytes() == b"hayate:licenses\n":
                     break
                 time.sleep(0.1)
             else:
                 raise ValueError("desktop did not paint the local licenses page")
-            report["desktop"] = {"page": "kaze:licenses", "mapped": True, "worker_painted": True}
+            report["desktop"] = {"page": "hayate:licenses", "mapped": True, "worker_painted": True}
         finally:
             if sys.platform == "win32":
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],

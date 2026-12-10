@@ -3,15 +3,15 @@
 #include <commctrl.h>
 #include "setup.h"
 
-IDI_KAZE ICON "kaze-icon.ico"
+IDI_KAZE ICON "hayate-icon.ico"
 1 RT_MANIFEST "setup.manifest"
 
 IDD_SETUP DIALOGEX 0, 0, 350, 270
 STYLE DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Kaze Browser セットアップ"
+CAPTION "Hayate Browser セットアップ"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Kaze Browser", IDC_HEADING, 20, 19, 184, 27
+    LTEXT "Hayate Browser", IDC_HEADING, 20, 19, 184, 27
     LTEXT "現在のユーザーにインストールします。管理者権限は不要です。", IDC_DESCRIPTION, 20, 52, 181, 29
     CONTROL "", IDC_ART, "Static", SS_OWNERDRAW, 202, 5, 132, 84
     LTEXT "インストール先 (&D)", IDC_DESTINATION_LABEL, 20, 106, 310, 12

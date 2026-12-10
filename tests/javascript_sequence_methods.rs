@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn regexp_lookahead_and_backreferences_work_through_string_methods() {
@@ -137,7 +137,7 @@ fn search_positions_are_utf16_offsets_and_concat_preserves_holes() {
 }
 #[test]
 fn string_match_uses_regexp_captures_global_matches_and_symbol_dispatch() {
-    let result = kaze::js::Realm::default()
+    let result = hayate::js::Realm::default()
         .evaluate(
             r#"
         const single = 'abc'.match('(b)');
@@ -154,5 +154,5 @@ fn string_match_uses_regexp_captures_global_matches_and_symbol_dispatch() {
     "#,
         )
         .unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
 }

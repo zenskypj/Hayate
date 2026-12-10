@@ -24,7 +24,7 @@ impl Widgets {
         unsafe {
             let popover = gtk_popover_new(anchor);
             gtk_popover_set_modal(popover, 0);
-            gtk_widget_set_name(popover, c"kaze-menu".as_ptr());
+            gtk_widget_set_name(popover, c"hayate-menu".as_ptr());
             let panel = gtk_box_new(BOX_VERTICAL, 6);
             gtk_widget_set_size_request(panel, 420, -1);
             gtk_container_add(popover, panel);

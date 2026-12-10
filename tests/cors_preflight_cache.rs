@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kaze::browser::{Network, Page};
+use hayate::browser::{Network, Page};
 
 #[derive(Default)]
 struct Counts {

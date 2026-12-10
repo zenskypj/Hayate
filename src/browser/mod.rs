@@ -77,11 +77,11 @@ use crate::{
 };
 
 pub(crate) const USER_AGENT: &str = concat!(
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Kaze/",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Hayate/",
     env!("CARGO_PKG_VERSION")
 );
 
-const HOME: &str = "kaze:home";
+const HOME: &str = "hayate:home";
 const SETTINGS_PAGE: &str = "settings";
 const LICENSES_PAGE: &str = "licenses";
 const EXTENSIONS_PAGE: &str = "extensions";
@@ -140,6 +140,22 @@ impl From<ureq::Error> for LoadError {
     }
 }
 
+#[cfg(test)]
+mod branding_tests {
+    #[test]
+    fn legacy_internal_addresses_use_the_new_scheme_and_existing_allowlist() {
+        for old in [
+            "kaze:home",
+            "KAZE:licenses",
+            "kaze:settings?section=privacy",
+        ] {
+            let new = format!("hayate:{}", &old[5..]);
+            assert_eq!(super::address(old).unwrap(), super::address(&new).unwrap());
+        }
+        assert!(super::address("kaze:unknown").is_err());
+    }
+}
+
 pub fn address(input: &str) -> Result<Url, LoadError> {
     address_with_search(input, &Settings::default())
 }
@@ -153,7 +169,13 @@ pub(crate) fn address_with_search(input: &str, preferences: &Settings) -> Result
         return Ok(preferences.search_url(query.trim()));
     }
     let lower = input.to_ascii_lowercase();
+    // Normalize legacy browser addresses only at the address input boundary.
+    // The existing allowlist still validates the resulting internal URL.
     if lower.starts_with("kaze:") {
+        let input = format!("hayate:{}", &input[5..]);
+        return validate(Url::parse(&input).map_err(|_| LoadError::InvalidAddress)?);
+    }
+    if lower.starts_with("hayate:") {
         return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
     }
     if lower.starts_with("http:") || lower.starts_with("https:") {
@@ -186,15 +208,15 @@ fn home_url() -> Url {
 }
 
 fn is_settings(url: &Url) -> bool {
-    url.scheme() == "kaze" && url.path() == SETTINGS_PAGE
+    url.scheme() == "hayate" && url.path() == SETTINGS_PAGE
 }
 
 fn is_licenses(url: &Url) -> bool {
-    url.scheme() == "kaze" && url.path() == LICENSES_PAGE
+    url.scheme() == "hayate" && url.path() == LICENSES_PAGE
 }
 
 fn is_extensions(url: &Url) -> bool {
-    url.scheme() == "kaze" && url.path() == EXTENSIONS_PAGE
+    url.scheme() == "hayate" && url.path() == EXTENSIONS_PAGE
 }
 
 fn validate(url: Url) -> Result<Url, LoadError> {
@@ -571,7 +593,7 @@ impl Page {
     pub fn title(&self) -> String {
         let title = self.document().title(Document::ROOT);
         if title.is_empty() {
-            self.url.host_str().unwrap_or("Kaze Browser").to_owned()
+            self.url.host_str().unwrap_or("Hayate Browser").to_owned()
         } else {
             title.chars().take(256).collect()
         }
@@ -736,7 +758,7 @@ impl Network {
         if profile.join("extensions/registry.sqlite3").is_file()
             && let Err(error) = crate::extensions::registry::Registry::open(profile)
         {
-            eprintln!("Kaze extension profile: {error}");
+            eprintln!("Hayate extension profile: {error}");
         }
         self.extension_rules = Some(Arc::new(ProfileRules::new(profile)));
         self
@@ -756,7 +778,7 @@ impl Network {
     }
 
     pub(crate) fn extension_resource(&self, url: &Url) -> Option<(String, Vec<u8>)> {
-        if !matches!(url.scheme(), "moz-extension" | "kaze-extension") {
+        if !matches!(url.scheme(), "moz-extension" | "hayate-extension") {
             return None;
         }
         self.extension_rules
@@ -994,7 +1016,7 @@ impl Network {
         if frame.is_none() {
             crate::diagnostics::set_page_url(&url);
         }
-        if url.scheme() == "kaze" && url.path() == "https-continue" {
+        if url.scheme() == "hayate" && url.path() == "https-continue" {
             let target = self
                 .https
                 .continue_url(&url, initiator.as_ref())
@@ -2452,7 +2474,7 @@ mod loading_tests {
         for input in [
             "https://example.org/path",
             "http://localhost:8765/",
-            "kaze:settings",
+            "hayate:settings",
         ] {
             assert_eq!(
                 address_with_search(input, &settings).unwrap().as_str(),

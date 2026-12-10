@@ -5,7 +5,7 @@
 
 use std::{env, time::Instant};
 
-use kaze::js::{Limits, Realm, Value};
+use hayate::js::{Limits, Realm, Value};
 
 fn positive_argument(arguments: &[String], index: usize, default: usize) -> usize {
     let value = arguments.get(index).map_or(default, |text| {

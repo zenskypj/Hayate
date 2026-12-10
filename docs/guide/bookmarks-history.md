@@ -18,6 +18,6 @@ Deleting the history doesn't remove bookmarks. Deleting a bookmark doesn't delet
 
 ## Restart and check what came back
 
-Close Kaze normally after bookmarking anything important. Start the app without passing it a specific address. Kaze may reopen eligible tabs, including their selection, zoom and scroll positions; passing in an address separately does not trigger that restore. A tab reopened after a form submission is loaded fresh, without sending the form again.
+Close Hayate normally after bookmarking anything important. Start the app without passing it a specific address. Hayate may reopen eligible tabs, including their selection, zoom and scroll positions; passing in an address separately does not trigger that restore. A tab reopened after a form submission is loaded fresh, without sending the form again.
 
 The visible page is not a backup of a draft. Don't rely on restore, duplicate, or closed-tab reopening to get an unfinished application back. If you enabled background suspension, a discarded tab can reload when selected rather than resuming exactly where it was. Suspension is off by default. Turn it back off in **Tabs and bookmarks** if a page you need keeps reloading.

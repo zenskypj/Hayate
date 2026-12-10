@@ -5,7 +5,7 @@ fn render(html: &str, width: u32, height: u32) -> image::RgbImage {
     let source = directory.path().join("page.html");
     let output = directory.path().join("page.png");
     std::fs::write(&source, html).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_kaze"))
+    let status = Command::new(env!("CARGO_BIN_EXE_hayate"))
         .arg("--render-html")
         .arg(&source)
         .arg(&output)

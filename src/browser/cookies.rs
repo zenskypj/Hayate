@@ -190,13 +190,13 @@ impl CookieJar {
         });
         let weak = Arc::downgrade(&jar);
         std::thread::Builder::new()
-            .name("kaze-cookie-save".into())
+            .name("hayate-cookie-save".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     let Some(jar) = weak.upgrade() else { break };
                     if let Err(error) = jar.flush() {
-                        eprintln!("Kaze Cookie save: {error}");
+                        eprintln!("Hayate Cookie save: {error}");
                     }
                 }
             })?;
@@ -274,7 +274,7 @@ impl CookieJar {
 impl Drop for CookieJar {
     fn drop(&mut self) {
         if let Err(error) = self.flush() {
-            eprintln!("Kaze Cookie save: {error}");
+            eprintln!("Hayate Cookie save: {error}");
         }
     }
 }

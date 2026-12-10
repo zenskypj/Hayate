@@ -190,7 +190,7 @@ impl Realm {
                 };
                 let style_delay = delay + clock;
                 self.animation_counter = self.animation_counter.wrapping_add(1);
-                let name = format!("kaze-anim-{}", self.animation_counter);
+                let name = format!("hayate-anim-{}", self.animation_counter);
                 let css = keyframes_css(&name, &frames);
                 let style_node = self.insert_generated_style(&css)?;
                 let finished = self.host_promise()?;

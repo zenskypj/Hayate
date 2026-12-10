@@ -1,25 +1,25 @@
-#kaze-tabs {
+#hayate-tabs {
   background-color: #e5efec;
   padding: 4px 6px 4px 8px;
 }
-#kaze-tab-strip, #kaze-tab-strip viewport { background-color: transparent; border: 0; }
-#kaze-tabs, #kaze-toolbar, #kaze-status, #kaze-library, #kaze-downloads, #kaze-find, #kaze-menu {
+#hayate-tab-strip, #hayate-tab-strip viewport { background-color: transparent; border: 0; }
+#hayate-tabs, #hayate-toolbar, #hayate-status, #hayate-library, #hayate-downloads, #hayate-find, #hayate-menu {
   font-family: "Noto Sans JP", "Yu Gothic UI", sans-serif;
 }
-.kaze-tab {
+.hayate-tab {
   background-color: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
   margin-right: 4px;
   padding: 0 3px 0 6px;
 }
-.kaze-tab:hover { background-color: #d8e6e2; }
-.kaze-tab.active {
+.hayate-tab:hover { background-color: #d8e6e2; }
+.hayate-tab.active {
   background-image: linear-gradient(to right, #d1ebe2, #fcfdfa 76%);
   border-color: #b7d6cd;
   box-shadow: inset 0 -2px #5aa99b;
 }
-.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab {
+.hayate-tab-button, .hayate-tab-close, .hayate-tool-button, #hayate-new-tab {
   background: transparent;
   color: #4f6864;
   border: 1px solid transparent;
@@ -30,36 +30,36 @@
   min-width: 24px;
   padding: 2px 5px;
 }
-.kaze-tab-button { font-weight: 500; font-size: 12px; }
-.active .kaze-tab-button { color: #172e2b; font-weight: 600; }
-.kaze-tab-close { color: #4f6864; padding: 2px 5px; }
-.kaze-tab-button:hover, .kaze-tab-close:hover, .kaze-tool-button:hover, #kaze-new-tab:hover {
+.hayate-tab-button { font-weight: 500; font-size: 12px; }
+.active .hayate-tab-button { color: #172e2b; font-weight: 600; }
+.hayate-tab-close { color: #4f6864; padding: 2px 5px; }
+.hayate-tab-button:hover, .hayate-tab-close:hover, .hayate-tool-button:hover, #hayate-new-tab:hover {
   background-color: #edf4f1;
 }
-.kaze-tab:hover .kaze-tab-button:hover, .kaze-tab:hover .kaze-tab-close:hover {
+.hayate-tab:hover .hayate-tab-button:hover, .hayate-tab:hover .hayate-tab-close:hover {
   background-color: #d9e5e0;
 }
-.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus {
+.hayate-tab-button:focus, .hayate-tab-close:focus, .hayate-tool-button:focus, #hayate-new-tab:focus {
   border-color: #17796d;
 }
-.kaze-tool-button:disabled { color: #859d98; }
-.kaze-tool-button { font-size: 15px; }
-#kaze-new-tab { font-size: 19px; font-weight: 500; margin-left: 4px; }
-#kaze-tabs.vertical-tabs {
+.hayate-tool-button:disabled { color: #859d98; }
+.hayate-tool-button { font-size: 15px; }
+#hayate-new-tab { font-size: 19px; font-weight: 500; margin-left: 4px; }
+#hayate-tabs.vertical-tabs {
   min-width: 188px;
   padding: 8px;
 }
-.vertical-tabs .kaze-tab {
+.vertical-tabs .hayate-tab {
   margin: 0 0 4px;
 }
-.vertical-tabs #kaze-new-tab { margin: 0 0 4px; }
-#kaze-toolbar {
+.vertical-tabs #hayate-new-tab { margin: 0 0 4px; }
+#hayate-toolbar {
   background-color: #e5efec;
   border-bottom: 1px solid #c8dbd4;
   padding: 3px 8px 6px;
   min-height: 34px;
 }
-#kaze-address {
+#hayate-address {
   background: #fcfdfa;
   color: #172e2b;
   border: 1px solid #c5d7d0;
@@ -69,13 +69,13 @@
   box-shadow: none;
   font-size: 13px;
 }
-#kaze-address:focus { border-color: #17796d; box-shadow: inset 0 0 0 1px #17796d; }
-#kaze-address progress { background-color: #17796d; border-color: #17796d; }
-#kaze-connection { min-width: 25px; min-height: 24px; padding: 1px 4px; }
-#kaze-address-bookmark { min-width: 24px; min-height: 24px; padding: 1px 4px; }
-#kaze-address-bookmark.saved { color: #17796d; }
-#kaze-bookmarks-bar { background: #edf4f1; border-bottom: 1px solid #d9e5e0; padding: 2px 8px; }
-.kaze-bookmark-item {
+#hayate-address:focus { border-color: #17796d; box-shadow: inset 0 0 0 1px #17796d; }
+#hayate-address progress { background-color: #17796d; border-color: #17796d; }
+#hayate-connection { min-width: 25px; min-height: 24px; padding: 1px 4px; }
+#hayate-address-bookmark { min-width: 24px; min-height: 24px; padding: 1px 4px; }
+#hayate-address-bookmark.saved { color: #17796d; }
+#hayate-bookmarks-bar { background: #edf4f1; border-bottom: 1px solid #d9e5e0; padding: 2px 8px; }
+.hayate-bookmark-item {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -84,12 +84,12 @@
   padding: 3px 9px;
   font-size: 12px;
 }
-.kaze-bookmark-item:hover { background: #edf4f1; }
-.kaze-bookmark-item:focus { border-color: #17796d; }
-#kaze-bookmarks-bar.compact { padding: 0 6px; }
-#kaze-bookmarks-bar.compact .kaze-bookmark-item { padding: 1px 6px; }
-#kaze-bookmarks-bar.compact .kaze-tool-button { min-height: 20px; padding: 0 4px; }
-#kaze-status {
+.hayate-bookmark-item:hover { background: #edf4f1; }
+.hayate-bookmark-item:focus { border-color: #17796d; }
+#hayate-bookmarks-bar.compact { padding: 0 6px; }
+#hayate-bookmarks-bar.compact .hayate-bookmark-item { padding: 1px 6px; }
+#hayate-bookmarks-bar.compact .hayate-tool-button { min-height: 20px; padding: 0 4px; }
+#hayate-status {
   background-color: #172e2b;
   color: #d9e5e0;
   border: 1px solid #172e2b;
@@ -99,12 +99,12 @@
   font-size: 12px;
 }
 
-#kaze-library {
+#hayate-library {
   background: #fcfdfa;
   color: #172e2b;
   padding: 10px;
 }
-#kaze-library .kaze-library-row {
+#hayate-library .hayate-library-row {
   background: transparent;
   color: #172e2b;
   border: 1px solid transparent;
@@ -112,33 +112,33 @@
   box-shadow: none;
   padding: 6px 8px;
 }
-#kaze-library .kaze-library-row:hover { background: #edf4f1; }
-#kaze-library .kaze-library-row:focus { border-color: #17796d; }
-#kaze-library .kaze-library-empty { color: #4f6864; padding: 18px; }
+#hayate-library .hayate-library-row:hover { background: #edf4f1; }
+#hayate-library .hayate-library-row:focus { border-color: #17796d; }
+#hayate-library .hayate-library-empty { color: #4f6864; padding: 18px; }
 
-#kaze-find {
+#hayate-find {
   background-color: #edf4f1;
   color: #172e2b;
   border-bottom: 1px solid #d9e5e0;
   padding: 4px 10px;
 }
-#kaze-find entry {
+#hayate-find entry {
   min-height: 26px;
   border-radius: 999px;
 }
 
-#kaze-downloads {
+#hayate-downloads {
   background-color: #fcfdfa;
   color: #172e2b;
   padding: 12px;
 }
 
-#kaze-menu {
+#hayate-menu {
   background: #fcfdfa;
   color: #172e2b;
   padding: 6px;
 }
-#kaze-menu .kaze-menu-item {
+#hayate-menu .hayate-menu-item {
   background: transparent;
   color: #172e2b;
   border: 1px solid transparent;
@@ -148,25 +148,25 @@
   padding: 8px 12px;
   font-size: 13px;
 }
-#kaze-menu .kaze-menu-item:hover { background: #edf4f1; }
-#kaze-menu .kaze-menu-action { min-height: 23px; padding: 4px 9px; }
-#kaze-menu .kaze-menu-zoom { padding: 1px 7px 1px 9px; }
-#kaze-menu .kaze-menu-zoom button { min-height: 22px; min-width: 22px; padding: 2px 4px; }
-#kaze-menu .kaze-menu-shortcut { color: #4f6864; font-size: 11px; }
-#kaze-menu .kaze-menu-divider { min-height: 1px; background: #d9e5e0; margin: 3px 8px; }
-#kaze-menu .kaze-menu-back { font-weight: 600; }
-#kaze-menu .kaze-menu-item:focus { border-color: #17796d; }
-#kaze-menu list { background: transparent; }
-#kaze-menu list row {
+#hayate-menu .hayate-menu-item:hover { background: #edf4f1; }
+#hayate-menu .hayate-menu-action { min-height: 23px; padding: 4px 9px; }
+#hayate-menu .hayate-menu-zoom { padding: 1px 7px 1px 9px; }
+#hayate-menu .hayate-menu-zoom button { min-height: 22px; min-width: 22px; padding: 2px 4px; }
+#hayate-menu .hayate-menu-shortcut { color: #4f6864; font-size: 11px; }
+#hayate-menu .hayate-menu-divider { min-height: 1px; background: #d9e5e0; margin: 3px 8px; }
+#hayate-menu .hayate-menu-back { font-weight: 600; }
+#hayate-menu .hayate-menu-item:focus { border-color: #17796d; }
+#hayate-menu list { background: transparent; }
+#hayate-menu list row {
   border-radius: 8px;
   padding: 0 8px;
   color: #172e2b;
 }
-#kaze-menu list row:hover { background: #edf4f1; }
-#kaze-menu list row:selected { background: #d4ebe4; color: #115c53; }
-#kaze-menu list row:selected label { color: #115c53; }
+#hayate-menu list row:hover { background: #edf4f1; }
+#hayate-menu list row:selected { background: #d4ebe4; color: #115c53; }
+#hayate-menu list row:selected label { color: #115c53; }
 
-#kaze-window-titlebar {
+#hayate-window-titlebar {
   background: #e5efec;
   border: 0;
   border-radius: 0;
@@ -175,14 +175,14 @@
   padding: 0 5px 0 0;
 }
 
-#kaze-window-titlebar #kaze-tabs {
+#hayate-window-titlebar #hayate-tabs {
   padding-left: 8px;
   padding-right: 0;
 }
 /* HTML and CSS paint the field; GTK handles editing, IME and the select menu. */
-entry.kaze-page-control,
-textview.kaze-page-control,
-textview.kaze-page-control text {
+entry.hayate-page-control,
+textview.hayate-page-control,
+textview.hayate-page-control text {
     color: transparent;
     background-color: transparent;
     background-image: none;
@@ -196,31 +196,31 @@ textview.kaze-page-control text {
     min-height: 0;
 }
 
-entry.kaze-page-control selection,
-textview.kaze-page-control text selection {
+entry.hayate-page-control selection,
+textview.hayate-page-control text selection {
     color: transparent;
     background-color: rgba(51, 112, 206, 0.28);
 }
 
-.kaze-choice-popover { padding: 6px; border-radius: 14px; background: #fcfdfa; color: #172e2b; }
-.kaze-choice-popover list { background: transparent; color: inherit; }
-.kaze-choice-popover row { min-height: 34px; padding: 2px 12px; border-radius: 8px; }
-.kaze-choice-popover row:hover { background: #edf4f1; }
-.kaze-choice-popover row:selected { background: #d4ebe4; color: #115c53; }
-.kaze-choice-popover row:selected label { color: #115c53; }
+.hayate-choice-popover { padding: 6px; border-radius: 14px; background: #fcfdfa; color: #172e2b; }
+.hayate-choice-popover list { background: transparent; color: inherit; }
+.hayate-choice-popover row { min-height: 34px; padding: 2px 12px; border-radius: 8px; }
+.hayate-choice-popover row:hover { background: #edf4f1; }
+.hayate-choice-popover row:selected { background: #d4ebe4; color: #115c53; }
+.hayate-choice-popover row:selected label { color: #115c53; }
 
-#kaze-agent-sidebar {
+#hayate-agent-sidebar {
   padding: 10px;
   border-left: 1px solid alpha(currentColor, 0.18);
 }
 
-.kaze-tab.discarded { opacity: 0.55; }
+.hayate-tab.discarded { opacity: 0.55; }
 
-#kaze-site-popover { padding: 8px; background: #fcfdfa; color: #172e2b; }
-#kaze-site-title { font-weight: 600; }
+#hayate-site-popover { padding: 8px; background: #fcfdfa; color: #172e2b; }
+#hayate-site-title { font-weight: 600; }
 
-#kaze-permissions-title { font-weight: 600; }
-.kaze-permission-unavailable { color: #4f6864; }
-#kaze-site-notice { padding: 12px; background: #fcfdfa; color: #172e2b; }
+#hayate-permissions-title { font-weight: 600; }
+.hayate-permission-unavailable { color: #4f6864; }
+#hayate-site-notice { padding: 12px; background: #fcfdfa; color: #172e2b; }
 
-.kaze-tool-button.kaze-capture-active { background: #8b3025; color: #ffffff; font-size: 12px; }
+.hayate-tool-button.hayate-capture-active { background: #8b3025; color: #ffffff; font-size: 12px; }

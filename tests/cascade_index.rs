@@ -1,4 +1,4 @@
-use kaze::{
+use hayate::{
     css::{Cascade, Component, Token},
     html::parse,
 };

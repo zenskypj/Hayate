@@ -23,7 +23,7 @@ DOM の変更を調べるなら「`querySelector` が存在する」は判定条
 | 表示内容 | 保存済みの文書 | 再検証して再利用した同じ文書 |
 | サーバーが確認できること | GET は合計1回 | GET は合計2回、うち1回が条件付き |
 
-タイトルだけ、または新しく受け取った本文量だけを見ても区別できません。[Kaze の試験](../../tests/http_cache.rs)ではリクエスト、ヘッダー、本文量まで記録し、ETag の試験では no-cache を指定して再検証を要求します。`repeated_navigation_reduces_body_transfer_against_no_store`、`fresh_navigation_avoids_transport_and_revalidation_reuses_the_document` を追ってください。`Cache-Control: no-store` で同じように再利用されないことも対照になります。
+タイトルだけ、または新しく受け取った本文量だけを見ても区別できません。[Hayate の試験](../../tests/http_cache.rs)ではリクエスト、ヘッダー、本文量まで記録し、ETag の試験では no-cache を指定して再検証を要求します。`repeated_navigation_reduces_body_transfer_against_no_store`、`fresh_navigation_avoids_transport_and_revalidation_reuses_the_document` を追ってください。`Cache-Control: no-store` で同じように再利用されないことも対照になります。
 
 ```sh
 cargo test --locked --offline --test http_cache -- \

@@ -1,6 +1,6 @@
 //! ECMA-262 Promise combinators and Promise.prototype.finally:
 //! https://tc39.es/ecma262/2026/multipage/control-abstraction-objects.html
-use kaze::js::{ErrorKind, Limits, Realm, Value};
+use hayate::js::{ErrorKind, Limits, Realm, Value};
 
 fn check_after_jobs(setup: &str, check: &str) {
     let mut realm = Realm::default();

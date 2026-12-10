@@ -91,7 +91,7 @@ impl Load<'_> {
             match parse_isolated_stylesheet(source) {
                 Ok(sheet) => sheet,
                 Err(error) => {
-                    eprintln!("Kaze stylesheet worker: {error}");
+                    eprintln!("Hayate stylesheet worker: {error}");
                     return None;
                 }
             }

@@ -352,7 +352,7 @@ impl Realm {
             let worker_mailbox = mailbox.clone();
             let parent_mailbox = Arc::downgrade(&self.windows.own);
             thread::Builder::new()
-                .name("kaze-web-worker".into())
+                .name("hayate-web-worker".into())
                 .spawn(move || {
                     let _permit = permit;
                     run_worker(

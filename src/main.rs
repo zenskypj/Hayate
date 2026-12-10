@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-use kaze::{
+use hayate::{
     css::Viewport,
     html::{Document, FragmentContext, Namespace, NodeKind},
     js::{Limits, Realm, ScriptPage},
@@ -66,7 +66,9 @@ fn dump(document: &Document) {
                     .iter()
                     .map(|attr| {
                         let name = match attr.namespace.as_ref() {
-                            Some(kaze::html::AttributeNamespace::Xmlns) if attr.name == "xmlns" => {
+                            Some(hayate::html::AttributeNamespace::Xmlns)
+                                if attr.name == "xmlns" =>
+                            {
                                 "xmlns xmlns".into()
                             }
                             Some(_) => attr.name.replacen(':', " ", 1),
@@ -134,17 +136,17 @@ fn probe_url(
     pre_script: Option<&OsStr>,
     script: Option<&OsStr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let viewport = Viewport {
         width: 1000.0,
         height: 800.0,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let network = kaze::browser::Network::default()
+    let network = hayate::browser::Network::default()
         .with_default_extension_profile()
         .with_viewport(viewport)
         .with_isolated_processing();
-    let mut page = network.load(kaze::browser::address(url)?, &cancel)?;
+    let mut page = network.load(hayate::browser::address(url)?, &cancel)?;
     println!("Probed {}", page.url());
     pump_page(
         &network,
@@ -212,8 +214,8 @@ fn report_page(scripts: &mut ScriptPage) {
 }
 
 fn pump_page(
-    network: &kaze::browser::Network,
-    page: &mut kaze::browser::Page,
+    network: &hayate::browser::Network,
+    page: &mut hayate::browser::Page,
     viewport: Viewport,
     budget: std::time::Duration,
 ) {
@@ -223,7 +225,7 @@ fn pump_page(
     let mut measure = match RasterMeasurer::new() {
         Ok(measure) => measure,
         Err(error) => {
-            eprintln!("Kaze: {error}");
+            eprintln!("Hayate: {error}");
             return;
         }
     };
@@ -267,9 +269,9 @@ fn render_url(
     script: Option<&OsStr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let viewport = viewport(dimensions)?;
-    kaze::fonts::initialize();
-    let url = kaze::browser::address(url)?;
-    let network = kaze::browser::Network::default()
+    hayate::fonts::initialize();
+    let url = hayate::browser::address(url)?;
+    let network = hayate::browser::Network::default()
         .with_default_extension_profile()
         .with_viewport(viewport)
         .with_isolated_processing();
@@ -424,7 +426,7 @@ fn render_html(
     dimensions: &[std::ffi::OsString],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let viewport = viewport(dimensions)?;
-    kaze::fonts::initialize();
+    hayate::fonts::initialize();
     let source = read_input(path)?;
     let mut page = ScriptPage::parse_at_viewport(&source, Limits::default(), viewport);
     run_page_tasks(&mut page, std::time::Duration::from_secs(1));
@@ -483,7 +485,7 @@ fn configure_diagnostic_options(arguments: &mut Vec<std::ffi::OsString>) -> Resu
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1).collect::<Vec<_>>();
     if let Err(error) = configure_diagnostic_options(&mut arguments) {
-        eprintln!("Kaze: {error}");
+        eprintln!("Hayate: {error}");
         return ExitCode::FAILURE;
     }
     let worker = arguments
@@ -491,15 +493,15 @@ fn main() -> ExitCode {
         .is_some_and(|arg| arg == "--engine-worker" || arg == "--sandbox-worker");
     let private =
         arguments.iter().any(|arg| arg == "--private") || env::var_os("KAZE_PRIVATE").is_some();
-    kaze::diagnostics::initialize(worker, private);
-    kaze::diagnostics::set_page_url(&url::Url::parse("about:blank").unwrap());
-    let _diagnostic_flush = kaze::diagnostics::FlushOnExit;
+    hayate::diagnostics::initialize(worker, private);
+    hayate::diagnostics::set_page_url(&url::Url::parse("about:blank").unwrap());
+    let _diagnostic_flush = hayate::diagnostics::FlushOnExit;
     #[cfg(windows)]
     if arguments == ["--prepare-installed-worker"] {
         let result = sandbox::prepare_installed_worker();
         let report = match &result {
             Ok(()) => String::from("CSS and page AppContainer workers passed isolation checks."),
-            Err(error) => format!("Kaze Windows sandbox: {error}"),
+            Err(error) => format!("Hayate Windows sandbox: {error}"),
         };
         if let Ok(executable) = env::current_exe()
             && let Some(directory) = executable.parent().and_then(std::path::Path::parent)
@@ -531,7 +533,7 @@ fn main() -> ExitCode {
             return match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("Kaze page sandbox: {error}");
+                    eprintln!("Hayate page sandbox: {error}");
                     ExitCode::FAILURE
                 }
             };
@@ -539,10 +541,10 @@ fn main() -> ExitCode {
     }
     match arguments.split_first() {
         Some((flag, args)) if flag == "--engine-worker" => {
-            return match kaze::desktop::run_engine_worker(args) {
+            return match hayate::desktop::run_engine_worker(args) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("Kaze page engine: {error}");
+                    eprintln!("Hayate page engine: {error}");
                     ExitCode::FAILURE
                 }
             };
@@ -556,7 +558,7 @@ fn main() -> ExitCode {
 
 fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
     let report = |error| {
-        eprintln!("Kaze sandbox: {error}");
+        eprintln!("Hayate sandbox: {error}");
         ExitCode::FAILURE
     };
     let flags = match arguments {
@@ -567,7 +569,7 @@ fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
         if let Err(error) = sandbox::restrict() {
             return report(error.to_string());
         }
-        return match kaze::resources::run_image_worker(io::stdin().lock(), io::stdout().lock()) {
+        return match hayate::resources::run_image_worker(io::stdin().lock(), io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };
@@ -576,7 +578,7 @@ fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
         if let Err(error) = sandbox::restrict() {
             return report(error.to_string());
         }
-        return match kaze::pdf::run_pdf_worker(io::stdin().lock(), io::stdout().lock()) {
+        return match hayate::pdf::run_pdf_worker(io::stdin().lock(), io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };
@@ -585,7 +587,7 @@ fn sandboxed(arguments: &[std::ffi::OsString], worker: bool) -> ExitCode {
         if let Err(error) = sandbox::restrict() {
             return report(error.to_string());
         }
-        return match kaze::css::run_stylesheet_worker(io::stdin().lock(), io::stdout().lock()) {
+        return match hayate::css::run_stylesheet_worker(io::stdin().lock(), io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => report(error.to_string()),
         };
@@ -679,7 +681,7 @@ fn run_extension_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    use kaze::extensions::registry::{InstallOutcome, Registry};
+    use hayate::extensions::registry::{InstallOutcome, Registry};
     use serde_json::json;
 
     match arguments {
@@ -692,7 +694,7 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
             let listing = url::Url::parse(&listing.to_string_lossy())?;
             let mut registry = Registry::open_default()?;
             let cancel = std::sync::atomic::AtomicBool::new(false);
-            let prepared = kaze::browser::Network::default().prepare_extension_install(
+            let prepared = hayate::browser::Network::default().prepare_extension_install(
                 &listing,
                 &mut registry,
                 &cancel,
@@ -769,7 +771,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        return match kaze::desktop::run_private(addresses) {
+        return match hayate::desktop::run_private(addresses) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -787,7 +789,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         return match manage_extensions(arguments) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -798,7 +800,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         let result = (|| {
             let url = url::Url::parse(&listing.to_string_lossy())?;
             let output = std::path::absolute(path)?;
-            kaze::browser::Network::default().download_extension(
+            hayate::browser::Network::default().download_extension(
                 &url,
                 &output,
                 &std::sync::atomic::AtomicBool::new(false),
@@ -807,7 +809,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -815,16 +817,16 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
     if let [flag, path] = arguments
         && flag == "--run-extension"
     {
-        return match kaze::extensions::background_packet(std::path::Path::new(path))
+        return match hayate::extensions::background_packet(std::path::Path::new(path))
             .and_then(|packet| sandbox::run(&["--extension-packet".into(), "-".into()], &packet))
         {
             Ok(status) if status.success() => ExitCode::SUCCESS,
             Ok(status) => {
-                eprintln!("Kaze: extension worker returned {status}");
+                eprintln!("Hayate: extension worker returned {status}");
                 ExitCode::FAILURE
             }
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -832,13 +834,13 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
     if let [flag, path] = arguments
         && flag == "--inspect-extension"
     {
-        return match kaze::extensions::manifest(std::path::Path::new(path)) {
+        return match hayate::extensions::manifest(std::path::Path::new(path)) {
             Ok(manifest) => {
                 println!("{manifest:#}");
                 ExitCode::SUCCESS
             }
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -856,10 +858,10 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             .skip(skip)
             .map(|value| value.to_string_lossy().into_owned())
             .collect();
-        return match kaze::desktop::run(addresses) {
+        return match hayate::desktop::run(addresses) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -899,7 +901,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             }
         }
         let Some(url) = url else {
-            eprintln!("Kaze: expected an address for --probe-url");
+            eprintln!("Hayate: expected an address for --probe-url");
             return ExitCode::FAILURE;
         };
         return match probe_url(
@@ -912,7 +914,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -924,7 +926,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         return match render_url(&url.to_string_lossy(), output, dimensions, None) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -944,7 +946,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -957,7 +959,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         return match render_html(path, output, dimensions) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -967,12 +969,12 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             let input = match read_input(path) {
                 Ok(input) => input,
                 Err(error) => {
-                    eprintln!("Kaze: {error}");
+                    eprintln!("Hayate: {error}");
                     return ExitCode::FAILURE;
                 }
             };
             if flag == "--check-js" {
-                return match kaze::js::check_script(&input) {
+                return match hayate::js::check_script(&input) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("{error}");
@@ -988,7 +990,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
                 }
                 return match result {
                     Ok(value) => {
-                        if value != kaze::js::Value::Undefined {
+                        if value != hayate::js::Value::Undefined {
                             println!("{}", realm.describe(&value));
                         }
                         ExitCode::SUCCESS
@@ -1030,17 +1032,17 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         let source = read_input(path);
         match source {
             Ok(source) => {
-                dump(&kaze::html::parse_input(&source, fragment, scripting));
+                dump(&hayate::html::parse_input(&source, fragment, scripting));
                 ExitCode::SUCCESS
             }
             Err(error) => {
-                eprintln!("Kaze: {error}");
+                eprintln!("Hayate: {error}");
                 ExitCode::FAILURE
             }
         }
     } else {
         println!(
-            "Kaze engine {}\nGlobal options: --log-unsupported <output.jsonl> [--log-unsupported-full-urls]\nUsage: kaze [--private] [--browse] [address ...]\n       kaze [--script-off] (--parse-html <path|-> | --parse-fragment <context> <path|->)\n       kaze [--sandbox] (--run-js | --check-js | --run-html) <path|->\n       kaze --render-html <path|-> <output.png> [width [height]]\n       kaze --render-url <url> <output.png> [width [height]]\n       kaze (--inspect-extension | --run-extension) <directory|xpi|crx>\n       kaze --download-extension <store-listing-url> <output-file>\n       kaze --install-extension <store-listing-url> [--yes]\n       kaze --list-extensions\n       kaze (--enable-extension | --disable-extension | --remove-extension) <chrome|firefox> <id>",
+            "Hayate engine {}\nGlobal options: --log-unsupported <output.jsonl> [--log-unsupported-full-urls]\nUsage: hayate [--private] [--browse] [address ...]\n       hayate [--script-off] (--parse-html <path|-> | --parse-fragment <context> <path|->)\n       hayate [--sandbox] (--run-js | --check-js | --run-html) <path|->\n       hayate --render-html <path|-> <output.png> [width [height]]\n       hayate --render-url <url> <output.png> [width [height]]\n       hayate (--inspect-extension | --run-extension) <directory|xpi|crx>\n       hayate --download-extension <store-listing-url> <output-file>\n       hayate --install-extension <store-listing-url> [--yes]\n       hayate --list-extensions\n       hayate (--enable-extension | --disable-extension | --remove-extension) <chrome|firefox> <id>",
             env!("CARGO_PKG_VERSION")
         );
         if arguments.is_empty() || arguments == ["--help"] {

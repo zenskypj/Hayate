@@ -51,7 +51,7 @@
       "candidate": "6368570b4bd2c8809eefa022a6b0fb61c4921b4c7e0a58c72922b0314d869ef5"
     },
     "scope": "CSS cascade microbenchmark only; no Chrome or page-load comparison",
-    "build_isolation": "Saved baseline executable, then cargo clean --release -p kaze in shared target before rebuilding candidate; dependency artifacts reused, project artifacts rebuilt.",
+    "build_isolation": "Saved baseline executable, then cargo clean --release -p hayate in shared target before rebuilding candidate; dependency artifacts reused, project artifacts rebuilt.",
     "measurement_notes": "Sequential processes after build/test completion; baseline/candidate order alternated across 3 rounds; parsing excluded; one warm-up pass per process; 9 samples, 5 passes per sample. No CI timing assertion.",
     "finished_at_utc": "2026-12-08T16:28:14.695661+00:00"
   },

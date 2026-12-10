@@ -89,7 +89,7 @@ mod tests {
     }
 }
 
-const CODEC: &str = "kaze-media-codec.exe";
+const CODEC: &str = "hayate-media-codec.exe";
 const PROFILE_NAME: &str = "KazeBrowser.MediaCodec.1";
 const RGB: usize = 320 * 240 * 3;
 const MAX_AU: usize = 512 * 1024;
@@ -175,7 +175,7 @@ impl WindowsCodec {
         let (cancel, stopped) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("kaze-codec-deadline".into())
+            .name("hayate-codec-deadline".into())
             .spawn(move || {
                 if ready_rx.recv_timeout(std::time::Duration::from_secs(5)) != Ok(true)
                     || matches!(
@@ -193,7 +193,7 @@ impl WindowsCodec {
         let (tx, rx) = mpsc::sync_channel::<WindowsCodecFrame>(3);
         let (out, got) = mpsc::sync_channel(3);
         std::thread::Builder::new()
-            .name("kaze-codec-input".into())
+            .name("hayate-codec-input".into())
             .spawn(move || {
                 while let Ok(f) = rx.recv() {
                     if stdin
@@ -207,7 +207,7 @@ impl WindowsCodec {
                 }
             })?;
         std::thread::Builder::new()
-            .name("kaze-codec-output".into())
+            .name("hayate-codec-output".into())
             .spawn(move || {
                 let mut magic = [0; 4];
                 let ok = stdout.read_exact(&mut magic).is_ok() && &magic == b"KMC1";

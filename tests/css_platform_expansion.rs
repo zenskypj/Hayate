@@ -1,4 +1,4 @@
-use kaze::{
+use hayate::{
     css::{Cascade, Color, ComputedStyle, Font, TransformOp, Viewport},
     html::parse,
     js::{Limits, ScriptPage},

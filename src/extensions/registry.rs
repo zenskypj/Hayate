@@ -45,7 +45,7 @@ pub enum InstallOutcome {
 impl Registry {
     pub fn open_default() -> Result<Self, Box<dyn std::error::Error>> {
         let profile = crate::desktop::page_profile_directory()
-            .ok_or_else(|| io::Error::other("Kaze のプロファイルを特定できません。"))?;
+            .ok_or_else(|| io::Error::other("Hayate のプロファイルを特定できません。"))?;
         Self::open(&profile)
     }
 

@@ -1,4 +1,4 @@
-use kaze::{
+use hayate::{
     css::{Color, Font, Viewport},
     html::{Document, parse},
     js::{Limits, ScriptPage},
@@ -370,9 +370,9 @@ fn position_only_background_resets_button_fill_and_inset_clips_hit_testing() {
 
 #[test]
 fn trailing_emoji_family_does_not_capture_plain_spacing_or_digits() {
-    kaze::fonts::initialize();
-    let mut measure = kaze::raster::RasterMeasurer::new().unwrap();
-    let mut font = kaze::css::ComputedStyle::default().font;
+    hayate::fonts::initialize();
+    let mut measure = hayate::raster::RasterMeasurer::new().unwrap();
+    let mut font = hayate::css::ComputedStyle::default().font;
     font.family = "sans-serif".into();
     let base = [" ", "1", "173,361"].map(|text| measure.measure(&font, text).advance);
     font.family = "sans-serif, Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji".into();
@@ -393,8 +393,8 @@ fn flex_label_fits_its_max_content_width_with_real_font_metrics() {
         <nav><a><b></b><span id=label>すべて</span></a></nav>
         "#,
     );
-    kaze::fonts::initialize();
-    let mut measure = kaze::raster::RasterMeasurer::new().unwrap();
+    hayate::fonts::initialize();
+    let mut measure = hayate::raster::RasterMeasurer::new().unwrap();
     let page = layout(
         &document,
         Viewport {
@@ -908,7 +908,7 @@ fn generated_content_paints_without_becoming_a_dom_element() {
                 === '"More"' && document.querySelectorAll('#label span').length === 1"#
             )
             .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
     let document = script.document();
     let page = calculate(document, 300.0);
@@ -964,15 +964,15 @@ fn resized_image_and_bottom_caption_both_fit_an_anonymous_table_cell() {
         <section><figure id="figure"><figcaption id="caption">図</figcaption>
         <a href="/image"><img id="picture" width="400" height="200"></a></figure></section>"#,
     );
-    let mut resources = kaze::resources::Resources::default();
+    let mut resources = hayate::resources::Resources::default();
     let picture = document.element_by_id("picture").unwrap();
-    let image = kaze::resources::RasterImage::decode(
+    let image = hayate::resources::RasterImage::decode(
         br#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
         <rect width="400" height="200" fill="blue"/></svg>"#,
     )
     .unwrap();
     resources.images.insert(picture, std::sync::Arc::new(image));
-    let page = kaze::layout::layout_with_resources(
+    let page = hayate::layout::layout_with_resources(
         &document,
         &resources,
         Viewport {
@@ -1347,7 +1347,7 @@ fn checkbox_dropdown_uses_live_state_and_the_height_of_its_trigger() {
             "#
         )
         .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
     let opened = page.layout(viewport, &mut Metrics);
     assert_eq!(opened.box_rect(menu).unwrap().y, 32.0);
@@ -1503,7 +1503,7 @@ fn supports_rules_follow_cascade_order_and_match_the_javascript_api() {
     "#
         )
         .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
 }
 
@@ -1589,17 +1589,17 @@ fn rolling_back_layers_restores_longhands_variables_and_inline_fallbacks() {
         width: 500.0,
         height: 200.0,
     };
-    let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
+    let cascade = hayate::css::Cascade::for_viewport(&document, viewport);
     let style = |id| {
         cascade.computed(
             &document,
             document.element_by_id(id).unwrap(),
-            &kaze::css::ComputedStyle::default(),
+            &hayate::css::ComputedStyle::default(),
             16.0,
             viewport,
         )
     };
-    let kaze::css::Size::Length(width) = style("box").width else {
+    let hayate::css::Size::Length(width) = style("box").width else {
         panic!("expected a length")
     };
     assert_eq!(width.resolve(500.0), 20.0);
@@ -1646,7 +1646,7 @@ fn revert_restores_user_agent_values_and_feature_queries_accept_reset_keywords()
     "#
         )
         .unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
 }
 
@@ -1673,7 +1673,7 @@ fn indexed_selectors_preserve_groups_specificity_and_source_order() {
     );
     let page = calculate(&document, 400.0);
     assert_eq!(bounds(&page, &document, "target").width, 120.0);
-    let declarations = kaze::css::Cascade::from_document(&document)
+    let declarations = hayate::css::Cascade::from_document(&document)
         .declarations(&document, document.element_by_id("other").unwrap());
     assert!(declarations.contains_key("width"));
 }
@@ -1702,12 +1702,12 @@ fn font_shorthand_sets_and_resets_longhands() {
         width: 500.0,
         height: 200.0,
     };
-    let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
+    let cascade = hayate::css::Cascade::for_viewport(&document, viewport);
     let style = |id| {
         cascade.computed(
             &document,
             document.element_by_id(id).unwrap(),
-            &kaze::css::ComputedStyle::default(),
+            &hayate::css::ComputedStyle::default(),
             16.0,
             viewport,
         )
@@ -1716,7 +1716,7 @@ fn font_shorthand_sets_and_resets_longhands() {
     assert_eq!(a.font.size, 13.0);
     assert_eq!(a.font.family, "monospace");
     assert_eq!(a.font.weight, 400);
-    assert_eq!(a.line_height, kaze::css::LineHeight::Factor(1.4));
+    assert_eq!(a.line_height, hayate::css::LineHeight::Factor(1.4));
     let b = style("b");
     assert_eq!(b.font.size, 20.0);
     assert_eq!(b.font.family, "DejaVu Serif");
@@ -1740,12 +1740,12 @@ fn visual_properties_reach_computed_style_and_paint() {
         width: 400.0,
         height: 200.0,
     };
-    let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
+    let cascade = hayate::css::Cascade::for_viewport(&document, viewport);
     let style = |id: &str| {
         cascade.computed(
             &document,
             document.element_by_id(id).unwrap(),
-            &kaze::css::ComputedStyle::default(),
+            &hayate::css::ComputedStyle::default(),
             16.0,
             viewport,
         )
@@ -1754,13 +1754,13 @@ fn visual_properties_reach_computed_style_and_paint() {
     assert_eq!(a.opacity, 0.5);
     assert_eq!(
         a.radius,
-        [12.0, 4.0, 12.0, 4.0].map(|px| [kaze::css::Length::px(px); 2])
+        [12.0, 4.0, 12.0, 4.0].map(|px| [hayate::css::Length::px(px); 2])
     );
     let gradient = a.background_image.as_ref().unwrap();
     assert_eq!(gradient.angle, 90.0);
     assert_eq!(gradient.stops[0], (0.0, Color(255, 0, 0, 255)));
     assert_eq!(gradient.stops[1], (1.0, Color(0, 0, 255, 255)));
-    assert_eq!(style("b").object_fit, kaze::css::ObjectFit::Cover);
+    assert_eq!(style("b").object_fit, hayate::css::ObjectFit::Cover);
 
     let page = calculate(&document, 400.0);
     let paint = page
@@ -1861,7 +1861,7 @@ fn transforms_shadow_and_aspect_ratio_reach_layout_and_hit_testing() {
         .unwrap();
     assert_eq!(shadows.len(), 2);
     assert_eq!(shadows[0].blur, 12.0);
-    assert_eq!(shadows[0].offset[1], kaze::css::Length::px(4.0));
+    assert_eq!(shadows[0].offset[1], hayate::css::Length::px(4.0));
     assert_eq!(shadows[1].spread, 1.0);
     assert_eq!(shadows[1].color, Color(255, 0, 0, 255));
 }
@@ -1890,7 +1890,7 @@ fn a_skip_link_clipped_until_focus_is_painted_and_hit_only_when_focused() {
     );
     assert_eq!(
         page.evaluate("let a = document.querySelector('#skip'); a.focus(); document.activeElement === a && document.body.matches(':focus-within');").unwrap(),
-        kaze::js::Value::Boolean(true)
+        hayate::js::Value::Boolean(true)
     );
     assert_eq!(
         page.layout(viewport, &mut Metrics).node_at(90.0, 25.0),
@@ -2144,12 +2144,12 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
     <div id=dark></div><div id=nested></div><div id=unsupported></div><div id=zero></div><div id=env></div>"#,
     );
     let viewport = Viewport::default();
-    let cascade = kaze::css::Cascade::for_viewport(&document, viewport);
+    let cascade = hayate::css::Cascade::for_viewport(&document, viewport);
     let style = |id| {
         cascade.computed(
             &document,
             document.element_by_id(id).unwrap(),
-            &kaze::css::ComputedStyle::default(),
+            &hayate::css::ComputedStyle::default(),
             16.0,
             viewport,
         )

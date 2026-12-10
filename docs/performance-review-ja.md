@@ -10,7 +10,7 @@
 
 ### 提出前の更新: JavaScript の GC は導入済み
 
-上流の [`4dce802`](https://github.com/zenskypj/Kaze/commit/4dce80261fc17b1a3e5772d6e9b11de101f63066) で、mark-and-sweep の GC が導入された。`src/js/runtime/gc.rs` は object と scope の到達可能性を調べ、回収した slot を free list に入れ、次回の割り当てで再利用する。`promises.rs::microtask_checkpoint()` の終端で、割り当て数が閾値に達した場合に回収する。実行中の call frame がある時や初期化中は回収しない。既存 #17 に対する「GC を新規導入する」という提案は、この変更によって実装済みになった。
+上流の [`4dce802`](https://github.com/zenskypj/Hayate/commit/4dce80261fc17b1a3e5772d6e9b11de101f63066) で、mark-and-sweep の GC が導入された。`src/js/runtime/gc.rs` は object と scope の到達可能性を調べ、回収した slot を free list に入れ、次回の割り当てで再利用する。`promises.rs::microtask_checkpoint()` の終端で、割り当て数が閾値に達した場合に回収する。実行中の call frame がある時や初期化中は回収しない。既存 #17 に対する「GC を新規導入する」という提案は、この変更によって実装済みになった。
 
 グローバル、closure、timer、event listener と、複数 task にまたがる割り当てを対象にした回帰テストも追加されている。ただし、これでメモリ回収と仕様対応が完成したとは判定しない。次に扱う項目は以下である。
 
@@ -66,7 +66,7 @@ cargo run --release --locked --example bench_cascade -- separate 2000 2000 5 9
 
 前後比較では同じベンチマークファイルを基準コミットの worktree にコピーし、同じ Rust、依存 lockfile、release 設定、CPU、OS で実行する。`KAZE_TRACE` は双方で無効にし、ビルド時間を測定値に含めない。1 / 100 / 2,000 セレクターを比較し、実行順を入れ替えて複数回測る。ブラウザー全体の速度と混同しないよう、結果の見出しを「CSS cascade microbenchmark」とする。
 
-worktree 間で target directory を共有する場合は、基準版の実行ファイルを別の場所へコピーした後、`cargo clean --release -p kaze` を実行してから候補版をビルドする。パッケージ名と version が同じため、更新時刻によって別 worktree の成果物が再利用される場合がある。実際に Kaze 本体が再 compile されたことと前後の binary SHA を確認する。個別の target directory を使ってもよい。
+worktree 間で target directory を共有する場合は、基準版の実行ファイルを別の場所へコピーした後、`cargo clean --release -p hayate` を実行してから候補版をビルドする。パッケージ名と version が同じため、更新時刻によって別 worktree の成果物が再利用される場合がある。実際に Hayate 本体が再 compile されたことと前後の binary SHA を確認する。個別の target directory を使ってもよい。
 
 統合計測では同一ローカル fixture の screenshot または layout tree を先に比較し、`KAZE_TRACE=1` の `style_ms`、`match_ms`、`sels`、`measure_ms` を採取する。診断モード自体が時間に影響するため、最終的な体感指標は trace 無効でも測る。
 
@@ -106,7 +106,7 @@ CPU・OS・Rust version・commit・binary/source hash、全 36 実行の sample 
 
 ### IPC のサイズ例
 
-1920 × 1080 の ARGB32 フレームは `1920 × 1080 × 4 = 8,294,400 bytes`。Base64 部分だけで `4 × ceil(bytes / 3) = 11,059,200 bytes` になる。仮に毎秒 60 枚を転送すれば約 664 MB/s という計算になるが、これは仮定の帯域量であり、現在の Kaze がこの頻度で転送できる、または常時転送しているという測定結果ではない。実際のタイル寸法、再描画回数、画面倍率、overscan をログに残して評価する。
+1920 × 1080 の ARGB32 フレームは `1920 × 1080 × 4 = 8,294,400 bytes`。Base64 部分だけで `4 × ceil(bytes / 3) = 11,059,200 bytes` になる。仮に毎秒 60 枚を転送すれば約 664 MB/s という計算になるが、これは仮定の帯域量であり、現在の Hayate がこの頻度で転送できる、または常時転送しているという測定結果ではない。実際のタイル寸法、再描画回数、画面倍率、overscan をログに残して評価する。
 
 ## Chrome に近づける順序
 
@@ -117,7 +117,7 @@ CPU・OS・Rust version・commit・binary/source hash、全 36 実行の sample 
 5. compositor thread と property tree を導入し、対象を絞った GPU 合成を行う。GPU を使うだけでは、毎フレームの DOM / CSS / layout の計算は消えない。
 6. 導入済み GC の stress test、不要な強い保持の解消、弱参照の回収と停止時間計測を先に進める。次に AST から bytecode への変換と、実行 frame の root を明確にした interpreter を作る。property access の profile に基づいて shape / inline cache を入れ、それでも CPU の主要因が JS なら baseline JIT を検討する。書き込みバリアを要する世代別・incremental GC は、正確な root と mutation の管理が整ってから導入する。#5 の背景タブ休止・timer / animation 抑制は、この手順と並行して進められる。
 
-[Chromium の RenderingNG 設計](https://developer.chrome.com/docs/chromium/renderingng-architecture)は style、layout、pre-paint、paint、raster、compositing を分け、不要な段階を省略する。この考え方を Kaze の現在の不変 `LayoutPage` とタイル設計に接続できる。[property tree と fragment 等のデータ構造](https://developer.chrome.com/docs/chromium/renderingng-data-structures)は、段階間の無効化境界を設計する参考になる。
+[Chromium の RenderingNG 設計](https://developer.chrome.com/docs/chromium/renderingng-architecture)は style、layout、pre-paint、paint、raster、compositing を分け、不要な段階を省略する。この考え方を Hayate の現在の不変 `LayoutPage` とタイル設計に接続できる。[property tree と fragment 等のデータ構造](https://developer.chrome.com/docs/chromium/renderingng-data-structures)は、段階間の無効化境界を設計する参考になる。
 
 ## 評価セットと完了基準
 
@@ -131,7 +131,7 @@ CPU・OS・Rust version・commit・binary/source hash、全 36 実行の sample 
 | Navigation | cold / warm、同一サイト再訪、戻る・進む | DNS / connect / TLS / download / parse / style / layout / first frame |
 | JS | Test262 で対応確認済みの workload、DOM 更新を含む SPA | wall time、task latency、heap plateau、GC pause |
 
-Chrome 比は release build、同じ viewport・font・ページ内容・ネットワーク条件で計測し、Kaze が同じ処理と描画を完了するケースだけ比較する。全テストの成功率と速度の両方を出す。[Speedometer](https://browserbench.org/Speedometer3.1/)は Web アプリ応答性の統合評価に適するが、未対応 API によって workload が省略された場合はスコアを比較しない。60 Hz なら 1 frame の予算は約 16.7 ms、120 Hz なら約 8.3 ms という目安を使い、中央値だけでなく遅い frame を確認する。
+Chrome 比は release build、同じ viewport・font・ページ内容・ネットワーク条件で計測し、Hayate が同じ処理と描画を完了するケースだけ比較する。全テストの成功率と速度の両方を出す。[Speedometer](https://browserbench.org/Speedometer3.1/)は Web アプリ応答性の統合評価に適するが、未対応 API によって workload が省略された場合はスコアを比較しない。60 Hz なら 1 frame の予算は約 16.7 ms、120 Hz なら約 8.3 ms という目安を使い、中央値だけでなく遅い frame を確認する。
 
 ## 参考一次資料
 

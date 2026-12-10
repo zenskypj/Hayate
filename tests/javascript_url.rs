@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn url_and_search_params_stay_live_across_mutations() {
@@ -55,7 +55,7 @@ fn url_and_search_params_stay_live_across_mutations() {
 }
 #[test]
 fn uri_functions_preserve_reserved_escapes_and_reject_invalid_encoding() {
-    let mut realm = kaze::js::Realm::default();
+    let mut realm = hayate::js::Realm::default();
     let result = realm
         .evaluate(
             r#"
@@ -77,5 +77,5 @@ fn uri_functions_preserve_reserved_escapes_and_reject_invalid_encoding() {
     "#,
         )
         .unwrap();
-    assert_eq!(result, kaze::js::Value::Boolean(true));
+    assert_eq!(result, hayate::js::Value::Boolean(true));
 }

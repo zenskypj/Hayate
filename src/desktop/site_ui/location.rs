@@ -37,7 +37,7 @@ impl Job {
         let worker = cancellable.clone();
         let (send, receiver) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("kaze-geoclue".into())
+            .name("hayate-geoclue".into())
             .spawn(move || {
                 let outcome =
                     locate(&worker, precise).map_or(Outcome::Unavailable, Outcome::Position);

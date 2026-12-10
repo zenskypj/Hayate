@@ -25,7 +25,7 @@ Consider a fresh cache entry containing a 200 response and an expired entry with
 | Text shown | Stored document | Stored document reused after revalidation |
 | What the server can attest | Received one GET | Received two GETs, one conditional |
 
-A test that observes only the rendered title or counts only new body bytes cannot distinguish these paths. [The Kaze cache fixture](../../tests/http_cache.rs) records requests, headers and body bytes, and uses an explicit no-cache response to force the ETag revalidation; look for `repeated_navigation_reduces_body_transfer_against_no_store` and `fresh_navigation_avoids_transport_and_revalidation_reuses_the_document`. An additional negative control with `Cache-Control: no-store` should not exhibit the same reuse behavior.
+A test that observes only the rendered title or counts only new body bytes cannot distinguish these paths. [The Hayate cache fixture](../../tests/http_cache.rs) records requests, headers and body bytes, and uses an explicit no-cache response to force the ETag revalidation; look for `repeated_navigation_reduces_body_transfer_against_no_store` and `fresh_navigation_avoids_transport_and_revalidation_reuses_the_document`. An additional negative control with `Cache-Control: no-store` should not exhibit the same reuse behavior.
 
 ```sh
 cargo test --locked --offline --test http_cache -- \

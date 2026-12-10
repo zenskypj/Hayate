@@ -10,7 +10,7 @@
 
 ## Bring over a supported export
 
-1. Export only accounts you own or are authorized to handle. Kaze accepts common browser **CSV/TSV** exports plus **Bitwarden JSON**, **1Password 1PUX**, and **KeePass 2 XML** in supported forms. It won't read arbitrary encrypted profile databases. An export may contain plaintext passwords: choose a private local folder, not a cloud drive, shared directory, or chat.
+1. Export only accounts you own or are authorized to handle. Hayate accepts common browser **CSV/TSV** exports plus **Bitwarden JSON**, **1Password 1PUX**, and **KeePass 2 XML** in supported forms. It won't read arbitrary encrypted profile databases. An export may contain plaintext passwords: choose a private local folder, not a cloud drive, shared directory, or chat.
 2. In **Password manager → Import** (パスワードマネージャー → インポート), choose **Pick a file** (ファイルを選ぶ). Use the file option rather than putting secrets on a clipboard with history or sync.
 3. In **Review logins to import** (取り込むログインを確認), check counts for new entries, exact duplicates, conflicting passwords, and unsupported/incomplete entries. Existing items are not overwritten. Leave **Add differing passwords as separate entries** (異なるパスワードも別の項目として追加) off unless you really need both.
 4. Choose **Encrypt and import** (暗号化して取り込む). Open the manager again to check a few entries and test one low-stakes sign-in at its correct address. Keep the original manager usable until you've verified access, then remove temporary export copies you no longer need. Importing doesn't change a password at the site.

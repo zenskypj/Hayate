@@ -20,14 +20,14 @@ tag=v$version
 deadline=$((SECONDS + limit))
 
 while ((SECONDS < deadline)); do
-    if gh release view "$tag" --repo zenskypj/Kaze --json assets >/dev/null 2>&1; then
+    if gh release view "$tag" --repo zenskypj/Hayate --json assets >/dev/null 2>&1; then
         assets="$root/dist/releases/$tag"
         if [[ -f "$assets/SHA256SUMS" ]]; then
             (cd "$assets" && sha256sum --quiet -c SHA256SUMS)
         else
             echo "warning: $assets/SHA256SUMS is missing; GitHub assets are published" >&2
         fi
-        printf 'Published https://github.com/zenskypj/Kaze/releases/tag/%s\n' "$tag"
+        printf 'Published https://github.com/zenskypj/Hayate/releases/tag/%s\n' "$tag"
         exit 0
     fi
     sleep 10

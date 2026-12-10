@@ -135,7 +135,7 @@ impl DocumentPeer {
         let (packet_tx, packets) = mpsc::channel(32);
         let (stop, done) = oneshot::channel();
         std::thread::Builder::new()
-            .name("kaze-rtc-local".into())
+            .name("hayate-rtc-local".into())
             .spawn(move || {
                 let _lease = lease;
                 let rt = match tokio::runtime::Builder::new_current_thread()
@@ -449,7 +449,7 @@ async fn actor(
                         }
                         let label = match c {
                             Command::NamedChannel(s) => s,
-                            _ => "kaze".into(),
+                            _ => "hayate".into(),
                         };
                         if channel.is_some() {
                             return Err("channel already exists".into());

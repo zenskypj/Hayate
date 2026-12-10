@@ -74,7 +74,7 @@ HEADER = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>オープンソースライセンス – Kaze Browser</title>
+<title>オープンソースライセンス – Hayate Browser</title>
 <style>
 html { background: #fff; color: #202124; font: 16px/1.5 system-ui, sans-serif }
 body { margin: 0; padding: 24px }
@@ -91,8 +91,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .875em/1.5 monospace
 </head>
 <body><main>
 <h1>オープンソースライセンス</h1>
-<p><a href="#kaze">Kaze Browser</a> · <a href="#assets">同梱素材</a> · <a href="#rust">Rust 依存ライブラリ</a></p>
-<h2 id="kaze">Kaze Browser</h2>
+<p><a href="#hayate">Hayate Browser</a> · <a href="#assets">同梱素材</a> · <a href="#rust">Rust 依存ライブラリ</a></p>
+<h2 id="hayate">Hayate Browser</h2>
 """
 
 
@@ -116,7 +116,7 @@ def render(report):
     for license in report["licenses"]:
         for item in license["used_by"]:
             crate = item["crate"]
-            if crate["name"] == "kaze":
+            if crate["name"] == "hayate":
                 continue
             identity = (crate["name"], crate["version"])
             identifier, text = license["id"], license["text"]

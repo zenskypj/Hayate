@@ -1,4 +1,4 @@
-use kaze::js::{Realm, Value};
+use hayate::js::{Realm, Value};
 
 #[test]
 fn locale_uses_canonical_tags_likely_subtags_and_script_direction() {
