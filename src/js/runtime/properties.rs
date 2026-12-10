@@ -254,10 +254,24 @@ impl Realm {
             return Ok(value);
         }
         if let Value::Object(id) = receiver
-            && matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_))
-            && let Some(value) = self.dom_collection_property(*id, name)?
+            && let Some(key) = name.as_string()
+            && matches!(
+                self.objects[id.0].kind,
+                ObjectKind::DomCollection(_)
+                    | ObjectKind::DomAttributes(_)
+                    | ObjectKind::DomNode(_)
+            )
+            && self.own_property(*id, name).is_none()
         {
-            return Ok(value);
+            let indexed = match self.objects[id.0].kind {
+                ObjectKind::DomCollection(_) => self.dom_collection_property(*id, name)?,
+                ObjectKind::DomAttributes(node) => self.dom_attributes_property(node, key)?,
+                ObjectKind::DomNode(node) => self.dom_select_indexed_property(node, name)?,
+                _ => None,
+            };
+            if let Some(value) = indexed {
+                return Ok(value);
+            }
         }
         if let Value::Object(id) = receiver
             && let ObjectKind::ComputedStyle(node) = self.objects[id.0].kind

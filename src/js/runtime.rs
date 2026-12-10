@@ -2146,9 +2146,6 @@ impl Realm {
                     && let Some(name) = name.as_string()
                 {
                     match self.objects[id.0].kind {
-                        ObjectKind::DomAttributes(node) => {
-                            return self.dom_attributes_get(id, node, name);
-                        }
                         ObjectKind::DomAttribute(..) => return self.dom_attribute_get(id, name),
                         _ => {}
                     }

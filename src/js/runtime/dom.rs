@@ -537,6 +537,7 @@ pub(super) struct DomState {
     svg_element_prototype: ObjectId,
     node_list_prototype: ObjectId,
     html_collection_prototype: ObjectId,
+    named_node_map_prototype: ObjectId,
     input_prototype: ObjectId,
     iframe_prototype: ObjectId,
     script_prototype: ObjectId,
@@ -678,6 +679,7 @@ impl DomState {
             self.svg_element_prototype,
             self.node_list_prototype,
             self.html_collection_prototype,
+            self.named_node_map_prototype,
             self.input_prototype,
             self.iframe_prototype,
             self.script_prototype,
@@ -2434,6 +2436,7 @@ impl Realm {
         }
         let node_list_prototype = self.builtin(ObjectKind::Ordinary);
         let html_collection_prototype = self.builtin(ObjectKind::Ordinary);
+        let named_node_map_prototype = self.builtin(ObjectKind::Ordinary);
         let array = self.array_prototype.unwrap();
         let Some(Value::Object(values)) = self.own_property(array, &"values".into()) else {
             unreachable!("array iterator installed before the DOM");
@@ -2441,12 +2444,14 @@ impl Realm {
         for (name, prototype) in [
             ("NodeList", node_list_prototype),
             ("HTMLCollection", html_collection_prototype),
+            ("NamedNodeMap", named_node_map_prototype),
         ] {
             let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
             self.install_iterator_alias(prototype, values);
         }
+        self.dom_interface_tag(named_node_map_prototype, "NamedNodeMap");
         for name in ["keys", "values", "entries", "forEach"] {
             let Some(Value::Object(method)) = self.own_property(array, &name.into()) else {
                 unreachable!("array method installed before the DOM");
@@ -2531,6 +2536,7 @@ impl Realm {
         self.objects[doctype_prototype.0].prototype = Some(node_prototype);
         let attr_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[attr_prototype.0].prototype = Some(node_prototype);
+        self.dom_interface_tag(attr_prototype, "Attr");
         let unknown_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[unknown_prototype.0].prototype = Some(html_element_prototype);
         for (name, prototype) in [
@@ -2618,6 +2624,7 @@ impl Realm {
             let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
+            self.dom_interface_tag(prototype, name);
             for tag in *tags {
                 element_prototypes.insert(*tag, prototype);
             }
@@ -2851,6 +2858,9 @@ impl Realm {
             for tag in tags {
                 element_prototypes.insert(*tag, prototype);
             }
+            if name == "HTMLSelectElement" {
+                self.install_iterator_alias(prototype, values);
+            }
             if name != "HTMLIFrameElement" {
                 for method in [
                     DomMethod::CheckValidity,
@@ -2944,6 +2954,7 @@ impl Realm {
             svg_element_prototype,
             node_list_prototype,
             html_collection_prototype,
+            named_node_map_prototype,
             input_prototype,
             iframe_prototype,
             script_prototype,
@@ -3883,7 +3894,9 @@ impl Realm {
                 if let Some(&id) = dom.attribute_maps.get(&node) {
                     return Ok(Value::Object(id));
                 }
+                let prototype = dom.named_node_map_prototype;
                 let id = self.object(ObjectKind::DomAttributes(node))?;
+                self.objects[id.0].prototype = Some(prototype);
                 self.dom.as_mut().unwrap().attribute_maps.insert(node, id);
                 Value::Object(id)
             }
@@ -4049,18 +4062,52 @@ impl Realm {
         })
     }
 
-    pub(super) fn dom_attributes_get(
+    fn dom_interface_tag(&mut self, prototype: ObjectId, name: &str) {
+        self.symbol_property(
+            prototype,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String(name.into()),
+            super::properties::Attributes::data(false, false, true),
+        );
+    }
+
+    pub(super) fn dom_select_indexed_property(
         &mut self,
-        id: ObjectId,
+        node: NodeId,
+        key: &super::PropertyKey,
+    ) -> RuntimeResult<Option<Value>> {
+        let length = super::is_ascii(key.units(), "length");
+        let index = super::array_index(key.units());
+        if !length && index.is_none() {
+            return Ok(None);
+        }
+        let dom = self.dom.as_ref().unwrap();
+        if !forms::is_html(dom.document.node(node), "select") {
+            return Ok(None);
+        }
+        self.charge(1 + dom.document.node_count() / 32)?;
+        let document = &self.dom.as_ref().unwrap().document;
+        let options = forms::select_options(document, node);
+        if length {
+            return Ok(Some(Value::Number(options.len() as f64)));
+        }
+        options
+            .get(index.unwrap() as usize)
+            .map(|&option| self.dom_value(Some(option)))
+            .transpose()
+    }
+
+    pub(super) fn dom_attributes_property(
+        &mut self,
         node: NodeId,
         key: &JsString,
-    ) -> RuntimeResult<Value> {
+    ) -> RuntimeResult<Option<Value>> {
         let entry = self.dom.as_ref().unwrap().document.node(node);
         let NodeKind::Element { attributes, .. } = &entry.kind else {
             unreachable!()
         };
         if super::is_ascii(key.units(), "length") {
-            return Ok(Value::Number(attributes.len() as f64));
+            return Ok(Some(Value::Number(attributes.len() as f64)));
         }
         let attribute = if let Some(index) = super::array_index(key.units()) {
             attributes.get(index as usize)
@@ -4069,7 +4116,7 @@ impl Realm {
             attributes.iter().find(|attribute| attribute.name == name)
         };
         let Some(attribute) = attribute else {
-            return self.read_property(&Value::Object(id), &key.clone().into());
+            return Ok(None);
         };
         let attribute = attribute.clone();
         let state = self
@@ -4078,7 +4125,7 @@ impl Realm {
             .unwrap()
             .document
             .track_attribute(node, &attribute);
-        self.attribute_node(attribute, state)
+        self.attribute_node(attribute, state).map(Some)
     }
 
     fn attribute_node(
