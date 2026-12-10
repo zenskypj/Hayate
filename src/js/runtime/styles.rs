@@ -95,11 +95,7 @@ impl Realm {
         match method {
             Method::Get => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
-                let name = if name.starts_with("--") {
-                    name
-                } else {
-                    name.to_ascii_lowercase()
-                };
+                let name = inline_property_name(&name);
                 let declarations = self.inline_declarations(node);
                 let value = inline_property_value(&declarations, &name).unwrap_or_default();
                 Ok(Value::String(value.as_str().into()))
@@ -116,11 +112,7 @@ impl Realm {
             }
             Method::Priority => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
-                let name = if name.starts_with("--") {
-                    name
-                } else {
-                    name.to_ascii_lowercase()
-                };
+                let name = inline_property_name(&name);
                 let declarations = self.inline_declarations(node);
                 let important = declarations.iter().any(|declaration| {
                     declaration.important && declaration.name.eq_ignore_ascii_case(&name)
@@ -180,7 +172,7 @@ impl Realm {
             let text = serialize_declarations(&declarations);
             return Ok(Some(Value::String(text.as_str().into())));
         }
-        let property = css_name(&name);
+        let property = inline_property_name(&css_name(&name));
         if !inline_property_name_supported(&property) || STYLE_API_NAMES.contains(&name.as_str()) {
             return Ok(None);
         }
@@ -202,7 +194,7 @@ impl Realm {
             self.write_inline_declarations(node, &declarations);
             return Ok(true);
         }
-        let property = css_name(&name);
+        let property = inline_property_name(&css_name(&name));
         if !inline_property_name_supported(&property) {
             return Ok(false);
         }
@@ -236,11 +228,7 @@ impl Realm {
         value: &str,
         important: bool,
     ) -> RuntimeResult<()> {
-        let property = if name.starts_with("--") {
-            name.to_string()
-        } else {
-            name.to_ascii_lowercase()
-        };
+        let property = inline_property_name(name);
         if !inline_property_name_supported(&property) {
             return Ok(());
         }
@@ -266,11 +254,7 @@ impl Realm {
     }
 
     fn remove_inline_property(&mut self, node: NodeId, name: &str) -> String {
-        let property = if name.starts_with("--") {
-            name.to_string()
-        } else {
-            name.to_ascii_lowercase()
-        };
+        let property = inline_property_name(name);
         let mut declarations = self.inline_declarations(node);
         let previous = inline_property_value(&declarations, &property).unwrap_or_default();
         declarations.retain(|declaration| !declaration.name.eq_ignore_ascii_case(&property));
@@ -802,6 +786,18 @@ const STYLE_API_NAMES: &[&str] = &[
     "item",
     "parentRule",
 ];
+
+fn inline_property_name(name: &str) -> String {
+    if name.starts_with("--") {
+        return name.into();
+    }
+    let name = name.to_ascii_lowercase();
+    if name == "word-wrap" {
+        "overflow-wrap".into()
+    } else {
+        name
+    }
+}
 
 fn inline_property_name_supported(name: &str) -> bool {
     if name.starts_with("--") {

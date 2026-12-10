@@ -30,7 +30,15 @@ pub fn compile_selectors(selector: &str) -> Option<Vec<Selector>> {
 }
 
 pub fn parse_inline_declarations(text: &str) -> Vec<Declaration> {
-    parse_declarations(&syntax::group(text))
+    let mut declarations = parse_declarations(&syntax::group(text));
+    declarations.retain_mut(|declaration| match declaration.name.as_str() {
+        "overflow-wrap" | "word-wrap" => {
+            declaration.name = "overflow-wrap".into();
+            computed::supports_declaration(&declaration.name, &declaration.value)
+        }
+        _ => true,
+    });
+    declarations
 }
 
 pub(crate) fn canvas_color(text: &str) -> Option<Color> {
