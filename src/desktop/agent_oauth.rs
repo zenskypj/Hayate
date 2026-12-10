@@ -115,7 +115,7 @@ pub(super) fn credentials_directory() -> Result<std::path::PathBuf, String> {
                 .map(|path| path.join(".config"))
         })
         .map(|path| path.join("kaze"));
-    directory.ok_or_else(|| "Kaze のプロファイルが見つかりません。".into())
+    directory.ok_or_else(|| "Hayate のプロファイルが見つかりません。".into())
 }
 
 pub(super) fn load_protected(path: &Path) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
@@ -504,7 +504,7 @@ impl Attempt {
                 prior.as_deref().unwrap_or("dynamic_agent_client"),
             ),
             ("ext_agent_host_id", &store.host),
-            ("agent_name_hint", "Kaze Browser"),
+            ("agent_name_hint", "Hayate"),
             ("response_type", "code"),
             ("redirect_uri", &redirect),
             ("scope", SCOPE),
@@ -605,11 +605,11 @@ impl Attempt {
                     let (http, text) = match &decision {
                         Some(Ok(_)) => (
                             "200 OK",
-                            "認証情報を受け取りました。Kaze Browser に戻ってください。",
+                            "認証情報を受け取りました。Hayate に戻ってください。",
                         ),
                         Some(Err(_)) => (
                             "400 Bad Request",
-                            "サインインを完了できませんでした。Kaze Browser に戻ってください。",
+                            "サインインを完了できませんでした。Hayate に戻ってください。",
                         ),
                         None => ("400 Bad Request", "このサインイン要求は無効です。"),
                     };
@@ -840,7 +840,7 @@ fn response_body(model: &str, messages: &[Value], tools: &[Value]) -> Value {
             "type":"function","name":tool["function"]["name"],"description":tool["function"]["description"],
             "parameters":tool["function"]["parameters"],"strict":true,
         })).collect();
-        body["tools"] = json!([{"type":"namespace","name":NAMESPACE,"description":"User-authorized Kaze browser actions","tools":functions}]);
+        body["tools"] = json!([{"type":"namespace","name":NAMESPACE,"description":"User-authorized Hayate browser actions","tools":functions}]);
         body["parallel_tool_calls"] = json!(false);
     }
     body

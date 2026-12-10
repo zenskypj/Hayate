@@ -176,14 +176,14 @@ pub(super) fn register(_: *mut Widget, pin: &str) -> Result<Vec<u8>> {
             check((api.fido_cred_set_rp)(
                 credential.ptr,
                 RP.as_ptr(),
-                c"Kaze".as_ptr(),
+                c"Hayate".as_ptr(),
             ))?;
             check((api.fido_cred_set_user)(
                 credential.ptr,
                 user.as_ptr(),
                 user.len(),
-                c"Kaze vault".as_ptr(),
-                c"Kaze vault".as_ptr(),
+                c"Hayate vault".as_ptr(),
+                c"Hayate vault".as_ptr(),
                 ptr::null(),
             ))?;
             check((api.fido_cred_set_extensions)(credential.ptr, HMAC_SECRET))?;

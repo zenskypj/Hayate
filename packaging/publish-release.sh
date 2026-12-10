@@ -7,9 +7,9 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-repo=zenskypj/Kaze
+repo=zenskypj/Hayate
 check=false
-changes=${KAZE_RELEASE_CHANGES:-}
+changes=${HAYATE_RELEASE_CHANGES:-${KAZE_RELEASE_CHANGES:-}}
 for argument in "$@"; do
     case "$argument" in
         --check) check=true ;;
@@ -65,12 +65,13 @@ fi
 }
 mkdir "$scratch/reviewed"
 gh release view "$tag" --repo "$repo" --json body --jq .body > "$scratch/reviewed/notes.md"
-if [[ -n "${KAZE_NATIVE_SOURCES_FILE:-}" ]]; then
-    cp -- "$KAZE_NATIVE_SOURCES_FILE" "$scratch/reviewed/NATIVE_SOURCES.md"
+native_sources=${HAYATE_NATIVE_SOURCES_FILE:-${KAZE_NATIVE_SOURCES_FILE:-}}
+if [[ -n "$native_sources" ]]; then
+    cp -- "$native_sources" "$scratch/reviewed/NATIVE_SOURCES.md"
     [[ -s "$scratch/reviewed/NATIVE_SOURCES.md" ]]
     printf '\n同梱するネイティブライブラリの対応ソースは **NATIVE_SOURCES.md** をご覧ください。\n' >> "$scratch/reviewed/notes.md"
 else
-    source_url=${KAZE_NATIVE_SOURCE_URL:-}
+    source_url=${HAYATE_NATIVE_SOURCE_URL:-${KAZE_NATIVE_SOURCE_URL:-}}
     python3 - "$source_url" <<'PY'
 from ipaddress import ip_address
 from sys import argv
@@ -84,7 +85,7 @@ except ValueError:
     public = "." in host and not host.endswith((".local", ".localhost", ".test", ".invalid", ".example"))
 if (url.scheme != "https" or not public or url.username is not None or url.password is not None
         or url.query or any(character.isspace() for character in argv[1])):
-    raise SystemExit("Set KAZE_NATIVE_SOURCES_FILE or a public KAZE_NATIVE_SOURCE_URL without credentials.")
+    raise SystemExit("Set HAYATE_NATIVE_SOURCES_FILE or a public HAYATE_NATIVE_SOURCE_URL without credentials.")
 PY
     curl --fail --silent --show-error --location --head --max-time 20 "$source_url" >/dev/null
     printf '\n同梱するネイティブライブラリの対応ソースは %s にあります。\n' "$source_url" >> "$scratch/reviewed/notes.md"

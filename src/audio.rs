@@ -164,7 +164,7 @@ mod output {
         let stream = unsafe {
             pa_simple_new(
                 std::ptr::null(),
-                c"Kaze".as_ptr().cast(),
+                c"Hayate".as_ptr().cast(),
                 1,
                 std::ptr::null(),
                 c"Web Audio".as_ptr().cast(),

@@ -72,7 +72,7 @@ impl Cli {
                     "-c",
                     "model_provider=\"kaze_custom\"",
                     "-c",
-                    "model_providers.kaze_custom.name=\"Kaze endpoint\"",
+                    "model_providers.kaze_custom.name=\"Hayate endpoint\"",
                     "-c",
                     &format!("model_providers.kaze_custom.base_url={base}"),
                     "-c",
@@ -201,7 +201,7 @@ impl Drop for Cli {
 pub(super) fn models(connection: &Connection) -> Result<Vec<String>, String> {
     if connection.provider == Provider::Codex {
         let mut cli = Cli::start(connection, &["app-server", "--listen", "stdio://"], 15)?;
-        cli.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"kaze-browser","title":"Kaze Browser","version":env!("CARGO_PKG_VERSION")}}}))?;
+        cli.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"kaze-browser","title":"Hayate","version":env!("CARGO_PKG_VERSION")}}}))?;
         if cli
             .until(|message| message["id"] == 1)?
             .get("error")

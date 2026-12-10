@@ -83,27 +83,11 @@ impl Realm {
                 }
                 Ok(Value::Boolean(true))
             }
-            (
-                ObjectKind::DomAttribute(a, a_name, a_old),
-                ObjectKind::DomAttribute(b, b_name, b_old),
-            ) => {
-                let attribute = |owner: Option<NodeId>, name: &str| {
-                    let NodeKind::Element { attributes, .. } = &document.node(owner?).kind else {
-                        return None;
-                    };
-                    attributes.iter().find(|attr| attr.name == name)
-                };
-                let a = attribute(*a, a_name);
-                let b = attribute(*b, b_name);
-                Ok(Value::Boolean(
-                    a.and_then(|attr| attr.namespace.as_ref())
-                        == b.and_then(|attr| attr.namespace.as_ref())
-                        && a.map_or(a_name.as_str(), |attr| attr.local_name())
-                            == b.map_or(b_name.as_str(), |attr| attr.local_name())
-                        && a.map_or(a_old.as_str(), |attr| attr.value.as_str())
-                            == b.map_or(b_old.as_str(), |attr| attr.value.as_str()),
-                ))
-            }
+            (ObjectKind::DomAttribute(a), ObjectKind::DomAttribute(b)) => Ok(Value::Boolean(
+                a.attribute.namespace == b.attribute.namespace
+                    && a.attribute.local_name() == b.attribute.local_name()
+                    && a.value(document) == b.value(document),
+            )),
             _ => Ok(Value::Boolean(false)),
         }
     }
@@ -189,15 +173,14 @@ fn equal_node_kinds(a: &NodeKind, b: &NodeKind) -> (bool, usize) {
 }
 
 fn associated_node<'a>(
-    doc: &Document,
+    _doc: &Document,
     kind: &'a ObjectKind,
 ) -> RuntimeResult<(Option<NodeId>, Option<&'a str>)> {
     match kind {
         ObjectKind::DomNode(node) => Ok((Some(*node), None)),
-        ObjectKind::DomAttribute(owner, name, _) => Ok((
-            owner.filter(|&id| doc.node(id).attribute(name).is_some()),
-            Some(name.as_str()),
-        )),
+        ObjectKind::DomAttribute(attribute) => {
+            Ok((attribute.owner(), Some(attribute.attribute.name.as_str())))
+        }
         _ => Err(Error::new(ErrorKind::Type, "compareDocumentPosition requires a Node").into()),
     }
 }

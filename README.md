@@ -1,30 +1,30 @@
-# Kaze Browser
+# Hayate
 
 Linux と Windows 向けの独自エンジンブラウザです。Rust で開発しているエンジンと、描画・操作を試せる Python 試作版があります。
 
 ## 📣 機能提案・不具合報告は Issue へ！
 
-**思いついたら、とりあえず [Issue に投げまくってください！！](https://github.com/zenskypj/Kaze/issues)**
+**思いついたら、とりあえず [Issue に投げまくってください！！](https://github.com/zenskypj/Hayate/issues)**
 
 「このサイトが崩れる」「この機能がほしい」「こう動いてほしい」など、小さなことでも大歓迎です。再現手順がまとまっていなくても大丈夫です。スクリーンショットや URL、使っていて気づいたことをそのまま書いてもらえれば、こちらで確認します。どんどん送ってください！
 
 ## お試し版について
 
-Kaze は動作確認を目的とした実験版です。現状のまま無保証で提供します。法律が許す範囲で、利用や利用できないことによって生じた損害について開発者は責任を負いません。
+Hayate は動作確認を目的とした実験版です。現状のまま無保証で提供します。法律が許す範囲で、利用や利用できないことによって生じた損害について開発者は責任を負いません。
 
 Windows 版はコード署名証明書の費用を確保できていないため、署名されていません。Microsoft Defender SmartScreen やセキュリティ対策ソフトが警告を表示したり、実行をブロックしたりすることがあります。
 
 ## ダウンロードと新バージョンの通知
 
-[GitHub Releases](https://github.com/zenskypj/Kaze/releases) の公開済みリリースを開き、**Assets** から環境に合うファイルを選びます。
+[GitHub Releases](https://github.com/zenskypj/Hayate/releases) の公開済みリリースを開き、**Assets** から環境に合うファイルを選びます。
 
 | 環境 | ファイル | 使い方 |
 | --- | --- | --- |
-| Linux x86-64 | `KazeBrowser-…-x86_64.AppImage` | ファイルに実行権限を付けて起動します。 |
-| Debian / Ubuntu amd64 | `kaze-browser_…_amd64.deb` | ダウンロードしたファイルを `sudo apt install ./ファイル名.deb` でインストールします。 |
-| Windows x64 | `KazeBrowser-…-Windows-x64.exe` | インストーラーを起動します。 |
+| Linux x86-64 | `Hayate-…-x86_64.AppImage` | ファイルに実行権限を付けて起動します。 |
+| Debian / Ubuntu amd64 | `hayate-browser_…_amd64.deb` | ダウンロードしたファイルを `sudo apt install ./ファイル名.deb` でインストールします。 |
+| Windows x64 | `Hayate-…-Windows-x64.exe` | インストーラーを起動します。 |
 
-各リリースには変更内容、`SHA256SUMS`、オープンソースライセンス一覧を掲載します。更新通知を受けるには、リポジトリ上部の **Watch → Custom → Releases** を選ぶか、[リリースのAtomフィード](https://github.com/zenskypj/Kaze/releases.atom) を購読してください。
+各リリースには変更内容、`SHA256SUMS`、オープンソースライセンス一覧を掲載します。更新通知を受けるには、リポジトリ上部の **Watch → Custom → Releases** を選ぶか、[リリースのAtomフィード](https://github.com/zenskypj/Hayate/releases.atom) を購読してください。
 
 ## Rust 版
 
@@ -136,7 +136,7 @@ Web Storage はオリジンごとに管理します。GTK 版の `localStorage` 
 
 リンクを中クリックまたは Ctrl+クリックするとバックグラウンドに新しいタブが開きます。Shift を押しながら同じ操作をすると、そのタブを選択します。`target="_blank"` のリンクは通常のクリックで新しいタブを開きます。Wayland・X11・Windows ではタブとウィンドウ操作ボタンを一体型のタイトルバーに配置します。Linux では操作ボタンの並びがデスクトップ設定に従います。
 
-アドレスバーにページ名や URL の一部を入力すると、ブックマークと最近の履歴から候補が表示されます。星または `Ctrl+D` でブックマークを追加・解除できます。`Ctrl+Shift+O` でブックマーク、`Ctrl+H` で履歴を開きます。閲覧データはブラウザのプロファイル内の `browsing.sqlite3` に保存します。履歴の保持件数は最近の 500 URL です。
+アドレスバーにページ名や URL の一部を入力すると、ブックマークと最近の履歴から候補が表示されます。星または `Ctrl+D` でブックマークを追加・解除できます。`Ctrl+Shift+O` でブックマーク、`Ctrl+H` で履歴を開きます。閲覧データはブラウザのプロファイル内の `browsing.sqlite3` に保存します。履歴の保持件数は最近の 500 URL です。 ブックマークパネルから他のブラウザの HTML ファイルを取り込んだり、HTML に書き出したりできます。取り込みはリンクを登録し、同じ URL の既存ブックマークを保持します。
 
 `Ctrl++` と `Ctrl+-` でタブごとにページを 50〜300% に拡大・縮小できます。`Ctrl+0` またはアドレスバーの横に表示される倍率を押すと 100% に戻ります。ツールバーの `+` と `-` でも倍率を変更できます。ズームは CSS のビューポート幅と高さにも反映されます。
 
@@ -150,9 +150,11 @@ Web Storage はオリジンごとに管理します。GTK 版の `localStorage` 
 
 `Ctrl+F` またはツールバーの検索ボタンでページ内検索を開きます。描画された本文の一致箇所を強調表示し、`Enter` または `F3` で次へ、`Shift+F3` で前へ移動します。
 
-添付ファイルのレスポンス、表示対象外のファイル、同一オリジンの `download` リンクを開くと保存先を選べます。ツールバーの ↓ または `Ctrl+J` で進捗を確認し、転送中のファイルを中止できます。保存上限は 1 GiB です。
+添付ファイルのレスポンス、表示対象外のファイル、同一オリジンの `download` リンクを開くと保存先を選べます。ツールバーの ↓ または `Ctrl+J` で進捗を確認し、転送中のファイルを中止できます。保存上限は 1 GiB です。 通常ウィンドウは完了したダウンロードの保存先を最大20件記録します。ダウンロード一覧から保存先フォルダーを開けます。履歴は個別に、または閲覧データ消去から削除できます。
 
 URL を指定せずに起動すると、前回のタブと選択状態、ズーム、スクロール位置を復元します。タブの状態はプロファイルの `session.sqlite3` に保存します。POST の結果は新しいタブとして復元します。URL を明示して起動したウィンドウは保存済みのセッションから独立して開きます。
+
+タブを右クリックすると、ピン留めとグループ分けができます。「グループ名」に同じ名前を入力したタブは、タブバーの上・左・右どの配置でも隣り合います。ピン留めしたタブはタブ列の先頭に並びます。通常ウィンドウではピン留めとグループもセッションから復元します。 ピン留めしたタブは一括で閉じる操作と自動休止から除外します。背景タブの右クリックメニューから手動で休止できます。
 
 JavaScript の `Set` と `Map` は、挿入順を保ち、NaN と符号付きゼロを SameValueZero で比較します。基本操作、`size`、`forEach()`、`keys()`、`values()`、`entries()`、`for…of`、スプレッドに加え、Set の `union/intersection/difference/symmetricDifference/isSubsetOf/isSupersetOf/isDisjointFrom` と Map/WeakMap の `getOrInsert/getOrInsertComputed` に対応します。`RegExp.escape`、Uint8Array の Base64/hex 変換、`Math.sumPrecise`、DOM のライブ Range/NodeIterator/Selection、document 環境の Writable/Transform/Encoding Stream も追加しています。追加 API と制約は [Web プラットフォーム拡張](docs/web-platform-expansion.md) を参照してください。
 
@@ -191,11 +193,13 @@ printf '<p>test</p><script>document.querySelector("p").textContent = "ok"</scrip
 
 GUI は GTK のウィンドウ・操作・保存ダイアログを持つプロセスと、タブを動かすページ処理プロセスに分かれています。ページ処理プロセスがネットワーク、HTML・CSS・JavaScript・WASM、DOM、レイアウト、表示領域のラスタライズを担当します。GTK 側はパイプから操作状態とピクセルを受け取り、表示を合成します。ダウンロード本体はパイプから順次読み込み、利用者が選んだファイルへ GTK 側で保存します。
 
-GUI はタブごとにページ処理プロセスを起動します。起動完了の待機は GTK スレッドの外で行い、同じプロファイル用の待機プロセスを最大1つ準備します。待機プロセスは未使用で2分経つと終了します。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie は同じウィンドウのタブで共有し、sessionStorage はタブ単位です。通常モードの localStorage の永続データは同一オリジンのタブで共有します。プライベートモードの localStorage は各タブのメモリに保持します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
+GUI はタブごとにページ処理プロセスを起動します。起動完了の待機は GTK スレッドの外で行い、同じプロファイル用の待機プロセスを最大1つ準備します。待機プロセスは未使用で2分経つと終了します。 設定の「タブの休止と上限」で事前起動を無効にできます。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie は同じウィンドウのタブで共有し、sessionStorage はタブ単位です。通常モードの localStorage の永続データは同一オリジンのタブで共有します。プライベートモードの localStorage は各タブのメモリに保持します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
 
 Linux x86-64 では Landlock を有効にした Linux 5.13 以降が必要です（ABI 3 未満のカーネルでも起動し、その場合はファイル切り詰めの制限だけが無効になります）。ページ処理プロセスのファイルアクセスは `page-data` 内のページ用データ、一時ディレクトリ、ランタイムとフォントなどに限定され、仮想アドレス空間には 3 GiB の上限があります。従来のプロファイルからは設定とページ用 SQLite の整合したスナップショットだけを移行します。Windows ではページ処理を専用の AppContainer と Job Object で実行します。同梱ランタイムは読み取り・実行専用で、アプリのデータではページ用プロファイルだけを共有します。両 OS で Cookie、パスワード保管庫、閲覧履歴、セッションのデータベースをページ用データから分離します。Job Object でプロセスツリー全体のメモリを 3 GiB に制限します。Windows のラスター画像と CSS の処理は、ブラウザ本体が別の AppContainer で起動するネットワーク権限なしのワーカーに委ねます。
 
 ### 閲覧データ・プライベートウィンドウ・タブ管理
+
+サイト情報の「このページだけ許可」は開いているページに適用されます。別のタブや再読み込み後のページでは改めて許可が必要です。サイト情報から「確認する」または「ブロック」に変更すると許可を取り消せます。カメラ・マイクの使用中はツールバーから停止できます。「サイトデータを消去…」では Cookie、Web Storage、HTTP キャッシュを個別に選べます。Cookie の消去は関連サブドメインに、Web Storage とキャッシュの消去は表示中のサイトのオリジンに適用されます。
 
 設定ページ、メニュー、Ctrl+Shift+Delete から閲覧データの消去ダイアログを開きます。Cookie、履歴、Web Storage、HTTP キャッシュを選択でき、Cookie／履歴／Web Storage は1時間・24時間・全期間を指定できます。HTTP キャッシュは全期間が対象です。同じウィンドウの動作中のタブから消去完了を受け取ってから結果を表示します。別プロセスで開いた通常ウィンドウへの同時消去通知は未対応です。
 
@@ -224,10 +228,10 @@ x86_64 の Debian・Ubuntu 系ビルドホストで作成できます。ビル�
 ```sh
 packaging/install-build-tools.sh
 PATH="$PWD/.build-tools/bin:$PATH" /usr/bin/python3 packaging/build.py \
-  dist/Kaze-rust-development.AppDir --rust-binary target/release/kaze \
-  --appimage dist/KazeBrowser-development.AppImage
-GDK_BACKEND=wayland dist/KazeBrowser-development.AppImage --appimage-extract-and-run
-GDK_BACKEND=x11 dist/KazeBrowser-development.AppImage --appimage-extract-and-run
+  dist/Hayate-rust-development.AppDir --rust-binary target/release/kaze \
+  --appimage dist/Hayate-development.AppImage
+GDK_BACKEND=wayland dist/Hayate-development.AppImage --appimage-extract-and-run
+GDK_BACKEND=x11 dist/Hayate-development.AppImage --appimage-extract-and-run
 ```
 
 ### 互換性テスト
@@ -266,6 +270,8 @@ python3 tools/check_layout.py /path/to/wpt tools/layout_wpt_cases.txt --binary t
 
 未実施や不一致がある場合は非ゼロで終了します。
 
+最新の公式 Test262 と WPT を取得して全項目を列挙し、variant ごとの結果を保存できます。[全件検証の手順](docs/full-conformance.md)
+
 公開サイトの検証は通常のテスト実行に含まれ、インターネット接続が必要です。Google公式検索APIには `GOOGLE_API_KEY` と `GOOGLE_CSE_ID` も必要です。サイトのレスポンス、ページタイトル、複数のウィンドウ幅での表示を検証します。
 サイトマップと検索フォームの検証を行う場合は、対象サイトのオリジンを `KAZE_TEST_SITEMAP_ORIGIN` に設定します。
 
@@ -277,18 +283,18 @@ cargo test --locked --offline --test live_sites -- --nocapture
 
 配布ページは、LAN 内の配布サーバーのホスト名と構成したポートで開きます。Linux AppImage は `/linux`、Windows インストーラーは `/windows` から取得できます。LAN サービスは TLS 証明書、秘密鍵、配布署名の公開鍵をそれぞれ `~/.config/kaze-lan/tls.crt`、`tls.key`、`signing.pub` から読み込みます。クライアントが信頼する証明書を用意し、証明書の SAN に使用する IP アドレスまたはホスト名を含めてください。署名の公開鍵は信頼済みの経路で受け渡します。
 
-`KAZE_SIGNING_KEY` に署名用の秘密鍵のパスを設定して `packaging/publish-development.sh` または `packaging/publish-pair.sh` を実行すると、配布ファイルに対応する `.sha256` と `.sha256.sig` が生成されます。サービスは署名とファイルのハッシュを検証してから配信します。受信側でも、実行前に次のように検証できます。
+`HAYATE_SIGNING_KEY` に署名用の秘密鍵のパスを設定して `packaging/publish-development.sh` または `packaging/publish-pair.sh` を実行すると、配布ファイルに対応する `.sha256` と `.sha256.sig` が生成されます。サービスは署名とファイルのハッシュを検証してから配信します。受信側でも、実行前に次のように検証できます。
 
 ```sh
-openssl dgst -sha256 -verify signing.pub -signature KazeBrowser-development.AppImage.sha256.sig KazeBrowser-development.AppImage.sha256
-sha256sum -c KazeBrowser-development.AppImage.sha256
+openssl dgst -sha256 -verify signing.pub -signature Hayate-development.AppImage.sha256.sig Hayate-development.AppImage.sha256
+sha256sum -c Hayate-development.AppImage.sha256
 ```
 
 ユーザーサービスとして運用する場合は、各環境のホストとパスに合わせてユニットを作成してください。
 
 ### Windows x64 版
 
-同じ LAN の Windows PC で配布サーバーの `/windows` を開くと、`KazeBrowser-Windows-x64.exe` を取得できます。インストーラーはユーザーの `%LOCALAPPDATA%\Programs\Kaze Browser` にブラウザと GTK の DLL を配置し、スタートメニューに登録します。Windows 版のローカルストレージは `%LOCALAPPDATA%\kaze\page-data\webstorage\local.sqlite3` に保存します。初回起動時に既存のページ用データをコピーします。インストーラーはワーカーに同梱ランタイムの読み取り・実行権限を設定し、CSS ワーカーの起動、ページワーカーのファイル・プロセス権限、通常のページ処理の起動を確認します。確認に失敗した場合は、インストール先の `css-sandbox-install.log` で詳細を確認できます。インストール済みの `bin\kaze.exe --check-page-sandbox` でもページワーカーの分離を再確認できます。AppContainer のネットワーク制約により、Windows 版のページワーカーからホストの localhost への接続は制限されます。
+同じ LAN の Windows PC で配布サーバーの `/windows` を開くと、`Hayate-Windows-x64.exe` を取得できます。インストーラーはユーザーの `%LOCALAPPDATA%\Programs\Hayate` にブラウザと GTK の DLL を配置し、スタートメニューに登録します。Windows 版のローカルストレージは `%LOCALAPPDATA%\kaze\page-data\webstorage\local.sqlite3` に保存します。初回起動時に既存のページ用データをコピーします。インストーラーはワーカーに同梱ランタイムの読み取り・実行権限を設定し、CSS ワーカーの起動、ページワーカーのファイル・プロセス権限、通常のページ処理の起動を確認します。確認に失敗した場合は、インストール先の `css-sandbox-install.log` で詳細を確認できます。インストール済みの `bin\kaze.exe --check-page-sandbox` でもページワーカーの分離を再確認できます。AppContainer のネットワーク制約により、Windows 版のページワーカーからホストの localhost への接続は制限されます。
 
 セットアップ画面は Material Design 3 の配色と丸みのあるボタンを Win32 で実装しています。`build-windows.py` は MinGW-w64 の GCC と windres で画面をクロスビルドし、NSIS でブラウザと共に単一の EXE にまとめます。ファイル配置、アンインストール、および `/S` での無人インストールには NSIS を使います。
 
@@ -301,12 +307,12 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo build --release --locked --offline --target x86_64-pc-windows-gnu
 python3 packaging/build-windows.py \
   --binary target/x86_64-pc-windows-gnu/release/kaze.exe \
-  --msys-prefix /path/to/mingw64 /tmp/KazeBrowser-Windows-x64.exe
+  --msys-prefix /path/to/mingw64 /tmp/Hayate-Windows-x64.exe
 ```
 
-検証後に `dist/KazeBrowser-Windows-x64.exe` に配置すると、ポート 3322 の Windows 用 URL に反映されます。
+検証後に `dist/Hayate-Windows-x64.exe` に配置すると、ポート 3322 の Windows 用 URL に反映されます。
 
-Linux と Windows を同じ開発段階で更新する場合は、検証済みの `KazeBrowser-development.AppImage` と `KazeBrowser-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `KAZE_SIGNING_KEY` に指定します。
+Linux と Windows を同じ開発段階で更新する場合は、検証済みの `Hayate-development.AppImage` と `Hayate-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `HAYATE_SIGNING_KEY` に指定します。
 
 ## Python 試作版
 
@@ -342,8 +348,8 @@ JavaScript、Flexbox、Grid、メディアクエリ、動画、サイト分離�
 `packaging/build.py` はビルドホストの Python・GTK ランタイムと依存ライブラリを含む AppDir を作ります。対象は Debian・Ubuntu 系のビルドホストです。配布対象を広げるときはサポート範囲の最古に当たる環境でビルドし、Wayland と Xorg で起動確認します。
 
 ```sh
-/usr/bin/python3 packaging/build.py dist/Kaze.AppDir
-dist/Kaze.AppDir/AppRun
+/usr/bin/python3 packaging/build.py dist/Hayate.AppDir
+dist/Hayate.AppDir/AppRun
 ```
 
 x86_64 では、ビルドツールと Type 2 ランタイムをワークスペースに入れられます。取得元のアセットと SHA-256 はインストーラーに固定しています。取得後は FUSE とネットワーク接続なしでパッケージ化できます。
@@ -351,7 +357,7 @@ x86_64 では、ビルドツールと Type 2 ランタイムをワークスペ�
 ```sh
 packaging/install-build-tools.sh
 PATH="$PWD/.build-tools/bin:$PATH" /usr/bin/python3 packaging/build.py \
-  dist/Kaze-prototype.AppDir --appimage dist/KazeBrowser-prototype.AppImage
+  dist/Hayate-prototype.AppDir --appimage dist/Hayate-prototype.AppImage
 ```
 
 ### 試作版のテスト
@@ -388,7 +394,7 @@ WebAssembly は `validate()`、`Module`、`Instance`、`compile()`、`instantiat
 
 ## ライセンス
 
-Kaze 本体のソースコードは [Mozilla Public License 2.0](LICENSE) の下で提供します。
+Hayate 本体のソースコードは [Mozilla Public License 2.0](LICENSE) の下で提供します。
 第三者のコード、素材、データには [オープンソースライセンス一覧](OPEN_SOURCE_LICENSES.html) に記載した各ライセンスが適用されます。
 ブラウザでは **設定 → ライセンス → オープンソースライセンスを表示**（`kaze:licenses`）から読めます。
 
@@ -402,24 +408,24 @@ python3 tools/generate_licenses.py --offline
 
 GitHub Actions が生成結果を検証し、GitHub Release の公開時に同じ HTML を添付します。
 配布ビルドでは固定された依存関係から HTML を再生成してブラウザと各配布物に組み込みます。AppImage と Windows インストーラーには、そのビルドで使用したネイティブライブラリの通知も同梱します。deb はシステムの共有ライブラリを利用します。
-配布版に対応するソースは [Kaze リポジトリのタグ](https://github.com/zenskypj/Kaze/tags) から入手できます。
+配布版に対応するソースは [Hayate リポジトリのタグ](https://github.com/zenskypj/Hayate/tags) から入手できます。
 
 ## リリース担当者向け
 
 配布ビルドは x86-64 Linux 上で行います。Rust の Windows GNU ターゲット、MinGW-w64、NSIS、appimagetool、`dpkg-dev`、`glib-compile-schemas`、cargo-about 0.9.3、および Windows 向けの MSYS2 mingw64 GTK ランタイムが必要です。ランタイムには配布対象の DLL とライセンス文書を用意してください。
 
 ```sh
-export KAZE_MSYS_PREFIX=/path/to/mingw64
-export KAZE_MSYS_PACKAGE_MANIFEST=/path/to/msys2-packages.txt
+export HAYATE_MSYS_PREFIX=/path/to/mingw64
+export HAYATE_MSYS_PACKAGE_MANIFEST=/path/to/msys2-packages.txt
 ./packaging/release.sh
 ```
 
-`dist/releases/v<バージョン>/` に AppImage、deb、EXE、ライセンス一覧、ネイティブライブラリの通知、SHA-256、リリースノートが揃います。版番号は `Cargo.toml` から取得します。リリースノートに今回の変更事項を加える場合は `KAZE_RELEASE_CHANGES` に Markdown ファイルのパスを指定します。
+`dist/releases/v<バージョン>/` に AppImage、deb、EXE、ライセンス一覧、ネイティブライブラリの通知、SHA-256、リリースノートが揃います。版番号は `Cargo.toml` から取得します。リリースノートに今回の変更事項を加える場合は `HAYATE_RELEASE_CHANGES` に Markdown ファイルのパスを指定します。
 
-公開時は、監査済みのソースを GitHub の `main` に送り、そのコミットをクリーンな状態でチェックアウトします。GitHub CLI にログインして gitleaks を利用できる環境で実行します。配布するネイティブライブラリの対応ソースの取得先は `KAZE_NATIVE_SOURCE_URL` に指定します。取得先をまとめた Markdown をリリースに添付する場合は `KAZE_NATIVE_SOURCES_FILE` に指定できます。
+公開時は、監査済みのソースを GitHub の `main` に送り、そのコミットをクリーンな状態でチェックアウトします。GitHub CLI にログインして gitleaks を利用できる環境で実行します。配布するネイティブライブラリの対応ソースの取得先は `HAYATE_NATIVE_SOURCE_URL` に指定します。取得先をまとめた Markdown をリリースに添付する場合は `HAYATE_NATIVE_SOURCES_FILE` に指定できます。
 
 ```sh
-export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
+export HAYATE_NATIVE_SOURCE_URL=https://your-host.example/hayate-native-sources/
 ./packaging/release.sh --publish
 ```
 
@@ -442,7 +448,7 @@ CSS transition は短縮形と `transition-property`・`duration`・`delay`・`t
 
 `hsl/hsla/hwb/lab/lch/oklab/oklch/color` に対応します。`color-mix()` は sRGB、linear sRGB、Lab/OKLab、LCH/OKLCH、HSL/HWB、Display P3、A98 RGB、ProPhoto RGB、Rec.2020、XYZ を含む15色空間、4種類の hue 補間、省略した割合、割合の正規化、アルファ補間を扱います。最終描画は8-bit sRGBです。`round/mod/rem/abs/sign/hypot/pow/sqrt/log/exp` と三角関数を含む17の数学関数も値の型を検証して計算します。詳細な色空間名、対応次元、未対応構文は [対応表](docs/web-platform-expansion.md#css) を参照してください。`light-dark()` は継承した `color-scheme` とブラウザのテーマから色を選び、`var()` 内でも使えます。`env(safe-area-inset-top/right/bottom/left)` は `0px`、未対応の環境変数は指定されたフォールバックを使います。タイトルバー領域の環境値は未対応です。
 
-Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。デスクトップで明示した `font-display: swap` は、代替フォントで表示しながらバックグラウンドで取得します。登録が済むとページを再描画します。解析は既存のページ処理サンドボックス内で行い、フォント専用ワーカー、可変フォントの descriptor 範囲、`src: local()` は未対応です。
+Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。デスクトップで明示した `font-display: swap` は、代替フォントで表示しながらバックグラウンドで取得します。登録が済むとページを再描画します。解析は既存のページ処理サンドボックス内で行い、`font-weight` の範囲指定をフォント照合に使います。フォント専用ワーカー、`src: local()` は未対応です。
 
 `application/pdf` は Hayro 0.10.0 で分離ワーカー内で描画し、ページ画像を縦にスクロールして表示します。ページへのリンク、保存、既存のブラウザの拡大縮小を使えます。入力は 32 MiB、64 ページ、全ページ合計 1,600 万画素までとし、ページ数に応じて描画解像度を抑えます。PDF のテキスト検索・選択、入力フォーム、暗号化 PDF のパスワード入力、ズーム時の再ラスタライズは未対応です。ワーカーを起動できない環境では解析をブラウザ本体へ切り替えず、表示エラーにします。追加ライブラリと同梱フォント・CMap・色プロファイルの通知は [オープンソースライセンス一覧](OPEN_SOURCE_LICENSES.html) に含めています。
 

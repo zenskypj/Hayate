@@ -71,7 +71,7 @@ pub(crate) fn input(node: &Node) -> Option<Input> {
     }
     Some(
         match node
-            .attribute("type")
+            .attribute_ns(None, "type")
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
@@ -134,11 +134,48 @@ pub(crate) fn details_for_summary(doc: &Document, summary: NodeId) -> Option<Nod
     })
 }
 
+fn tree_root(doc: &Document, node: NodeId) -> NodeId {
+    ancestors(doc, node).last().unwrap_or(node)
+}
+
+fn form_in_tree(doc: &Document, root: NodeId, name: &str) -> Option<NodeId> {
+    if name.is_empty() {
+        return None;
+    }
+    doc.walk(root)
+        .find(|(_, element)| element.attribute_ns(None, "id") == Some(name))
+        .filter(|(_, element)| is_html(element, "form"))
+        .map(|(id, _)| id)
+}
+
+pub(crate) fn listed_controls(doc: &Document, form: NodeId) -> impl Iterator<Item = NodeId> {
+    let root = tree_root(doc, form);
+    let name = doc
+        .node(form)
+        .attribute_ns(None, "id")
+        .filter(|name| form_in_tree(doc, root, name) == Some(form));
+    doc.walk(root).filter_map(move |(id, node)| {
+        if node.namespace() != Some(Namespace::Html)
+            || !matches!(
+                node.name(),
+                Some("button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea")
+            )
+            || is_image_submitter(node)
+        {
+            return None;
+        }
+        let belongs = if let Some(target) = node.attribute_ns(None, "form") {
+            name == Some(target)
+        } else {
+            ancestors(doc, id).find(|&ancestor| is_html(doc.node(ancestor), "form")) == Some(form)
+        };
+        belongs.then_some(id)
+    })
+}
+
 pub(crate) fn owner(doc: &Document, node: NodeId) -> Option<NodeId> {
-    if let Some(id) = doc.node(node).attribute("form") {
-        return doc
-            .element_by_id(id)
-            .filter(|&id| is_html(doc.node(id), "form"));
+    if let Some(id) = doc.node(node).attribute_ns(None, "form") {
+        return form_in_tree(doc, tree_root(doc, node), id);
     }
     ancestors(doc, node).find(|&id| is_html(doc.node(id), "form"))
 }
@@ -445,7 +482,7 @@ impl FormState {
     }
 
     pub(crate) fn set_input_type(&mut self, doc: &mut Document, id: NodeId, value: Option<String>) {
-        let old_type = input_type(doc.node(id).attribute("type"));
+        let old_type = input_type(doc.node(id).attribute_ns(None, "type"));
         let new_type = input_type(value.as_deref());
         let uses_live_value = |kind| {
             !matches!(
@@ -458,7 +495,18 @@ impl FormState {
         let reflected_value = (old_live && !new_live && new_type != "file")
             .then(|| self.value(doc, id).into_owned())
             .filter(|value| !value.is_empty());
-        doc.set_attribute(id, "type".into(), value);
+        if let Some(value) = value {
+            doc.set_attribute_ns(
+                id,
+                crate::html::Attribute {
+                    name: "type".into(),
+                    value,
+                    namespace: None,
+                },
+            );
+        } else {
+            doc.remove_attribute_ns(id, None, "type");
+        }
         if let Some(value) = reflected_value {
             doc.set_attribute(id, "value".into(), Some(value));
         }

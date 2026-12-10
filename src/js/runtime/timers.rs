@@ -5,7 +5,7 @@ use std::{
 
 use super::{
     Error, ErrorKind, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
-    properties::Attributes, to_u32,
+    form::FileRead, properties::Attributes, to_u32,
 };
 
 const MAX_TIMERS: usize = 256;
@@ -67,10 +67,15 @@ struct Timer {
     script: Option<NodeId>,
 }
 
+enum HostTask {
+    AbortTimeout(ObjectId),
+    FileRead(FileRead),
+}
+
 #[derive(Default)]
 pub(super) struct Timers {
     active: BTreeMap<i32, Timer>,
-    abort: BTreeMap<(Instant, u64), ObjectId>,
+    host: BTreeMap<(Instant, u64), HostTask>,
     next_id: i32,
     order: u64,
     nesting: u32,
@@ -96,8 +101,14 @@ impl Timers {
                 Handler::Source(_) => {}
             }
         }
-        for &signal in self.abort.values() {
-            mark.object(signal);
+        for task in self.host.values() {
+            match task {
+                HostTask::AbortTimeout(signal) => mark.object(*signal),
+                HostTask::FileRead(read) => {
+                    mark.object(read.reader);
+                    mark.value(&read.result);
+                }
+            }
         }
         for id in [self.performance, self.legacy_timing].into_iter().flatten() {
             mark.object(id);
@@ -660,7 +671,7 @@ impl Realm {
         } else {
             to_u32(self.as_number(arguments.next().unwrap_or(Value::Undefined))?) as i32
         };
-        if self.timers.active.len() + self.timers.abort.len() >= MAX_TIMERS {
+        if self.timers.active.len() + self.timers.host.len() >= MAX_TIMERS {
             return Err(Error::new(ErrorKind::Range, "Too many pending timers").into());
         }
         let handler = match source {
@@ -701,46 +712,81 @@ impl Realm {
         signal: ObjectId,
         duration: Duration,
     ) -> RuntimeResult<()> {
-        if self.timers.active.len() + self.timers.abort.len() >= MAX_TIMERS {
+        if self.timers.active.len() + self.timers.host.len() >= MAX_TIMERS {
             return Err(Error::new(ErrorKind::Range, "Too many pending timers").into());
         }
         let due = Instant::now()
             .checked_add(duration)
             .ok_or_else(|| Error::new(ErrorKind::Range, "Timeout cannot be represented"))?;
-        self.timers.order = self.timers.order.wrapping_add(1);
-        self.timers.abort.insert((due, self.timers.order), signal);
+        self.schedule_host_task(due, HostTask::AbortTimeout(signal));
         Ok(())
+    }
+
+    pub(super) fn schedule_file_read(&mut self, read: FileRead) -> RuntimeResult<()> {
+        if self.timers.active.len() + self.timers.host.len() >= MAX_TIMERS {
+            return Err(Error::new(ErrorKind::Range, "Too many pending tasks").into());
+        }
+        self.reschedule_file_read(read);
+        Ok(())
+    }
+
+    pub(super) fn reschedule_file_read(&mut self, read: FileRead) {
+        self.schedule_host_task(Instant::now(), HostTask::FileRead(read));
+    }
+
+    pub(super) fn cancel_file_read(&mut self, reader: ObjectId) {
+        self.timers
+            .host
+            .retain(|_, task| !matches!(task, HostTask::FileRead(read) if read.reader == reader));
+    }
+
+    fn schedule_host_task(&mut self, due: Instant, task: HostTask) {
+        self.timers.order = self.timers.order.wrapping_add(1);
+        self.timers.host.insert((due, self.timers.order), task);
     }
 
     pub(super) fn next_timer_delay(&self) -> Option<Duration> {
         let js = self.timers.next().map(|(_, timer)| timer.due);
-        let abort = self
-            .timers
-            .abort
-            .first_key_value()
-            .map(|((due, _), _)| *due);
+        let host = self.timers.host.first_key_value().map(|((due, _), _)| *due);
         js.into_iter()
-            .chain(abort)
+            .chain(host)
             .min()
             .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     pub(super) fn poll_timer(&mut self) -> bool {
-        if let Some((&key, _)) = self.timers.abort.first_key_value()
+        if let Some((&key, _)) = self.timers.host.first_key_value()
             && key.0 <= Instant::now()
             && self
                 .timers
                 .next()
                 .is_none_or(|(_, timer)| key < (timer.due, timer.order))
         {
-            let signal = self.timers.abort.remove(&key).unwrap();
+            let task = self.timers.host.remove(&key).unwrap();
+            let root = self.gc_root_mark();
             self.reset_budget();
-            if let Err(fault) = self.abort_timeout(signal) {
-                let error = self.public_error(fault);
-                self.dom.as_mut().unwrap().errors.push(error);
+            let outcome = match task {
+                HostTask::AbortTimeout(signal) => {
+                    self.gc_protect(Value::Object(signal));
+                    self.abort_timeout(signal)
+                }
+                HostTask::FileRead(read) => {
+                    self.gc_protect(Value::Object(read.reader));
+                    self.gc_protect(read.result.clone());
+                    self.run_file_read(read)
+                }
+            };
+            let mut errors = Vec::new();
+            if let Err(fault) = outcome {
+                errors.push(self.public_error(fault));
             }
-            let errors = self.microtask_checkpoint();
-            self.dom.as_mut().unwrap().errors.extend(errors);
+            errors.extend(self.microtask_checkpoint());
+            if let Some(dom) = &mut self.dom {
+                dom.errors.extend(errors);
+            } else {
+                self.workers.report_errors(errors);
+            }
+            self.gc_release(root);
             return true;
         }
         let Some((id, timer)) = self.timers.next() else {

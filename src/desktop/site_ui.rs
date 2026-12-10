@@ -36,6 +36,7 @@ impl Target {
 
     pub(super) fn for_tab(tab: &Tab) -> Option<Self> {
         if !tab.engine_online
+            || tab.pending_destination
             || !matches!(
                 tab.connection_security,
                 ConnectionSecurity::Encrypted | ConnectionSecurity::Unencrypted
@@ -155,6 +156,30 @@ struct Row {
     unavailable: *mut Widget,
 }
 
+#[derive(Default)]
+struct TemporaryGrants(Vec<(Target, Kind)>);
+
+impl TemporaryGrants {
+    fn allows(&self, target: &Target, kind: Kind) -> bool {
+        self.0
+            .iter()
+            .any(|(owner, allowed)| owner.same_document(target) && *allowed == kind)
+    }
+
+    fn allow(&mut self, target: &Target, kind: Kind) {
+        if !self.allows(target, kind) {
+            self.0.push((target.clone(), kind));
+        }
+    }
+
+    fn revoke(&mut self, origin: &str, kind: Kind) {
+        self.0
+            .retain(|(target, allowed)| target.origin != origin || *allowed != kind);
+    }
+}
+
+const RESPONSE_ALLOW_ONCE: i32 = 1;
+
 struct Prompt {
     target: Target,
     request: Request,
@@ -163,6 +188,7 @@ struct Prompt {
 
 pub(super) struct Widgets {
     book: Book,
+    temporary: TemporaryGrants,
     rows: Vec<Row>,
     panel_target: Option<Target>,
     capture_button: *mut Widget,
@@ -208,7 +234,8 @@ impl Widgets {
                     gtk_label_set_xalign(name, 0.0);
                     let combo = gtk_combo_box_text_new();
                     atk_object_set_name(gtk_widget_get_accessible(combo), label(kind).as_ptr());
-                    for option in [c"確認する", c"許可", c"ブロック"] {
+                    for option in [c"確認する", c"許可", c"ブロック", c"このページだけ許可"]
+                    {
                         gtk_combo_box_text_append_text(combo, option.as_ptr());
                     }
                     let unavailable = gtk_label_new(c"未対応".as_ptr());
@@ -242,6 +269,7 @@ impl Widgets {
             gtk_widget_show_all(box_);
             Self {
                 book: Book::open(profile),
+                temporary: TemporaryGrants::default(),
                 rows,
                 panel_target: None,
                 capture_button,
@@ -286,24 +314,55 @@ impl Widgets {
                 gtk_widget_set_visible(row.combo, supported.into());
                 gtk_widget_set_visible(row.unavailable, (!supported).into());
                 if supported {
-                    let decision = self
-                        .panel_target
-                        .as_ref()
-                        .map_or(Decision::Block, |target| {
-                            self.book.decision(&target.origin, row.kind)
-                        });
-                    gtk_combo_box_set_active(row.combo, decision_index(decision));
+                    let index = self.panel_target.as_ref().map_or(2, |target| {
+                        if self.temporary.allows(target, row.kind)
+                            && self.book.decision(&target.origin, row.kind) == Decision::Ask
+                        {
+                            3
+                        } else {
+                            decision_index(self.decision(target, row.kind))
+                        }
+                    });
+                    gtk_combo_box_set_active(row.combo, index);
                     gtk_widget_set_sensitive(row.combo, self.panel_target.is_some().into());
                 }
             }
         }
     }
 
-    fn decisions(&self, origin: &str) -> Vec<(Kind, Decision)> {
+    fn decision(&self, target: &Target, kind: Kind) -> Decision {
+        let saved = self.book.decision(&target.origin, kind);
+        if saved == Decision::Ask && self.temporary.allows(target, kind) {
+            Decision::Allow
+        } else {
+            saved
+        }
+    }
+
+    fn decisions(&self, target: &Target) -> Vec<(Kind, Decision)> {
         Kind::ALL
             .into_iter()
-            .map(|kind| (kind, self.book.decision(origin, kind)))
+            .map(|kind| (kind, self.decision(target, kind)))
             .collect()
+    }
+
+    fn set_decision(
+        &mut self,
+        target: &Target,
+        kind: Kind,
+        decision: Decision,
+        once: bool,
+    ) -> Result<(), String> {
+        self.book.set(&target.origin, kind, decision)?;
+        self.temporary.revoke(&target.origin, kind);
+        if once {
+            self.temporary.allow(target, kind);
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_tab(&mut self, tab: u64) {
+        self.temporary.0.retain(|(target, _)| target.tab != tab);
     }
 
     pub(super) fn close(&mut self) {
@@ -343,8 +402,9 @@ extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
         {
             return 0;
         }
-        let decision = match unsafe { gtk_combo_box_get_active(combo) } {
-            0 => Decision::Ask,
+        let index = unsafe { gtk_combo_box_get_active(combo) };
+        let decision = match index {
+            0 | 3 => Decision::Ask,
             1 => Decision::Allow,
             2 => Decision::Block,
             _ => return 0,
@@ -352,13 +412,13 @@ extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
         let kind = row.kind;
         if let Err(error) = state
             .site_permissions
-            .book
-            .set(&target.origin, kind, decision)
+            .set_decision(&target, kind, decision, index == 3)
         {
             eprintln!("Kaze site permissions: {error}");
             state.site_permissions.show(Some(target));
         } else {
             state.refresh_site_permissions(&target.origin);
+            state.poll_site_permissions();
         }
         0
     });
@@ -378,15 +438,17 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
     callback(data, |state| {
         if let Some(prompt) = state.site_permissions.prompt.take() {
             unsafe { gtk_widget_destroy(dialog) };
-            if state.permission_tab(&prompt.target).is_none() {
+            if !state.current_permission_tab(&prompt.target) {
+                state.permission_reply(&prompt.target, prompt.request.id, Outcome::Denied);
                 return 0;
             }
+            let once = response == RESPONSE_ALLOW_ONCE;
             let decision = match response {
                 -3 => Decision::Allow,
                 -2 => Decision::Block,
                 _ => Decision::Ask,
             };
-            if decision != Decision::Ask {
+            if once || decision != Decision::Ask {
                 let kinds = match &prompt.request.operation {
                     Operation::Capture(request) => request.kinds().collect(),
                     operation => vec![operation.kind()],
@@ -397,13 +459,17 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
                         .book
                         .decision(&prompt.target.origin, kind)
                         == Decision::Ask
-                        && let Err(error) =
-                            state
-                                .site_permissions
-                                .book
-                                .set(&prompt.target.origin, kind, decision)
                     {
-                        eprintln!("Kaze site permissions: {error}");
+                        if once {
+                            state.site_permissions.temporary.allow(&prompt.target, kind);
+                        } else if let Err(error) = state.site_permissions.set_decision(
+                            &prompt.target,
+                            kind,
+                            decision,
+                            false,
+                        ) {
+                            eprintln!("Kaze site permissions: {error}");
+                        }
                     }
                 }
             }
@@ -447,7 +513,7 @@ impl State {
                 let _ = tab.commands.send(Command::SitePermissions {
                     version: target.version,
                     document: target.document,
-                    decisions: self.site_permissions.decisions(origin),
+                    decisions: self.site_permissions.decisions(&target),
                 });
             }
         }
@@ -482,7 +548,7 @@ impl State {
         }
         let id = request.id;
         let kind = request.operation.kind();
-        let decision = self.site_permissions.book.decision(&target.origin, kind);
+        let decision = self.site_permissions.decision(&target, kind);
         if matches!(request.operation, Operation::Query(_)) {
             self.permission_reply(&target, id, Outcome::Decision(decision));
             return;
@@ -612,7 +678,8 @@ impl State {
             gtk_box_pack_start(content, question, 0, 0, 5);
             gtk_dialog_add_button(dialog, c"閉じる".as_ptr(), -6);
             gtk_dialog_add_button(dialog, c"ブロック".as_ptr(), -2);
-            gtk_dialog_add_button(dialog, c"許可".as_ptr(), -3);
+            gtk_dialog_add_button(dialog, c"このページだけ許可".as_ptr(), RESPONSE_ALLOW_ONCE);
+            gtk_dialog_add_button(dialog, c"常に許可".as_ptr(), -3);
             gtk_dialog_set_default_response(dialog, -6);
             connect(
                 dialog,
@@ -630,6 +697,15 @@ impl State {
     }
 
     pub(super) fn poll_site_permissions(&mut self) {
+        if !self.site_permissions.temporary.0.is_empty() {
+            self.site_permissions.temporary.0.retain(|(target, _)| {
+                self.tabs
+                    .iter()
+                    .find(|tab| tab.id == target.tab)
+                    .and_then(Target::for_tab)
+                    .is_some_and(|current| current.same_document(target))
+            });
+        }
         #[cfg(target_os = "linux")]
         self.poll_device_capture();
         if self
@@ -657,11 +733,7 @@ impl State {
         #[cfg(target_os = "linux")]
         if let Some((target, id, job)) = self.site_permissions.location.take() {
             if self.current_permission_tab(&target)
-                && self
-                    .site_permissions
-                    .book
-                    .decision(&target.origin, Kind::Location)
-                    == Decision::Allow
+                && self.site_permissions.decision(&target, Kind::Location) == Decision::Allow
             {
                 if let Some(result) = job.result() {
                     self.permission_reply(&target, id, result);
@@ -678,6 +750,45 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_permission_survives_clicks_and_stays_in_one_document_and_tab() {
+        let target = Target {
+            tab: 1,
+            version: 2,
+            document: 3,
+            origin: "https://example.test".into(),
+        };
+        let mut grants = TemporaryGrants::default();
+        grants.allow(&target, Kind::ClipboardWrite);
+        grants.allow(&target, Kind::ClipboardWrite);
+        assert_eq!(grants.0.len(), 1);
+        assert!(grants.allows(&target, Kind::ClipboardWrite));
+        assert!(!grants.allows(&target, Kind::ClipboardRead));
+        assert!(!grants.allows(
+            &Target {
+                tab: 2,
+                ..target.clone()
+            },
+            Kind::ClipboardWrite
+        ));
+        assert!(!grants.allows(
+            &Target {
+                document: 4,
+                ..target.clone()
+            },
+            Kind::ClipboardWrite
+        ));
+        assert!(grants.allows(
+            &Target {
+                version: 4,
+                ..target.clone()
+            },
+            Kind::ClipboardWrite
+        ));
+        grants.revoke(&target.origin, Kind::ClipboardWrite);
+        assert!(!grants.allows(&target, Kind::ClipboardWrite));
+    }
 
     #[test]
     fn site_permissions_survive_restart_and_keep_origins_and_private_windows_separate() {
@@ -721,18 +832,18 @@ impl State {
         may_prompt: bool,
     ) {
         let id = request.id;
-        let decisions = &self.site_permissions.book;
+        let decisions = &self.site_permissions;
         if !self.current_permission_tab(&target)
             || media
                 .kinds()
-                .any(|kind| decisions.decision(&target.origin, kind) == Decision::Block)
+                .any(|kind| decisions.decision(&target, kind) == Decision::Block)
         {
             self.permission_reply(&target, id, Outcome::Denied);
             return;
         }
         if media
             .kinds()
-            .any(|kind| decisions.decision(&target.origin, kind) == Decision::Ask)
+            .any(|kind| decisions.decision(&target, kind) == Decision::Ask)
         {
             if may_prompt && self.site_permissions.prompt.is_none() {
                 self.show_permission_prompt(target, request);
@@ -797,9 +908,9 @@ impl State {
             .current()
             .and_then(|index| Target::for_tab(&self.tabs[index]))
             .is_some_and(|target| target.same_document(owner))
-            && capture.live().all(|kind| {
-                self.site_permissions.book.decision(&owner.origin, kind) == Decision::Allow
-            });
+            && capture
+                .live()
+                .all(|kind| self.site_permissions.decision(owner, kind) == Decision::Allow);
         if !valid {
             self.end_device_capture();
             return;

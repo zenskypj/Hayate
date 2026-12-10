@@ -2,7 +2,9 @@ use std::{
     cell::Cell,
     collections::HashSet,
     ffi::{c_char, c_int, c_void},
+    io::{Read, Write},
     mem::MaybeUninit,
+    path::Path,
     ptr,
 };
 
@@ -48,6 +50,7 @@ enum RowAction {
     Edit(*mut Widget, *mut Widget),
     Save(String, *mut Widget),
     ClearHistory(bool),
+    TransferBookmarks { export: bool },
 }
 
 impl LibraryWidgets {
@@ -388,6 +391,17 @@ impl LibraryWidgets {
                     gtk_box_pack_start(pane, clear, 0, 0, 0);
                     self.add_action(clear, RowAction::ClearHistory(false), data);
                 }
+                if !is_history && !super::is_private() {
+                    let transfer = gtk_box_new(BOX_HORIZONTAL, 4);
+                    for (export, label) in
+                        [(false, c"HTML から取り込む…"), (true, c"HTML に書き出す…")]
+                    {
+                        let button = gtk_button_new_with_label(label.as_ptr());
+                        gtk_box_pack_start(transfer, button, 1, 1, 0);
+                        self.add_action(button, RowAction::TransferBookmarks { export }, data);
+                    }
+                    gtk_box_pack_start(pane, transfer, 0, 0, 0);
+                }
                 gtk_notebook_append_page(stack, pane, gtk_label_new(title.as_ptr()));
             }
             self.panel = panel;
@@ -482,6 +496,58 @@ impl State {
         self.update_chrome();
     }
 
+    fn transfer_bookmarks(&mut self, export: bool, query: &str) {
+        if super::is_private() {
+            return;
+        }
+        self.dismiss_popovers();
+        let title = if export {
+            c"ブックマークを書き出す"
+        } else {
+            c"ブックマークを取り込む"
+        };
+        let path = unsafe {
+            let chooser = gtk_file_chooser_native_new(
+                title.as_ptr(),
+                self.window,
+                i32::from(export),
+                if export {
+                    c"書き出す"
+                } else {
+                    c"取り込む"
+                }
+                .as_ptr(),
+                c"キャンセル".as_ptr(),
+            );
+            if export {
+                gtk_file_chooser_set_current_name(chooser, c"bookmarks.html".as_ptr());
+                gtk_file_chooser_set_do_overwrite_confirmation(chooser, 1);
+            }
+            let path = (gtk_native_dialog_run(chooser) == -3)
+                .then(|| super::download_ui::selected_path(chooser))
+                .flatten();
+            g_object_unref(chooser.cast());
+            path
+        };
+        let Some(path) = path else { return };
+        let result = if export {
+            self.library
+                .entries(true)
+                .map_err(std::io::Error::other)
+                .and_then(|pages| export_bookmarks(&path, &pages))
+        } else {
+            import_bookmarks(&path).and_then(|pages| {
+                self.library
+                    .bookmark_pages(&pages)
+                    .map_err(std::io::Error::other)
+            })
+        };
+        match result {
+            Ok(()) => self.show_library(false, query),
+            Err(error) => self.library_error(&error),
+        }
+    }
+
     pub(super) fn open_library(&mut self, history_selected: bool) {
         self.show_library(history_selected, "");
     }
@@ -503,7 +569,7 @@ impl State {
         }
     }
 
-    fn library_error(&mut self, error: &rusqlite::Error) {
+    fn library_error(&mut self, error: &impl std::fmt::Display) {
         eprintln!("Kaze: {error}");
         if let Some(index) = self.current() {
             self.tabs[index].status = "閲覧データを更新できませんでした。".into();
@@ -539,6 +605,64 @@ extern "C" fn open_first_result(entry: *mut Widget, data: *mut c_void) {
         }
         0
     });
+}
+
+fn import_bookmarks(path: &Path) -> std::io::Result<Vec<Page>> {
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 10_000;
+    let metadata = path.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return Err(std::io::Error::other(
+            "8 MiB 以下の HTML ファイルを選んでください。",
+        ));
+    }
+    let mut input = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut input)?;
+    if input.len() as u64 > MAX_BYTES {
+        return Err(std::io::Error::other(
+            "HTML ファイルが 8 MiB を超えています。",
+        ));
+    }
+    let document = crate::html::parse(&input);
+    let mut seen = HashSet::new();
+    let pages: Vec<_> = document
+        .walk(crate::html::Document::ROOT)
+        .filter(|(_, node)| node.name() == Some("a"))
+        .filter_map(|(id, node)| Page::new(node.attribute("href")?, &document.text_content(id)))
+        .filter(|page| seen.insert(page.url.clone()))
+        .take(MAX_ENTRIES + 1)
+        .collect();
+    if pages.is_empty() || pages.len() > MAX_ENTRIES {
+        return Err(std::io::Error::other(
+            "1～10,000 件の HTTP(S) ブックマークが必要です。",
+        ));
+    }
+    Ok(pages)
+}
+
+fn export_bookmarks(path: &Path, pages: &[Page]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("保存先がありません。"))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    writeln!(
+        file,
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<meta charset=\"utf-8\">\n<title>Bookmarks</title>\n<h1>Bookmarks</h1>\n<dl><p>"
+    )?;
+    for page in pages.iter().rev() {
+        writeln!(
+            file,
+            "<dt><a href=\"{}\">{}</a>",
+            crate::browser::escape_markup(&page.url),
+            crate::browser::escape_markup(&page.title)
+        )?;
+    }
+    writeln!(file, "</dl><p>")?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 unsafe fn column(model: *mut Widget, iter: *const TreeIter, index: c_int) -> String {
@@ -652,6 +776,10 @@ extern "C" fn activate_library_row(button: *mut Widget, data: *mut c_void) {
                         Err(error) => state.library_error(&error),
                     }
                 }
+            }
+            RowAction::TransferBookmarks { export } => {
+                let export = *export;
+                state.transfer_bookmarks(export, &query);
             }
             RowAction::ClearHistory(armed) if !*armed => {
                 *armed = true;

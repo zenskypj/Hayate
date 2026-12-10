@@ -49,6 +49,13 @@ impl TokenIterator {
 impl Realm {
     pub(super) fn install_tokens(&mut self, element: ObjectId) -> [ObjectId; 2] {
         let prototype = self.builtin(ObjectKind::Ordinary);
+        let tag = self.symbol_key(super::symbols::WellKnown::ToStringTag);
+        self.objects[prototype.0]
+            .properties
+            .insert(tag.clone(), Value::String("DOMTokenList".into()));
+        self.objects[prototype.0]
+            .descriptors
+            .insert(tag, Attributes::data(false, false, true));
         let iterator = self.builtin(ObjectKind::Ordinary);
         self.objects[iterator.0].prototype = self.iterator_prototype;
         for (name, proto) in [("DOMTokenList", prototype), ("Element", element)] {

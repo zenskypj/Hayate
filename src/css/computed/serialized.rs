@@ -480,7 +480,7 @@ properties! {
     "shape-rendering" => |_s: &ComputedStyle| "auto".into(),
     "tab-size" => |_s: &ComputedStyle| "8".into(),
     "table-layout" => |_s: &ComputedStyle| "auto".into(),
-    "text-align-last" => |_s: &ComputedStyle| "auto".into(),
+    "text-align-last" => |s: &ComputedStyle| s.text_align_last.as_css().into(),
     "text-anchor" => |_s: &ComputedStyle| "start".into(),
     "text-combine-upright" => |_s: &ComputedStyle| "none".into(),
     "text-decoration-color" => |s: &ComputedStyle| color(s.color),

@@ -33,6 +33,7 @@ pub struct Settings {
     pub social_embeds: bool,
     pub https_only: bool,
     pub tab_limit: u16,
+    pub prewarm_tabs: bool,
     pub discard_after_minutes: u16,
     pub ai_sidebar: bool,
     pub bookmarks_bar: BookmarksBar,
@@ -349,6 +350,7 @@ impl Default for Settings {
             social_embeds: false,
             https_only: false,
             tab_limit: 64,
+            prewarm_tabs: true,
             discard_after_minutes: 0,
             ai_sidebar: false,
             bookmarks_bar: BookmarksBar::Home,
@@ -455,6 +457,7 @@ impl Settings {
                     self.ai_sidebar = enabled;
                 }
                 "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
+                "prewarm_tabs" if value == "0" || value == "1" => self.prewarm_tabs = value == "1",
                 "tab_limit" => {
                     if let Ok(limit) = value.parse::<u16>() {
                         self.tab_limit = limit;

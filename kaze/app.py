@@ -59,7 +59,7 @@ class Browser(Gtk.Application):
         if self.get_active_window():
             self.get_active_window().present()
             return
-        self.window = Gtk.ApplicationWindow(application=self, title="Kaze Browser")
+        self.window = Gtk.ApplicationWindow(application=self, title="Hayate")
         self.window.set_default_size(1060, 730)
         self.window.connect("key-press-event", self.keypress)
         shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -151,7 +151,7 @@ class Browser(Gtk.Application):
         if update_address:
             self.entry.set_text("" if url == HOME else url)
         self.status.set_text("読み込み中…" if tab.pending else tab.page.status)
-        self.window.set_title(tab.page.title + " — Kaze Browser")
+        self.window.set_title(tab.page.title + " — Hayate")
         self.back.set_sensitive(tab.index > 0)
         self.forward.set_sensitive(tab.index + 1 < len(tab.history))
         self.reload.set_label("×" if tab.pending else "↻")

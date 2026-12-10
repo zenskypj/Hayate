@@ -13,7 +13,7 @@ from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, bu
 from .document import Cascade, Element, parse
 
 HOME = "kaze:home"
-HOME_HTML = """<!doctype html><title>Kaze Browser</title>
+HOME_HTML = """<!doctype html><title>Hayate</title>
 <style>
 body { margin: 0; background: #f3f6fa; color: #182335 }
 main { max-width: 640px; margin: 85px auto 32px; padding: 36px; background: white;
@@ -22,7 +22,7 @@ h1 { color: #13294b; font-size: 42px; margin: 5px 0 16px }
 p { line-height: 1.6 }
 .label { color: #245f92; font-weight: bold }
 </style>
-<main><p class=label>ウェブブラウザ</p><h1>Kaze</h1>
+<main><p class=label>ウェブブラウザ</p><h1>Hayate</h1>
 <p>アドレスバーに URL または検索語を入力してください。</p>
 <p><a href="https://example.org/">Example Domain</a> ・
 <a href="https://www.w3.org/">W3C</a></p></main>

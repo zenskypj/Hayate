@@ -250,7 +250,7 @@ impl Realm {
         if !value.is_empty() {
             if matches!(
                 property.as_str(),
-                "grid-template-columns" | "grid-template-rows"
+                "grid-template-columns" | "grid-template-rows" | "text-align-last"
             ) && !crate::css::supports_property(&property, value)
             {
                 return Ok(());
@@ -389,6 +389,14 @@ impl Realm {
             Method::Set | Method::Remove => Err(self.readonly_style_error()),
             Method::Computed | Method::Style => unreachable!(),
         }
+    }
+
+    pub(super) fn computed_style_has_property(name: &super::PropertyKey) -> bool {
+        name.as_string().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            matches!(name.as_str(), "length" | "cssText")
+                || STYLE_NAMES.contains(&css_name(&name).as_str())
+        })
     }
 
     pub(super) fn computed_style_own(

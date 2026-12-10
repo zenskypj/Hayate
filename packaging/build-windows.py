@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a per-user Windows x64 installer from a Kaze PE and an MSYS2 mingw64 prefix."""
+"""Build a per-user Windows x64 installer from a Hayate PE and an MSYS2 mingw64 prefix."""
 
 import argparse
 from hashlib import sha256
@@ -51,7 +51,7 @@ def dependencies(binary, prefix, objdump, helpers):
 def stage(binary, prefix, payload, objdump, package_manifest):
     bin_dir = payload / "bin"
     bin_dir.mkdir(parents=True)
-    shutil.copy2(binary, bin_dir / "kaze.exe")
+    shutil.copy2(binary, bin_dir / "hayate.exe")
     css_worker = binary.with_name("kaze-css-worker.exe")
     if list(dependencies(css_worker, prefix, objdump, [])):
         raise ValueError("The CSS sandbox executable must depend only on Windows system DLLs")
@@ -84,7 +84,8 @@ def stage(binary, prefix, payload, objdump, package_manifest):
     shutil.copytree(ROOT / "LICENSES", docs / "kaze")
     shutil.copy2(ROOT / "LICENSE", docs / "kaze/Kaze-MPL-2.0.txt")
     shutil.copy2(
-        Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+        Path(os.environ.get("HAYATE_LICENSES_HTML") or os.environ.get("KAZE_LICENSES_HTML")
+             or ROOT / "OPEN_SOURCE_LICENSES.html"),
         docs / "kaze/OPEN_SOURCE_LICENSES.html",
     )
     shutil.copy2(ROOT / "packaging" / "fonts" / "OFL.txt", docs / "kaze/fonts-OFL.txt")
@@ -128,21 +129,21 @@ def installer_script(payload, output):
 Target amd64-unicode
 Unicode true
 SilentInstall silent
-Name "Kaze Browser"
-Caption "Kaze Browser セットアップ"
-BrandingText "Kaze Browser {version}"
+Name "Hayate"
+Caption "Hayate セットアップ"
+BrandingText "Hayate {version}"
 OutFile "{output}"
-InstallDir "$LOCALAPPDATA\\Programs\\Kaze Browser"
+InstallDir "$LOCALAPPDATA\\Programs\\Hayate"
 InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation"
 RequestExecutionLevel user
 Icon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
 UninstallIcon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
 VIProductVersion "{file_version}"
-VIAddVersionKey "ProductName" "Kaze Browser"
+VIAddVersionKey "ProductName" "Hayate"
 VIAddVersionKey "ProductVersion" "{version}"
-VIAddVersionKey "FileDescription" "Kaze Browser セットアップ"
+VIAddVersionKey "FileDescription" "Hayate セットアップ"
 VIAddVersionKey "FileVersion" "{version}"
-VIAddVersionKey "LegalCopyright" "Kaze Browser"
+VIAddVersionKey "LegalCopyright" "Hayate"
 SetCompressor /SOLID lzma
 XPStyle on
 SetFont "Yu Gothic UI" 9
@@ -155,7 +156,7 @@ ShowUninstDetails hide
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "{ROOT / 'packaging' / 'kaze-header.bmp'}"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Kaze Browser をこの PC から削除します。$\\r$\\n$\\r$\\nブックマークや閲覧履歴などのユーザーデータは削除されません。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Hayate をこの PC から削除します。$\\r$\\n$\\r$\\nブックマークや閲覧履歴などのユーザーデータは削除されません。"
 
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -181,7 +182,7 @@ Section "Install"
   StrCpy $2 0
 sandbox_attempt:
   ClearErrors
-  ExecWait '"$INSTDIR\\bin\\kaze.exe" --prepare-installed-worker' $0
+  ExecWait '"$INSTDIR\\bin\\hayate.exe" --prepare-installed-worker' $0
   IfErrors sandbox_launch_failed
   StrCmp $0 0 sandbox_ready
   IntOp $2 $2 + 1
@@ -198,10 +199,13 @@ sandbox_launch_failed:
   DetailPrint "セットアップ確認プログラムを起動できませんでした。"
 sandbox_ready:
   ClearErrors
-  CreateShortCut "$SMPROGRAMS\\Kaze Browser.lnk" "$INSTDIR\\bin\\kaze.exe"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayIcon" "$INSTDIR\\bin\\kaze.exe,0"
+  CreateShortCut "$SMPROGRAMS\\Hayate.lnk" "$INSTDIR\\bin\\hayate.exe"
+  IfErrors install_failed
+  Delete "$SMPROGRAMS\\Kaze Browser.lnk"
+  ClearErrors
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayIcon" "$INSTDIR\\bin\\hayate.exe,0"
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayName" "Kaze Browser"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayName" "Hayate"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayVersion" "{version}"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "UninstallString" '"$INSTDIR\\Uninstall.exe"'
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation" "$INSTDIR"
@@ -214,7 +218,7 @@ install_done:
 SectionEnd
 
 Section "Uninstall"
-  Delete "$SMPROGRAMS\\Kaze Browser.lnk"
+  Delete "$SMPROGRAMS\\Hayate.lnk"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser"
 {cleanup}
   Delete "$INSTDIR\\css-sandbox-install.log"
@@ -227,7 +231,7 @@ SectionEnd
 def build_setup(compiler, windres, directory):
     source = ROOT / "packaging"
     resources = directory / "setup.o"
-    setup = directory / "KazeSetup.exe"
+    setup = directory / "HayateSetup.exe"
     run(windres, "--codepage=65001", "-I", source, "-i", source / "setup.rc", "-o", resources)
     run(
         compiler, "-std=c11", "-Os", "-Wall", "-Wextra", "-municode", "-mwindows",
@@ -243,18 +247,18 @@ def launcher_script(setup, backend, output):
     return f'''
 Target amd64-unicode
 Unicode true
-Name "Kaze Browser"
+Name "Hayate"
 OutFile "{output}"
-InstallDir "$LOCALAPPDATA\\Programs\\Kaze Browser"
+InstallDir "$LOCALAPPDATA\\Programs\\Hayate"
 InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "InstallLocation"
 RequestExecutionLevel user
 Icon "{ROOT / 'packaging' / 'kaze-icon.ico'}"
 VIProductVersion "{file_version}"
-VIAddVersionKey "ProductName" "Kaze Browser"
+VIAddVersionKey "ProductName" "Hayate"
 VIAddVersionKey "ProductVersion" "{version}"
-VIAddVersionKey "FileDescription" "Kaze Browser セットアップ"
+VIAddVersionKey "FileDescription" "Hayate セットアップ"
 VIAddVersionKey "FileVersion" "{version}"
-VIAddVersionKey "LegalCopyright" "Kaze Browser"
+VIAddVersionKey "LegalCopyright" "Hayate"
 SetCompress off
 
 Function .onInit
@@ -269,15 +273,15 @@ Section
   InitPluginsDir
   ClearErrors
   SetOutPath "$PLUGINSDIR"
-  File /oname=KazeSetup.exe "{setup}"
-  File /oname=KazePayload.exe "{backend}"
+  File /oname=HayateSetup.exe "{setup}"
+  File /oname=HayatePayload.exe "{backend}"
   IfErrors failed
   StrCmp $1 1 unattended
-  ExecWait '"$PLUGINSDIR\\KazeSetup.exe" "$INSTDIR\\."' $0
+  ExecWait '"$PLUGINSDIR\\HayateSetup.exe" "$INSTDIR\\."' $0
   IfErrors failed
   Goto done
 unattended:
-  ExecWait '"$PLUGINSDIR\\KazePayload.exe" /S /D=$INSTDIR' $0
+  ExecWait '"$PLUGINSDIR\\HayatePayload.exe" /S /D=$INSTDIR' $0
   IfErrors failed
   Goto done
 failed:
@@ -291,7 +295,8 @@ SectionEnd
 def resolve_makensis(argument):
     if argument:
         return str(argument), {}
-    bundled = Path(os.environ.get("KAZE_NSIS_ROOT", ROOT / ".build-tools" / "nsis" / "usr"))
+    bundled = Path(os.environ.get("HAYATE_NSIS_ROOT") or os.environ.get("KAZE_NSIS_ROOT")
+                   or ROOT / ".build-tools" / "nsis" / "usr")
     if (bundled / "bin" / "makensis").is_file():
         return str(bundled / "bin" / "makensis"), {
             "NSISDIR": str(bundled / "share" / "nsis"),
@@ -347,14 +352,14 @@ def main():
         nsis_notice = nsis.parent / "doc/nsis/copyright"
         if nsis_notice.is_file():
             shutil.copyfile(nsis_notice, payload / "licenses/NSIS.txt")
-        elif os.environ.get("KAZE_PUBLIC_RELEASE") == "1":
+        elif os.environ.get("HAYATE_PUBLIC_RELEASE", os.environ.get("KAZE_PUBLIC_RELEASE")) == "1":
             raise ValueError("Missing copyright notice for the NSIS installer runtime")
         if args.licenses_output:
             shutil.copytree(payload / "licenses", args.licenses_output)
-        if os.environ.get("KAZE_PUBLIC_RELEASE") == "1":
+        if os.environ.get("HAYATE_PUBLIC_RELEASE", os.environ.get("KAZE_PUBLIC_RELEASE")) == "1":
             run("gitleaks", "dir", "--no-banner", "--redact=100", payload)
         script = root / "install.nsi"
-        backend = root / "KazePayload.exe"
+        backend = root / "HayatePayload.exe"
         script.write_text(installer_script(payload, backend), encoding="utf-8-sig")
         run(makensis, "-V2", script, env=dict(os.environ, **environment))
         staged = root / "installer.exe"

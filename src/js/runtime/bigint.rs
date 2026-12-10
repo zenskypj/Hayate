@@ -210,6 +210,11 @@ impl Realm {
             "&" => left.bit_and(right),
             "|" => left.bit_or(right),
             "^" => left.bit_xor(right),
+            ">>>" => {
+                return Err(
+                    Error::new(ErrorKind::Type, "BigInt has no unsigned right shift").into(),
+                );
+            }
             "<<" | ">>" => {
                 let shift = right.to_i64().ok_or_else(|| {
                     Error::new(ErrorKind::Range, "BigInt shift count is too large")

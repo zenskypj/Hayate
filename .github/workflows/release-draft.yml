@@ -95,10 +95,10 @@ jobs:
           gitleaks dir --no-banner --redact=100 "$RUNNER_TEMP/release-source"
       - name: Build AppImage, deb, Windows installer and checksums
         env:
-          KAZE_PUBLIC_RELEASE: '1'
+          HAYATE_PUBLIC_RELEASE: '1'
         run: |
-          export KAZE_MSYS_PREFIX="$GITHUB_WORKSPACE/.ci-runtime/mingw64"
-          export KAZE_MSYS_PACKAGE_MANIFEST="$GITHUB_WORKSPACE/.ci-runtime/msys2-packages.txt"
+          export HAYATE_MSYS_PREFIX="$GITHUB_WORKSPACE/.ci-runtime/mingw64"
+          export HAYATE_MSYS_PACKAGE_MANIFEST="$GITHUB_WORKSPACE/.ci-runtime/msys2-packages.txt"
           packaging/release.sh
           gitleaks dir --no-banner --redact=100 --max-archive-depth 2 "dist/releases/$GITHUB_REF_NAME"
           cd "dist/releases/$GITHUB_REF_NAME"
@@ -110,7 +110,7 @@ jobs:
           appimage=(dist/releases/"$GITHUB_REF_NAME"/*.AppImage)
           xvfb-run -a python3 tools/smoke_packaged_browser.py "${appimage[0]}" --output package-smoke/appimage
           sudo apt-get install --yes ./dist/releases/"$GITHUB_REF_NAME"/*.deb
-          xvfb-run -a python3 tools/smoke_packaged_browser.py /usr/bin/KazeBrowser --output package-smoke/deb
+          xvfb-run -a python3 tools/smoke_packaged_browser.py /usr/bin/hayate --output package-smoke/deb
       - name: Verify the shipped capture prerequisites
         run: |
           dpkg-query -W ffmpeg geoclue-2.0 libgeoclue-2-0
@@ -150,10 +150,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installer = Get-ChildItem release-assets/*-Windows-x64.exe
           if (@($installer).Count -ne 1) { throw 'Expected one Windows installer' }
-          $install = Join-Path $env:RUNNER_TEMP 'KazeSmoke'
+          $install = Join-Path $env:RUNNER_TEMP 'HayateSmoke'
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$install") -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
-          python tools/smoke_packaged_browser.py "$install/bin/kaze.exe" --output package-smoke/windows
+          python tools/smoke_packaged_browser.py "$install/bin/hayate.exe" --output package-smoke/windows
           if ($LASTEXITCODE -ne 0) { throw 'Windows package smoke test failed' }
       - name: Preserve Windows startup, sandbox and rendering evidence
         if: always()
@@ -190,5 +190,5 @@ jobs:
           native-source links before publishing. Code signing is not configured.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --draft --title "Kaze Browser $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
+            --draft --title "Hayate $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
             ./*.AppImage ./*.deb ./*.exe ./SHA256SUMS ./OPEN_SOURCE_LICENSES.html ./NATIVE_LICENSE_NOTICES.tar.gz

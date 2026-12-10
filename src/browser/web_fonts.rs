@@ -31,7 +31,7 @@ struct Face {
 impl Face {
     fn key(&self) -> String {
         format!(
-            "{}:{}:{}:{:?}:{:?}:{}",
+            "{}:{:?}:{}:{:?}:{:?}:{}",
             self.face.family.to_ascii_lowercase(),
             self.face.weight,
             self.face.italic,
@@ -382,7 +382,7 @@ fn parts(input: &[Component]) -> Vec<&Component> {
 fn parse_face(block: &[Component]) -> Option<Face> {
     let mut family = None;
     let mut sources = None;
-    let mut weight = 400;
+    let mut weight = (400.0, 400.0);
     let mut italic = false;
     let mut swap = false;
     let mut ranges = Vec::new();
@@ -409,22 +409,32 @@ fn parse_face(block: &[Component]) -> Option<Face> {
             }
             "src" => sources = Some(declaration.value.clone()),
             "font-weight" => {
+                let absolute_weight = |part: &Component| match part {
+                    Component::Token(Token::Number(number))
+                        if (1.0..=1000.0).contains(&number.value) =>
+                    {
+                        Some(number.value)
+                    }
+                    Component::Token(Token::Ident(name)) if name.eq_ignore_ascii_case("normal") => {
+                        Some(400.0)
+                    }
+                    Component::Token(Token::Ident(name)) if name.eq_ignore_ascii_case("bold") => {
+                        Some(700.0)
+                    }
+                    _ => None,
+                };
                 weight = match values.as_slice() {
-                    [Component::Token(Token::Number(value))]
-                        if (1.0..=1000.0).contains(&value.value) =>
-                    {
-                        value.value as i32
+                    [part] => {
+                        let value = absolute_weight(part)?;
+                        (value, value)
                     }
-                    [Component::Token(Token::Ident(name))]
-                        if name.eq_ignore_ascii_case("normal") =>
-                    {
-                        400
-                    }
-                    [Component::Token(Token::Ident(name))] if name.eq_ignore_ascii_case("bold") => {
-                        700
+                    [first, last] => {
+                        let first = absolute_weight(first)?;
+                        let last = absolute_weight(last)?;
+                        (first.min(last), first.max(last))
                     }
                     _ => return None,
-                }
+                };
             }
             "font-style" => {
                 italic = match values.as_slice() {
@@ -675,7 +685,7 @@ mod tests {
         );
         assert_eq!(faces.len(), 1);
         assert_eq!(faces[0].face.family, "Example Face");
-        assert_eq!(faces[0].face.weight, 700);
+        assert_eq!(faces[0].face.weight, (700.0, 700.0));
         assert!(faces[0].face.italic);
         assert_eq!(faces[0].urls, ["font.woff2"]);
         assert_eq!(faces[0].face.ranges, [(0x20, 0x7e), (0x400, 0x4ff)]);

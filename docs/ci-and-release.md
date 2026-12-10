@@ -99,7 +99,7 @@ On Linux, the existing `packaging/release.sh` builds the AppImage, deb and Windo
 EXE plus Rust/native license files and `SHA256SUMS`. It is invoked in build mode.
 Downloaded packaging tools, cargo-about and gitleaks have pinned SHA-256 hashes.
 Gitleaks scans the tracked source and generated release directory with redacted
-findings. The build retains native notice checks through `KAZE_PUBLIC_RELEASE=1`.
+findings. The build retains native notice checks through `HAYATE_PUBLIC_RELEASE=1`.
 
 The workflow then runs `tools/smoke_packaged_browser.py` against the AppImage and
 installed deb under Xvfb. A Windows runner installs the produced EXE silently,

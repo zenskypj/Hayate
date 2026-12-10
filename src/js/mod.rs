@@ -6,19 +6,30 @@ pub(crate) use runtime::dom::{ExtensionRequestFilter, RequestDecision};
 mod value;
 
 pub use bigint::BigInt;
-pub use runtime::{Limits, Realm, ScriptPage};
+pub use runtime::{Limits, LocalModulePhase, Realm, ScriptPage};
 pub(crate) use runtime::{NavigationTiming, ParserResources, PointerClick};
 pub(crate) use runtime::{history, windows};
 pub use value::{JsString, Symbol, Value};
 
 pub fn check_script(source: &str) -> Result<(), Error> {
+    check_source_size(source)?;
+    parser::parse(source).map(|_| ())
+}
+
+/// Check the syntax of an ECMAScript module without loading its imports.
+pub fn check_module(source: &str) -> Result<(), Error> {
+    check_source_size(source)?;
+    parser::modules::parse(source).map(|_| ())
+}
+
+fn check_source_size(source: &str) -> Result<(), Error> {
     if source.len() > Limits::default().source_bytes {
         return Err(Error::new(
             ErrorKind::Limit,
             "source exceeds the byte limit",
         ));
     }
-    parser::parse(source).map(|_| ())
+    Ok(())
 }
 
 fn with_js_stack<T>(run: impl FnOnce() -> T) -> T {

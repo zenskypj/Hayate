@@ -6,11 +6,11 @@ usage() {
 Usage: packaging/release.sh [--publish]
 
 Build x86-64 AppImage, deb and Windows EXE, SHA256SUMS, and license files.
-Set KAZE_MSYS_PREFIX to the reviewed MSYS2 mingw64 GTK runtime.
-Set KAZE_MSYS_PACKAGE_MANIFEST to the package name/version list for that prefix.
-Set KAZE_APPIMAGETOOL if appimagetool is outside PATH.
+Set HAYATE_MSYS_PREFIX to the reviewed MSYS2 mingw64 GTK runtime.
+Set HAYATE_MSYS_PACKAGE_MANIFEST to the package name/version list for that prefix.
+Set HAYATE_APPIMAGETOOL if appimagetool is outside PATH.
 With --publish, publish the smoke-tested GitHub Actions draft for this tag.
-Set KAZE_NATIVE_SOURCE_URL or KAZE_NATIVE_SOURCES_FILE for native source notices.
+Set HAYATE_NATIVE_SOURCE_URL or HAYATE_NATIVE_SOURCES_FILE for native source notices.
 EOF
 }
 
@@ -24,7 +24,7 @@ esac
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-repo=zenskypj/Kaze
+repo=zenskypj/Hayate
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || {
     echo "Unsupported release version in Cargo.toml." >&2; exit 1;
@@ -35,33 +35,37 @@ for tool in cargo python3 x86_64-w64-mingw32-gcc x86_64-w64-mingw32-windres \
     x86_64-w64-mingw32-objdump glib-compile-schemas dpkg-deb dpkg-shlibdeps sha256sum; do
     command -v "$tool" >/dev/null || { echo "Missing build tool: $tool" >&2; exit 1; }
 done
-appimagetool=${KAZE_APPIMAGETOOL:-appimagetool}
+appimagetool=${HAYATE_APPIMAGETOOL:-${KAZE_APPIMAGETOOL:-appimagetool}}
 if ! command -v "$appimagetool" >/dev/null && [[ -x .build-tools/bin/appimagetool ]]; then
     appimagetool=$root/.build-tools/bin/appimagetool
 fi
 command -v "$appimagetool" >/dev/null || { echo "Missing appimagetool." >&2; exit 1; }
 appimagetool=$(realpath "$(command -v "$appimagetool")")
 cargo about --version >/dev/null
-msys_prefix=$(realpath "${KAZE_MSYS_PREFIX:?Set KAZE_MSYS_PREFIX to the MSYS2 mingw64 runtime.}")
+HAYATE_MSYS_PREFIX=${HAYATE_MSYS_PREFIX:-${KAZE_MSYS_PREFIX:-}}
+HAYATE_MSYS_PACKAGE_MANIFEST=${HAYATE_MSYS_PACKAGE_MANIFEST:-${KAZE_MSYS_PACKAGE_MANIFEST:-}}
+HAYATE_RELEASE_CHANGES=${HAYATE_RELEASE_CHANGES:-${KAZE_RELEASE_CHANGES:-}}
+HAYATE_NATIVE_SOURCES_FILE=${HAYATE_NATIVE_SOURCES_FILE:-${KAZE_NATIVE_SOURCES_FILE:-}}
+msys_prefix=$(realpath "${HAYATE_MSYS_PREFIX:?Set HAYATE_MSYS_PREFIX to the MSYS2 mingw64 runtime.}")
 [[ -f "$msys_prefix/bin/libgtk-3-0.dll" && -d "$msys_prefix/share/licenses" ]] || {
     echo "MSYS2 GTK DLLs or notices are missing." >&2; exit 1;
 }
 msys_manifest=
-if [[ -n ${KAZE_MSYS_PACKAGE_MANIFEST:-} ]]; then
-    msys_manifest=$(realpath "$KAZE_MSYS_PACKAGE_MANIFEST")
+if [[ -n ${HAYATE_MSYS_PACKAGE_MANIFEST:-} ]]; then
+    msys_manifest=$(realpath "$HAYATE_MSYS_PACKAGE_MANIFEST")
     [[ -s "$msys_manifest" ]] || { echo "MSYS2 package manifest is empty." >&2; exit 1; }
 fi
 changes=
 if [[ -r "docs/releases/$tag.md" ]]; then
     changes=$root/docs/releases/$tag.md
 fi
-if [[ -n ${KAZE_RELEASE_CHANGES:-} ]]; then
-    changes=$(realpath "$KAZE_RELEASE_CHANGES")
+if [[ -n ${HAYATE_RELEASE_CHANGES:-} ]]; then
+    changes=$(realpath "$HAYATE_RELEASE_CHANGES")
     [[ -r "$changes" ]] || { echo "Release changes file is unreadable." >&2; exit 1; }
 fi
 native_sources=
-if [[ -n ${KAZE_NATIVE_SOURCES_FILE:-} ]]; then
-    native_sources=$(realpath "$KAZE_NATIVE_SOURCES_FILE")
+if [[ -n ${HAYATE_NATIVE_SOURCES_FILE:-} ]]; then
+    native_sources=$(realpath "$HAYATE_NATIVE_SOURCES_FILE")
     [[ -s "$native_sources" ]] || { echo "The native source index is empty." >&2; exit 1; }
 fi
 
@@ -75,8 +79,8 @@ mkdir "$scratch/assets"
 
 export CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$root/target/release-packaging}")
 cargo_dir=${CARGO_HOME:-$HOME/.cargo}
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=/kaze"$'\x1f'"--remap-path-prefix=$CARGO_TARGET_DIR=/cargo-build"$'\x1f'"--remap-path-prefix=$cargo_dir=/cargo"
-export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$(pwd)=/kaze -ffile-prefix-map=$CARGO_TARGET_DIR=/cargo-build -ffile-prefix-map=$cargo_dir=/cargo"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=/hayate"$'\x1f'"--remap-path-prefix=$CARGO_TARGET_DIR=/cargo-build"$'\x1f'"--remap-path-prefix=$cargo_dir=/cargo"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$(pwd)=/hayate -ffile-prefix-map=$CARGO_TARGET_DIR=/cargo-build -ffile-prefix-map=$cargo_dir=/cargo"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 
@@ -84,10 +88,10 @@ cargo fetch --locked
 report=$scratch/assets/OPEN_SOURCE_LICENSES.html
 python3 tools/generate_licenses.py --offline --output "$report"
 digest=$(sha256sum < "$report")
-export KAZE_LICENSES_HTML=$CARGO_TARGET_DIR/release-notices/${digest%% *}.html
-mkdir -p "$(dirname -- "$KAZE_LICENSES_HTML")"
-if ! cmp -s "$report" "$KAZE_LICENSES_HTML"; then
-    cp "$report" "$KAZE_LICENSES_HTML"
+export HAYATE_LICENSES_HTML=$CARGO_TARGET_DIR/release-notices/${digest%% *}.html
+mkdir -p "$(dirname -- "$HAYATE_LICENSES_HTML")"
+if ! cmp -s "$report" "$HAYATE_LICENSES_HTML"; then
+    cp "$report" "$HAYATE_LICENSES_HTML"
 fi
 # Keep build-host paths out of Rust and C output, then inspect staged native
 # binaries before they are wrapped in compressed installers.
@@ -112,12 +116,12 @@ for binary in (
         raise SystemExit(f"Local build path found in {binary.name}.")
 PY
 
-appimage=KazeBrowser-$version-x86_64.AppImage
-deb=kaze-browser_${version}_amd64.deb
+appimage=Hayate-$version-x86_64.AppImage
+deb=hayate-browser_${version}_amd64.deb
 deb_version=${version/-/\~}
-exe=KazeBrowser-$version-Windows-x64.exe
+exe=Hayate-$version-Windows-x64.exe
 APPIMAGE_EXTRACT_AND_RUN=1 VERSION="$version" PATH="$(dirname -- "$appimagetool"):$PATH" \
-    python3 packaging/build.py "$scratch/Kaze.AppDir" \
+    python3 packaging/build.py "$scratch/Hayate.AppDir" \
     --rust-binary "$CARGO_TARGET_DIR/release/kaze" --appimage "$scratch/assets/$appimage" \
     --appimagetool "$appimagetool"
 python3 packaging/build-deb.py --binary "$CARGO_TARGET_DIR/release/kaze" --version "$deb_version" \
@@ -125,12 +129,12 @@ python3 packaging/build-deb.py --binary "$CARGO_TARGET_DIR/release/kaze" --versi
 windows=()
 if [[ -n "$msys_manifest" ]]; then windows+=(--package-manifest "$msys_manifest"); fi
 if [[ -d "$root/.build-tools/nsis/usr" ]]; then
-    export KAZE_NSIS_ROOT="$root/.build-tools/nsis/usr"
+    export HAYATE_NSIS_ROOT="$root/.build-tools/nsis/usr"
 fi
 python3 packaging/build-windows.py \
     --binary "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/kaze.exe" --msys-prefix "$msys_prefix" \
     --licenses-output "$scratch/notices/Windows" "${windows[@]}" "$scratch/assets/$exe"
-cp -a "$scratch/Kaze.AppDir/usr/share/doc/kaze/licenses" "$scratch/notices/AppImage"
+cp -a "$scratch/Hayate.AppDir/usr/share/doc/kaze/licenses" "$scratch/notices/AppImage"
 {
     "$scratch/assets/$appimage" --appimage-version
     "$scratch/assets/$appimage" --appimage-help | sed -n '/^License:$/,$p'
@@ -148,7 +152,7 @@ fi
     sha256sum "${assets[@]}" > SHA256SUMS
 )
 cat > "$scratch/assets/RELEASE_NOTES.md" <<EOF
-Kaze Browser $version は、動作確認を目的とした実験版です。無保証で提供します。
+Hayate $version は、動作確認を目的とした実験版です。無保証で提供します。
 法律が許す範囲で、利用によって発生した損害について開発者は責任を負いません。
 
 ### ダウンロード
@@ -162,7 +166,7 @@ SmartScreen やセキュリティ対策ソフトで警告・ブロックが発�
 
 各ファイルはこのページの **Assets** にあります。SHA-256 は **SHA256SUMS**、
 ライセンスは **OPEN_SOURCE_LICENSES.html** と **NATIVE_LICENSE_NOTICES.tar.gz** をご覧ください。
-Kaze のソースは [リリースタグ](https://github.com/$repo/tree/$tag) にあります。
+Hayate のソースは [リリースタグ](https://github.com/$repo/tree/$tag) にあります。
 EOF
 if [[ -n "$changes" ]]; then
     printf '\n### 変更内容\n\n' >> "$scratch/assets/RELEASE_NOTES.md"

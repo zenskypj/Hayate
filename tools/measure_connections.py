@@ -47,10 +47,12 @@ class Fixture(ThreadingHTTPServer):
         connection.settimeout(15)
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         resumed = False
+        alpn = None
         if self.tls:
             try:
                 connection = self.tls.wrap_socket(connection, server_side=True)
                 resumed = connection.session_reused
+                alpn = connection.selected_alpn_protocol()
             except (OSError, ssl.SSLError):
                 connection.close()
                 with self.lock:
@@ -58,7 +60,9 @@ class Fixture(ThreadingHTTPServer):
                 raise
         with self.lock:
             self.next_connection += 1
-            self.connections[connection] = {"id": self.next_connection, "tls": bool(self.tls), "resumed": resumed}
+            self.connections[connection] = {
+                "id": self.next_connection, "tls": bool(self.tls), "resumed": resumed, "alpn": alpn,
+            }
         return connection, address
 
     def snapshot(self, run):
@@ -75,6 +79,10 @@ class Fixture(ThreadingHTTPServer):
             "tcp_connections": len(connections),
             "tls_handshakes": sum(value["tls"] for value in accepted),
             "tls_resumptions": sum(value["resumed"] for value in accepted),
+            "tls_alpn": dict(Counter(value["alpn"] or "none" for value in accepted if value["tls"])),
+            "requests_per_connection": sorted(Counter(record["connection"] for record in records).values()),
+            "duplicate_asset_requests": sum(record["path"] in expected for record in records)
+                                        - len({record["path"] for record in records if record["path"] in expected}),
             "http_versions": dict(Counter(record["version"] for record in records)),
             "asset_window_ms": round(1000 * (max(timestamps) - min(timestamps)), 2) if timestamps else None,
         }
@@ -183,6 +191,7 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.set_alpn_protocols(["http/1.1"])
         context.load_cert_chain(args.cert, args.key)
+        context.set_alpn_protocols(["http/1.1"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     result = {"schema": 1, "label": args.label, "protocol": "HTTP/1.1", "tls": bool(context),
               "assets": args.assets, "delay_ms": args.delay_ms, "server_closes_connections": args.close_connections,

@@ -69,6 +69,13 @@ impl Interfaces {
 }
 
 impl Realm {
+    fn abort_interfaces(&self) -> Option<&Interfaces> {
+        self.dom
+            .as_ref()
+            .map(|dom| &dom.abort)
+            .or(self.workers.abort.as_ref())
+    }
+
     pub(super) fn install_abort(&mut self, event_target: ObjectId) -> Interfaces {
         let controller = self.builtin(ObjectKind::Ordinary);
         let signal = self.builtin(ObjectKind::Ordinary);
@@ -164,8 +171,9 @@ impl Realm {
             Method::Controller => {
                 let signal = self.new_signal()?;
                 let controller = self.object(ObjectKind::AbortController(signal))?;
-                self.objects[controller.0].prototype =
-                    Some(self.dom.as_ref().unwrap().abort.controller);
+                self.objects[controller.0].prototype = self
+                    .abort_interfaces()
+                    .map(|interfaces| interfaces.controller);
                 Ok(Value::Object(controller))
             }
             Method::DomException => {
@@ -219,12 +227,12 @@ impl Realm {
             _ => 0,
         };
         let id = self.object(ObjectKind::Error)?;
-        let object = &mut self.objects[id.0];
-        object.prototype = self
-            .dom
-            .as_ref()
-            .map(|dom| dom.abort.exception)
+        let prototype = self
+            .abort_interfaces()
+            .map(|interfaces| interfaces.exception)
             .or_else(|| self.clone_prototypes.get("Error").copied());
+        let object = &mut self.objects[id.0];
+        object.prototype = prototype;
         for (key, value) in [
             ("code", Value::Number(f64::from(code))),
             ("name", Value::String(name)),
@@ -240,7 +248,7 @@ impl Realm {
 
     fn new_signal(&mut self) -> RuntimeResult<ObjectId> {
         let id = self.object(ObjectKind::AbortSignal(Box::default()))?;
-        self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().abort.signal);
+        self.objects[id.0].prototype = self.abort_interfaces().map(|interfaces| interfaces.signal);
         Ok(id)
     }
 

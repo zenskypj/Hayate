@@ -13,7 +13,7 @@ use std::{
 
 use crate::browser::download::Download;
 
-use super::{Icon, callback, connect, ctext, gtk::*, style_class};
+use super::{Icon, callback, connect, ctext, gtk::*, library::Library, style_class};
 
 const MAX_ACTIVE: usize = 6;
 const MAX_RECENT: usize = 20;
@@ -35,6 +35,10 @@ struct Item {
     row: *mut Widget,
     status: *mut Widget,
     cancel: *mut Widget,
+    reveal: *mut Widget,
+    forget: *mut Widget,
+    path: PathBuf,
+    completed_at: Option<i64>,
     transfer: Option<Transfer>,
     last_progress: u64,
     total: Option<u64>,
@@ -94,7 +98,7 @@ impl Downloads {
         unsafe {
             gtk_widget_show_all(self.panel);
             for item in &self.items {
-                gtk_widget_set_visible(item.cancel, item.transfer.is_some().into());
+                item.show_controls();
             }
             gtk_popover_popup(self.panel);
         }
@@ -173,15 +177,50 @@ impl Downloads {
         }
     }
 
-    fn start(&mut self, download: Download, path: PathBuf, data: *mut c_void) {
-        let mut item = unsafe {
+    pub fn restore(&mut self, library: &Library, data: *mut c_void) {
+        if super::is_private() {
+            return;
+        }
+        match library.download_history(MAX_RECENT) {
+            Ok(entries) => {
+                for (entry, completed_at) in entries.into_iter().rev() {
+                    if let Some(path) = url::Url::parse(&entry)
+                        .ok()
+                        .and_then(|url| url.to_file_path().ok())
+                    {
+                        let item = self.row(path, Some(completed_at), None, data);
+                        self.items.push_front(item);
+                    }
+                }
+            }
+            Err(error) => eprintln!("ダウンロード履歴を読み込めません: {error}"),
+        }
+    }
+
+    fn row(
+        &self,
+        path: PathBuf,
+        completed_at: Option<i64>,
+        total: Option<u64>,
+        data: *mut c_void,
+    ) -> Item {
+        unsafe {
             let row = gtk_box_new(BOX_HORIZONTAL, 3);
             let lines = gtk_box_new(BOX_VERTICAL, 2);
             let name = gtk_label_new(
                 ctext(&path.file_name().unwrap_or_default().to_string_lossy()).as_ptr(),
             );
-            let status = gtk_label_new(c"保存中…".as_ptr());
+            let status = gtk_label_new(
+                if completed_at.is_some() {
+                    c"保存済み"
+                } else {
+                    c"保存中…"
+                }
+                .as_ptr(),
+            );
             let cancel = gtk_button_new_with_label(c"中止".as_ptr());
+            let reveal = gtk_button_new_with_label(c"フォルダー".as_ptr());
+            let forget = Icon::Delete.button(c"このダウンロード履歴を消去");
             gtk_label_set_xalign(name, 0.0);
             gtk_label_set_xalign(status, 0.0);
             gtk_label_set_ellipsize(name, 3);
@@ -191,22 +230,36 @@ impl Downloads {
             gtk_box_pack_start(lines, name, 0, 0, 0);
             gtk_box_pack_start(lines, status, 0, 0, 0);
             gtk_box_pack_start(row, lines, 1, 1, 0);
-            gtk_box_pack_start(row, cancel, 0, 0, 0);
+            for button in [cancel, reveal, forget] {
+                gtk_box_pack_start(row, button, 0, 0, 0);
+            }
             gtk_box_pack_start(self.list, row, 0, 0, 0);
             gtk_box_reorder_child(self.list, row, 0);
             gtk_widget_set_tooltip_text(name, ctext(&path.to_string_lossy()).as_ptr());
             connect(cancel, c"clicked", cancel_item as *const c_void, data);
+            connect(reveal, c"clicked", reveal_item as *const c_void, data);
+            connect(forget, c"clicked", forget_item as *const c_void, data);
             gtk_widget_show_all(row);
             gtk_label_set_text(self.notice, c"ダウンロード".as_ptr());
-            Item {
+            let item = Item {
                 row,
                 status,
                 cancel,
+                reveal,
+                forget,
+                path,
+                completed_at,
                 transfer: None,
                 last_progress: 0,
-                total: download.total,
-            }
-        };
+                total,
+            };
+            item.show_controls();
+            item
+        }
+    }
+
+    fn start(&mut self, download: Download, path: PathBuf, data: *mut c_void) {
+        let mut item = self.row(path.clone(), None, download.total, data);
         let replace = path.exists();
         let (send, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -234,9 +287,7 @@ impl Downloads {
             }
             Err(error) => item.status(&format!("保存できません: {error}")),
         }
-        if item.transfer.is_none() {
-            unsafe { gtk_widget_set_visible(item.cancel, 0) };
-        }
+        item.show_controls();
         self.items.push_front(item);
         if self.items.len() > MAX_RECENT
             && let Some(index) = self.items.iter().rposition(|item| item.transfer.is_none())
@@ -247,7 +298,7 @@ impl Downloads {
         self.show();
     }
 
-    pub fn poll(&mut self, window: *mut Widget, data: *mut c_void) {
+    pub fn poll(&mut self, window: *mut Widget, library: &Library, data: *mut c_void) {
         // Let the response signal return before releasing the native dialog or
         // opening the downloads popover. Its backend may still be closing.
         if let Some(path) = self.response.take()
@@ -260,7 +311,9 @@ impl Downloads {
         }
 
         for item in &mut self.items {
-            item.poll();
+            if item.poll() {
+                item.save_history(library);
+            }
         }
         self.choose(window, data);
     }
@@ -274,7 +327,86 @@ impl Downloads {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    fn reveal(&self, button: *mut Widget) {
+        let Some(item) = self
+            .items
+            .iter()
+            .find(|item| item.reveal == button && item.completed_at.is_some())
+        else {
+            return;
+        };
+        if let Some(parent) = item.path.parent()
+            && let Ok(uri) = url::Url::from_directory_path(parent)
+            && unsafe {
+                g_app_info_launch_default_for_uri(
+                    ctext(uri.as_str()).as_ptr(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } != 0
+        {
+            return;
+        }
+        item.status("保存先フォルダーを開けませんでした。");
+    }
+
+    fn forget(&mut self, button: *mut Widget, library: &Library) {
+        let Some(index) = self
+            .items
+            .iter()
+            .position(|item| item.forget == button && item.transfer.is_none())
+        else {
+            return;
+        };
+        if !super::is_private()
+            && self.items[index].completed_at.is_some()
+            && let Ok(url) = url::Url::from_file_path(&self.items[index].path)
+            && let Err(error) = library.forget_download(url.as_str())
+        {
+            self.items[index].status(&format!("履歴を消去できません: {error}"));
+            return;
+        }
+        let item = self.items.remove(index).unwrap();
+        unsafe { gtk_widget_destroy(item.row) };
+        if item.completed_at.is_some() {
+            self.remove_history_rows(|other| other.path == item.path);
+        }
+        self.update_notice();
+    }
+
+    fn remove_history_rows(&mut self, matches: impl Fn(&Item) -> bool) {
+        self.items.retain(|item| {
+            if item.completed_at.is_some() && matches(item) {
+                unsafe { gtk_widget_destroy(item.row) };
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn update_notice(&self) {
+        if self.items.is_empty() {
+            unsafe {
+                gtk_label_set_text(self.notice, c"ダウンロードはまだありません".as_ptr())
+            };
+        }
+    }
+
+    pub(super) fn clear_history_since(
+        &mut self,
+        library: &Library,
+        cutoff: i64,
+    ) -> rusqlite::Result<()> {
+        library.clear_download_history_since(cutoff)?;
+        self.remove_history_rows(|item| {
+            cutoff == 0 || item.completed_at.is_some_and(|time| time >= cutoff)
+        });
+        self.update_notice();
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self, library: &Library) {
         if let Some((_, chooser)) = self.choosing.take() {
             unsafe {
                 gtk_native_dialog_destroy(chooser);
@@ -290,6 +422,10 @@ impl Downloads {
         for item in &mut self.items {
             if let Some(transfer) = item.transfer.take() {
                 let _ = transfer.worker.join();
+                if matches!(transfer.result.try_recv(), Ok(Ok(()))) {
+                    item.completed_at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
+                    item.save_history(library);
+                }
             }
         }
     }
@@ -303,14 +439,35 @@ impl Item {
         }
     }
 
-    fn poll(&mut self) {
+    fn save_history(&self, library: &Library) {
+        if !super::is_private()
+            && let Some(completed_at) = self.completed_at
+            && let Ok(url) = url::Url::from_file_path(&self.path)
+            && let Err(error) = library.remember_download(url.as_str(), completed_at, MAX_RECENT)
+        {
+            eprintln!("ダウンロード履歴を保存できません: {error}");
+        }
+    }
+
+    fn show_controls(&self) {
+        unsafe {
+            gtk_widget_set_visible(self.cancel, self.transfer.is_some().into());
+            gtk_widget_set_visible(self.reveal, self.completed_at.is_some().into());
+            gtk_widget_set_visible(self.forget, self.transfer.is_none().into());
+        }
+    }
+
+    fn poll(&mut self) -> bool {
         let Some(transfer) = &self.transfer else {
-            return;
+            return false;
         };
         match transfer.result.try_recv() {
             Ok(result) => {
                 let transfer = self.transfer.take().unwrap();
                 let _ = transfer.worker.join();
+                self.completed_at = result
+                    .is_ok()
+                    .then(|| time::OffsetDateTime::now_utc().unix_timestamp());
                 let text = match result {
                     Ok(()) => "保存しました".into(),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
@@ -319,7 +476,8 @@ impl Item {
                     Err(error) => format!("保存できません: {error}"),
                 };
                 self.status(&text);
-                unsafe { gtk_widget_set_visible(self.cancel, 0) };
+                self.show_controls();
+                return self.completed_at.is_some();
             }
             Err(TryRecvError::Empty) => {
                 let bytes = transfer.bytes.load(Ordering::Relaxed);
@@ -336,9 +494,10 @@ impl Item {
             Err(TryRecvError::Disconnected) => {
                 let _ = self.transfer.take().unwrap().worker.join();
                 self.status("ダウンロードが終了しました");
-                unsafe { gtk_widget_set_visible(self.cancel, 0) };
+                self.show_controls();
             }
         }
+        false
     }
 }
 
@@ -383,6 +542,20 @@ extern "C" fn choose_response(dialog: *mut Widget, response: c_int, data: *mut c
 extern "C" fn cancel_item(button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.downloads.cancel(button);
+        0
+    });
+}
+
+extern "C" fn reveal_item(button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.downloads.reveal(button);
+        0
+    });
+}
+
+extern "C" fn forget_item(button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.downloads.forget(button, &state.library);
         0
     });
 }

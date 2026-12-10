@@ -255,21 +255,7 @@ pub(super) fn parse(source: &str) -> Result<Rc<[Stmt]>, Error> {
 
 pub(super) fn parse_script(source: &str) -> Result<(Rc<[Stmt]>, bool), Error> {
     let mut parser = Parser::new(source);
-    let mut statements = Vec::new();
-    let mut directives = true;
-    let mut strict = false;
-    while parser.current().kind != Kind::Eof {
-        let offset = parser.current().offset;
-        let statement = parser.statement(Context::default())?;
-        directives &= matches!(&statement, Stmt::Expression(Expr::String(_)));
-        if directives {
-            let start = &source[offset..];
-            strict |= start.starts_with("'use strict'") || start.starts_with("\"use strict\"");
-            // Later statements are parsed in strict mode.
-            parser.strict = strict;
-        }
-        statements.push(statement);
-    }
+    let (statements, strict) = parser.directive_statements(Context::default(), false)?;
     Ok((statements.into(), strict))
 }
 
@@ -283,19 +269,28 @@ pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Rc<
     }
     let mut body = Parser::new(body);
     body.new_target_allowed = true;
-    let body = body.statements(
+    let (statements, use_strict) = body.directive_statements(
         Context {
             function: true,
             ..Context::default()
         },
         false,
     )?;
+    if use_strict {
+        if rest.is_some() || parameters.iter().any(|parameter| !parameter.is_simple()) {
+            return Err(body.error("use strict directive with a non-simple parameter list"));
+        }
+        if duplicate_parameters(&parameters, rest.as_ref()) {
+            return Err(body.error("duplicate parameter in a strict parameter list"));
+        }
+        body.check_strict_parameters(&parameters, rest.as_ref())?;
+    }
     Ok(Rc::new(Function {
         name: Some("anonymous".into()),
         offset: 0,
         parameters,
         rest,
-        body: body.into(),
+        body: statements.into(),
         arrow: false,
         constructible: true,
         needs_arguments: true,
@@ -320,6 +315,7 @@ fn diagnostic_token_kind(kind: &Kind) -> &'static str {
 }
 
 struct Parser<'a> {
+    source: &'a str,
     tokens: VecDeque<Token>,
     lexer: Lexer<'a>,
     remaining_depth: usize,
@@ -347,6 +343,7 @@ struct PrivateContext {
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
+            source,
             tokens: VecDeque::new(),
             lexer: Lexer::new(source),
             remaining_depth: MAX_SYNTAX_DEPTH,
@@ -478,7 +475,8 @@ impl<'a> Parser<'a> {
             && !(self.strict
                 && matches!(
                     name,
-                    "implements"
+                    "yield"
+                        | "implements"
                         | "interface"
                         | "package"
                         | "private"
@@ -494,7 +492,8 @@ impl<'a> Parser<'a> {
                         FunctionKind::Generator | FunctionKind::AsyncGenerator
                     )))
             && !(name == "await"
-                && (self.static_block
+                && (self.module_goal
+                    || self.static_block
                     || matches!(
                         self.function_kind,
                         FunctionKind::Async | FunctionKind::AsyncGenerator
@@ -530,21 +529,42 @@ impl<'a> Parser<'a> {
 
     fn statements(&mut self, context: Context, block: bool) -> Result<Vec<Stmt>, Error> {
         let mut statements = Vec::new();
-        let mut directives = true;
         while self.current().kind != Kind::Eof && !(block && self.punct("}")) {
+            statements.push(self.statement(context)?);
+        }
+        Ok(statements)
+    }
+
+    fn directive_statements(
+        &mut self,
+        context: Context,
+        block: bool,
+    ) -> Result<(Vec<Stmt>, bool), Error> {
+        let mut statements = Vec::new();
+        let mut directives = true;
+        let mut use_strict = false;
+        while self.current().kind != Kind::Eof && !(block && self.punct("}")) {
+            let offset = self.current().offset;
             let statement = self.statement(context)?;
-            // A directive prologue switches the rest of the body to strict
-            // mode; the checks below read `self.strict` while parsing.
-            directives &= matches!(&statement, Stmt::Expression(Expr::String(_)));
-            if directives
-                && matches!(&statement, Stmt::Expression(Expr::String(text))
-                    if text.to_string_lossy() == "use strict")
-            {
-                self.strict = true;
+            directives &= matches!(&statement, Stmt::Expression(Expr::String(_)))
+                && matches!(self.source.as_bytes().get(offset), Some(b'\'' | b'"'));
+            if directives {
+                let start = &self.source[offset..];
+                if start.starts_with("'use strict'") || start.starts_with("\"use strict\"") {
+                    use_strict = true;
+                    self.strict = true;
+                }
             }
             statements.push(statement);
         }
-        Ok(statements)
+        Ok((statements, use_strict))
+    }
+
+    fn function_block(&mut self, context: Context) -> Result<(Rc<[Stmt]>, bool), Error> {
+        self.expect("{")?;
+        let (statements, use_strict) = self.directive_statements(context, true)?;
+        self.expect("}")?;
+        Ok((statements.into(), use_strict))
     }
 
     fn block(&mut self, context: Context) -> Result<Rc<[Stmt]>, Error> {
@@ -1026,17 +1046,31 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn method_body(&mut self, kind: FunctionKind) -> Result<Rc<[Stmt]>, Error> {
+    fn method_body(
+        &mut self,
+        kind: FunctionKind,
+        parameters: &[Parameter],
+        rest: Option<&ParameterPattern>,
+    ) -> Result<Rc<[Stmt]>, Error> {
         let previous = std::mem::replace(&mut self.function_kind, kind);
         let allowed = std::mem::replace(&mut self.new_target_allowed, true);
-        let body = self.block(Context {
+        let strict_before = self.strict;
+        let body = self.function_block(Context {
             label_base: self.labels.len(),
             function: true,
             ..Context::default()
         });
+        self.strict = strict_before;
         self.function_kind = previous;
         self.new_target_allowed = allowed;
-        body
+        let (body, use_strict) = body?;
+        if use_strict && (rest.is_some() || parameters.iter().any(|p| !p.is_simple())) {
+            return Err(self.error("use strict directive with a non-simple parameter list"));
+        }
+        if use_strict {
+            self.check_strict_parameters(parameters, rest)?;
+        }
+        Ok(body)
     }
 
     fn function(&mut self, needs_name: bool, kind: FunctionKind) -> Result<Rc<Function>, Error> {
@@ -1073,7 +1107,7 @@ impl<'a> Parser<'a> {
         let strict_before = self.strict;
         let (parameters, rest) = self.parameters()?;
         self.function_kind = kind;
-        let body = self.block(Context {
+        let (body, use_strict) = self.function_block(Context {
             label_base: self.labels.len(),
             function: true,
             loop_body: false,
@@ -1081,6 +1115,11 @@ impl<'a> Parser<'a> {
         })?;
         let body_strict = self.strict;
         self.strict = strict_before;
+        if use_strict
+            && (rest.is_some() || parameters.iter().any(|parameter| !parameter.is_simple()))
+        {
+            return Err(self.error("use strict directive with a non-simple parameter list"));
+        }
         if body_strict && !strict_before {
             // "use strict" inside the body also governs its parameter list.
             if duplicate_parameters(&parameters, rest.as_ref()) {
@@ -1300,7 +1339,7 @@ impl<'a> Parser<'a> {
                     {
                         return Err(parser.error("accessor has the wrong number of parameters"));
                     }
-                    let body = parser.method_body(kind)?;
+                    let body = parser.method_body(kind, &parameters, rest.as_ref())?;
                     Ok(Function {
                         name: None,
                         offset: 0,
@@ -1859,8 +1898,9 @@ impl<'a> Parser<'a> {
             }
             self.expect("=>")?;
             let previous_kind = std::mem::replace(&mut self.function_kind, kind);
+            let strict_before = self.strict;
             let body = if self.punct("{") {
-                self.block(Context {
+                self.function_block(Context {
                     label_base: self.labels.len(),
                     function: true,
                     loop_body: false,
@@ -1868,15 +1908,23 @@ impl<'a> Parser<'a> {
                 })
             } else {
                 self.expression_with_in(2, allow_in)
-                    .map(|expression| vec![Stmt::Return(Some(expression))].into())
+                    .map(|expression| (vec![Stmt::Return(Some(expression))].into(), false))
             };
+            self.strict = strict_before;
             self.function_kind = previous_kind;
+            let (body, use_strict) = body?;
+            if use_strict && (rest.is_some() || parameters.iter().any(|p| !p.is_simple())) {
+                return Err(self.error("use strict directive with a non-simple parameter list"));
+            }
+            if use_strict {
+                self.check_strict_parameters(&parameters, rest.as_ref())?;
+            }
             return Ok(Expr::Function(Rc::new(Function {
                 offset: 0,
                 name: None,
                 parameters,
                 rest,
-                body: body?,
+                body,
                 arrow: true,
                 constructible: false,
                 needs_arguments: false,
@@ -2161,7 +2209,7 @@ impl<'a> Parser<'a> {
                 {
                     return Err(self.error("accessor has the wrong number of parameters"));
                 }
-                let body = self.method_body(kind)?;
+                let body = self.method_body(kind, &parameters, rest.as_ref())?;
                 let function = Function {
                     name: None,
                     offset: 0,
@@ -2248,6 +2296,18 @@ fn duplicate_parameters(parameters: &[Parameter], rest: Option<&ParameterPattern
 }
 
 pub(super) fn collect_var_names<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a str>) {
+    collect_var_names_impl(statements, vars, true);
+}
+
+fn collect_var_names_without_functions<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a str>) {
+    collect_var_names_impl(statements, vars, false);
+}
+
+fn collect_var_names_impl<'a>(
+    statements: &'a [Stmt],
+    vars: &mut Vec<&'a str>,
+    include_functions: bool,
+) {
     for statement in statements {
         match statement {
             Stmt::Bindings(BindingKind::Var, declarations) => {
@@ -2257,46 +2317,68 @@ pub(super) fn collect_var_names<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a s
             }
             // Annex B: a function declaration inside a block also creates a
             // var-scoped binding in the enclosing function.
-            Stmt::Function(function) => {
+            Stmt::Function(function) if include_functions => {
                 if let Some(name) = function.name.as_deref() {
                     vars.push(name);
                 }
             }
-            Stmt::Block(block) | Stmt::Switch(_, _, block) => collect_var_names(block, vars),
+            Stmt::Block(block) | Stmt::Switch(_, _, block) => {
+                collect_var_names_impl(block, vars, include_functions)
+            }
             Stmt::If(_, then, otherwise) => {
-                collect_var_names(std::slice::from_ref(then.as_ref()), vars);
+                collect_var_names_impl(
+                    std::slice::from_ref(then.as_ref()),
+                    vars,
+                    include_functions,
+                );
                 if let Some(block) = otherwise {
-                    collect_var_names(std::slice::from_ref(block.as_ref()), vars);
+                    collect_var_names_impl(
+                        std::slice::from_ref(block.as_ref()),
+                        vars,
+                        include_functions,
+                    );
                 }
             }
             Stmt::While(_, body) | Stmt::DoWhile(_, body) | Stmt::Label(_, body) => {
-                collect_var_names(std::slice::from_ref(body.as_ref()), vars)
+                collect_var_names_impl(std::slice::from_ref(body.as_ref()), vars, include_functions)
             }
             Stmt::ForIn(target, _, body) | Stmt::ForOf(target, _, body, _) => {
                 if let IterationTarget::Binding(BindingKind::Var, declaration) = target {
                     declaration.pattern.collect_names(vars);
                 }
-                collect_var_names(std::slice::from_ref(body.as_ref()), vars);
+                collect_var_names_impl(
+                    std::slice::from_ref(body.as_ref()),
+                    vars,
+                    include_functions,
+                );
             }
             Stmt::For {
                 initializer, body, ..
             } => {
                 if let Some(initializer) = initializer {
-                    collect_var_names(std::slice::from_ref(initializer.as_ref()), vars);
+                    collect_var_names_impl(
+                        std::slice::from_ref(initializer.as_ref()),
+                        vars,
+                        include_functions,
+                    );
                 }
-                collect_var_names(std::slice::from_ref(body.as_ref()), vars);
+                collect_var_names_impl(
+                    std::slice::from_ref(body.as_ref()),
+                    vars,
+                    include_functions,
+                );
             }
             Stmt::Try {
                 body,
                 catch,
                 finally,
             } => {
-                collect_var_names(body, vars);
+                collect_var_names_impl(body, vars, include_functions);
                 if let Some((_, handler)) = catch {
-                    collect_var_names(handler, vars);
+                    collect_var_names_impl(handler, vars, include_functions);
                 }
                 if let Some(block) = finally {
-                    collect_var_names(block, vars);
+                    collect_var_names_impl(block, vars, include_functions);
                 }
             }
             _ => {}

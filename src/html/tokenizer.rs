@@ -19,7 +19,7 @@ impl Attribute {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AttributeNamespace {
     XLink,
     Xml,

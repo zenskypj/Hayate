@@ -105,6 +105,135 @@ fn compile_form_pattern(source: &str) -> Option<fancy_regex::Regex> {
         .ok()
 }
 
+fn temporal_number(kind: &str, value: &str) -> Option<f64> {
+    fn digits(value: &str, width: std::ops::RangeInclusive<usize>) -> Option<u32> {
+        (width.contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| value.parse().ok())
+            .flatten()
+    }
+
+    fn month(value: &str) -> Option<(i32, time::Month)> {
+        let (year, month) = value.split_once('-')?;
+        let year = i32::try_from(digits(year, 4..=10)?)
+            .ok()
+            .filter(|year| *year > 0)?;
+        let month = time::Month::try_from(digits(month, 2..=2)? as u8).ok()?;
+        Some((year, month))
+    }
+
+    fn date(value: &str) -> Option<time::Date> {
+        let (prefix, day) = value.rsplit_once('-')?;
+        let (year, month) = month(prefix)?;
+        time::Date::from_calendar_date(year, month, digits(day, 2..=2)? as u8).ok()
+    }
+
+    fn seconds(value: &str) -> Option<f64> {
+        let (hour, rest) = value.split_once(':')?;
+        let hour = digits(hour, 2..=2)?;
+        let (minute, second) = match rest.split_once(':') {
+            Some((minute, seconds)) => {
+                let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+                let whole = digits(whole, 2..=2)?;
+                if whole >= 60 || (fraction.is_empty() && seconds.contains('.')) {
+                    return None;
+                }
+                let fraction = if fraction.is_empty() {
+                    0.0
+                } else {
+                    f64::from(digits(fraction, 1..=3)?) / 10f64.powi(fraction.len() as i32)
+                };
+                (minute, f64::from(whole) + fraction)
+            }
+            None => (rest, 0.0),
+        };
+        let minute = digits(minute, 2..=2)?;
+        (hour < 24 && minute < 60).then(|| f64::from(hour * 3600 + minute * 60) + second)
+    }
+
+    const EPOCH: i32 = 2_440_588;
+    match kind {
+        "date" => Some(f64::from(date(value)?.to_julian_day() - EPOCH)),
+        "month" => {
+            let (year, month) = month(value)?;
+            Some(f64::from(year - 1970) * 12.0 + f64::from(u8::from(month) - 1))
+        }
+        "week" => {
+            let (year, week) = value.split_once("-W")?;
+            let year = i32::try_from(digits(year, 4..=10)?)
+                .ok()
+                .filter(|year| *year > 0)?;
+            let monday = time::Date::from_iso_week_date(
+                year,
+                digits(week, 2..=2)? as u8,
+                time::Weekday::Monday,
+            )
+            .ok()?;
+            Some(f64::from(
+                (monday.to_julian_day() - (EPOCH - 3)).div_euclid(7),
+            ))
+        }
+        "time" => seconds(value),
+        "datetime-local" => {
+            let (day, clock) = value.split_once(['T', ' '])?;
+            Some(f64::from(date(day)?.to_julian_day() - EPOCH) * 86_400.0 + seconds(clock)?)
+        }
+        _ => None,
+    }
+}
+
+fn valid_number(value: &str) -> Option<f64> {
+    if value.starts_with('+') || value.split(['e', 'E']).next()?.ends_with('.') {
+        return None;
+    }
+    value.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+fn valid_range(node: &crate::html::Node, kind: &str, value: &str, state: &mut Validity) {
+    let parse = |value: &str| {
+        if kind == "number" {
+            valid_number(value)
+        } else {
+            temporal_number(kind, value)
+        }
+    };
+    let Some(number) = parse(value) else {
+        state.bad_input = true;
+        return;
+    };
+    let minimum = node.attribute("min").and_then(parse);
+    let maximum = node.attribute("max").and_then(parse);
+    state.range_underflow = minimum.is_some_and(|min| number < min);
+    state.range_overflow = maximum.is_some_and(|max| number > max);
+    if kind == "time"
+        && minimum.zip(maximum).is_some_and(|(min, max)| min > max)
+        && !(state.range_underflow && state.range_overflow)
+    {
+        state.range_underflow = false;
+        state.range_overflow = false;
+    }
+    if node
+        .attribute("step")
+        .is_some_and(|step| step.eq_ignore_ascii_case("any"))
+    {
+        return;
+    }
+    let step = node
+        .attribute("step")
+        .and_then(valid_number)
+        .filter(|step| *step > 0.0)
+        .unwrap_or(if matches!(kind, "time" | "datetime-local") {
+            60.0
+        } else {
+            1.0
+        });
+    let base = minimum
+        .or_else(|| node.attribute("value").and_then(parse))
+        .unwrap_or(0.0);
+    let units = (number - base) / step;
+    let tolerance = (units.abs() * f64::EPSILON * 8.0).clamp(1e-7, 0.01);
+    state.step_mismatch = units.is_finite() && (units - units.round()).abs() > tolerance;
+}
+
 impl FormState {
     pub(crate) fn validity(&self, doc: &Document, id: NodeId) -> Validity {
         let node = doc.node(id);
@@ -227,26 +356,11 @@ impl FormState {
                 };
             }
         }
-        if kind == "number" {
-            let number = value.parse::<f64>().ok().filter(|value| value.is_finite());
-            state.bad_input = number.is_none();
-            if let Some(number) = number {
-                let numeric = |name| {
-                    node.attribute(name)
-                        .and_then(|v| v.parse::<f64>().ok())
-                        .filter(|v| v.is_finite())
-                };
-                let minimum = numeric("min");
-                state.range_underflow = minimum.is_some_and(|minimum| number < minimum);
-                state.range_overflow = numeric("max").is_some_and(|maximum| number > maximum);
-                if node.attribute("step") != Some("any") {
-                    let step = numeric("step").filter(|step| *step > 0.0).unwrap_or(1.0);
-                    let base = minimum.or_else(|| numeric("value")).unwrap_or(0.0);
-                    let units = (number - base) / step;
-                    state.step_mismatch =
-                        (units - units.round()).abs() > 1e-7 * units.abs().max(1.0);
-                }
-            }
+        if matches!(
+            kind,
+            "number" | "date" | "month" | "week" | "time" | "datetime-local"
+        ) {
+            valid_range(node, kind, &value, &mut state);
         }
         state
     }
@@ -276,7 +390,7 @@ impl FormState {
         } else if state.step_mismatch {
             "指定された刻みに合う値を入力してください。"
         } else if state.bad_input {
-            "数値を入力してください。"
+            "指定された形式で入力してください。"
         } else {
             ""
         };

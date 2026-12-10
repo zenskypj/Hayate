@@ -1,4 +1,4 @@
-"""Stage the Kaze AppDir on a Debian-family build host."""
+"""Stage the Hayate AppDir on a Debian-family build host."""
 import argparse
 from hashlib import sha256
 import json
@@ -112,14 +112,15 @@ def stage_desktop(appdir, launcher):
     icons = share / "icons" / "hicolor" / "256x256" / "apps"
     icons.mkdir(parents=True)
     shutil.copy2(icon, icons / icon.name)
-    (appdir / "usr" / "bin" / "KazeBrowser").symlink_to("../../AppRun")
+    (appdir / "usr" / "bin" / "hayate").symlink_to("../../AppRun")
 
 
 def stage_licenses(destination, libraries, schemas):
     shutil.copytree(ROOT / "LICENSES", destination)
     shutil.copy2(ROOT / "LICENSE", destination / "Kaze-MPL-2.0.txt")
     shutil.copy2(
-        Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+        Path(os.environ.get("HAYATE_LICENSES_HTML") or os.environ.get("KAZE_LICENSES_HTML")
+             or ROOT / "OPEN_SOURCE_LICENSES.html"),
         destination / "OPEN_SOURCE_LICENSES.html",
     )
     native_files = {f"usr/lib/{name}": path for name, path in libraries.items()}
@@ -135,7 +136,7 @@ def stage_licenses(destination, libraries, schemas):
         names, separator, path = line.partition(": ")
         if separator and not line.startswith("diversion "):
             owners.setdefault(Path(path).resolve(), set()).update(names.split(", "))
-    public_release = os.environ.get("KAZE_PUBLIC_RELEASE") == "1"
+    public_release = os.environ.get("HAYATE_PUBLIC_RELEASE", os.environ.get("KAZE_PUBLIC_RELEASE")) == "1"
     missing = {path.name for path in paths if path.resolve() not in owners}
     if public_release and missing:
         raise ValueError(f"Unidentified Linux runtime files: {', '.join(sorted(missing))}")

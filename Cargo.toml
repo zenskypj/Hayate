@@ -4,7 +4,7 @@ version = "0.1.9"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
-repository = "https://github.com/zenskypj/Kaze"
+repository = "https://github.com/zenskypj/Hayate"
 default-run = "kaze"
 
 [profile.release]

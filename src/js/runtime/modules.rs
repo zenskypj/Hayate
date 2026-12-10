@@ -1,5 +1,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    io::Read,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -17,6 +19,57 @@ use super::{
     properties::Attributes,
     symbols::WellKnown,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub enum LocalModulePhase {
+    Host,
+    Resolution,
+    Runtime,
+}
+
+struct LocalModules<'a> {
+    root: PathBuf,
+    entry: Url,
+    source: &'a str,
+    max_bytes: usize,
+}
+
+impl ParserResources for LocalModules<'_> {
+    fn styles(&mut self, _: &crate::html::Document) -> crate::resources::Resources {
+        crate::resources::Resources::default()
+    }
+
+    fn module(
+        &mut self,
+        url: &Url,
+        _: &crate::browser::script_policy::ScriptPolicy,
+        _: &ScriptAttributes,
+    ) -> Result<(Url, String, ScriptDigests), String> {
+        let source = if *url == self.entry {
+            self.source.to_owned()
+        } else {
+            let path = url
+                .to_file_path()
+                .map_err(|()| "module URL is not a local file")?;
+            let path = path.canonicalize().map_err(|error| error.to_string())?;
+            if !path.starts_with(&self.root) || !path.is_file() {
+                return Err("module file is outside the conformance checkout".into());
+            }
+            let mut text = String::new();
+            std::fs::File::open(path)
+                .map_err(|error| error.to_string())?
+                .take(self.max_bytes as u64 + 1)
+                .read_to_string(&mut text)
+                .map_err(|error| error.to_string())?;
+            if text.len() > self.max_bytes {
+                return Err("module file exceeds the byte limit".into());
+            }
+            text
+        };
+        let digests = ScriptDigests::new(source.as_bytes());
+        Ok((url.clone(), source, digests))
+    }
+}
 
 type ModuleId = usize;
 
@@ -177,9 +230,22 @@ impl Realm {
     }
 
     pub(super) fn run_pending_module_import(&mut self, loader: &mut impl ParserResources) -> bool {
-        let Some(PendingImport { url, promise }) = self.modules.pending.pop_front() else {
+        let Some(result) = self.evaluate_pending_import(loader) else {
             return false;
         };
+        if let Err(error) = result
+            && let Some(dom) = &mut self.dom
+        {
+            dom.errors.push(error);
+        }
+        true
+    }
+
+    fn evaluate_pending_import(
+        &mut self,
+        loader: &mut impl ParserResources,
+    ) -> Option<Result<Value, Error>> {
+        let PendingImport { url, promise } = self.modules.pending.pop_front()?;
         let result = self
             .execute_module_graph(url.clone(), Some(url), None, None, loader)
             .and_then(|id| self.module_namespace(id).map(Value::Object));
@@ -187,12 +253,7 @@ impl Realm {
             .settle_host_promise(promise, result)
             .map(|()| Value::Undefined)
             .map_err(|fault| self.public_error(fault));
-        if let Err(error) = self.complete_evaluation(result)
-            && let Some(dom) = &mut self.dom
-        {
-            dom.errors.push(error);
-        }
-        true
+        Some(self.complete_evaluation(result))
     }
 
     pub(super) fn register_import_map(&mut self, base: &Url, source: &str) -> RuntimeResult<()> {
@@ -239,7 +300,68 @@ impl Realm {
         self.complete_evaluation(result)
     }
 
+    /// Evaluate a module using only files beneath a local conformance checkout.
+    /// The caller checks the entry source separately to report the parse phase.
+    #[doc(hidden)]
+    pub fn evaluate_local_module(
+        &mut self,
+        root: &Path,
+        entry: &Path,
+        source: &str,
+    ) -> Result<Value, (LocalModulePhase, Error)> {
+        let host_error =
+            |message: &str| (LocalModulePhase::Host, Error::new(ErrorKind::Type, message));
+        let root = root
+            .canonicalize()
+            .map_err(|_| host_error("invalid Test262 checkout path"))?;
+        let entry = entry
+            .canonicalize()
+            .map_err(|_| host_error("invalid Test262 entry path"))?;
+        if !entry.starts_with(&root) || !entry.is_file() {
+            return Err(host_error("Test262 entry is outside the checkout"));
+        }
+        let url = Url::from_file_path(entry).map_err(|_| host_error("invalid local module URL"))?;
+        let mut loader = LocalModules {
+            root,
+            entry: url.clone(),
+            source,
+            max_bytes: self.limits.source_bytes,
+        };
+        self.reset_budget();
+        let entry = self
+            .link_module_graph(url.clone(), Some(url), None, None, &mut loader)
+            .map_err(|fault| (LocalModulePhase::Resolution, self.public_error(fault)))?;
+        let value = self
+            .evaluate_module(entry)
+            .map(|()| Value::Undefined)
+            .map_err(|fault| self.public_error(fault));
+        let value = self
+            .complete_evaluation(value)
+            .map_err(|error| (LocalModulePhase::Runtime, error))?;
+        while self.has_pending_module_imports() {
+            self.charge(1)
+                .map_err(|fault| (LocalModulePhase::Runtime, self.public_error(fault)))?;
+            if let Some(result) = self.evaluate_pending_import(&mut loader) {
+                result.map_err(|error| (LocalModulePhase::Runtime, error))?;
+            }
+        }
+        Ok(value)
+    }
+
     fn execute_module_graph(
+        &mut self,
+        base: Url,
+        url: Option<Url>,
+        source: Option<&str>,
+        attributes: Option<&ScriptAttributes>,
+        loader: &mut impl ParserResources,
+    ) -> RuntimeResult<ModuleId> {
+        let entry = self.link_module_graph(base, url, source, attributes, loader)?;
+        self.evaluate_module(entry)?;
+        Ok(entry)
+    }
+
+    fn link_module_graph(
         &mut self,
         base: Url,
         url: Option<Url>,
@@ -278,7 +400,6 @@ impl Realm {
             }
             return Err(fault);
         }
-        self.evaluate_module(entry)?;
         Ok(entry)
     }
 
@@ -416,12 +537,28 @@ impl Realm {
             self.modules.urls.insert(base.clone(), id);
         }
         let result: RuntimeResult<()> = (|| {
-            for specifier in module.requests {
-                self.module_dependency(id, &base, &specifier, loader, loaded, depth)?;
+            for request in module.requests {
+                if let Some((key, _)) = request.attributes.first() {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        format!(
+                            "unsupported module import attribute {:?}",
+                            key.to_string_lossy()
+                        ),
+                    )
+                    .into());
+                }
+                self.module_dependency(id, &base, &request.specifier, loader, loaded, depth)?;
             }
             for request in module.imports {
-                let dependency =
-                    self.module_dependency(id, &base, &request.specifier, loader, loaded, depth)?;
+                let dependency = self.module_dependency(
+                    id,
+                    &base,
+                    &request.request.specifier,
+                    loader,
+                    loaded,
+                    depth,
+                )?;
                 self.modules.units[id].imports.extend(
                     request
                         .bindings
@@ -683,6 +820,15 @@ impl Modules {
         }
         let unit = &self.units[id];
         if let Some(binding) = unit.exports.get(name) {
+            if let Binding::Local(_, name) = binding
+                && let Some((module, import, _)) =
+                    unit.imports.iter().find(|(_, _, local)| local == name)
+            {
+                return match import {
+                    ImportName::Named(name) => self.resolve_export(*module, name, visited),
+                    ImportName::Namespace => Ok(Some(Binding::Namespace(*module))),
+                };
+            }
             return Ok(Some(binding.clone()));
         }
         if let Some((target, imported)) = unit.indirect.get(name) {

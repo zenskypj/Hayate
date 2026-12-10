@@ -515,6 +515,7 @@ unsafe extern "C" {
 )]
 #[cfg_attr(windows, link(name = "libglib-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    pub(super) fn g_set_application_name(application_name: *const c_char);
     pub(super) fn g_free(data: *mut c_void);
     pub(super) fn g_slist_free(list: *mut SList);
     pub(super) fn g_list_free(list: *mut GList);

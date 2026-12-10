@@ -12,6 +12,7 @@ mod https;
 mod images;
 mod inline_frames;
 mod internal;
+pub(crate) use internal::escape_markup;
 mod paint_resources;
 pub(crate) mod permissions;
 mod referrer;
@@ -41,6 +42,7 @@ use std::{
 
 use cookies::{CookieJar, DocumentCookies, Site};
 use encoding::Media;
+pub(crate) use encoding::decode_mime_text;
 use encoding_rs::{Encoding, UTF_8};
 use script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
 use settings::{Settings, Theme};
@@ -130,6 +132,10 @@ pub(crate) fn address_with_search(input: &str, preferences: &Settings) -> Result
         return Ok(preferences.search_url(query.trim()));
     }
     let lower = input.to_ascii_lowercase();
+    if lower.starts_with("hayate:") {
+        let internal = format!("kaze:{}", &input["hayate:".len()..]);
+        return validate(Url::parse(&internal).map_err(|_| LoadError::InvalidAddress)?);
+    }
     if lower.starts_with("kaze:") {
         return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
     }
@@ -544,7 +550,7 @@ impl Page {
     pub fn title(&self) -> String {
         let title = self.document().title(Document::ROOT);
         if title.is_empty() {
-            self.url.host_str().unwrap_or("Kaze Browser").to_owned()
+            self.url.host_str().unwrap_or("Hayate").to_owned()
         } else {
             title.chars().take(256).collect()
         }
@@ -664,6 +670,27 @@ impl Default for Network {
 }
 
 impl Network {
+    /// Configure an isolated conformance client with only its local test CA.
+    #[doc(hidden)]
+    pub fn with_conformance_test_ca(mut self, pem: &[u8]) -> Result<Self, ureq::Error> {
+        let cert = ureq::tls::Certificate::from_pem(pem)?;
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::new_with_certs(&[cert]))
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .user_agent(USER_AGENT)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .proxy(None)
+            .tls_config(tls)
+            .build()
+            .into();
+        self.agent = agent.clone();
+        self.direct = agent;
+        Ok(self)
+    }
+
     pub(crate) fn preferences(&self) -> Arc<Settings> {
         self.preferences
             .clone()

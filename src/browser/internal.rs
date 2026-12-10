@@ -124,7 +124,7 @@ button {{ flex-shrink:0; width:42px; height:38px; border:0; border-radius:999px;
 svg {{ display:block }}
 .shortcuts b {{ font-size:12px; font-weight:500; color:{muted}; white-space:nowrap }}
 </style></head><body>
-<h1 class="logo">Kaze<em>.</em></h1>
+<h1 class="logo">Hayate<em>.</em></h1>
 <p class="tagline"><span>軽量で高速な</span> <span>Web ブラウザ</span></p>
 <form action="kaze:home" method="get">
 <input name="q" placeholder="検索または URL を入力" autofocus>
@@ -173,6 +173,7 @@ pub(super) fn extensions_page(
     match registry {
         Ok(mut registry) => {
             let mut selected = None;
+            let mut inspect = None;
             if trusted_source {
                 let query = |name| {
                     url.query_pairs()
@@ -184,6 +185,7 @@ pub(super) fn extensions_page(
                 {
                     match action.as_str() {
                         "confirm-remove" => selected = Some((store, id)),
+                        "permissions" => inspect = Some((store, id)),
                         "enable" | "disable" | "remove" => {
                             let result = match action.as_str() {
                                 "remove" => registry.remove(&store, &id),
@@ -211,7 +213,11 @@ pub(super) fn extensions_page(
                         let confirm = selected
                             .as_ref()
                             .is_some_and(|(store, id)| &entry.store == store && &entry.id == id);
-                        extension_row(entry, confirm, &mut rows);
+                        let permissions = inspect
+                            .as_ref()
+                            .filter(|(store, id)| &entry.store == store && &entry.id == id)
+                            .map(|_| registry.permission_details(&entry.store, &entry.id));
+                        extension_row(entry, confirm, permissions, &mut rows);
                     }
                 }
                 Err(_) => notice = "拡張機能の一覧を読み込めませんでした。",
@@ -255,7 +261,12 @@ a {{ color:{accent}; text-decoration:none }}
     )
 }
 
-fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
+fn extension_row(
+    entry: &Entry,
+    confirm: bool,
+    permissions: Option<std::io::Result<crate::extensions::permissions::Permissions>>,
+    output: &mut String,
+) {
     let link = |action: &str| {
         let mut url = Url::parse("kaze:extensions").unwrap();
         url.query_pairs_mut()
@@ -280,6 +291,18 @@ fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
         version = escape_markup(&entry.version),
         id = escape_markup(&entry.id),
     );
+    if let Some(permissions) = permissions.as_ref() {
+        match permissions {
+            Ok(permissions) => {
+                output.push_str("<p>マニフェストで要求された権限</p><ul>");
+                for line in permissions.lines() {
+                    let _ = write!(output, "<li>{}</li>", escape_markup(&line));
+                }
+                output.push_str("</ul>");
+            }
+            Err(_) => output.push_str("<p>権限情報を読み込めませんでした。</p>"),
+        }
+    }
     if confirm {
         let _ = write!(
             output,
@@ -293,6 +316,15 @@ fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
             link(toggle),
             link("confirm-remove")
         );
+        if permissions.is_none() {
+            let _ = write!(
+                output,
+                r#"<a href="{}">要求された権限</a>"#,
+                link("permissions")
+            );
+        } else {
+            output.push_str(r#"<a href="kaze:extensions">権限を閉じる</a>"#);
+        }
         if let Ok(source_url) = Url::parse(&entry.source)
             && source_url.scheme() == "https"
             && source_url.host().is_some()
@@ -308,7 +340,7 @@ fn extension_row(entry: &Entry, confirm: bool, output: &mut String) {
     output.push_str("</section>");
 }
 
-pub(super) fn escape_markup(text: &str) -> String {
+pub(crate) fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

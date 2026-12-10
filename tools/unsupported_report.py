@@ -49,6 +49,28 @@ def summarize(path: Path) -> tuple[list[dict], int]:
     return rows, skipped
 
 
+def summarize_features(rows: list[dict]) -> list[dict]:
+    totals: Counter = Counter()
+    sites: dict[tuple[str, str], set[tuple[str, str, int]]] = {}
+    for row in rows:
+        feature = (row["kind"], row["name"])
+        totals[feature] += row["count"]
+        try:
+            url = urlsplit(row["url"])
+            if url.scheme in {"http", "https"} and url.hostname:
+                origin = (url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80))
+                sites.setdefault(feature, set()).add(origin)
+        except ValueError:
+            continue
+    return [
+        {"kind": kind, "name": name, "count": count, "sites": len(sites.get((kind, name), ()))}
+        for (kind, name), count in sorted(
+            totals.items(),
+            key=lambda item: (-len(sites.get(item[0], ())), -item[1], item[0]),
+        )
+    ]
+
+
 def render_urls(args: argparse.Namespace) -> list[dict]:
     results = []
     with tempfile.TemporaryDirectory(prefix="kaze-diagnostics-") as temporary:
@@ -89,7 +111,12 @@ def main() -> int:
     try:
         renders = render_urls(args) if args.urls else []
         rows, skipped = summarize(args.log) if args.log.exists() else ([], 0)
-        report = {"records": rows, "invalid_lines": skipped, "renders": renders}
+        report = {
+            "features": summarize_features(rows),
+            "records": rows,
+            "invalid_lines": skipped,
+            "renders": renders,
+        }
         encoded = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             args.output.write_text(encoded, encoding="utf-8")

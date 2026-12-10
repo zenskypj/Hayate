@@ -45,7 +45,7 @@ pub enum InstallOutcome {
 impl Registry {
     pub fn open_default() -> Result<Self, Box<dyn std::error::Error>> {
         let profile = crate::desktop::page_profile_directory()
-            .ok_or_else(|| io::Error::other("Kaze のプロファイルを特定できません。"))?;
+            .ok_or_else(|| io::Error::other("Hayate のプロファイルを特定できません。"))?;
         Self::open(&profile)
     }
 
@@ -113,6 +113,31 @@ impl Registry {
                 })
             })?
             .collect()
+    }
+
+    pub(crate) fn permission_details(
+        &self,
+        store: &str,
+        id: &str,
+    ) -> io::Result<super::permissions::Permissions> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let digest = tx
+            .query_row(
+                "SELECT digest FROM extensions WHERE store=?1 AND id=?2",
+                params![store, id],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        let package = EnabledPackage {
+            store: store.into(),
+            id: id.into(),
+            digest,
+        };
+        let manifest = package.open(&tx)?.manifest()?;
+        Ok(super::permissions::Permissions::from_manifest(&manifest))
     }
 
     pub fn set_enabled(&mut self, store: &str, id: &str, enabled: bool) -> rusqlite::Result<bool> {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve Kaze downloads on an allowed IPv4 subnet."""
+"""Serve Hayate downloads on an allowed IPv4 subnet."""
 
 import argparse
 import hashlib
@@ -15,9 +15,9 @@ from string import Template
 from urllib.parse import urlsplit
 
 
-BASE = "KazeBrowser-base.AppImage"
-DEVELOPMENT = "KazeBrowser-development.AppImage"
-WINDOWS = "KazeBrowser-Windows-x64.exe"
+BASE = "Hayate-base.AppImage"
+DEVELOPMENT = "Hayate-development.AppImage"
+WINDOWS = "Hayate-Windows-x64.exe"
 
 
 def download_card(artifact, platform, description, label):
