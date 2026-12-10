@@ -1,0 +1,18 @@
+# AI sidebar
+
+[日本語](../../docs-ja/guide/ai-sidebar.md) · [User guide](README.md)
+
+## Send a simple message first
+
+1. In a normal window, enable **AI sidebar** (AI サイドバー) in **Settings** (設定), then click its toolbar button. It isn't available in private windows.
+2. Select a provider. In **Connection settings** (接続設定), enter the trusted endpoint, API key, or executable as required by that provider. An endpoint is the service address that will receive your requests. Use a local CLI only if you know the executable and its configuration. **Continue with ChatGPT** (ChatGPT で続行) opens an external browser for sign-in; that is not the API-key flow. Check the account before authorizing.
+3. Choose **Save connection settings** (接続設定を保存), then try **Refresh models** (モデル更新). If your service doesn't offer a model list, enter the model identifier it documents in **Enter model ID manually** (モデル ID を手入力（任意）).
+4. Uncheck both **Share the target page's text, elements and images** (対象ページの本文・要素・画像を共有) and **Allow AI to operate the browser** (AI にブラウザ操作を許可). Send a short message without private data. A response confirms that path works, not that the provider is private, free, or allowed to see another page.
+
+## Share deliberately, not by habit
+
+Your message goes to the provider or CLI you chose. If you turn on page sharing, check which tab is the target and what could be in the text, fields, or images, including names or account data. A service on your computer can still forward data to a remote backend. For a quick question about a sensitive page, keep sharing off and describe just the part the provider needs, with personal details removed.
+
+Browser operation is a separate switch. Review the target and exact change before using **Run** (実行); choose **Cancel** (取り消し) if it's wrong, surprising, or involves something you didn't mean to send. Use **Stop** (停止) to interrupt processing. Stopping does not unsend a message or undo something already done.
+
+If the sidebar shows no models or can't sign in, recheck the provider selection, endpoint, credential type, and model ID. Use **Sign out** (サインアウト) where offered if you signed into the wrong account. Never paste keys, tokens, or authorization URLs into a help ticket or prompt.
