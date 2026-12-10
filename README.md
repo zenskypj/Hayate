@@ -205,7 +205,7 @@ Ctrl+Shift+N または `kaze --private --browse URL` でプライベートウィ
 
 HTTPS のみモードは設定から有効にできます。公開 HTTP サイトへのナビゲーションとリダイレクトを HTTPS に変更し、失敗時にはブラウザ内部の確認ページを表示します。HTTP への続行はそのタブで明示的に許可したオリジンだけに適用し、POST は再送しません。localhost・ローカル IP は対象外です。TLS 証明書の検証を省略する機能はありません。ツールバーには実際に表示したページの接続状態を表示します。
 
-追加ショートカットは Ctrl+G／Ctrl+Shift+G（検索結果移動）、Ctrl+K／Ctrl+E（検索入力）、Alt+D（アドレス入力）、Ctrl+N（通常ウィンドウ）、Ctrl+Shift+PageUp／PageDown（タブ並べ替え）、Ctrl+Shift+R／Ctrl+F5（HTTP キャッシュを消去して再読み込み）です。Ctrl+U／Ctrl+S／Ctrl+P は対応機能とあわせて今後実装します。
+追加ショートカットは Ctrl+G／Ctrl+Shift+G（検索結果移動）、Ctrl+K／Ctrl+E（検索入力）、Alt+D（アドレス入力）、Ctrl+N（通常ウィンドウ）、Ctrl+Shift+PageUp／PageDown（タブ並べ替え）、Ctrl+Shift+R／Ctrl+F5（HTTP キャッシュを消去して再読み込み）です。Ctrl+U は取得した HTML のソース表示、Ctrl+S は同じ HTML の保存、Ctrl+P は表示内容の A4 PDF 出力です。PDF は保存ダイアログから出力し、プリンター選択や印刷用 CSS は未対応です。
 
 各 issue の実装範囲と未完了項目は [issue 対応表](docs/issue-implementation.md) を参照してください。
 
@@ -423,7 +423,7 @@ export KAZE_NATIVE_SOURCE_URL=https://your-host.example/kaze-native-sources/
 ./packaging/release.sh --publish
 ```
 
-3形式のビルド、ライセンス生成、公開ファイルの検査が成功すると、版番号のタグからダウンロード案内付きの GitHub プレリリースを公開します。タグがまだない場合は、ビルドしたコミットに作成します。
+版番号のタグを push すると GitHub Actions が3形式をビルドし、配布物の検査に成功した場合にドラフトを作成します。`--publish` はそのドラフトのチェックサムを検査済み成果物と照合し、対応ソースの案内を添えて GitHub プレリリースとして公開します。
 
 ## 査読と改善計画
 
@@ -442,7 +442,7 @@ CSS transition は短縮形と `transition-property`・`duration`・`delay`・`t
 
 `hsl/hsla/hwb/lab/lch/oklab/oklch/color` に対応します。`color-mix()` は sRGB、linear sRGB、Lab/OKLab、LCH/OKLCH、HSL/HWB、Display P3、A98 RGB、ProPhoto RGB、Rec.2020、XYZ を含む15色空間、4種類の hue 補間、省略した割合、割合の正規化、アルファ補間を扱います。最終描画は8-bit sRGBです。`round/mod/rem/abs/sign/hypot/pow/sqrt/log/exp` と三角関数を含む17の数学関数も値の型を検証して計算します。詳細な色空間名、対応次元、未対応構文は [対応表](docs/web-platform-expansion.md#css) を参照してください。`light-dark()` は継承した `color-scheme` とブラウザのテーマから色を選び、`var()` 内でも使えます。`env(safe-area-inset-top/right/bottom/left)` は `0px`、未対応の環境変数は指定されたフォールバックを使います。タイトルバー領域の環境値は未対応です。
 
-Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。現在は文書の資源取得中に同期して読み込むため、非同期の `font-display: swap` は未対応です。解析は既存のページ処理サンドボックス内で行い、フォント専用ワーカー、可変フォントの descriptor 範囲、`src: local()` は未対応です。
+Web フォントは `@font-face` の family・weight・style・unicode-range と URL の候補を読み取り、表示される通常のテキストで使う family と文字範囲に一致したものを取得します。異なるオリジンには CORS が必要です。TTF / OTF と、同梱またはシステムの FreeType がデコードできる WOFF / WOFF2 を受け入れ、無効な候補では次の URL を試します。1 ファイル 16 MiB、1 文書 64 MiB・32 フェイスを上限とし、圧縮フォントの展開サイズも検査します。文書ごとに独立した fontconfig 設定を使い、別ページの同名フォントへ登録を漏らしません。デスクトップで明示した `font-display: swap` は、代替フォントで表示しながらバックグラウンドで取得します。登録が済むとページを再描画します。解析は既存のページ処理サンドボックス内で行い、フォント専用ワーカー、可変フォントの descriptor 範囲、`src: local()` は未対応です。
 
 `application/pdf` は Hayro 0.10.0 で分離ワーカー内で描画し、ページ画像を縦にスクロールして表示します。ページへのリンク、保存、既存のブラウザの拡大縮小を使えます。入力は 32 MiB、64 ページ、全ページ合計 1,600 万画素までとし、ページ数に応じて描画解像度を抑えます。PDF のテキスト検索・選択、入力フォーム、暗号化 PDF のパスワード入力、ズーム時の再ラスタライズは未対応です。ワーカーを起動できない環境では解析をブラウザ本体へ切り替えず、表示エラーにします。追加ライブラリと同梱フォント・CMap・色プロファイルの通知は [オープンソースライセンス一覧](OPEN_SOURCE_LICENSES.html) に含めています。
 

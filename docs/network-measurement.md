@@ -64,6 +64,30 @@ A certificate Kaze does not trust produces a failed run and missing assets,
 rather than a successful TLS benchmark.
 
 The fixture tests verify one reused socket, one socket per response under the
-negative control, and independent sockets from concurrent clients. Production
-HTTP/2 support and controlled TLS/Chrome/Firefox comparisons remain separate
-work until measured evidence is available.
+negative control, and independent sockets from concurrent clients. Production HTTP/2 support and a controlled TLS comparison remain open.
+
+## Local HTTP/1.1 follow-up
+
+Four runs used 24 assets with the fixture's 10 ms delay. Both clients fetched the
+document and all 24 assets on every run. The fixture accepted 5 sockets on each Kaze run
+with keep-alive and 25 on each run when the server closed every connection.
+It accepted 6 sockets on each Chrome run. The server-side response window was
+359–413 ms for Kaze with keep-alive, 380–404 ms for the Kaze control and 64–86 ms
+for headless Chrome. The browser processes performed different startup and
+shutdown work, so those timings are excluded from this comparison. The fixture
+used plain HTTP and recorded zero TLS handshakes.
+
+## Repeated navigation and the in-memory HTTP cache
+
+The cache integration fixture served the same 80-byte document with
+`max-age=600` and `no-store`. Twelve visits to each variant ran in alternating
+order in the same browser network instance. The cache variant transferred one
+response body (80 bytes), and the control transferred twelve (960 bytes).
+Median navigation times in the debug build were 43.8 ms and 48.3 ms,
+respectively. The timed section ends after loading and parsing the document
+and excludes display rendering. Header bytes were excluded from the transfer
+measurement. This local fixture does not establish a production speedup.
+
+```sh
+cargo test --locked --offline --test http_cache   repeated_navigation_reduces_body_transfer_against_no_store -- --nocapture
+```

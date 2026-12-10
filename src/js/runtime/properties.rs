@@ -519,7 +519,7 @@ impl Realm {
                     if Self::same_document(&current, &url) {
                         self.navigate_fragment(url)?;
                     } else {
-                        self.dom.as_mut().unwrap().navigation = Some(url.into());
+                        self.queue_location_navigation(url.into());
                     }
                 }
                 return Ok(());

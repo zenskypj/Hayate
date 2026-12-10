@@ -313,11 +313,15 @@ impl Realm {
         self.symbols.trace(mark);
         self.weak_refs.trace_roots(mark);
         self.promises.trace(mark);
+        self.site_permissions.trace(mark);
+        self.media_capture.trace(mark);
         self.modules.trace(mark);
         self.timers.trace(mark);
         self.workers.trace(mark);
         self.windows.trace(mark);
         self.audio.trace(mark);
+        #[cfg(any(target_os = "linux", windows))]
+        self.gpu.trace(mark);
         self.template_sites.trace(mark);
         if let Some(fetch) = &self.fetch {
             fetch.trace(mark);
@@ -392,7 +396,12 @@ impl Realm {
                     mark.value(value);
                 }
             }
+            ObjectKind::Capture(object) => object.trace(mark),
             ObjectKind::ResizeObserver(observer) => observer.trace(mark),
+            #[cfg(any(target_os = "linux", windows))]
+            ObjectKind::Gpu(object) => object.trace(mark),
+            #[cfg(any(target_os = "linux", windows))]
+            ObjectKind::WebGlResource(_) => {}
             ObjectKind::IntersectionObserver(observer) => observer.trace(mark),
             ObjectKind::ClipboardItem(items) => {
                 for (_, value) in items {

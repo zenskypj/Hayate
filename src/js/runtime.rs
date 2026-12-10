@@ -22,6 +22,7 @@ mod iterators;
 mod json;
 mod math;
 mod media;
+mod media_capture;
 mod messaging;
 mod misc;
 mod modern;
@@ -36,6 +37,7 @@ pub(super) mod regexp;
 mod resumable;
 mod screen;
 mod sequence_methods;
+mod site_permissions;
 mod storage;
 mod streams;
 mod structured_clone;
@@ -52,6 +54,8 @@ mod url_api;
 mod wasm;
 mod weak_refs;
 mod webgl;
+#[cfg(any(target_os = "linux", windows))]
+mod webgpu;
 mod websocket;
 pub(crate) mod windows;
 mod worker;
@@ -60,6 +64,7 @@ use crate::html::NodeId;
 pub use dom::ScriptPage;
 pub(crate) use dom::{ParserResources, PointerClick};
 use indexmap::IndexMap;
+pub(crate) use timers::NavigationTiming;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -275,9 +280,12 @@ enum Native {
     Image(dom::image::Method),
     Canvas(dom::canvas::Method),
     WebGl(webgl::Method),
+    #[cfg(any(target_os = "linux", windows))]
+    Gpu(webgpu::Method),
     Navigator(navigator_ext::Method),
     Form(form::Method),
     Misc(misc::Method),
+    Capture(media_capture::Method),
     MiscDeliver(usize),
     FileReaderDone(ObjectId),
     IdleTimeRemaining,
@@ -333,7 +341,11 @@ enum ObjectKind {
     Path2D(Box<Vec<crate::html::canvas::PathPart>>),
     Animation(Box<dom::animation::State>),
     WebSocket(Box<websocket::Socket>),
-    WebGl(NodeId),
+    WebGl(Box<webgl::Context>),
+    #[cfg(any(target_os = "linux", windows))]
+    WebGlResource(webgl::gpu::Resource),
+    #[cfg(any(target_os = "linux", windows))]
+    Gpu(Box<webgpu::Object>),
     CanvasTextMetrics(Box<[f64; 12]>),
     Segmenter(Box<intl::segmenter::Segmenter>),
     Segments(Box<intl::segmenter::Segments>),
@@ -407,6 +419,7 @@ enum ObjectKind {
     FileReader,
     PerformanceObserver(Value),
     Notification,
+    Capture(Box<media_capture::Object>),
     BroadcastChannel {
         name: String,
     },
@@ -518,6 +531,8 @@ pub struct Realm {
     charge_ticks: u32,
     canvas_gradient: Option<ObjectId>,
     webgl: Option<webgl::Prototypes>,
+    #[cfg(any(target_os = "linux", windows))]
+    gpu: webgpu::State,
     image_data_prototype: Option<ObjectId>,
     image_bitmap_prototype: Option<ObjectId>,
     pub(super) window_scroll: [f64; 2],
@@ -598,6 +613,8 @@ pub struct Realm {
     xml_serializer_prototype: Option<ObjectId>,
     joining_arrays: HashSet<usize>,
     promises: promises::Host,
+    site_permissions: site_permissions::State,
+    media_capture: media_capture::State,
     modules: modules::Modules,
     fetch: Option<fetch::Host>,
     fetch_bodies: fetch::RetainedBodies,
@@ -638,6 +655,8 @@ impl Realm {
             charge_ticks: 0,
             canvas_gradient: None,
             webgl: None,
+            #[cfg(any(target_os = "linux", windows))]
+            gpu: webgpu::State::default(),
             image_data_prototype: None,
             image_bitmap_prototype: None,
             window_scroll: [0.0, 0.0],
@@ -724,6 +743,8 @@ impl Realm {
             websocket_prototype: None,
             xml_serializer_prototype: None,
             joining_arrays: HashSet::new(),
+            site_permissions: site_permissions::State::default(),
+            media_capture: media_capture::State::default(),
             promises: promises::Host::default(),
             modules: modules::Modules::default(),
             fetch: None,
@@ -3746,6 +3767,9 @@ impl Realm {
             ) => {
                 return self.construct_wasm(id, *native, arguments);
             }
+            ObjectKind::Native(Native::Capture(method)) => {
+                return self.capture_native(*method, Value::Object(id), arguments);
+            }
             ObjectKind::Native(Native::Misc(
                 method @ (misc::Method::PerformanceObserver
                 | misc::Method::Notification
@@ -4257,9 +4281,12 @@ impl Realm {
             }
             Native::Canvas(method) => self.canvas_native(method, receiver, arguments),
             Native::WebGl(method) => self.webgl_native(method, receiver, arguments),
+            #[cfg(any(target_os = "linux", windows))]
+            Native::Gpu(method) => self.webgpu_native(method, receiver, arguments),
             Native::Navigator(method) => self.navigator_native(method, receiver, arguments),
             Native::Form(method) => self.form_native(method, receiver, arguments),
             Native::Misc(method) => self.misc_native(method, receiver, arguments),
+            Native::Capture(method) => self.capture_native(method, receiver, arguments),
             Native::MiscDeliver(index) => {
                 let pending = self.pending_broadcasts.get(index).cloned();
                 if let Some((channel, data)) = pending {
@@ -4367,30 +4394,24 @@ impl Realm {
                     .and_then(|text| url::Url::parse(&text).ok())
                     .or(document)
                     .and_then(|url| crate::browser::store::Listing::parse(&url));
-                match listing {
-                    Some(listing) => {
-                        if let Some(dom) = self.dom.as_mut() {
-                            dom.extension_install = Some(listing.canonical_address());
-                        }
-                        if self.callable(&success)
-                            && let Value::Object(callback) = success
-                        {
-                            self.call(Value::Object(callback), Value::Undefined, Vec::new())?;
-                        }
+                let message = if let Some(dom) = self.dom.as_mut()
+                    && let Some(listing) = listing
+                {
+                    if dom.extension_install_callbacks.is_none() {
+                        dom.extension_install = Some(listing.canonical_address());
+                        dom.extension_install_callbacks = Some([success, failure]);
+                        return Ok(Value::Undefined);
                     }
-                    None => {
-                        if self.callable(&failure)
-                            && let Value::Object(callback) = failure
-                        {
-                            self.call(
-                                Value::Object(callback),
-                                Value::Undefined,
-                                vec![Value::String(
-                                    "Kaze はこのサイトの拡張機能をインストールできません。".into(),
-                                )],
-                            )?;
-                        }
-                    }
+                    "別の拡張機能のインストールを確認中です。"
+                } else {
+                    "Kaze はこのサイトの拡張機能をインストールできません。"
+                };
+                if self.callable(&failure) {
+                    self.call(
+                        failure,
+                        Value::Undefined,
+                        vec![Value::String(message.into())],
+                    )?;
                 }
                 Ok(Value::Undefined)
             }

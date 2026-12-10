@@ -92,8 +92,6 @@ pub(super) struct Workers {
     parent_mailbox: Option<std::sync::Weak<std::sync::Mutex<windows::Mailbox>>>,
     /// `addEventListener("message")` callbacks registered on ports here.
     port_listeners: HashMap<ObjectId, Vec<Value>>,
-    /// The File constructor defaults `endings` to "native" while Blob does not.
-    native_endings: bool,
 }
 
 impl Workers {
@@ -175,6 +173,99 @@ impl Realm {
         self.install_builtin_method(target, name, function);
     }
 
+    fn construct_blob(&mut self, parts: Value, options: Value) -> RuntimeResult<ObjectId> {
+        let endings = if matches!(options, Value::Object(_)) {
+            self.read_property(&options, &"endings".into())?
+        } else {
+            Value::Undefined
+        };
+        let native_endings = if endings == Value::Undefined {
+            false
+        } else {
+            let endings = self.as_string(endings)?;
+            if super::is_ascii(endings.units(), "native") {
+                true
+            } else if super::is_ascii(endings.units(), "transparent") {
+                false
+            } else {
+                return Err(Error::new(ErrorKind::Type, "Invalid Blob endings").into());
+            }
+        };
+        let mut bytes = Vec::new();
+        if let Value::Object(_) = parts {
+            let length = self.read_property(&parts, &"length".into())?;
+            let length = self.as_number(length)?;
+            if !length.is_finite() || !(0.0..=4096.0).contains(&length) {
+                return Err(Error::new(ErrorKind::Range, "Too many Blob parts").into());
+            }
+            for index in 0..length as usize {
+                let part = self.read_property(&parts, &index.to_string().as_str().into())?;
+                let buffer;
+                let value: &[u8] = if let Value::Object(id) = part
+                    && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
+                {
+                    &blob.bytes
+                } else if let Value::Object(id) = part
+                    && let Some(binary) = self.buffer_source(id)
+                {
+                    binary
+                } else {
+                    let text = self.as_string(part)?.to_string_lossy();
+                    buffer = if native_endings {
+                        let text = super::dom::normalize_newlines(&text);
+                        if cfg!(windows) {
+                            text.replace('\n', "\r\n").into_bytes()
+                        } else {
+                            text.into_bytes()
+                        }
+                    } else {
+                        text.into_bytes()
+                    };
+                    &buffer
+                };
+                if bytes.len().saturating_add(value.len()) > MAX_BYTES {
+                    return Err(Error::new(ErrorKind::Range, "Blob exceeds the size limit").into());
+                }
+                bytes.extend_from_slice(value);
+            }
+        } else if parts != Value::Undefined {
+            return Err(Error::new(ErrorKind::Type, "Blob requires a sequence of parts").into());
+        }
+        if self.workers.blob_bytes.saturating_add(bytes.len()) > MAX_BYTES * 4 {
+            return Err(Error::new(ErrorKind::Range, "Blob storage is full").into());
+        }
+        self.workers.blob_bytes += bytes.len();
+        let mime = if matches!(options, Value::Object(_)) {
+            let mime = self.read_property(&options, &"type".into())?;
+            if mime == Value::Undefined {
+                String::new()
+            } else {
+                let mime = self.as_string(mime)?.to_string_lossy();
+                if mime.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+                    mime.to_ascii_lowercase()
+                } else {
+                    String::new()
+                }
+            }
+        } else {
+            String::new()
+        };
+        let id = self.object(ObjectKind::Blob(Blob {
+            bytes: bytes.into(),
+            mime: mime.clone(),
+        }))?;
+        self.set_property(id, "type".into(), Value::String(mime.as_str().into()))?;
+        self.set_property(
+            id,
+            "size".into(),
+            Value::Number(match &self.objects[id.0].kind {
+                ObjectKind::Blob(blob) => blob.bytes.len() as f64,
+                _ => unreachable!(),
+            }),
+        )?;
+        Ok(id)
+    }
+
     pub(super) fn construct_worker_api(
         &mut self,
         constructor: ObjectId,
@@ -184,25 +275,7 @@ impl Realm {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         let prototype = self.property(&Value::Object(constructor), &"prototype".into());
         let instance = if matches!(method, Method::File) {
-            let blob = self.property(&Value::Object(ObjectId(0)), &"Blob".into());
-            let Value::Object(blob) = blob else {
-                return Err(Error::new(ErrorKind::Type, "Blob constructor is missing").into());
-            };
-            let parts = vec![arg(0), arg(2)];
-            let native = match arg(2) {
-                Value::Object(_) => {
-                    let endings = self.read_property(&arg(2), &"endings".into())?;
-                    !matches!(endings, Value::String(text) if super::is_ascii(text.units(), "transparent"))
-                }
-                _ => true,
-            };
-            self.workers.native_endings = native;
-            let created = self.construct_worker_api(blob, Method::Blob, parts);
-            self.workers.native_endings = false;
-            let created = created?;
-            let Value::Object(id) = created else {
-                return Err(Error::new(ErrorKind::Type, "Blob construction failed").into());
-            };
+            let id = self.construct_blob(arg(0), arg(2))?;
             let name = self.as_string(arg(1))?.to_string_lossy();
             self.set_property(id, "name".into(), Value::String(name.as_str().into()))?;
             let last_modified = match arg(2) {
@@ -219,92 +292,7 @@ impl Realm {
             self.set_property(id, "lastModified".into(), Value::Number(last_modified))?;
             id
         } else if matches!(method, Method::Blob) {
-            let parts = arg(0);
-            let endings = if matches!(arg(1), Value::Object(_)) {
-                let endings = self.read_property(&arg(1), &"endings".into())?;
-                match endings {
-                    Value::String(text) if super::is_ascii(text.units(), "transparent") => {
-                        Some(false)
-                    }
-                    Value::String(text) if super::is_ascii(text.units(), "native") => Some(true),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let transparent = !endings.unwrap_or(self.workers.native_endings);
-            let mut bytes = Vec::new();
-            if let Value::Object(_) = parts {
-                let length = self.read_property(&parts, &"length".into())?;
-                let length = self.as_number(length)?;
-                if !length.is_finite() || !(0.0..=4096.0).contains(&length) {
-                    return Err(Error::new(ErrorKind::Range, "Too many Blob parts").into());
-                }
-                for index in 0..length as usize {
-                    let part = self.read_property(&parts, &index.to_string().as_str().into())?;
-                    let buffer;
-                    let value: &[u8] = if let Value::Object(id) = part
-                        && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
-                    {
-                        &blob.bytes
-                    } else if let Value::Object(id) = part
-                        && let Some(binary) = self.buffer_source(id)
-                    {
-                        binary
-                    } else {
-                        let text = self.as_string(part)?.to_string_lossy();
-                        buffer = if transparent {
-                            text.into_bytes()
-                        } else {
-                            super::dom::normalize_newlines(&text).into_bytes()
-                        };
-                        &buffer
-                    };
-                    if bytes.len().saturating_add(value.len()) > MAX_BYTES {
-                        return Err(
-                            Error::new(ErrorKind::Range, "Blob exceeds the size limit").into()
-                        );
-                    }
-                    bytes.extend_from_slice(value);
-                }
-            } else if parts != Value::Undefined {
-                return Err(
-                    Error::new(ErrorKind::Type, "Blob requires a sequence of parts").into(),
-                );
-            }
-            if self.workers.blob_bytes.saturating_add(bytes.len()) > MAX_BYTES * 4 {
-                return Err(Error::new(ErrorKind::Range, "Blob storage is full").into());
-            }
-            self.workers.blob_bytes += bytes.len();
-            let mime = if matches!(arg(1), Value::Object(_)) {
-                let mime = self.read_property(&arg(1), &"type".into())?;
-                if mime == Value::Undefined {
-                    String::new()
-                } else {
-                    let mime = self.as_string(mime)?.to_string_lossy();
-                    if mime.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
-                        mime.to_ascii_lowercase()
-                    } else {
-                        String::new()
-                    }
-                }
-            } else {
-                String::new()
-            };
-            let id = self.object(ObjectKind::Blob(Blob {
-                bytes: bytes.into(),
-                mime: mime.clone(),
-            }))?;
-            self.set_property(id, "type".into(), Value::String(mime.as_str().into()))?;
-            self.set_property(
-                id,
-                "size".into(),
-                Value::Number(match &self.objects[id.0].kind {
-                    ObjectKind::Blob(blob) => blob.bytes.len() as f64,
-                    _ => unreachable!(),
-                }),
-            )?;
-            id
+            self.construct_blob(arg(0), arg(1))?
         } else {
             let url = self.as_string(arg(0))?.to_string_lossy();
             if let Value::Object(_) = arg(1) {

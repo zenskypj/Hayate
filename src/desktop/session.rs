@@ -59,6 +59,31 @@ pub(super) enum Command {
         version: u64,
     },
     StorageChanged,
+    SitePermissionResult {
+        version: u64,
+        document: u64,
+        id: u64,
+        outcome: crate::browser::permissions::Result,
+    },
+    MediaSample {
+        version: u64,
+        document: u64,
+        sample: crate::browser::permissions::CaptureSample,
+    },
+    MediaEnded {
+        version: u64,
+        document: u64,
+        track: u64,
+        kind: crate::browser::permissions::Kind,
+    },
+    SitePermissions {
+        version: u64,
+        document: u64,
+        decisions: Vec<(
+            crate::browser::permissions::Kind,
+            crate::browser::permissions::Decision,
+        )>,
+    },
     PrepareDiscard {
         version: u64,
     },
@@ -71,7 +96,8 @@ pub(super) enum Command {
     },
     ClearSiteData {
         origin: String,
-        cookies: bool,
+        cookies_cleared: bool,
+        cookie_error: Option<String>,
         storage: bool,
         cache: bool,
     },
@@ -141,6 +167,11 @@ pub(super) enum Command {
     },
     SelectAll(u64),
     CopySelection(u64),
+    PrintPage(u64),
+    PageSource {
+        version: u64,
+        save: bool,
+    },
     ImageAction {
         node: NodeId,
         version: u64,
@@ -176,6 +207,14 @@ pub(super) enum Command {
     Find(String, find::Direction),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum ConnectionSecurity {
+    Unconfirmed,
+    Encrypted,
+    Unencrypted,
+    Internal,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -183,6 +222,9 @@ pub(super) struct View {
     pub agent: Option<agent_page::Signal>,
     pub extension_permission: Option<crate::extensions::permissions::InstallRequest>,
     pub file_picker: Option<FilePicker>,
+    pub document_id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_permission_requests: Vec<crate::browser::permissions::Request>,
     pub validation_message: Option<(Rect, String)>,
     pub version: u64,
     pub url: String,
@@ -202,8 +244,7 @@ pub(super) struct View {
     pub observes_intersections: bool,
     pub data_cleared: Option<(u64, Option<String>)>,
     pub discard_ready: Option<bool>,
-    pub connection_security: String,
-    pub connection_detail: String,
+    pub connection_security: ConnectionSecurity,
     pub done: bool,
     pub loading: bool,
     pub focus_chrome: bool,
@@ -220,6 +261,7 @@ pub(super) struct View {
     pub new_tab: Option<NewTab>,
     pub selection: Option<find::TextSelection>,
     pub clipboard: Option<String>,
+    pub page_source: Option<String>,
     pub clipboard_image: Option<Vec<u8>>,
     pub context_menu: Option<ContextMenu>,
     pub drag_target: Option<DragTarget>,
@@ -416,6 +458,9 @@ impl Session {
                 .then_some(Duration::from_millis(20)),
             page.has_pending_images()
                 .then_some(Duration::from_millis(35)),
+            page.site_permission_delay(),
+            page.has_site_permission_requests()
+                .then_some(Duration::ZERO),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
             page.animation_frame_delay(),
@@ -472,6 +517,12 @@ impl Session {
             self.render(None, false);
         }
         self.poll_navigation(0.0, &AtomicBool::new(false));
+        if let Some(page) = &mut self.page {
+            page.scripts().poll_site_permissions();
+            if page.has_site_permission_requests() {
+                self.emit(None, None, false);
+            }
+        }
         self.poll_extension_install();
     }
 
@@ -484,37 +535,68 @@ impl Session {
         let Some(address) = request else {
             return false;
         };
+        let document = Some(self.document);
         let listing = url::Url::parse(&address)
             .ok()
             .and_then(|url| crate::browser::store::Listing::parse(&url));
-        let Some(listing) = listing else {
-            self.status = "この拡張機能ストアを認識できませんでした。".into();
-            self.emit(None, None, false);
-            return true;
-        };
-        let Some(profile) = self.network.extension_profile() else {
-            self.status = "拡張機能のインストール先がありません。".into();
-            self.emit(None, None, false);
-            return true;
-        };
-        let profile = profile.to_path_buf();
-        self.start_extension_install(listing, profile, &AtomicBool::new(false));
+        match (listing, self.network.extension_profile()) {
+            (Some(listing), Some(profile)) if self.pending_install.is_none() => {
+                self.start_extension_install(
+                    listing,
+                    profile.to_path_buf(),
+                    document,
+                    &AtomicBool::new(false),
+                );
+                return true;
+            }
+            (None, _) => self.status = "この拡張機能ストアを認識できませんでした。".into(),
+            (_, None) => self.status = "拡張機能のインストール先がありません。".into(),
+            _ => self.status = "別の拡張機能のインストールを確認中です。".into(),
+        }
+        self.complete_extension_request(document, Err(self.status.clone()));
+        self.emit(None, None, false);
         true
     }
 
+    fn complete_extension_request(&mut self, document: Option<u64>, result: Result<(), String>) {
+        if document == Some(self.document)
+            && let Some(page) = &mut self.page
+            && let Err(error) = page
+                .scripts()
+                .complete_extension_install(result.as_ref().map(|_| ()).map_err(String::as_str))
+        {
+            self.status.push_str(&format!(" {error}"));
+        }
+    }
+
     fn poll_navigation(&mut self, scroll: f64, cancel: &AtomicBool) -> bool {
-        let navigation = self
-            .page
-            .as_mut()
-            .and_then(|page| page.scripts().take_navigation());
         let action = if std::mem::take(&mut self.initial_script_navigation) {
             HistoryAction::Replace
         } else {
             HistoryAction::Push(None)
         };
-        let Some(page) = self.page.as_ref() else {
+        let Some(page) = self.page.as_mut() else {
             return false;
         };
+        let navigation = page.scripts().take_navigation();
+        match page.take_scripted_form_submission(&self.network.preferences()) {
+            Ok(Some(submission)) => {
+                self.load_target(
+                    submission.url().clone(),
+                    Navigation::Form(submission),
+                    action,
+                    scroll,
+                    cancel,
+                );
+                return true;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.status = error.to_string();
+                self.emit(None, None, true);
+                return false;
+            }
+        }
         let Some(next) = navigation.and_then(|target| page.url().join(&target).ok()) else {
             return false;
         };
@@ -606,6 +688,62 @@ impl Session {
                         .network
                         .refresh_assets(page, &AtomicBool::new(false));
                     session.render(None, false);
+                }
+            }
+            Command::SitePermissionResult {
+                version,
+                document,
+                id,
+                outcome,
+            } => {
+                if version == session.version
+                    && document == session.document
+                    && let Some(page) = &mut session.page
+                {
+                    page.scripts().resolve_site_permission(id, outcome);
+                    session
+                        .network
+                        .refresh_assets(page, &AtomicBool::new(false));
+                    session.render(None, false);
+                }
+            }
+            Command::MediaSample {
+                version,
+                document,
+                sample,
+            } => {
+                if version == session.version
+                    && document == session.document
+                    && let Some(page) = &mut session.page
+                    && page.scripts().receive_capture_sample(sample)
+                {
+                    session.render(None, false);
+                }
+            }
+            Command::MediaEnded {
+                version,
+                document,
+                track,
+                kind,
+            } => {
+                if version == session.version
+                    && document == session.document
+                    && let Some(page) = &mut session.page
+                {
+                    page.scripts().stop_capture_track(track, kind);
+                    session.render(None, false);
+                }
+            }
+            Command::SitePermissions {
+                version,
+                document,
+                decisions,
+            } => {
+                if version == session.version
+                    && document == session.document
+                    && let Some(page) = &mut session.page
+                {
+                    page.scripts().set_site_permissions(decisions);
                 }
             }
             Command::Navigate {
@@ -763,34 +901,36 @@ impl Session {
             }
             Command::ClearSiteData {
                 origin,
-                cookies,
+                cookies_cleared,
+                cookie_error,
                 storage,
                 cache,
             } => {
                 let mut labels = Vec::new();
-                if cookies {
+                let mut errors = cookie_error.into_iter().collect::<Vec<_>>();
+                if cookies_cleared {
                     labels.push("Cookie");
                 }
                 if storage {
-                    labels.push("サイトデータ");
-                }
-                if cache {
-                    labels.push("キャッシュ");
-                }
-                if (cookies || storage)
-                    && session
-                        .network
-                        .clear_site_data(&origin, cookies, storage)
-                        .is_err()
-                {
-                    session.status = "サイトのデータを削除できませんでした。".into();
-                    session.emit(None, None, false);
-                    return;
+                    if session.network.clear_site_storage(&origin).is_ok() {
+                        labels.push("サイトデータ");
+                    } else {
+                        errors.push("サイトデータを削除できませんでした。".into());
+                    }
                 }
                 if cache {
                     session.network.clear_site_cache(&origin);
+                    labels.push("キャッシュ");
                 }
-                session.status = format!("{} を削除しました。", labels.join("と"));
+                session.status = match (labels.is_empty(), errors.is_empty()) {
+                    (_, true) => format!("{} を削除しました。", labels.join("と")),
+                    (true, false) => errors.join(" "),
+                    (false, false) => format!(
+                        "{} を削除しました。 {}",
+                        labels.join("と"),
+                        errors.join(" ")
+                    ),
+                };
                 session.emit(None, None, false);
             }
             Command::ViewportOffset { scroll, version } => {
@@ -835,6 +975,25 @@ impl Session {
             }
             Command::ExtendSelection { point, version } if version == session.version => {
                 session.extend_selection(point);
+            }
+            Command::PrintPage(version) => {
+                if version == session.version {
+                    session.print_pdf();
+                }
+            }
+            Command::PageSource { version, save } => {
+                if version == session.version {
+                    if save {
+                        session.download = session.page.as_ref().and_then(Page::save_html_source);
+                    } else {
+                        session.page_source =
+                            session.page.as_ref().and_then(Page::html_source_preview);
+                    }
+                    if session.download.is_none() && session.page_source.is_none() {
+                        session.status = "このページの HTML ソースを取得できません。".into();
+                    }
+                    session.emit(None, None, false);
+                }
             }
             Command::SelectAll(version) if version == session.version => {
                 if let Some(layout) = &session.layout {
@@ -969,6 +1128,7 @@ struct Session {
     selection_update: Option<find::TextSelection>,
     selected_text: String,
     clipboard: Option<String>,
+    page_source: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     selected_image: Option<NodeId>,
     selection_rects: Vec<Rect>,
@@ -985,6 +1145,7 @@ struct Session {
     pending_install: Option<(
         std::path::PathBuf,
         crate::extensions::registry::PreparedInstall,
+        Option<u64>,
     )>,
     extension_permission: Option<crate::extensions::permissions::InstallRequest>,
     file_picker: Option<FilePicker>,
@@ -1071,6 +1232,7 @@ impl Session {
             selection_update: None,
             selected_text: String::new(),
             clipboard: None,
+            page_source: None,
             clipboard_image: None,
             selected_image: None,
             selection_rects: Vec::new(),
@@ -1106,12 +1268,14 @@ impl Session {
 
     fn confirm_extension(&mut self, approved: bool) {
         use crate::extensions::registry::{InstallOutcome, Registry};
-        let Some((profile, prepared)) = self.pending_install.take() else {
+        let Some((profile, prepared, document)) = self.pending_install.take() else {
             return;
         };
-        self.status = match Registry::open(&profile).and_then(|mut registry| {
+        let outcome = Registry::open(&profile).and_then(|mut registry| {
             registry.confirm_install(prepared, approved, &AtomicBool::new(false))
-        }) {
+        });
+        let result = outcome.as_ref().map(|_| ()).map_err(ToString::to_string);
+        self.status = match outcome {
             Ok(InstallOutcome::Installed(entry)) => {
                 format!("{} {} をインストールしました。", entry.name, entry.version)
             }
@@ -1130,6 +1294,7 @@ impl Session {
             }
             Err(error) => error.to_string(),
         };
+        self.complete_extension_request(document, result);
         self.emit(None, None, true);
     }
 
@@ -1141,13 +1306,18 @@ impl Session {
         } else {
             action
         };
-        self.pending_install = None;
+        if let Some((_, _, document)) = self.pending_install.take() {
+            self.complete_extension_request(
+                document,
+                Err("インストールが取り消されました。".into()),
+            );
+        }
         self.pending_file_picker = None;
         self.hovered_link = None;
         self.cursor = None;
         let (url, action) = match action {
             Action::InstallExtension(listing, profile) => {
-                self.start_extension_install(listing, profile, cancel);
+                self.start_extension_install(listing, profile, None, cancel);
                 return;
             }
             Action::Link(url, source) => {
@@ -1343,7 +1513,7 @@ impl Session {
                         let profile = profile.to_path_buf();
                         self.restore_displayed_address();
                         self.status = self.page.as_ref().map_or_else(String::new, page_status);
-                        self.start_extension_install(listing, profile, cancel);
+                        self.start_extension_install(listing, profile, None, cancel);
                         return;
                     }
                     self.restore_displayed_address();
@@ -1408,6 +1578,7 @@ impl Session {
         &mut self,
         listing: crate::browser::store::Listing,
         profile: std::path::PathBuf,
+        document: Option<u64>,
         cancel: &AtomicBool,
     ) {
         use crate::extensions::registry::Registry;
@@ -1423,13 +1594,16 @@ impl Session {
                     self.extension_permission = Some(prepared.request.clone());
                     self.status = "拡張機能の権限を確認してください。".into();
                 }
-                self.pending_install = Some((profile, prepared));
+                self.pending_install = Some((profile, prepared, document));
                 if !requires_confirmation {
                     self.confirm_extension(false);
                     return;
                 }
             }
-            Err(error) => self.status = error.to_string(),
+            Err(error) => {
+                self.status = error.to_string();
+                self.complete_extension_request(document, Err(self.status.clone()));
+            }
         }
         self.emit(None, None, true);
     }
@@ -2336,6 +2510,26 @@ impl Session {
         }
     }
 
+    fn print_pdf(&mut self) {
+        let Some(page) = &self.page else { return };
+        let render = || {
+            let mut measurer = RasterMeasurer::new()?;
+            let layout = page.layout(
+                Viewport {
+                    width: 718.0,
+                    height: 1048.0,
+                },
+                &mut measurer,
+            );
+            crate::raster::page_pdf(&layout)
+        };
+        match render() {
+            Ok(bytes) => self.download = Some(Download::from_bytes("page.pdf".into(), bytes)),
+            Err(error) => self.status = error.to_string(),
+        }
+        self.emit(None, None, false);
+    }
+
     fn find_text(&mut self, query: String, direction: find::Direction) {
         if query != self.find.query {
             self.find = find::Result {
@@ -2383,6 +2577,10 @@ impl Session {
             agent: self.agent_signal.take(),
             extension_permission: self.extension_permission.take(),
             file_picker: self.file_picker.take(),
+            document_id: self.document,
+            site_permission_requests: self.page.as_mut().map_or_else(Vec::new, |page| {
+                page.scripts().take_site_permission_requests()
+            }),
             validation_message,
             version: self.version,
             url: self.address.clone(),
@@ -2412,24 +2610,14 @@ impl Session {
                 .page
                 .as_ref()
                 .filter(|page| page.url().as_str() == self.address)
-                .map_or("…", |page| match page.url().scheme() {
-                    "https" if page.status().is_some() => "🔒",
-                    "http" if page.status().is_some() => "⚠",
-                    "kaze" => "⌂",
-                    _ => "…",
-                })
-                .into(),
-            connection_detail: self
-                .page
-                .as_ref()
-                .filter(|page| page.url().as_str() == self.address)
-                .map_or("接続未確認", |page| match page.url().scheme() {
-                    "https" if page.status().is_some() => "HTTPS（暗号化）",
-                    "http" if page.status().is_some() => "保護されていない通信",
-                    "kaze" => "Kaze 内部ページ",
-                    _ => "接続未確認",
-                })
-                .into(),
+                .map_or(ConnectionSecurity::Unconfirmed, |page| {
+                    match page.url().scheme() {
+                        "https" if page.status().is_some() => ConnectionSecurity::Encrypted,
+                        "http" if page.status().is_some() => ConnectionSecurity::Unencrypted,
+                        "kaze" => ConnectionSecurity::Internal,
+                        _ => ConnectionSecurity::Unconfirmed,
+                    }
+                }),
             done,
             loading: self.loading,
             focus_chrome: std::mem::take(&mut self.focus_chrome),
@@ -2499,6 +2687,7 @@ impl Session {
             new_tab: self.new_tab.take(),
             selection: self.selection_update.take(),
             clipboard: self.clipboard.take(),
+            page_source: self.page_source.take(),
             clipboard_image: self.clipboard_image.take(),
             context_menu: self.context_menu.take(),
             drag_target: self.drag_target.take(),
@@ -2702,7 +2891,7 @@ mod history_tests {
     use super::*;
     use crate::js::Value;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
 
@@ -2858,6 +3047,135 @@ mod history_tests {
         session.click(4.0, 8.0, PointerClick::default(), 0.0, &cancel);
         assert_eq!(session.address, format!("{origin}/#%E6%A6%82%E8%A6%81"));
         assert!(views.try_iter().last().unwrap().jump.unwrap() >= 440.0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn scripted_form_navigation_sends_one_request_with_the_expected_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let html = if request.starts_with("GET /start ") {
+                    r#"<!doctype html>
+                    <form id="form" action="/direct" method="post">
+                        <input name="message" required>
+                        <button id="send" name="choice" value="yes" formaction="/requested" formnovalidate>Send</button>
+                    </form>
+                    <script>
+                        const form = document.getElementById("form");
+                        const button = document.getElementById("send");
+                        let count = 0;
+                        form.addEventListener("submit", e => {
+                            count++;
+                            if (count === 1) e.preventDefault();
+                            else form.querySelector("input").value = "from listener";
+                        });
+                    </script>"#
+                } else {
+                    "<!doctype html><title>Sent</title><p>Received</p>"
+                };
+                write!(stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()).unwrap();
+                requests.send((request, body)).unwrap();
+            }
+        });
+
+        crate::fonts::initialize();
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        let evaluate = |session: &mut Session, source| {
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate(source)
+                .unwrap()
+        };
+        session.navigate(
+            Action::Address(format!("{origin}/start"), None),
+            0.0,
+            &cancel,
+        );
+        assert!(
+            received
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .0
+                .starts_with("GET /start ")
+        );
+        let page = session.page.as_ref().unwrap();
+        assert!(
+            page.html_source_preview()
+                .unwrap()
+                .contains("<button id=\"send\"")
+        );
+        let (_, mut source) = page.save_html_source().unwrap().into_stream();
+        let mut saved = String::new();
+        source.read_to_string(&mut saved).unwrap();
+        assert!(saved.contains("<script>"));
+        evaluate(
+            &mut session,
+            "form.requestSubmit(); form.requestSubmit(button);",
+        );
+        assert_eq!(evaluate(&mut session, "count"), Value::Number(1.0));
+        session.poll_scripts();
+        assert!(received.try_recv().is_err());
+
+        evaluate(
+            &mut session,
+            "form.requestSubmit(button); form.querySelector('input').value = 'changed afterward';",
+        );
+        assert_eq!(evaluate(&mut session, "count"), Value::Number(2.0));
+        session.poll_scripts();
+        let (request, body) = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("POST /requested "));
+        assert_eq!(body, b"message=from+listener&choice=yes");
+        session.poll_scripts();
+        assert!(received.try_recv().is_err());
+
+        evaluate(
+            &mut session,
+            r#"
+            document.body.innerHTML = '<form action="/direct" method="post"><input name="message" required></form>';
+            const direct = document.querySelector("form");
+            let events = 0;
+            direct.addEventListener("submit", () => events++);
+            direct.submit();
+        "#,
+        );
+        assert_eq!(evaluate(&mut session, "events"), Value::Number(0.0));
+        session.poll_scripts();
+        let (request, body) = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("POST /direct "));
+        assert_eq!(body, b"message=");
+        session.poll_scripts();
+        assert!(received.try_recv().is_err());
         server.join().unwrap();
     }
 

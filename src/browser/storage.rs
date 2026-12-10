@@ -89,7 +89,7 @@ impl Inbox {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Failure {
     Quota,
     Unavailable,
@@ -107,11 +107,43 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Operation {
+    Len,
+    Key(u32),
+    Keys,
+    Get(Vec<u16>),
+    Set(Vec<u16>, Vec<u16>),
+    Remove(Vec<u16>),
+    Clear,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Answer {
+    Count(usize),
+    Item(Option<Vec<u16>>),
+    Names(Vec<Vec<u16>>),
+    Done,
+}
+
+type RemoteAccess = Box<dyn Fn(&str, Operation) -> StorageResult<Answer> + Send + Sync>;
+
+#[derive(Default)]
 pub(crate) struct Store {
+    remote: Option<RemoteAccess>,
     path: Option<PathBuf>,
     connection: Mutex<Option<Connection>>,
     listeners: Mutex<Vec<Weak<Inbox>>>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("persistent", &self.path.is_some())
+            .field("remote", &self.remote.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Store {
@@ -119,6 +151,38 @@ impl Store {
         Self {
             path: Some(path),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn remote(
+        handle: impl Fn(&str, Operation) -> StorageResult<Answer> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            remote: Some(Box::new(handle)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn execute(
+        self: &Arc<Self>,
+        origin: &str,
+        operation: Operation,
+    ) -> StorageResult<Answer> {
+        let allowed = url::Url::parse(origin).ok().is_some_and(|url| {
+            matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == origin
+        });
+        if !allowed || self.remote.is_some() {
+            return Err(Failure::Unavailable);
+        }
+        let area = Area::new(Arc::clone(self), Arc::from(origin), Arc::from(origin), None);
+        match operation {
+            Operation::Len => area.len().map(Answer::Count),
+            Operation::Key(index) => area.key(index).map(Answer::Item),
+            Operation::Keys => area.keys().map(Answer::Names),
+            Operation::Get(name) => area.get(&name).map(Answer::Item),
+            Operation::Set(name, value) => area.set(&name, &value).map(|()| Answer::Done),
+            Operation::Remove(name) => area.remove(&name).map(|()| Answer::Done),
+            Operation::Clear => area.clear().map(|()| Answer::Done),
         }
     }
 
@@ -151,6 +215,9 @@ impl Store {
     }
 
     pub(crate) fn clear_origin(&self, origin: &str) -> StorageResult<()> {
+        if let Some(remote) = &self.remote {
+            return remote(origin, Operation::Clear).map(|_| ());
+        }
         self.delete("DELETE FROM web_storage WHERE origin = ?1", origin)
     }
 
@@ -166,12 +233,14 @@ impl Store {
                 let Some(listener) = listener.upgrade() else {
                     return false;
                 };
-                listener.enqueue(&Arc::new(Change {
-                    key: None,
-                    old_value: None,
-                    new_value: None,
-                    source: Arc::from(""),
-                }));
+                if listener.origin.as_ref() == origin {
+                    listener.enqueue(&Arc::new(Change {
+                        key: None,
+                        old_value: None,
+                        new_value: None,
+                        source: Arc::from(""),
+                    }));
+                }
                 true
             });
         }
@@ -179,6 +248,11 @@ impl Store {
     }
 
     pub(crate) fn clear_since(&self, since: i64) -> StorageResult<()> {
+        // The desktop clears its private-window store before asking workers
+        // to clear their tab-local sessionStorage.
+        if self.remote.is_some() {
+            return Ok(());
+        }
         let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
         if guard.is_none() {
             *guard = Some(self.connect()?);
@@ -297,6 +371,12 @@ impl Area {
     }
 
     pub fn len(&self) -> StorageResult<usize> {
+        if let Some(remote) = &self.store.remote {
+            return match remote(&self.inbox.origin, Operation::Len)? {
+                Answer::Count(value) => Ok(value),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         self.with_connection(|conn, origin| {
             let count: i64 = conn.query_row(
                 "SELECT count(*) FROM web_storage WHERE origin=?1",
@@ -308,6 +388,12 @@ impl Area {
     }
 
     pub fn key(&self, index: u32) -> StorageResult<Option<Vec<u16>>> {
+        if let Some(remote) = &self.store.remote {
+            return match remote(&self.inbox.origin, Operation::Key(index))? {
+                Answer::Item(value) => Ok(value),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         self.with_connection(|conn, origin| {
             let encoded = conn
                 .query_row(
@@ -321,6 +407,12 @@ impl Area {
     }
 
     pub fn get(&self, name: &[u16]) -> StorageResult<Option<Vec<u16>>> {
+        if let Some(remote) = &self.store.remote {
+            return match remote(&self.inbox.origin, Operation::Get(name.to_vec()))? {
+                Answer::Item(value) => Ok(value),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         self.with_connection(|conn, origin| {
             let encoded = conn
                 .query_row(
@@ -334,6 +426,13 @@ impl Area {
     }
 
     pub fn set(&self, name: &[u16], value: &[u16]) -> StorageResult<()> {
+        if let Some(remote) = &self.store.remote {
+            return remote(
+                &self.inbox.origin,
+                Operation::Set(name.to_vec(), value.to_vec()),
+            )
+            .map(|_| ());
+        }
         const ENTRY_COST: usize = 32;
         let cost =
             ENTRY_COST.saturating_add(name.len().saturating_add(value.len()).saturating_mul(2));
@@ -373,6 +472,9 @@ impl Area {
     }
 
     pub fn remove(&self, name: &[u16]) -> StorageResult<()> {
+        if let Some(remote) = &self.store.remote {
+            return remote(&self.inbox.origin, Operation::Remove(name.to_vec())).map(|_| ());
+        }
         self.with_connection(|conn, origin| {
             let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let removed = transaction
@@ -392,6 +494,9 @@ impl Area {
     }
 
     pub fn clear(&self) -> StorageResult<()> {
+        if let Some(remote) = &self.store.remote {
+            return remote(&self.inbox.origin, Operation::Clear).map(|_| ());
+        }
         self.with_connection(|conn, origin| {
             if conn.execute("DELETE FROM web_storage WHERE origin=?1", [origin])? != 0 {
                 self.broadcast(None, None, None);
@@ -401,6 +506,12 @@ impl Area {
     }
 
     pub fn keys(&self) -> StorageResult<Vec<Vec<u16>>> {
+        if let Some(remote) = &self.store.remote {
+            return match remote(&self.inbox.origin, Operation::Keys)? {
+                Answer::Names(value) => Ok(value),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         self.with_connection(|conn, origin| {
             let mut query =
                 conn.prepare_cached("SELECT name FROM web_storage WHERE origin=?1 ORDER BY rowid")?;

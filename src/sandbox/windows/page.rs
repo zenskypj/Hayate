@@ -352,7 +352,8 @@ pub fn check_installed_page_worker() -> io::Result<()> {
 }
 
 pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
-    let arguments = initialize_page_worker(arguments)?;
+    let arguments = initialize_page_worker(arguments)
+        .map_err(|error| io::Error::other(format!("initialize page probe: {error}")))?;
     let [directory, protected, parent] = arguments else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -404,23 +405,30 @@ pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
     {
         return Err(io::Error::other("page worker runtime is not read-only"));
     }
-    fs::write(directory.join("created.txt"), b"worker")?;
-    fs::write(
-        std::env::temp_dir().join("page-temp-probe.txt"),
-        b"temporary",
-    )?;
+    let created = directory.join("created.txt");
+    fs::write(&created, b"worker")
+        .map_err(|error| io::Error::other(format!("write probe file {created:?}: {error}")))?;
+    let temp = std::env::temp_dir().join("page-temp-probe.txt");
+    fs::write(&temp, b"temporary").map_err(|error| {
+        io::Error::other(format!("write temporary probe file {temp:?}: {error}"))
+    })?;
     let nested = directory.join("nested/existing.txt");
-    if fs::read(&nested)? != b"before" {
+    if fs::read(&nested)
+        .map_err(|error| io::Error::other(format!("read probe file {nested:?}: {error}")))?
+        != b"before"
+    {
         return Err(io::Error::other(
             "page worker could not read existing shared data",
         ));
     }
-    fs::write(nested, b"updated")?;
+    fs::write(&nested, b"updated")
+        .map_err(|error| io::Error::other(format!("update probe file {nested:?}: {error}")))?;
     let sheet = crate::sandbox::capture(
         &["--tokenize-css".into(), "-".into()],
         b"p { color: red }",
         8192,
-    )?;
+    )
+    .map_err(|error| io::Error::other(format!("run nested CSS probe: {error}")))?;
     if sheet.is_empty() {
         return Err(io::Error::other("nested CSS worker returned no tokens"));
     }

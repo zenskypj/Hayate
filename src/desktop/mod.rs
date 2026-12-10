@@ -28,6 +28,7 @@ mod profile;
 mod restore;
 mod select_ui;
 mod session;
+mod site_ui;
 mod tab_bar;
 mod tab_menu;
 mod tab_search;
@@ -55,7 +56,7 @@ use crate::{
 };
 use gtk::*;
 use icon::Icon;
-use session::{Action, Command, Editor, EditorKind, View};
+use session::{Action, Command, ConnectionSecurity, Editor, EditorKind, View};
 
 const MAX_TABS: usize = 256;
 const ZOOM_LEVELS: [u16; 12] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
@@ -81,8 +82,8 @@ struct Tab {
     last_active: Instant,
     discarded: bool,
     discard_pending: Option<Instant>,
-    connection_security: String,
-    connection_detail: String,
+    connection_security: ConnectionSecurity,
+    permission_document: u64,
     surface: *mut Widget,
     adjustment: *mut Adjustment,
     scrollbar: *mut Widget,
@@ -438,7 +439,7 @@ impl Tab {
         }
         self.home = view.home;
         self.connection_security = view.connection_security;
-        self.connection_detail = view.connection_detail;
+        self.permission_document = view.document_id;
         if let Some(text) = view.clipboard {
             context_menu::copy_text(self.canvas, &text);
         }
@@ -727,20 +728,22 @@ impl Drop for Tab {
 }
 
 struct State {
+    package_smoke_report: Option<std::path::PathBuf>,
     cookies: Arc<crate::browser::cookies::CookieJar>,
+    private_storage: Arc<crate::browser::storage::Store>,
     data_dialog: Option<data_ui::Dialog>,
     spare_engine: Option<(engine::Client, Instant)>,
     next_spare: Option<Instant>,
     tab_limit: usize,
     discard_after_minutes: u16,
     window: *mut Widget,
-    connection: *mut Widget,
     connection_button: *mut Widget,
+    shown_connection: ConnectionSecurity,
     site_popover: *mut Widget,
     site_title: *mut Widget,
     site_detail: *mut Widget,
     site_cert: *mut Widget,
-    site_permissions: *mut Widget,
+    site_permissions: site_ui::Widgets,
     notebook: *mut Widget,
     tab_bar: tab_bar::Widgets,
     address: *mut Widget,
@@ -769,6 +772,7 @@ struct State {
     tab_popup: Option<tab_menu::Popup>,
     style_provider: *mut Widget,
     theme: Theme,
+    appearance_style: crate::browser::settings::AppearanceStyle,
     default_zoom: u16,
     bookmarks_bar: BookmarksBar,
     bookmarks_dirty: bool,
@@ -1007,8 +1011,8 @@ impl State {
                 last_active: Instant::now(),
                 discarded: false,
                 discard_pending: None,
-                connection_security: "…".into(),
-                connection_detail: "接続未確認".into(),
+                connection_security: ConnectionSecurity::Unconfirmed,
+                permission_document: 0,
                 surface,
                 adjustment,
                 scrollbar,
@@ -1316,6 +1320,7 @@ impl State {
             None => engine::Client::start_with_cookies(
                 self.extension_profile.as_deref(),
                 Arc::clone(&self.cookies),
+                Arc::clone(&self.private_storage),
             )?,
         };
         self.next_spare = Some(Instant::now() + Duration::from_millis(250));
@@ -1471,6 +1476,7 @@ impl State {
                 if let Ok(engine) = engine::Client::start_with_cookies(
                     self.extension_profile.as_deref(),
                     Arc::clone(&self.cookies),
+                    Arc::clone(&self.private_storage),
                 ) {
                     self.spare_engine = Some((engine, Instant::now()));
                 }
@@ -1485,7 +1491,10 @@ impl State {
         let mut new_tabs = Vec::new();
         let mut context = None;
         let mut tab_labels_changed = false;
+        let mut page_source = None;
         let mut open_clear_data = false;
+        let mut site_requests = Vec::new();
+        let mut permission_refresh = std::collections::HashSet::new();
         let mut discard_tabs = Vec::new();
         let current = self.current();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
@@ -1563,6 +1572,12 @@ impl State {
                 {
                     context = Some((tab.id, menu));
                 }
+                if view.version == tab.version
+                    && current == Some(index)
+                    && let Some(text) = view.page_source.take()
+                {
+                    page_source = Some(text);
+                }
                 if let Some(signal) = view.agent.take() {
                     self.agent.page_reply(tab.id, signal);
                 }
@@ -1592,11 +1607,35 @@ impl State {
                         tab.site = site;
                     }
                 }
+                let accepted = view.version == tab.version;
+                let requests = std::mem::take(&mut view.site_permission_requests);
+                let permission_commit =
+                    view.committed || view.document_id != tab.permission_document;
                 tab.accept(view, self.callbacks, search);
+                if accepted && let Some(target) = site_ui::Target::for_tab(tab) {
+                    if permission_commit {
+                        permission_refresh.insert(target.origin.clone());
+                    }
+                    site_requests.extend(
+                        requests
+                            .into_iter()
+                            .map(|request| (target.clone(), request)),
+                    );
+                }
                 if let Some(zoom) = new_zoom {
                     tab.resize(zoom);
                 }
             }
+        }
+        for origin in permission_refresh {
+            self.refresh_site_permissions(&origin);
+        }
+        self.poll_site_permissions();
+        for (target, request) in site_requests {
+            self.run_site_permission(target, request, true);
+        }
+        if let Some(source) = page_source {
+            self.show_page_source(&source);
         }
         for index in discard_tabs {
             self.discard_tab(index);
@@ -1719,8 +1758,11 @@ impl State {
                 gtk_entry_set_text(self.address, ctext(&address.1).as_ptr());
                 self.shown_address = Some(address);
             }
-            gtk_label_set_text(self.connection, ctext(&tab.connection_security).as_ptr());
-            gtk_widget_set_tooltip_text(self.connection, ctext(&tab.connection_detail).as_ptr());
+            if self.shown_connection != tab.connection_security {
+                let (icon, description, _) = connection_indicator(tab.connection_security);
+                icon.set_button(self.connection_button, description);
+                self.shown_connection = tab.connection_security;
+            }
             gtk_window_set_title(
                 self.window,
                 ctext(&format!(
@@ -1787,25 +1829,57 @@ impl State {
         let Some(index) = self.current() else {
             return;
         };
-        let detail = self.tabs[index].connection_detail.clone();
+        let (_, detail, certificate) = connection_indicator(self.tabs[index].connection_security);
         let host = url::Url::parse(&self.tabs[index].address)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| self.tabs[index].address.clone());
-        let cert = if detail.starts_with("HTTPS") {
-            "証明書: 有効（TLS で検証済み）"
-        } else if detail.contains("保護されて") {
-            "証明書: なし（保護されていない通信）"
-        } else {
-            "証明書: 内部ページ"
-        };
-        let permissions = "権限: Cookie は有効。通知・位置情報・カメラ・マイクは未対応です。";
+        self.site_permissions
+            .show(site_ui::Target::for_tab(&self.tabs[index]));
         unsafe {
             gtk_label_set_text(self.site_title, ctext(&host).as_ptr());
-            gtk_label_set_text(self.site_detail, ctext(&detail).as_ptr());
-            gtk_label_set_text(self.site_cert, ctext(cert).as_ptr());
-            gtk_label_set_text(self.site_permissions, ctext(permissions).as_ptr());
+            gtk_label_set_text(self.site_detail, detail.as_ptr());
+            gtk_label_set_text(self.site_cert, certificate.as_ptr());
             gtk_popover_popup(self.site_popover);
+        }
+    }
+
+    fn page_source(&mut self, save: bool) {
+        if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
+            let _ = tab.commands.send(Command::PageSource {
+                version: tab.version,
+                save,
+            });
+        }
+    }
+
+    fn print_page(&mut self) {
+        if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
+            let _ = tab.commands.send(Command::PrintPage(tab.version));
+        }
+    }
+
+    fn show_page_source(&self, source: &str) {
+        unsafe {
+            let dialog = gtk_dialog_new();
+            gtk_window_set_title(dialog, c"ページのソース".as_ptr());
+            gtk_window_set_transient_for(dialog, self.window);
+            gtk_window_set_default_size(dialog, 900, 640);
+            gtk_dialog_add_button(dialog, c"閉じる".as_ptr(), -6);
+            let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            let view = gtk_text_view_new();
+            gtk_text_view_set_editable(view, 0);
+            gtk_text_view_set_monospace(view, 1);
+            gtk_text_buffer_set_text(gtk_text_view_get_buffer(view), ctext(source).as_ptr(), -1);
+            gtk_container_add(scroll, view);
+            gtk_box_pack_start(gtk_dialog_get_content_area(dialog), scroll, 1, 1, 0);
+            connect(
+                dialog,
+                c"response",
+                close_page_source as *const c_void,
+                ptr::null_mut(),
+            );
+            gtk_widget_show_all(dialog);
         }
     }
 
@@ -1816,13 +1890,38 @@ impl State {
         let Ok(url) = url::Url::parse(&self.tabs[index].address) else {
             return;
         };
-        let _ = self.tabs[index].commands.send(Command::ClearSiteData {
-            origin: url.origin().ascii_serialization(),
-            cookies,
-            storage,
-            cache,
-        });
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        let cookie_error = if cookies {
+            self.cookies
+                .clear_site(&url)
+                .err()
+                .map(|error| format!("Cookie を削除できませんでした: {error}"))
+        } else {
+            None
+        };
+        if storage || cache {
+            if tab
+                .commands
+                .send(Command::ClearSiteData {
+                    origin: url.origin().ascii_serialization(),
+                    cookies_cleared: cookies && cookie_error.is_none(),
+                    cookie_error: cookie_error.clone(),
+                    storage,
+                    cache,
+                })
+                .is_err()
+            {
+                tab.status =
+                    cookie_error.unwrap_or_else(|| "タブに消去要求を送れませんでした。".into());
+            }
+        } else if cookies {
+            tab.status = cookie_error.unwrap_or_else(|| "Cookie を削除しました。".into());
+        }
         unsafe { gtk_popover_popdown(self.site_popover) };
+        self.update_chrome();
     }
 
     fn dismiss_outside_panels(&mut self, target: *mut Widget) {
@@ -1894,9 +1993,10 @@ impl State {
         self.bookmarks_bar = settings.bookmarks_bar;
         self.library_widgets
             .set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
-        if settings.theme != self.theme {
+        if settings.theme != self.theme || settings.appearance_style != self.appearance_style {
             self.theme = settings.theme;
-            unsafe { load_chrome_style(self.style_provider, self.theme == Theme::Dark) };
+            self.appearance_style = settings.appearance_style;
+            unsafe { load_chrome_style(self.style_provider, &settings) };
         }
     }
 
@@ -2199,6 +2299,22 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                         );
                     }
                 }
+                if tab.engine_online
+                    && tab.address == "kaze:licenses"
+                    && tab.displayed_paint_sequence >= tab.first_paint_sequence
+                    && tile.overlap(widget, scroll) > 0.0
+                    && unsafe { gtk_widget_get_mapped(canvas) } != 0
+                    && let Some(path) = state.package_smoke_report.take()
+                    && let Err(error) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)
+                        .and_then(|mut report| {
+                            std::io::Write::write_all(&mut report, b"kaze:licenses\n")
+                        })
+                {
+                    eprintln!("Could not write package smoke report: {error}");
+                }
             }
         }
         0
@@ -2462,6 +2578,10 @@ extern "C" fn editor_activate(widget: *mut Widget, data: *mut c_void) {
     });
 }
 
+extern "C" fn close_page_source(dialog: *mut Widget, _: c_int, _: *mut c_void) {
+    unsafe { gtk_widget_destroy(dialog) };
+}
+
 extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut c_void) -> c_int {
     callback(data, |state| {
         let mut key: c_uint = 0;
@@ -2600,6 +2720,9 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
                 state.create(address);
             }
             (0xff50, false, true) => state.navigate(Action::Address(String::new(), None)),
+            (0x75 | 0x55, true, false) if !shift => state.page_source(false),
+            (0x73 | 0x53, true, false) if !shift => state.page_source(true),
+            (0x70 | 0x50, true, false) if !shift => state.print_page(),
             (0x74 | 0x54, true, _) if shift => state.reopen_tab(),
             (0x74 | 0x54, true, _) => state.create(String::new()),
             (0x61 | 0x41, true, false) if shift => state.toggle_tab_search(),
@@ -2748,16 +2871,32 @@ fn resolve_page_profile(
 }
 
 // Chrome colors do not replace the page's HTML/CSS control styles.
-unsafe fn load_chrome_style(provider: *mut Widget, dark: bool) {
-    let css = if dark {
-        concat!(
-            include_str!("chrome.css"),
-            "\n",
-            include_str!("chrome-dark.css")
-        )
+unsafe fn load_chrome_style(provider: *mut Widget, settings: &Settings) {
+    use crate::browser::settings::AppearanceStyle;
+    let dark = settings.theme == Theme::Dark;
+    unsafe {
+        let settings = gtk_settings_get_default();
+        if !settings.is_null() {
+            g_object_set(
+                settings,
+                c"gtk-application-prefer-dark-theme".as_ptr(),
+                c_int::from(dark),
+                ptr::null::<std::ffi::c_char>(),
+            );
+        }
+    }
+    let base = include_str!("chrome.css");
+    let dark_css = if dark {
+        include_str!("chrome-dark.css")
     } else {
-        include_str!("chrome.css")
+        ""
     };
+    let classic = match (settings.appearance_style, dark) {
+        (AppearanceStyle::Classic, false) => include_str!("chrome-classic.css"),
+        (AppearanceStyle::Classic, true) => include_str!("chrome-classic-dark.css"),
+        _ => "",
+    };
+    let css = [base, dark_css, classic].join("\n");
     unsafe {
         gtk_css_provider_load_from_data(
             provider,
@@ -2774,6 +2913,34 @@ fn settings_stamp(path: Option<&std::path::Path>) -> Option<std::time::SystemTim
             .and_then(|metadata| metadata.modified())
             .ok()
     })
+}
+
+#[cfg(test)]
+#[test]
+fn encrypted_connection_uses_the_lock_asset() {
+    assert!(matches!(
+        connection_indicator(ConnectionSecurity::Encrypted).0,
+        Icon::Lock
+    ));
+    assert!(matches!(
+        connection_indicator(ConnectionSecurity::Unencrypted).0,
+        Icon::LockOpen
+    ));
+}
+
+fn connection_indicator(security: ConnectionSecurity) -> (Icon, &'static CStr, &'static CStr) {
+    match security {
+        ConnectionSecurity::Encrypted => (
+            Icon::Lock,
+            c"HTTPS（暗号化）",
+            c"証明書: 有効（TLS で検証済み）",
+        ),
+        ConnectionSecurity::Unencrypted => {
+            (Icon::LockOpen, c"保護されていない通信", c"証明書: なし")
+        }
+        ConnectionSecurity::Internal => (Icon::Tab, c"Kaze 内部ページ", c"証明書: 対象外"),
+        ConnectionSecurity::Unconfirmed => (Icon::Link, c"接続未確認", c"証明書: 未確認"),
+    }
 }
 
 unsafe fn style_class(widget: *mut Widget, class: &CStr) {
@@ -2870,7 +3037,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         let settings = Settings::load();
         let settings_path = Settings::path();
         let style_provider = gtk_css_provider_new();
-        load_chrome_style(style_provider, settings.theme == Theme::Dark);
+        load_chrome_style(style_provider, &settings);
         gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), style_provider, 600);
         install_application_icon();
         let window = gtk_window_new(TOPLEVEL);
@@ -2882,15 +3049,12 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         let add_button = tab_bar.add_button;
         let tab_search_button = tab_bar.search_button;
 
-        let toolbar = gtk_box_new(BOX_HORIZONTAL, 6);
+        let toolbar = gtk_box_new(BOX_HORIZONTAL, 4);
         gtk_widget_set_name(toolbar, c"kaze-toolbar".as_ptr());
         let back_button = Icon::Back.button(c"戻る (Alt+←)");
         let forward_button = Icon::Forward.button(c"進む (Alt+→)");
         let reload_button = Icon::Refresh
             .button(c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)");
-        let connection = gtk_label_new(c"接続未確認".as_ptr());
-        gtk_label_set_max_width_chars(connection, 14);
-        gtk_label_set_ellipsize(connection, 3);
         let omnibox = gtk_overlay_new();
         let entry = gtk_entry_new();
         gtk_widget_set_name(entry, c"kaze-address".as_ptr());
@@ -2900,21 +3064,42 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             style_class(widget, c"kaze-tool-button");
             gtk_box_pack_start(toolbar, widget, 0, 0, 0);
         }
-        let connection_button = gtk_button_new();
+        let shown_connection = ConnectionSecurity::Unconfirmed;
+        let (connection_icon, description, _) = connection_indicator(shown_connection);
+        let connection_button = connection_icon.button(description);
+        gtk_widget_set_name(connection_button, c"kaze-connection".as_ptr());
         style_class(connection_button, c"flat");
-        gtk_widget_set_tooltip_text(connection_button, c"接続とサイト情報".as_ptr());
-        gtk_container_add(connection_button, connection);
-        gtk_box_pack_start(toolbar, connection_button, 0, 0, 0);
+        style_class(connection_button, c"kaze-tool-button");
+        gtk_widget_set_halign(connection_button, ALIGN_START);
+        gtk_widget_set_valign(connection_button, ALIGN_CENTER);
+        gtk_widget_set_margin_start(connection_button, 4);
         let site_popover = gtk_popover_new(connection_button);
+        gtk_widget_set_name(site_popover, c"kaze-site-popover".as_ptr());
         let site_box = gtk_box_new(BOX_VERTICAL, 6);
         let site_title = gtk_label_new(c"".as_ptr());
+        gtk_widget_set_name(site_title, c"kaze-site-title".as_ptr());
         let site_detail = gtk_label_new(c"".as_ptr());
         let site_cert = gtk_label_new(c"".as_ptr());
-        let site_permissions = gtk_label_new(c"".as_ptr());
-        for label in [site_title, site_detail, site_cert, site_permissions] {
+        for label in [site_title, site_detail, site_cert] {
             gtk_label_set_xalign(label, 0.0);
             gtk_box_pack_start(site_box, label, 0, 0, 0);
         }
+        gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
+        let capture_button = gtk_button_new_with_label(c"キャプチャを停止".as_ptr());
+        style_class(capture_button, c"kaze-tool-button");
+        style_class(capture_button, c"kaze-capture-active");
+        gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
+        let site_permissions = site_ui::Widgets::new(
+            site_box,
+            connection_button,
+            profile_directory().as_deref(),
+            capture_button,
+        );
+        gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
+        let site_data_heading = gtk_label_new(c"サイトデータ".as_ptr());
+        gtk_widget_set_name(site_data_heading, c"kaze-permissions-title".as_ptr());
+        gtk_label_set_xalign(site_data_heading, 0.0);
+        gtk_box_pack_start(site_box, site_data_heading, 0, 0, 2);
         let clear_cookies = gtk_button_new_with_label(c"Cookie を削除".as_ptr());
         let clear_storage = gtk_button_new_with_label(c"サイトデータを削除".as_ptr());
         let clear_cache = gtk_button_new_with_label(c"キャッシュを削除".as_ptr());
@@ -2922,7 +3107,9 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             gtk_box_pack_start(site_box, button, 0, 0, 0);
         }
         gtk_container_add(site_popover, site_box);
+        gtk_widget_show_all(site_box);
         gtk_container_add(omnibox, entry);
+        gtk_overlay_add_overlay(omnibox, connection_button);
         gtk_box_pack_start(toolbar, omnibox, 1, 1, 0);
         let find_widgets = find_ui::Widgets::new();
         let extension_widgets = extension_ui::Widgets::new(toolbar);
@@ -2968,15 +3155,17 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_box_pack_start(layout, content, 1, 1, 0);
         gtk_container_add(window, layout);
         let state = Box::new(RefCell::new(State {
+            package_smoke_report: std::env::var_os("KAZE_PACKAGE_SMOKE_REPORT").map(Into::into),
             cookies,
+            private_storage: Arc::default(),
             data_dialog: None,
             spare_engine: None,
             next_spare: Some(Instant::now() + Duration::from_secs(2)),
             tab_limit: usize::from(settings.tab_limit),
             discard_after_minutes: settings.discard_after_minutes,
             window,
-            connection,
             connection_button,
+            shown_connection,
             site_popover,
             site_title,
             site_detail,
@@ -3010,6 +3199,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             tab_popup: None,
             style_provider,
             theme: settings.theme,
+            appearance_style: settings.appearance_style,
             default_zoom: settings.zoom,
             bookmarks_bar: settings.bookmarks_bar,
             bookmarks_dirty: false,
@@ -3081,6 +3271,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         ] {
             connect(widget, signal, handler, data);
         }
+        state.borrow().site_permissions.connect(data);
         let outside_click = gtk_gesture_multi_press_new(window);
         gtk_gesture_single_set_button(outside_click, 0);
         gtk_event_controller_set_propagation_phase(outside_click, 1);
@@ -3091,6 +3282,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             data,
         );
         gtk_widget_show_all(window);
+        state.borrow().site_permissions.hide_capture_indicator();
         gtk_widget_set_visible(state.borrow().find_widgets.bar, 0);
         {
             let mut state = state.borrow_mut();
@@ -3110,6 +3302,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_widget_grab_focus(entry);
         let timer_id = g_timeout_add(35, timer, data);
         gtk_main();
+        state.borrow_mut().site_permissions.close();
         g_object_unref(outside_click.cast());
         if !g_main_context_find_source_by_id(ptr::null_mut(), timer_id).is_null() {
             g_source_remove(timer_id);

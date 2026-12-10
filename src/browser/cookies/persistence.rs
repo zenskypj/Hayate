@@ -109,6 +109,49 @@ impl Database {
         Ok((Self { connection, saved }, contents))
     }
 
+    pub(super) fn clear_site(&mut self, domain: &str) -> io::Result<()> {
+        let belongs_to_site = |origin: &str| {
+            Url::parse(origin).ok().is_some_and(
+                |url| matches!(Site::of(&url), Site::Http { domain: site, .. } if site == domain),
+            )
+        };
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        let keys = {
+            let mut statement = tx
+                .prepare("SELECT domain, path, name, origin FROM cookies")
+                .map_err(io::Error::other)?;
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        (
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ),
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(io::Error::other)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?
+        };
+        for ((host, path, name), origin) in keys {
+            if belongs_to_site(&origin) {
+                tx.execute(
+                    "DELETE FROM cookies WHERE domain=?1 AND path=?2 AND name=?3",
+                    params![host, path, name],
+                )
+                .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        self.saved.retain(|_, row| !belongs_to_site(&row.origin));
+        Ok(())
+    }
+
     pub(super) fn save(&mut self, contents: &Contents) -> io::Result<()> {
         let now = OffsetDateTime::now_utc();
         let mut current = HashMap::new();

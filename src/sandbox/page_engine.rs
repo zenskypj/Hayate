@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
 };
 
@@ -11,10 +12,9 @@ use landlock::{
 };
 
 pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::Result<()> {
-    // Request every restriction through ABI 3 (including truncation), but let
-    // older kernels enforce the subset they support: ABI 3 needs Linux 6.2+,
-    // while Debian 12 (6.1) and Ubuntu 22.04 (5.15) still have Landlock.
-    let abi = ABI::V3;
+    // Apply device ioctl restrictions where supported. Older kernels enforce
+    // the subset they support, including the existing filesystem rules.
+    let abi = ABI::V5;
     let executable = std::env::current_exe()?;
     let binary_dir = executable
         .parent()
@@ -48,6 +48,9 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
         "/usr/local/share/fonts",
         "/usr/share/fontconfig",
         "/usr/share/zoneinfo",
+        "/usr/share/vulkan/icd.d",
+        "/usr/local/share/vulkan/icd.d",
+        "/etc/vulkan/icd.d",
         "/var/cache/fontconfig",
     ]
     .into_iter()
@@ -76,7 +79,25 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
         binary_dir.join("../../packaging/fonts"),
     ]);
 
-    let writable = AccessFs::from_all(abi) & !landlock::AccessFs::Execute;
+    // Vulkan only needs unprivileged DRM render nodes. Display/KMS device
+    // nodes (cardN) stay outside the page worker's device access.
+    let render_nodes = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_char_device())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.strip_prefix("renderD"))
+                    .is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        })
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    let writable = AccessFs::from_all(abi) & !(AccessFs::Execute | AccessFs::IoctlDev);
     let status = (|| -> Result<_, landlock::RulesetError> {
         Ruleset::default()
             .set_compatibility(CompatLevel::BestEffort)
@@ -90,6 +111,11 @@ pub(crate) fn restrict(profile: Option<&Path>, temporary: Option<&Path>) -> io::
             .add_rules(path_beneath_rules(
                 [profile, temporary].into_iter().flatten(),
                 writable,
+            ))?
+            .add_rules(path_beneath_rules(["/dev/dri"], AccessFs::ReadDir))?
+            .add_rules(path_beneath_rules(
+                render_nodes,
+                AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev,
             ))?
             .add_rules(path_beneath_rules(
                 ["/dev/null"],

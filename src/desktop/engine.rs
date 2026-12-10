@@ -26,11 +26,12 @@ use crate::{
     browser::{
         Network,
         download::{Download, StreamInfo},
+        storage,
     },
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 5;
+const PROTOCOL: u32 = 9;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -38,19 +39,52 @@ const MAX_DOWNLOADS: usize = 16;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Request {
-    Open { tab: u64, zoom: u16 },
-    Close { tab: u64 },
-    Action { tab: u64, command: Command },
-    Cancel { tab: u64 },
-    CancelAgent { tab: u64, request: u64 },
-    Paint { tab: u64, request: PaintRequest },
-    ReadDownload { id: u64, bytes: usize },
-    DropDownload { id: u64 },
-    CookieResult { id: u64, value: String },
+    Open {
+        tab: u64,
+        zoom: u16,
+    },
+    Close {
+        tab: u64,
+    },
+    Action {
+        tab: u64,
+        command: Command,
+    },
+    Cancel {
+        tab: u64,
+    },
+    CancelAgent {
+        tab: u64,
+        request: u64,
+    },
+    Paint {
+        tab: u64,
+        request: PaintRequest,
+    },
+    ReadDownload {
+        id: u64,
+        bytes: usize,
+    },
+    DropDownload {
+        id: u64,
+    },
+    CookieResult {
+        id: u64,
+        value: String,
+    },
+    StorageResult {
+        id: u64,
+        value: Result<storage::Answer, storage::Failure>,
+    },
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Reply {
+    Storage {
+        id: u64,
+        origin: String,
+        operation: storage::Operation,
+    },
     Cookie {
         id: u64,
         operation: crate::browser::cookies::Operation,
@@ -141,6 +175,7 @@ struct Connection {
     requests: mpsc::Sender<Request>,
     mail: Mutex<Mailboxes>,
     cookies: Arc<crate::browser::cookies::CookieJar>,
+    private_storage: Option<Arc<storage::Store>>,
 }
 
 fn unavailable() -> io::Error {
@@ -218,6 +253,7 @@ impl Client {
             std::env::current_exe()?.as_os_str(),
             profile,
             Arc::default(),
+            profile.is_none().then(Arc::default),
             true,
         )
     }
@@ -225,11 +261,13 @@ impl Client {
     pub(super) fn start_with_cookies(
         profile: Option<&Path>,
         cookies: Arc<crate::browser::cookies::CookieJar>,
+        private_storage: Arc<storage::Store>,
     ) -> io::Result<Self> {
         Self::launch(
             std::env::current_exe()?.as_os_str(),
             profile,
             cookies,
+            profile.is_none().then_some(private_storage),
             false,
         )
     }
@@ -238,6 +276,7 @@ impl Client {
         binary: &std::ffi::OsStr,
         profile: Option<&Path>,
         cookies: Arc<crate::browser::cookies::CookieJar>,
+        private_storage: Option<Arc<storage::Store>>,
         wait_ready: bool,
     ) -> io::Result<Self> {
         #[cfg(windows)]
@@ -272,6 +311,7 @@ impl Client {
             requests,
             mail: Mutex::new(Mailboxes::default()),
             cookies,
+            private_storage,
         });
         let client = Self {
             connection,
@@ -424,6 +464,18 @@ impl Drop for Tab {
 
 fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply: Reply) {
     match reply {
+        Reply::Storage {
+            id,
+            origin,
+            operation,
+        } => {
+            let value = connection
+                .private_storage
+                .as_ref()
+                .ok_or(storage::Failure::Unavailable)
+                .and_then(|store| store.execute(&origin, operation));
+            let _ = connection.send(Request::StorageResult { id, value });
+        }
         Reply::Cookie { id, operation } => {
             let value = connection.cookies.execute(operation);
             let _ = connection.send(Request::CookieResult { id, value });
@@ -714,8 +766,44 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
         }
         result
     });
-    let network = match arguments {
-        [] => Network::default(),
+    let storage_mail = Arc::new(Mutex::new(HashMap::<
+        u64,
+        mpsc::SyncSender<Result<storage::Answer, storage::Failure>>,
+    >::new()));
+    let remote_mail = Arc::clone(&storage_mail);
+    let storage_output = Arc::clone(&output);
+    let next_storage = AtomicU64::new(1);
+    let private_storage = storage::Store::remote(move |origin, operation| {
+        let id = next_storage.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        remote_mail
+            .lock()
+            .map_err(|_| storage::Failure::Unavailable)?
+            .insert(id, sender);
+        let value = if reply(
+            &storage_output,
+            Reply::Storage {
+                id,
+                origin: origin.into(),
+                operation,
+            },
+            COMMAND_LIMIT,
+        )
+        .is_ok()
+        {
+            receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or(Err(storage::Failure::Unavailable))
+        } else {
+            Err(storage::Failure::Unavailable)
+        };
+        if let Ok(mut mail) = remote_mail.lock() {
+            mail.remove(&id);
+        }
+        value
+    });
+    let mut network = match arguments {
+        [] => Network::default().with_local_storage(Arc::new(private_storage)),
         [profile] => {
             let profile = Path::new(profile);
             Network::with_storage_profile(profile.join("webstorage/local.sqlite3"))
@@ -726,6 +814,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     .with_isolated_processing()
     .with_progressive_images()
     .with_cookies(Arc::new(cookies));
+    network.site_permissions = true;
     crate::fonts::initialize();
     reply(
         &output,
@@ -742,6 +831,13 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     while let Some(request) = read_packet(&mut input, COMMAND_LIMIT)? {
         match request {
+            Request::StorageResult { id, value } => {
+                if let Ok(mut mail) = storage_mail.lock()
+                    && let Some(sender) = mail.remove(&id)
+                {
+                    let _ = sender.send(value);
+                }
+            }
             Request::CookieResult { id, value } => {
                 if let Ok(mut mail) = cookie_mail.lock()
                     && let Some(sender) = mail.remove(&id)
@@ -919,6 +1015,7 @@ mod tests {
                     requests,
                     mail: Mutex::default(),
                     cookies,
+                    private_storage: None,
                 }),
                 replies,
             )
@@ -971,6 +1068,79 @@ mod tests {
     }
 
     #[test]
+    fn private_local_storage_is_shared_between_workers_and_isolated_between_windows() {
+        let connection = |private_storage| {
+            let (requests, replies) = mpsc::channel();
+            (
+                Arc::new(Connection {
+                    requests,
+                    mail: Mutex::default(),
+                    cookies: Arc::default(),
+                    private_storage,
+                }),
+                replies,
+            )
+        };
+        let store = Arc::new(storage::Store::default());
+        let (writer, write_replies) = connection(Some(Arc::clone(&store)));
+        let (reader, read_replies) = connection(Some(Arc::clone(&store)));
+        let (other, other_replies) = connection(Some(Arc::default()));
+        let origin = "https://example.test";
+        let send = |connection: &Arc<Connection>, origin: &str, operation| {
+            dispatch(
+                connection,
+                &Weak::new(),
+                Reply::Storage {
+                    id: 1,
+                    origin: origin.into(),
+                    operation,
+                },
+            );
+        };
+        send(&writer, origin, storage::Operation::Set(vec![65], vec![66]));
+        assert!(matches!(
+            write_replies.try_recv().unwrap(),
+            Request::StorageResult {
+                value: Ok(storage::Answer::Done),
+                ..
+            }
+        ));
+        send(&reader, origin, storage::Operation::Get(vec![65]));
+        assert!(matches!(read_replies.try_recv().unwrap(),
+            Request::StorageResult { value: Ok(storage::Answer::Item(Some(value))), .. }
+            if value == [66]));
+        send(&other, origin, storage::Operation::Get(vec![65]));
+        assert!(matches!(
+            other_replies.try_recv().unwrap(),
+            Request::StorageResult {
+                value: Ok(storage::Answer::Item(None)),
+                ..
+            }
+        ));
+        send(
+            &reader,
+            "https://other.test",
+            storage::Operation::Get(vec![65]),
+        );
+        assert!(matches!(
+            read_replies.try_recv().unwrap(),
+            Request::StorageResult {
+                value: Ok(storage::Answer::Item(None)),
+                ..
+            }
+        ));
+        store.clear_since(0).unwrap();
+        send(&reader, origin, storage::Operation::Len);
+        assert!(matches!(
+            read_replies.try_recv().unwrap(),
+            Request::StorageResult {
+                value: Ok(storage::Answer::Count(0)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn asynchronous_start_returns_before_ready_and_queues_the_first_tab() {
         use std::os::unix::fs::PermissionsExt;
@@ -999,7 +1169,8 @@ with open(received,'wb') as output:
         );
         std::fs::write(&worker, source).unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut client = Client::launch(worker.as_os_str(), None, Arc::default(), false).unwrap();
+        let mut client =
+            Client::launch(worker.as_os_str(), None, Arc::default(), None, false).unwrap();
         let (_tab, _views) = client.open(125).unwrap();
         assert!(!received.exists(), "the worker has not sent Ready yet");
         std::fs::write(&release, b"ready").unwrap();
@@ -1021,6 +1192,7 @@ with open(received,'wb') as output:
             requests,
             mail: Mutex::new(Mailboxes::default()),
             cookies: Arc::default(),
+            private_storage: None,
         });
         let receiver = Arc::clone(&connection);
         let transport = thread::spawn(move || {

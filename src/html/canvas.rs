@@ -1,3 +1,9 @@
+use std::sync::Arc;
+
+use crate::resources::RasterImage;
+
+use super::{Document, NodeId};
+
 use crate::css::{Color, Font};
 
 #[derive(Clone, Copy, Debug)]
@@ -128,4 +134,30 @@ pub(crate) fn dimension(node: &super::Node, width: bool) -> u32 {
         .ok()
         .filter(|&value| value <= i32::MAX as u32)
         .unwrap_or(default)
+}
+
+impl Document {
+    pub(crate) fn canvas_surface(
+        &mut self,
+        node: NodeId,
+        width: u32,
+        height: u32,
+        straight_alpha: bool,
+    ) -> Option<&mut RasterImage> {
+        const MAX_SURFACE_PIXELS: u64 = 24_000_000;
+        if !self.canvas_images.contains_key(&node) {
+            let used = self
+                .canvas_images
+                .values()
+                .map(|image| image.pixel_count() * (1 + u64::from(image.webgl_rgba.is_some())))
+                .sum::<u64>();
+            let additional = u64::from(width) * u64::from(height) * (1 + u64::from(straight_alpha));
+            if additional > MAX_SURFACE_PIXELS.saturating_sub(used) {
+                return None;
+            }
+            self.canvas_images
+                .insert(node, Arc::new(RasterImage::transparent(width, height)?));
+        }
+        self.canvas_images.get_mut(&node).map(Arc::make_mut)
+    }
 }

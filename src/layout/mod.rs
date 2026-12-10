@@ -1269,7 +1269,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let iframe = forms::is_html(node, "iframe");
         let canvas = forms::is_html(node, "canvas");
         let inline_svg = svg::is_root(node);
-        let mut image = if canvas {
+        let video = forms::is_html(node, "video");
+        let mut image = if canvas || video {
             self.document.canvas_images.get(&id).cloned()
         } else {
             self.resources.images.get(&id).cloned()
@@ -1286,6 +1287,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (space.width - insets - edges.horizontal() - edges.margin(3) - edges.margin(1))
                     .max(0.0);
             Some((natural.resolve(Some(available_width)), natural.ratio))
+        } else if video {
+            image
+                .as_ref()
+                .map(|image| raster_dimensions((f64::from(image.width), f64::from(image.height))))
+                .or_else(|| Some(raster_dimensions((300.0, 150.0))))
         } else if node.name() == Some("img") {
             self.image_dimensions(id).map(raster_dimensions)
         } else if canvas {

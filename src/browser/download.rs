@@ -24,9 +24,13 @@ pub(crate) struct Download {
 
 impl Download {
     pub(crate) fn image_png(bytes: Vec<u8>) -> Self {
+        Self::from_bytes("image.png".into(), bytes)
+    }
+
+    pub(crate) fn from_bytes(name: String, bytes: impl AsRef<[u8]> + Send + 'static) -> Self {
         Self {
-            name: "image.png".into(),
-            total: Some(bytes.len() as u64),
+            name,
+            total: Some(bytes.as_ref().len() as u64),
             body: Box::new(std::io::Cursor::new(bytes)),
             limit: MAX_BYTES,
             store_signature: None,

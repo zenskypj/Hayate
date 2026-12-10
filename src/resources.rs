@@ -51,6 +51,7 @@ pub struct RasterImage {
     pub(crate) pixel_width: u32,
     pub(crate) pixel_height: u32,
     pub(crate) pixels: Box<[u8]>,
+    pub(crate) webgl_rgba: Option<Box<[u8]>>,
 }
 
 impl RasterImage {
@@ -83,6 +84,7 @@ impl RasterImage {
             height,
             pixel_width: width,
             pixel_height: height,
+            webgl_rgba: None,
             pixels: vec![0; pixel_bytes(width, height)?].into_boxed_slice(),
         })
     }
@@ -121,6 +123,7 @@ impl RasterImage {
             height,
             pixel_width: width,
             pixel_height: height,
+            webgl_rgba: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
@@ -172,6 +175,7 @@ impl RasterImage {
             height,
             pixel_width,
             pixel_height,
+            webgl_rgba: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
@@ -234,6 +238,7 @@ impl RasterImage {
             height,
             pixel_width: width,
             pixel_height: height,
+            webgl_rgba: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
@@ -263,12 +268,13 @@ impl RasterImage {
             height,
             pixel_width,
             pixel_height,
+            webgl_rgba: None,
             pixels: frame.into_boxed_slice(),
         })
     }
 }
 
-fn argb(r: u8, g: u8, b: u8, alpha: u8) -> [u8; 4] {
+pub(crate) fn argb(r: u8, g: u8, b: u8, alpha: u8) -> [u8; 4] {
     let alpha = u32::from(alpha);
     let premultiply = |channel| (u32::from(channel) * alpha + 127) / 255;
     (alpha << 24 | premultiply(r) << 16 | premultiply(g) << 8 | premultiply(b)).to_ne_bytes()

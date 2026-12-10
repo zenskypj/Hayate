@@ -1,0 +1,864 @@
+//! Site permission controls and host-side authorization.
+
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    path::Path,
+    ptr,
+    time::{Duration, Instant},
+};
+
+use crate::browser::permissions::{
+    Decision, Kind, Operation, Request, Result as Outcome, secure_origin,
+};
+
+use super::{
+    Command, ConnectionSecurity, State, Tab, callback, connect, ctext, gtk::*, style_class,
+};
+
+#[cfg(target_os = "linux")]
+mod capture;
+#[cfg(target_os = "linux")]
+mod location;
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct Target {
+    pub tab: u64,
+    pub version: u64,
+    pub document: u64,
+    pub origin: String,
+}
+
+impl Target {
+    fn same_document(&self, other: &Self) -> bool {
+        self.tab == other.tab && self.document == other.document && self.origin == other.origin
+    }
+
+    pub(super) fn for_tab(tab: &Tab) -> Option<Self> {
+        if !tab.engine_online
+            || !matches!(
+                tab.connection_security,
+                ConnectionSecurity::Encrypted | ConnectionSecurity::Unencrypted
+            )
+        {
+            return None;
+        }
+        let origin = secure_origin(&url::Url::parse(&tab.address).ok()?)?;
+        Some(Self {
+            tab: tab.id,
+            version: tab.version,
+            document: tab.permission_document,
+            origin,
+        })
+    }
+}
+
+enum Book {
+    Memory(HashMap<(String, Kind), Decision>),
+    Disk(rusqlite::Connection),
+    Unavailable,
+}
+
+impl Book {
+    fn open(profile: Option<&Path>) -> Self {
+        let Some(profile) = profile else {
+            return Self::Memory(HashMap::new());
+        };
+        let result = (|| {
+            std::fs::create_dir_all(profile).map_err(|error| error.to_string())?;
+            let db = rusqlite::Connection::open(profile.join("site-permissions.sqlite3"))
+                .map_err(|error| error.to_string())?;
+            db.busy_timeout(Duration::from_millis(500))
+                .map_err(|error| error.to_string())?;
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS site_permissions (
+                origin TEXT NOT NULL, kind TEXT NOT NULL, decision INTEGER NOT NULL,
+                PRIMARY KEY (origin, kind));",
+            )
+            .map_err(|error| error.to_string())?;
+            Ok::<_, String>(db)
+        })();
+        match result {
+            Ok(db) => Self::Disk(db),
+            Err(error) => {
+                eprintln!("Kaze site permissions: {error}");
+                Self::Unavailable
+            }
+        }
+    }
+
+    fn decision(&self, origin: &str, kind: Kind) -> Decision {
+        if !kind.supported() {
+            return Decision::Block;
+        }
+        match self {
+            Self::Unavailable => Decision::Block,
+            Self::Memory(store) => store
+                .get(&(origin.to_owned(), kind))
+                .copied()
+                .unwrap_or_default(),
+            Self::Disk(db) => {
+                use rusqlite::OptionalExtension;
+                match db
+                    .query_row(
+                        "SELECT decision FROM site_permissions WHERE origin=?1 AND kind=?2",
+                        (origin, kind.name()),
+                        |row| row.get::<_, i32>(0),
+                    )
+                    .optional()
+                {
+                    Ok(Some(1)) => Decision::Allow,
+                    Ok(None) => Decision::Ask,
+                    _ => Decision::Block,
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, origin: &str, kind: Kind, decision: Decision) -> Result<(), String> {
+        match self {
+            Self::Unavailable => Err("権限設定を開けません。".into()),
+            Self::Memory(store) => {
+                if decision == Decision::Ask {
+                    store.remove(&(origin.to_owned(), kind));
+                } else {
+                    store.insert((origin.to_owned(), kind), decision);
+                }
+                Ok(())
+            }
+            Self::Disk(db) => {
+                let result = if decision == Decision::Ask {
+                    db.execute(
+                        "DELETE FROM site_permissions WHERE origin=?1 AND kind=?2",
+                        (origin, kind.name()),
+                    )
+                } else {
+                    db.execute(
+                        "INSERT INTO site_permissions(origin,kind,decision) VALUES (?1,?2,?3)
+                        ON CONFLICT(origin,kind) DO UPDATE SET decision=excluded.decision",
+                        (
+                            origin,
+                            kind.name(),
+                            if decision == Decision::Allow { 1 } else { 2 },
+                        ),
+                    )
+                };
+                result.map(|_| ()).map_err(|error| error.to_string())
+            }
+        }
+    }
+}
+
+struct Row {
+    kind: Kind,
+    combo: *mut Widget,
+    unavailable: *mut Widget,
+}
+
+struct Prompt {
+    target: Target,
+    request: Request,
+    dialog: *mut Widget,
+}
+
+pub(super) struct Widgets {
+    book: Book,
+    rows: Vec<Row>,
+    panel_target: Option<Target>,
+    capture_button: *mut Widget,
+    #[cfg(target_os = "linux")]
+    capture: Option<(Target, capture::Capture)>,
+    prompt: Option<Prompt>,
+    notice: *mut Widget,
+    notice_title: *mut Widget,
+    notice_body: *mut Widget,
+    notice_expiry: Option<(Instant, Target)>,
+    #[cfg(target_os = "linux")]
+    location: Option<(Target, u64, location::Job)>,
+}
+
+fn label(kind: Kind) -> &'static std::ffi::CStr {
+    match kind {
+        Kind::Notifications => c"通知",
+        Kind::Location => c"位置情報",
+        Kind::Camera => c"カメラ",
+        Kind::Microphone => c"マイク",
+        Kind::ClipboardRead => c"クリップボードの読み取り",
+        Kind::ClipboardWrite => c"クリップボードへの書き込み",
+    }
+}
+
+impl Widgets {
+    pub(super) unsafe fn new(
+        container: *mut Widget,
+        anchor: *mut Widget,
+        profile: Option<&Path>,
+        capture_button: *mut Widget,
+    ) -> Self {
+        unsafe {
+            let title = gtk_label_new(c"サイトの権限".as_ptr());
+            gtk_widget_set_name(title, c"kaze-permissions-title".as_ptr());
+            gtk_label_set_xalign(title, 0.0);
+            gtk_box_pack_start(container, title, 0, 0, 4);
+            let rows = Kind::ALL
+                .into_iter()
+                .map(|kind| {
+                    let row = gtk_box_new(BOX_HORIZONTAL, 12);
+                    let name = gtk_label_new(label(kind).as_ptr());
+                    gtk_label_set_xalign(name, 0.0);
+                    let combo = gtk_combo_box_text_new();
+                    atk_object_set_name(gtk_widget_get_accessible(combo), label(kind).as_ptr());
+                    for option in [c"確認する", c"許可", c"ブロック"] {
+                        gtk_combo_box_text_append_text(combo, option.as_ptr());
+                    }
+                    let unavailable = gtk_label_new(c"未対応".as_ptr());
+                    style_class(unavailable, c"kaze-permission-unavailable");
+                    gtk_box_pack_start(row, name, 1, 1, 0);
+                    gtk_box_pack_start(row, combo, 0, 0, 0);
+                    gtk_box_pack_start(row, unavailable, 0, 0, 0);
+                    gtk_box_pack_start(container, row, 0, 0, 0);
+                    Row {
+                        kind,
+                        combo,
+                        unavailable,
+                    }
+                })
+                .collect();
+
+            let notice = gtk_popover_new(anchor);
+            gtk_widget_set_name(notice, c"kaze-site-notice".as_ptr());
+            gtk_popover_set_modal(notice, 0);
+            let box_ = gtk_box_new(BOX_VERTICAL, 6);
+            let notice_title = gtk_label_new(c"".as_ptr());
+            gtk_widget_set_name(notice_title, c"kaze-permissions-title".as_ptr());
+            let notice_body = gtk_label_new(c"".as_ptr());
+            for widget in [notice_title, notice_body] {
+                gtk_label_set_xalign(widget, 0.0);
+                gtk_label_set_line_wrap(widget, 1);
+                gtk_label_set_max_width_chars(widget, 54);
+                gtk_box_pack_start(box_, widget, 0, 0, 0);
+            }
+            gtk_container_add(notice, box_);
+            gtk_widget_show_all(box_);
+            Self {
+                book: Book::open(profile),
+                rows,
+                panel_target: None,
+                capture_button,
+                #[cfg(target_os = "linux")]
+                capture: None,
+                prompt: None,
+                notice,
+                notice_title,
+                notice_body,
+                notice_expiry: None,
+                #[cfg(target_os = "linux")]
+                location: None,
+            }
+        }
+    }
+
+    pub(super) fn hide_capture_indicator(&self) {
+        unsafe {
+            gtk_widget_set_visible(self.capture_button, 0);
+        }
+    }
+
+    pub(super) unsafe fn connect(&self, data: *mut c_void) {
+        unsafe {
+            connect(
+                self.capture_button,
+                c"clicked",
+                stop_capture as *const c_void,
+                data,
+            );
+        }
+        for row in &self.rows {
+            unsafe { connect(row.combo, c"changed", changed as *const c_void, data) };
+        }
+    }
+
+    pub(super) fn show(&mut self, target: Option<Target>) {
+        self.panel_target = target;
+        unsafe {
+            for row in &self.rows {
+                let supported = row.kind.supported();
+                gtk_widget_set_visible(row.combo, supported.into());
+                gtk_widget_set_visible(row.unavailable, (!supported).into());
+                if supported {
+                    let decision = self
+                        .panel_target
+                        .as_ref()
+                        .map_or(Decision::Block, |target| {
+                            self.book.decision(&target.origin, row.kind)
+                        });
+                    gtk_combo_box_set_active(row.combo, decision_index(decision));
+                    gtk_widget_set_sensitive(row.combo, self.panel_target.is_some().into());
+                }
+            }
+        }
+    }
+
+    fn decisions(&self, origin: &str) -> Vec<(Kind, Decision)> {
+        Kind::ALL
+            .into_iter()
+            .map(|kind| (kind, self.book.decision(origin, kind)))
+            .collect()
+    }
+
+    pub(super) fn close(&mut self) {
+        if let Some(prompt) = self.prompt.take() {
+            unsafe { gtk_widget_destroy(prompt.dialog) };
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.location.take();
+            self.capture.take();
+        }
+    }
+}
+
+fn decision_index(decision: Decision) -> i32 {
+    match decision {
+        Decision::Ask => 0,
+        Decision::Allow => 1,
+        Decision::Block => 2,
+    }
+}
+
+extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        let panel = &state.site_permissions;
+        let (Some(target), Some(row)) = (
+            panel.panel_target.clone(),
+            panel.rows.iter().find(|row| row.combo == combo),
+        ) else {
+            return 0;
+        };
+        if state
+            .current()
+            .and_then(|index| Target::for_tab(&state.tabs[index]))
+            .as_ref()
+            != Some(&target)
+        {
+            return 0;
+        }
+        let decision = match unsafe { gtk_combo_box_get_active(combo) } {
+            0 => Decision::Ask,
+            1 => Decision::Allow,
+            2 => Decision::Block,
+            _ => return 0,
+        };
+        let kind = row.kind;
+        if let Err(error) = state
+            .site_permissions
+            .book
+            .set(&target.origin, kind, decision)
+        {
+            eprintln!("Kaze site permissions: {error}");
+            state.site_permissions.show(Some(target));
+        } else {
+            state.refresh_site_permissions(&target.origin);
+        }
+        0
+    });
+}
+
+extern "C" fn stop_capture(_: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        #[cfg(target_os = "linux")]
+        state.end_device_capture();
+        #[cfg(not(target_os = "linux"))]
+        let _ = state;
+        0
+    });
+}
+
+extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
+    callback(data, |state| {
+        if let Some(prompt) = state.site_permissions.prompt.take() {
+            unsafe { gtk_widget_destroy(dialog) };
+            if state.permission_tab(&prompt.target).is_none() {
+                return 0;
+            }
+            let decision = match response {
+                -3 => Decision::Allow,
+                -2 => Decision::Block,
+                _ => Decision::Ask,
+            };
+            if decision != Decision::Ask {
+                let kinds = match &prompt.request.operation {
+                    Operation::Capture(request) => request.kinds().collect(),
+                    operation => vec![operation.kind()],
+                };
+                for kind in kinds {
+                    if state
+                        .site_permissions
+                        .book
+                        .decision(&prompt.target.origin, kind)
+                        == Decision::Ask
+                        && let Err(error) =
+                            state
+                                .site_permissions
+                                .book
+                                .set(&prompt.target.origin, kind, decision)
+                    {
+                        eprintln!("Kaze site permissions: {error}");
+                    }
+                }
+            }
+            state.refresh_site_permissions(&prompt.target.origin);
+            state.run_site_permission(prompt.target, prompt.request, false);
+        }
+        0
+    });
+}
+
+impl State {
+    fn permission_tab(&self, target: &Target) -> Option<&Tab> {
+        self.tabs
+            .iter()
+            .find(|tab| Target::for_tab(tab).as_ref() == Some(target))
+    }
+
+    fn current_permission_tab(&self, target: &Target) -> bool {
+        self.current()
+            .and_then(|index| Target::for_tab(&self.tabs[index]))
+            .as_ref()
+            == Some(target)
+    }
+
+    fn permission_reply(&self, target: &Target, id: u64, outcome: Outcome) {
+        if let Some(tab) = self.permission_tab(target) {
+            let _ = tab.commands.send(Command::SitePermissionResult {
+                version: target.version,
+                document: target.document,
+                id,
+                outcome,
+            });
+        }
+    }
+
+    pub(super) fn refresh_site_permissions(&self, origin: &str) {
+        for tab in &self.tabs {
+            if let Some(target) = Target::for_tab(tab)
+                && target.origin == origin
+            {
+                let _ = tab.commands.send(Command::SitePermissions {
+                    version: target.version,
+                    document: target.document,
+                    decisions: self.site_permissions.decisions(origin),
+                });
+            }
+        }
+    }
+
+    pub(super) fn run_site_permission(
+        &mut self,
+        target: Target,
+        request: Request,
+        may_prompt: bool,
+    ) {
+        if self.permission_tab(&target).is_none() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        match request.operation {
+            Operation::Capture(capture) => {
+                self.start_device_capture(target, request, capture, may_prompt);
+                return;
+            }
+            Operation::StopCapture { track, kind } => {
+                if let Some((owner, capture)) = self.site_permissions.capture.as_mut()
+                    && owner.same_document(&target)
+                    && capture.id == track
+                {
+                    capture.stop(kind);
+                }
+                self.permission_reply(&target, request.id, Outcome::Complete);
+                return;
+            }
+            _ => {}
+        }
+        let id = request.id;
+        let kind = request.operation.kind();
+        let decision = self.site_permissions.book.decision(&target.origin, kind);
+        if matches!(request.operation, Operation::Query(_)) {
+            self.permission_reply(&target, id, Outcome::Decision(decision));
+            return;
+        }
+        let can_prompt = !matches!(request.operation, Operation::Notify { .. });
+        if may_prompt
+            && can_prompt
+            && decision == Decision::Ask
+            && self.current_permission_tab(&target)
+            && self.site_permissions.prompt.is_none()
+        {
+            self.show_permission_prompt(target, request);
+            return;
+        }
+        let outcome = match request.operation {
+            Operation::AskNotifications => Outcome::Decision(decision),
+            _ if decision != Decision::Allow || !self.current_permission_tab(&target) => {
+                Outcome::Denied
+            }
+            Operation::Notify { title, body } => {
+                let title = title.chars().take(160).collect::<String>();
+                let body = body.chars().take(400).collect::<String>();
+                // The browser owns the origin label and displays page strings as plain text.
+                let site = format!("{} · 通知", target.origin);
+                let message = if body.is_empty() {
+                    title
+                } else {
+                    format!("{title}\n{body}")
+                };
+                unsafe {
+                    gtk_label_set_text(self.site_permissions.notice_title, ctext(&site).as_ptr());
+                    gtk_label_set_text(self.site_permissions.notice_body, ctext(&message).as_ptr());
+                    gtk_popover_popup(self.site_permissions.notice);
+                }
+                self.site_permissions.notice_expiry =
+                    Some((Instant::now() + Duration::from_secs(6), target.clone()));
+                Outcome::Complete
+            }
+            Operation::ClipboardWrite(text) if text.len() <= 256 * 1024 => {
+                super::context_menu::copy_text(self.window, &text);
+                Outcome::Complete
+            }
+            Operation::ClipboardRead => {
+                let clipboard = unsafe {
+                    gtk_clipboard_get_for_display(
+                        gtk_widget_get_display(self.window),
+                        gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
+                    )
+                };
+                let text = if clipboard.is_null() {
+                    ptr::null_mut()
+                } else {
+                    unsafe { gtk_clipboard_wait_for_text(clipboard) }
+                };
+                if text.is_null() {
+                    Outcome::Text(String::new())
+                } else {
+                    let raw = unsafe { std::ffi::CStr::from_ptr(text) };
+                    let result = if raw.to_bytes().len() <= 256 * 1024 {
+                        Outcome::Text(raw.to_string_lossy().into_owned())
+                    } else {
+                        Outcome::Unavailable
+                    };
+                    unsafe { g_free(text.cast()) };
+                    result
+                }
+            }
+            Operation::Locate {
+                precise,
+                timeout_ms,
+            } => {
+                if timeout_ms == 0 {
+                    Outcome::Timeout
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if self.site_permissions.location.is_none()
+                        && let Some(job) = location::Job::start(precise, timeout_ms)
+                    {
+                        self.site_permissions.location = Some((target, id, job));
+                        return;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = precise;
+                    Outcome::Unavailable
+                }
+            }
+            _ => Outcome::Unavailable,
+        };
+        self.permission_reply(&target, id, outcome);
+    }
+
+    fn show_permission_prompt(&mut self, target: Target, request: Request) {
+        unsafe {
+            gtk_popover_popdown(self.site_popover);
+            let dialog = gtk_dialog_new();
+            gtk_window_set_title(dialog, c"サイトの権限".as_ptr());
+            gtk_window_set_transient_for(dialog, self.window);
+            gtk_window_set_modal(dialog, 1);
+            gtk_window_set_default_size(dialog, 420, -1);
+            let content = gtk_dialog_get_content_area(dialog);
+            for set in [
+                gtk_widget_set_margin_start,
+                gtk_widget_set_margin_end,
+                gtk_widget_set_margin_top,
+                gtk_widget_set_margin_bottom,
+            ] {
+                set(content, 16);
+            }
+            let origin = gtk_label_new(ctext(&target.origin).as_ptr());
+            gtk_label_set_xalign(origin, 0.0);
+            style_class(origin, c"title");
+            let requested = match request.operation {
+                Operation::Capture(media) => media
+                    .kinds()
+                    .map(|kind| label(kind).to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("と"),
+                _ => label(request.operation.kind())
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            let question = format!("このサイトに「{requested}」を許可しますか？");
+            let question = gtk_label_new(ctext(&question).as_ptr());
+            gtk_label_set_xalign(question, 0.0);
+            gtk_label_set_line_wrap(question, 1);
+            gtk_box_pack_start(content, origin, 0, 0, 4);
+            gtk_box_pack_start(content, question, 0, 0, 5);
+            gtk_dialog_add_button(dialog, c"閉じる".as_ptr(), -6);
+            gtk_dialog_add_button(dialog, c"ブロック".as_ptr(), -2);
+            gtk_dialog_add_button(dialog, c"許可".as_ptr(), -3);
+            gtk_dialog_set_default_response(dialog, -6);
+            connect(
+                dialog,
+                c"response",
+                respond as *const c_void,
+                self.callbacks,
+            );
+            self.site_permissions.prompt = Some(Prompt {
+                target,
+                request,
+                dialog,
+            });
+            gtk_widget_show_all(dialog);
+        }
+    }
+
+    pub(super) fn poll_site_permissions(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.poll_device_capture();
+        if self
+            .site_permissions
+            .notice_expiry
+            .as_ref()
+            .is_some_and(|(time, target)| {
+                *time <= Instant::now() || !self.current_permission_tab(target)
+            })
+        {
+            self.site_permissions.notice_expiry = None;
+            unsafe { gtk_popover_popdown(self.site_permissions.notice) };
+        }
+        if self
+            .site_permissions
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| !self.current_permission_tab(&prompt.target))
+        {
+            if let Some(prompt) = self.site_permissions.prompt.take() {
+                unsafe { gtk_widget_destroy(prompt.dialog) };
+                self.permission_reply(&prompt.target, prompt.request.id, Outcome::Denied);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((target, id, job)) = self.site_permissions.location.take() {
+            if self.current_permission_tab(&target)
+                && self
+                    .site_permissions
+                    .book
+                    .decision(&target.origin, Kind::Location)
+                    == Decision::Allow
+            {
+                if let Some(result) = job.result() {
+                    self.permission_reply(&target, id, result);
+                } else {
+                    self.site_permissions.location = Some((target, id, job));
+                }
+            } else {
+                self.permission_reply(&target, id, Outcome::Denied);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_permissions_survive_restart_and_keep_origins_and_private_windows_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = "https://example.test";
+        let mut book = Book::open(Some(dir.path()));
+        book.set(origin, Kind::Notifications, Decision::Allow)
+            .unwrap();
+        drop(book);
+        let mut book = Book::open(Some(dir.path()));
+        assert_eq!(book.decision(origin, Kind::Notifications), Decision::Allow);
+        assert_eq!(
+            book.decision("https://example.test:8443", Kind::Notifications),
+            Decision::Ask
+        );
+        assert_eq!(
+            book.decision(origin, Kind::Camera),
+            if Kind::Camera.supported() {
+                Decision::Ask
+            } else {
+                Decision::Block
+            }
+        );
+        assert_eq!(
+            Book::open(None).decision(origin, Kind::Notifications),
+            Decision::Ask
+        );
+        book.set(origin, Kind::Notifications, Decision::Ask)
+            .unwrap();
+        assert_eq!(book.decision(origin, Kind::Notifications), Decision::Ask);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl State {
+    fn start_device_capture(
+        &mut self,
+        target: Target,
+        request: Request,
+        media: crate::browser::permissions::CaptureRequest,
+        may_prompt: bool,
+    ) {
+        let id = request.id;
+        let decisions = &self.site_permissions.book;
+        if !self.current_permission_tab(&target)
+            || media
+                .kinds()
+                .any(|kind| decisions.decision(&target.origin, kind) == Decision::Block)
+        {
+            self.permission_reply(&target, id, Outcome::Denied);
+            return;
+        }
+        if media
+            .kinds()
+            .any(|kind| decisions.decision(&target.origin, kind) == Decision::Ask)
+        {
+            if may_prompt && self.site_permissions.prompt.is_none() {
+                self.show_permission_prompt(target, request);
+            } else {
+                self.permission_reply(&target, id, Outcome::Denied);
+            }
+            return;
+        }
+        if self.site_permissions.capture.is_some() {
+            self.permission_reply(&target, id, Outcome::DeviceBusy);
+            return;
+        }
+        match capture::Capture::start(id, media) {
+            Ok(capture) => self.site_permissions.capture = Some((target, capture)),
+            Err(capture::Failure::NotFound) => {
+                self.permission_reply(&target, id, Outcome::DeviceNotFound)
+            }
+            Err(capture::Failure::Busy) => self.permission_reply(&target, id, Outcome::DeviceBusy),
+        }
+    }
+
+    fn capture_reply(&self, owner: &Target, id: u64, outcome: Outcome) {
+        if let Some(tab) = self.capture_tab(owner) {
+            let _ = tab.commands.send(Command::SitePermissionResult {
+                version: tab.version,
+                document: owner.document,
+                id,
+                outcome,
+            });
+        }
+    }
+
+    fn capture_tab(&self, owner: &Target) -> Option<&Tab> {
+        self.tabs
+            .iter()
+            .find(|tab| Target::for_tab(tab).is_some_and(|target| target.same_document(owner)))
+    }
+
+    fn end_device_capture(&mut self) {
+        self.site_permissions.hide_capture_indicator();
+        if let Some((owner, capture)) = self.site_permissions.capture.take() {
+            if !capture.ready {
+                self.capture_reply(&owner, capture.id, Outcome::Denied);
+            } else if let Some(tab) = self.capture_tab(&owner) {
+                for kind in capture.live() {
+                    let _ = tab.commands.send(Command::MediaEnded {
+                        version: tab.version,
+                        document: owner.document,
+                        track: capture.id,
+                        kind,
+                    });
+                }
+            }
+        }
+    }
+
+    fn poll_device_capture(&mut self) {
+        let Some((owner, capture)) = self.site_permissions.capture.as_ref() else {
+            return;
+        };
+        let valid = self
+            .current()
+            .and_then(|index| Target::for_tab(&self.tabs[index]))
+            .is_some_and(|target| target.same_document(owner))
+            && capture.live().all(|kind| {
+                self.site_permissions.book.decision(&owner.origin, kind) == Decision::Allow
+            });
+        if !valid {
+            self.end_device_capture();
+            return;
+        }
+        let (owner, mut capture) = self.site_permissions.capture.take().unwrap();
+        if !capture.ready {
+            match capture.poll_start() {
+                Ok(false) => {
+                    self.site_permissions.capture = Some((owner, capture));
+                    return;
+                }
+                Ok(true) => self.capture_reply(
+                    &owner,
+                    capture.id,
+                    Outcome::Captured {
+                        track: capture.id,
+                        request: capture.request,
+                    },
+                ),
+                Err(_) => {
+                    self.capture_reply(&owner, capture.id, Outcome::DeviceBusy);
+                    return;
+                }
+            }
+        }
+        let (samples, ended) = capture.poll();
+        if let Some(tab) = self.capture_tab(&owner) {
+            for sample in samples {
+                let _ = tab.commands.send(Command::MediaSample {
+                    version: tab.version,
+                    document: owner.document,
+                    sample,
+                });
+            }
+            for kind in ended {
+                let _ = tab.commands.send(Command::MediaEnded {
+                    version: tab.version,
+                    document: owner.document,
+                    track: capture.id,
+                    kind,
+                });
+            }
+        }
+        let label = match (
+            capture.live().any(|kind| kind == Kind::Camera),
+            capture.live().any(|kind| kind == Kind::Microphone),
+        ) {
+            (true, true) => c"カメラ・マイクを停止",
+            (true, false) => c"カメラを停止",
+            (false, true) => c"マイクを停止",
+            (false, false) => {
+                self.site_permissions.hide_capture_indicator();
+                return;
+            }
+        };
+        unsafe {
+            gtk_button_set_label(self.site_permissions.capture_button, label.as_ptr());
+            gtk_widget_set_visible(self.site_permissions.capture_button, 1);
+        }
+        self.site_permissions.capture = Some((owner, capture));
+    }
+}

@@ -13,6 +13,7 @@ mod images;
 mod inline_frames;
 mod internal;
 mod paint_resources;
+pub(crate) mod permissions;
 mod referrer;
 pub(crate) mod script_policy;
 pub mod settings;
@@ -20,7 +21,7 @@ mod social_embeds;
 pub(crate) mod storage;
 pub(crate) mod store;
 mod stylesheets;
-mod submission;
+pub(crate) mod submission;
 mod web_fonts;
 
 pub(crate) use frames::FrameNavigation;
@@ -243,9 +244,11 @@ pub struct Page {
     status: Option<u16>,
     posted: bool,
     encoding: &'static Encoding,
+    html_source: Option<Arc<[u8]>>,
     viewport: crate::css::Viewport,
     asset_sources: HashMap<NodeId, AssetSource>,
     pending_images: Option<images::PendingImages>,
+    pending_fonts: Option<web_fonts::PendingFonts>,
     paint_resources: Option<paint_resources::PaintResources>,
     frames: Option<frames::Frames>,
     inline_frames: inline_frames::InlineFrames,
@@ -258,19 +261,28 @@ pub struct Page {
 }
 
 impl Page {
+    pub(crate) fn site_permission_delay(&self) -> Option<Duration> {
+        self.document.site_permission_delay()
+    }
+
+    pub(crate) fn has_site_permission_requests(&self) -> bool {
+        self.document.has_site_permission_requests()
+    }
+
     fn home(preferences: Arc<Settings>) -> Self {
-        let mut page = Self::internal(home_url(), internal::home_html(preferences.theme));
+        let mut page = Self::internal(home_url(), internal::home_html(&preferences));
         page.preferences = preferences;
         page
     }
 
     fn settings(mut url: Url, trusted: bool) -> Self {
+        let view = internal::SettingsView::from_url(&url);
         let mut settings = Settings::load();
         if trusted && url.query().is_some_and(|query| settings.apply_query(query)) {
             settings.save();
         }
-        url.set_query(None);
-        Self::internal(url, internal::settings_html(&settings))
+        view.set_url(&mut url);
+        Self::internal(url, view.html(&settings))
     }
 
     fn internal(url: Url, source: String) -> Self {
@@ -283,9 +295,11 @@ impl Page {
             status: None,
             posted: false,
             encoding: UTF_8,
+            html_source: None,
             viewport: crate::css::Viewport::default(),
             asset_sources: HashMap::new(),
             pending_images: None,
+            pending_fonts: None,
             paint_resources: None,
             frames: None,
             inline_frames: Default::default(),
@@ -333,6 +347,31 @@ impl Page {
     pub fn document(&self) -> &Document {
         self.document.document()
     }
+    pub(crate) fn html_source_preview(&self) -> Option<String> {
+        const PREVIEW_BYTES: usize = 512 * 1024;
+        let bytes = self.html_source.as_deref()?;
+        let truncated = bytes.len() > PREVIEW_BYTES;
+        let (text, _, _) = self
+            .encoding
+            .decode(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
+        let mut text = text.into_owned();
+        if truncated {
+            text.push_str("\n\n[プレビューはここまでです。Ctrl+S で全文を保存できます。]");
+        }
+        Some(text)
+    }
+
+    pub(crate) fn save_html_source(&self) -> Option<download::Download> {
+        let bytes = self.html_source.clone()?;
+        let mut name = download::filename(&self.url, None, None);
+        if !name.to_ascii_lowercase().ends_with(".html")
+            && !name.to_ascii_lowercase().ends_with(".htm")
+        {
+            name.push_str(".html");
+        }
+        Some(download::Download::from_bytes(name, bytes))
+    }
+
     pub fn next_timer_delay(&self) -> Option<Duration> {
         self.document.next_timer_delay()
     }
@@ -350,21 +389,37 @@ impl Page {
     }
 
     pub(crate) fn has_pending_images(&self) -> bool {
-        self.pending_images.is_some()
+        self.pending_images.is_some() || self.pending_fonts.is_some()
     }
 
     pub(crate) fn cancel_images(&mut self) {
         self.pending_images = None;
+        if self.pending_fonts.take().is_some() {
+            self.resources
+                .attempted_fonts
+                .retain(|key| self.resources.font_files.contains_key(key));
+        }
     }
 
     pub(crate) fn poll_images(&mut self) -> (bool, bool) {
-        let Some(batch) = &mut self.pending_images else {
-            return (false, false);
-        };
-        let (changed, finished) = batch.poll(&mut self.resources);
-        if finished {
+        let (images_changed, images_finished) = self
+            .pending_images
+            .as_mut()
+            .map_or((false, false), |batch| batch.poll(&mut self.resources));
+        if images_finished {
             self.pending_images = None;
         }
+        let (fonts_changed, fonts_finished) = self
+            .pending_fonts
+            .as_mut()
+            .map_or((false, false), |batch| batch.poll(&mut self.resources));
+        if fonts_finished {
+            self.pending_fonts = None;
+        }
+        let (changed, finished) = (
+            images_changed || fonts_changed,
+            images_finished || fonts_finished,
+        );
         if changed || finished {
             self.document.set_resources(&self.resources);
         }
@@ -558,6 +613,7 @@ pub(crate) struct Link<'a> {
 
 #[derive(Clone)]
 pub struct Network {
+    pub(crate) site_permissions: bool,
     agent: ureq::Agent,
     direct: ureq::Agent,
     cookies: Arc<CookieJar>,
@@ -586,6 +642,7 @@ impl Default for Network {
                 .timeout_connect(Some(Duration::from_secs(4)))
         };
         Self {
+            site_permissions: false,
             agent: config().build().into(),
             direct: config().proxy(None).build().into(),
             cookies: Arc::default(),
@@ -617,20 +674,9 @@ impl Network {
         self.cache.clear();
     }
 
-    pub(crate) fn clear_site_data(
-        &self,
-        origin: &str,
-        cookies: bool,
-        storage: bool,
-    ) -> Result<(), storage::Failure> {
-        if cookies && let Ok(url) = Url::parse(origin) {
-            let _ = self.cookies.clear_site(&url);
-        }
-        if storage {
-            self.local_storage.clear_origin(origin)?;
-            self.session_storage.clear_origin(origin)?;
-        }
-        Ok(())
+    pub(crate) fn clear_site_storage(&self, origin: &str) -> Result<(), storage::Failure> {
+        self.local_storage.clear_origin(origin)?;
+        self.session_storage.clear_origin(origin)
     }
 
     pub(crate) fn clear_site_cache(&self, origin: &str) {
@@ -644,6 +690,11 @@ impl Network {
 
     pub(crate) fn with_cookies(mut self, cookies: Arc<CookieJar>) -> Self {
         self.cookies = cookies;
+        self
+    }
+
+    pub(crate) fn with_local_storage(mut self, local_storage: Arc<storage::Store>) -> Self {
+        self.local_storage = local_storage;
         self
     }
 
@@ -796,6 +847,7 @@ impl Network {
             Browse::Frame(
                 url,
                 FrameLoad {
+                    post: None,
                     source,
                     ancestors: vec![source.clone()],
                     policy: None,
@@ -850,9 +902,11 @@ impl Network {
             status: None,
             posted: false,
             encoding: UTF_8,
+            html_source: None,
             viewport: self.viewport,
             asset_sources: HashMap::new(),
             pending_images: None,
+            pending_fonts: None,
             paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
             frames: None,
             inline_frames: Default::default(),
@@ -881,6 +935,7 @@ impl Network {
             };
             return network.load_document(navigation, allow_downloads, history, cancel);
         }
+        let navigation_started = Instant::now();
         crate::css::set_prefers_dark(matches!(self.preferences().theme, Theme::Dark));
         let (url, post, secure, initiator, hint, frame) = match navigation {
             Browse::Address(url) => (url, None, false, None, None, None),
@@ -900,9 +955,9 @@ impl Network {
                 None,
                 None,
             ),
-            Browse::Frame(url, frame) => (
+            Browse::Frame(url, mut frame) => (
                 url,
-                None,
+                frame.post.take(),
                 frame.secure,
                 Some(frame.source.clone()),
                 None,
@@ -926,7 +981,7 @@ impl Network {
             if url.query() == Some("clear_data=1") {
                 return Ok(BrowseResult::Page(Page::internal(
                     url,
-                    internal::settings_html(&self.preferences()),
+                    internal::SettingsView::for_privacy().html(&self.preferences()),
                 )));
             }
             return Ok(BrowseResult::Page(Page::settings(
@@ -937,7 +992,7 @@ impl Network {
         if is_licenses(&url) {
             return Ok(BrowseResult::Page(Page::internal(
                 url,
-                internal::licenses_html(self.preferences().theme),
+                internal::licenses_html(&self.preferences()),
             )));
         }
         if is_extensions(&url) {
@@ -971,6 +1026,7 @@ impl Network {
             Kind::Document
         };
         let attempted = url.clone();
+        let fetch_started = Instant::now();
         let opened = match loading.open(url, kind, secure, post, allow_downloads, None) {
             Ok(opened) => opened,
             Err(LoadError::HttpsOnly(target, error)) if frame.is_none() => {
@@ -1004,6 +1060,7 @@ impl Network {
                 return Err(error);
             }
         };
+        let response_started = Instant::now();
         if frame.as_ref().is_some_and(|frame| {
             !embed_policy::allows_embedding(opened.body.headers(), &opened.url, &frame.ancestors)
                 || opened
@@ -1044,6 +1101,12 @@ impl Network {
             }
         }
         let response = loading.read(opened)?;
+        let timing = crate::js::NavigationTiming {
+            origin: navigation_started,
+            fetch_start: fetch_started,
+            response_start: response_started,
+            response_end: Instant::now(),
+        };
         let url = response.url;
         loading.site = Some(Site::of(&url));
         loading.initiator = Some(url.clone());
@@ -1056,6 +1119,7 @@ impl Network {
         resources.extension_styles = loading.rules.content_styles(&url);
         let mut asset_sources = HashMap::new();
         let mut pending_images = None;
+        let mut pending_fonts = None;
         let mut social_posts = HashSet::new();
         let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
         let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
@@ -1108,6 +1172,7 @@ impl Network {
                 &mut asset_sources,
                 true,
                 &mut pending_images,
+                &mut pending_fonts,
             );
             (
                 ScriptPage::from_document(
@@ -1132,6 +1197,7 @@ impl Network {
                 &mut asset_sources,
                 true,
                 &mut pending_images,
+                &mut pending_fonts,
             );
             (
                 ScriptPage::from_document(
@@ -1162,6 +1228,7 @@ impl Network {
                 )),
                 self.viewport,
                 PageResources {
+                    timing: Some(timing),
                     policy: script_policy,
                     loading: &mut loading,
                     url: &url,
@@ -1170,6 +1237,7 @@ impl Network {
                     sources: &mut asset_sources,
                     history: history.as_ref(),
                     frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
+                    permissions_blocked: permissions::blocked_by_policy(&response.headers, &url),
                 },
             );
             social_embeds::refresh(&mut document, &url, &mut loading, &mut social_posts);
@@ -1181,6 +1249,7 @@ impl Network {
                 &mut asset_sources,
                 true,
                 &mut pending_images,
+                &mut pending_fonts,
             );
             (document, encoding)
         } else {
@@ -1218,9 +1287,11 @@ impl Network {
             status,
             posted: response.posted,
             encoding,
+            html_source: (scripted_html && frame.is_none()).then(|| response.data.into()),
             viewport: self.viewport,
             asset_sources,
             pending_images,
+            pending_fonts,
             paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
             frames,
             inline_frames: Default::default(),
@@ -1258,6 +1329,7 @@ impl Network {
         loading.image_referrer = page.image_referrer;
         if !page.inert_frame {
             page.document.run_inserted_scripts(PageResources {
+                timing: None,
                 policy: ScriptPolicy::default(),
                 loading: &mut loading,
                 url: &page.url,
@@ -1266,6 +1338,7 @@ impl Network {
                 sources: &mut page.asset_sources,
                 history: None,
                 frame: None,
+                permissions_blocked: Vec::new(),
             });
             social_embeds::refresh(
                 &mut page.document,
@@ -1282,6 +1355,7 @@ impl Network {
             &mut page.asset_sources,
             true,
             &mut page.pending_images,
+            &mut page.pending_fonts,
         );
         page.document.set_resources(&page.resources);
         if page.frames.is_none() {
@@ -1308,6 +1382,7 @@ pub(crate) enum Browse<'a> {
 }
 
 pub(crate) struct FrameLoad<'a> {
+    post: Option<submission::Post>,
     source: &'a Url,
     ancestors: Vec<Url>,
     policy: Option<&'a embed_policy::FrameSources>,
@@ -1333,6 +1408,8 @@ impl BrowseResult {
 }
 
 struct PageResources<'a, 'b> {
+    permissions_blocked: Vec<permissions::Kind>,
+    timing: Option<crate::js::NavigationTiming>,
     policy: ScriptPolicy,
     history: Option<&'a crate::js::history::Seed>,
     frame: Option<&'a crate::js::windows::FrameWindow>,
@@ -1344,8 +1421,22 @@ struct PageResources<'a, 'b> {
 }
 
 impl ParserResources for PageResources<'_, '_> {
+    fn site_permissions(&self) -> bool {
+        self.loading.network.site_permissions
+            && self.frame.is_none()
+            && self.loading.frame.is_none()
+    }
+
+    fn blocked_site_permissions(&self) -> Vec<permissions::Kind> {
+        self.permissions_blocked.clone()
+    }
+
     fn script_policy(&self) -> ScriptPolicy {
         self.policy.clone()
+    }
+
+    fn navigation_timing(&self) -> Option<crate::js::NavigationTiming> {
+        self.timing
     }
 
     fn character_set(&self) -> &'static str {
@@ -1449,6 +1540,7 @@ impl ParserResources for PageResources<'_, '_> {
             self.assets,
             self.sources,
             false,
+            &mut None,
             &mut None,
         );
         self.assets.clone()
@@ -1564,6 +1656,7 @@ struct Opened {
 
 struct Response {
     url: Url,
+    headers: ureq::http::HeaderMap,
     status: u16,
     media: Media,
     data: Vec<u8>,
@@ -2022,6 +2115,7 @@ impl<'a> Load<'a> {
         }
         Ok(Response {
             url: opened.url,
+            headers: response_headers,
             status: opened.status,
             media: opened.media,
             data,
@@ -2038,6 +2132,7 @@ impl<'a> Load<'a> {
         previous: &mut HashMap<NodeId, AssetSource>,
         load_images: bool,
         pending_images: &mut Option<images::PendingImages>,
+        pending_fonts: &mut Option<web_fonts::PendingFonts>,
     ) {
         assets.isolate_stylesheets = self.network.isolate_stylesheets;
         assets.isolate_images = self.network.isolate_images;
@@ -2191,7 +2286,8 @@ impl<'a> Load<'a> {
                 _ => {}
             }
         }
-        self.font_assets(document, url, assets);
+        let progressive = (load_images && self.network.progressive_images).then_some(pending_fonts);
+        self.font_assets(document, url, assets, progressive);
         if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
             *pending_images = None;
             if let Some(batch) = self.image_assets(pending, assets, secure) {

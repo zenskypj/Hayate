@@ -517,6 +517,31 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 .unwrap();
             ("200 OK", "image/png", png)
         }
+        "/navigation-timing" => {
+            thread::sleep(Duration::from_millis(40));
+            ("200 OK", "text/html", br#"<!doctype html><script>
+              const initialNavigation = performance.getEntriesByType('navigation')[0];
+              const observedBeforeLoad = initialNavigation.responseEnd > initialNavigation.fetchStart
+                  && initialNavigation.loadEventEnd === 0 && initialNavigation.duration === 0;
+            </script>"#.to_vec())
+        }
+        "/scripted-form-parent" => (
+            "200 OK",
+            "text/html",
+            b"<iframe src=/scripted-form-frame></iframe>".to_vec(),
+        ),
+        "/scripted-form-frame" => (
+            "200 OK",
+            "text/html",
+            br#"<!doctype html><form method=post action=/scripted-form-receipt>
+                <input name=field value=frame></form>
+                <script>document.querySelector("form").requestSubmit()</script>"#.to_vec(),
+        ),
+        "/scripted-form-receipt" if method == "POST" && submitted == b"field=frame" => (
+            "200 OK",
+            "text/html",
+            b"<p>FrameReceipt</p>".to_vec(),
+        ),
         "/forms" => (
             "200 OK",
             "text/html; charset=utf-8",
@@ -1154,6 +1179,61 @@ fn builtin_settings_page_is_addressable_and_renders() {
 }
 
 #[test]
+fn builtin_settings_categories_and_search_find_the_relevant_controls() {
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let tabs = network
+        .load(address("kaze:settings?section=tabs").unwrap(), &cancel)
+        .unwrap();
+    assert_eq!(tabs.url().query(), Some("section=tabs"));
+    let tabs_document = tabs.document();
+    assert!(
+        tabs_document
+            .walk(kaze::html::Document::ROOT)
+            .any(|(_, node)| {
+                node.attribute("name") == Some("section") && node.attribute("value") == Some("tabs")
+            })
+    );
+    assert!(
+        !tabs_document
+            .walk(kaze::html::Document::ROOT)
+            .any(|(_, node)| { node.attribute("id") == Some("search_engine") })
+    );
+
+    let search = network
+        .load(address("kaze:settings?q=COOKIE").unwrap(), &cancel)
+        .unwrap();
+    let document = search.document();
+    let text = document.text_content(kaze::html::Document::ROOT);
+    assert!(
+        text.contains("設定の検索結果") && text.contains("閲覧データを消去"),
+        "{text}"
+    );
+    assert!(
+        document
+            .walk(kaze::html::Document::ROOT)
+            .filter_map(|(id, _)| search.link(id))
+            .any(|url| url.query() == Some("clear_data=1"))
+    );
+    assert!(!text.contains("タブの休止と上限"), "{text}");
+
+    let unmatched = network
+        .load(address("kaze:settings?q=%3Cscript%3E").unwrap(), &cancel)
+        .unwrap();
+    let document = unmatched.document();
+    assert!(
+        document
+            .text_content(kaze::html::Document::ROOT)
+            .contains("一致する設定がありません")
+    );
+    assert!(
+        !document
+            .walk(kaze::html::Document::ROOT)
+            .any(|(_, node)| node.name() == Some("script"))
+    );
+}
+
+#[test]
 fn builtin_licenses_page_opens_from_settings() {
     let network = Network::default();
     let cancel = AtomicBool::new(false);
@@ -1209,6 +1289,33 @@ fn scheme_redirect_cancel_and_plain_text_are_handled() {
         network.load(server.url("/page"), &stop),
         Err(LoadError::Cancelled)
     ));
+}
+
+#[test]
+fn navigation_timing_exposes_the_actual_network_and_document_milestones() {
+    let server = Server::start();
+    let url = server.url("/navigation-timing");
+    let mut page = Network::default()
+        .load(url, &AtomicBool::new(false))
+        .unwrap();
+    let result = page
+        .scripts()
+        .evaluate(
+            r#"
+        const entry = performance.getEntriesByType("navigation")[0];
+        observedBeforeLoad && entry.name === location.href && entry.startTime === 0
+            && entry.responseStart - entry.fetchStart >= 35
+            && entry.responseEnd >= entry.responseStart
+            && entry.domInteractive >= entry.responseEnd
+            && entry.domContentLoadedEventEnd >= entry.domContentLoadedEventStart
+            && entry.loadEventEnd >= entry.loadEventStart
+            && entry.duration === entry.loadEventEnd
+            && performance.timing.responseStart - performance.timeOrigin === entry.responseStart
+            && performance.now() >= entry.loadEventEnd
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, kaze::js::Value::Boolean(true));
 }
 
 #[test]
@@ -1620,6 +1727,32 @@ fn cross_origin_iframes_own_their_viewport_and_respect_embedding_policies() {
                 matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Embedded")
             })
     );
+}
+
+#[test]
+fn scripted_form_submission_stays_in_its_frame() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let url = server.url("/scripted-form-parent");
+    let mut page = Network::default().load(url.clone(), &cancel).unwrap();
+    assert!(page.poll_embedded_tasks(&cancel));
+    assert_eq!(page.url(), &url);
+    let mut measure = RasterMeasurer::new().unwrap();
+    let layout = page.layout(
+        Viewport {
+            width: 500.0,
+            height: 300.0,
+        },
+        &mut measure,
+    );
+    let text: Vec<_> = layout
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains(&"FrameReceipt"), "{text:?}");
 }
 
 #[test]

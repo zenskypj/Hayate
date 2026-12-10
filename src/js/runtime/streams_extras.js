@@ -313,75 +313,119 @@
     get readable() { if (!transforms.has(this)) throw invalid(); return transforms.get(this).readable; }
     get writable() { if (!transforms.has(this)) throw invalid(); return transforms.get(this).writable; }
   }
-  const nativeLocked = Object.getOwnPropertyDescriptor(ReadableStream.prototype, 'locked').get;
-  const checkReadable = value => nativeLocked.call(value);
-  define(ReadableStream.prototype, 'pipeTo', function pipeTo(destination, options = {}) {
-    let reader, writer, signal, preventClose, preventAbort, preventCancel;
-    try {
-      options = dictionary(options);
-      preventClose = !!options.preventClose; preventAbort = !!options.preventAbort;
-      preventCancel = !!options.preventCancel; signal = options.signal;
-      if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Invalid AbortSignal');
-      if (checkReadable(this) || streamState(destination).writer) throw new TypeError('Cannot pipe a locked stream');
-      reader = this.getReader(); writer = destination.getWriter();
-    } catch (error) { return Promise.reject(error); }
+  const apply = Reflect.apply;
+  const get = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name).get;
+  const readable = ReadableStream.prototype;
+  const readerPrototype = ReadableStreamDefaultReader.prototype;
+  const writerPrototype = WritableStreamDefaultWriter.prototype;
+  const signalPrototype = AbortSignal.prototype;
+  const readableLocked = get(readable, 'locked');
+  const acquireReader = readable.getReader;
+  const readerClosed = get(readerPrototype, 'closed');
+  const read = readerPrototype.read;
+  const cancelReader = readerPrototype.cancel;
+  const releaseReader = readerPrototype.releaseLock;
+  const releaseWriter = writerPrototype.releaseLock;
+  const write = writerPrototype.write;
+  const signalAborted = get(signalPrototype, 'aborted');
+  const signalReason = get(signalPrototype, 'reason');
+  const addListener = signalPrototype.addEventListener;
+  const removeListener = signalPrototype.removeEventListener;
+  const checkReadable = value => apply(readableLocked, value, []);
+  const pipeOptions = options => {
+    options = dictionary(options);
+    const preventAbort = !!options.preventAbort, preventCancel = !!options.preventCancel;
+    const preventClose = !!options.preventClose, signal = options.signal;
+    if (signal !== undefined) apply(signalAborted, signal, []);
+    return {preventAbort, preventCancel, preventClose, signal};
+  };
+  const checkPipe = (source, destination) => {
+    const locked = checkReadable(source), writable = streamState(destination);
+    if (locked || writable.writer) throw new TypeError('Cannot pipe a locked stream');
+  };
+  const pipe = (source, destination, {signal, preventClose, preventAbort, preventCancel}) => {
+    const reader = apply(acquireReader, source, []);
+    let writer;
+    try { writer = new WritableStreamDefaultWriter(destination); }
+    catch (error) {
+      apply(releaseReader, reader, []);
+      throw error;
+    }
+    const writable = streamState(destination), writerSlots = writerState(writer);
     const result = capability();
     let stopped = false, reading = false, sourceClosed = false, writing = Promise.resolve();
     const cleanup = (ok, value) => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      reader.releaseLock(); writer.releaseLock();
+      try {
+        if (signal) apply(removeListener, signal, ['abort', onAbort]);
+      } finally {
+        try { apply(releaseReader, reader, []); }
+        finally { apply(releaseWriter, writer, []); }
+      }
       if (ok) result.resolve(); else result.reject(value);
     };
     const shutdown = (kind, reason) => {
       if (stopped) return; stopped = true;
       writing.catch(() => {}).then(() => {
-        if (kind === 'close') return preventClose ? undefined : writer.close();
-        if (kind === 'source') return preventAbort ? undefined : writer.abort(reason);
-        if (kind === 'destination') return preventCancel ? undefined : reader.cancel(reason);
+        if (kind === 'close') return preventClose ? undefined : closeWritable(writable);
+        if (kind === 'source') return preventAbort ? undefined : abortWritable(writable, reason);
+        if (kind === 'destination') return preventCancel ? undefined : apply(cancelReader, reader, [reason]);
         const actions = [];
-        if (!preventAbort) actions.push(writer.abort(reason));
-        if (!preventCancel) actions.push(reader.cancel(reason));
+        if (!preventAbort) actions.push(abortWritable(writable, reason));
+        if (!preventCancel) actions.push(apply(cancelReader, reader, [reason]));
         return Promise.all(actions);
       }).then(() => cleanup(kind === 'close', reason), error => cleanup(false, error));
     };
-    const onAbort = () => shutdown('abort', signal.reason);
-    if (signal) { signal.addEventListener('abort', onAbort); if (signal.aborted) onAbort(); }
-    reader.closed.then(() => {
+    const onAbort = () => shutdown('abort', apply(signalReason, signal, []));
+    try {
+      if (signal) {
+        apply(addListener, signal, ['abort', onAbort]);
+        if (apply(signalAborted, signal, [])) onAbort();
+      }
+    } catch (error) {
+      cleanup(false, error);
+      return result.promise;
+    }
+    apply(readerClosed, reader, []).then(() => {
       sourceClosed = true;
       // The last chunk can already have been removed by an in-flight read.
       // Let that read start its write before waiting for writes to finish.
       if (!reading) shutdown('close');
     }, error => shutdown('source', error));
-    writer.closed.then(() => {
+    writerSlots.closed.promise.then(() => {
       if (!stopped) shutdown('destination', new TypeError('Destination closed before the source'));
     }, error => shutdown('destination', error));
     const pump = () => {
       if (stopped) return;
-      writer.ready.then(() => {
+      writerSlots.ready.promise.then(() => {
         if (stopped) return;
         reading = true;
-        return reader.read().then(item => {
+        return apply(read, reader, []).then(item => {
           reading = false;
           if (stopped) return;
           if (item.done) { shutdown('close'); return; }
-          writing = writer.write(item.value);
+          writing = apply(write, writer, [item.value]);
           writing.then(() => { if (sourceClosed) shutdown('close'); else pump(); },
             error => shutdown('destination', error));
         }, error => { reading = false; shutdown('source', error); });
       }, error => shutdown('destination', error));
     };
     pump(); return result.promise;
+  };
+  define(readable, 'pipeTo', function pipeTo(destination, options = {}) {
+    try {
+      options = pipeOptions(options);
+      checkPipe(this, destination);
+      return pipe(this, destination, options);
+    } catch (error) { return Promise.reject(error); }
   });
-  define(ReadableStream.prototype, 'pipeThrough', function pipeThrough(transform, options) {
+  define(readable, 'pipeThrough', function pipeThrough(transform, options) {
     if (transform === null || transform === undefined) throw new TypeError('Expected a readable/writable pair');
-    const readable = transform.readable, writable = transform.writable;
-    checkReadable(readable);
-    if (checkReadable(this) || streamState(writable).writer) throw new TypeError('Cannot pipe a locked stream');
-    // Conversion errors are synchronous for pipeThrough.
-    options = dictionary(options);
-    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) throw new TypeError('Invalid AbortSignal');
-    this.pipeTo(writable, options).catch(() => {});
-    return readable;
+    const output = transform.readable, destination = transform.writable;
+    checkReadable(output);
+    options = pipeOptions(options);
+    checkPipe(this, destination);
+    pipe(this, destination, options).catch(() => {});
+    return output;
   });
   define(ReadableStream.prototype, 'values', function values(options = {}) {
     options = dictionary(options);

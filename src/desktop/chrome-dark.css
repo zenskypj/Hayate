@@ -1,48 +1,69 @@
-#kaze-tabs { background-color: #202124; }
-.kaze-tab:hover { background-color: #35363a; }
-.kaze-tab.active { background-color: #35363a; }
-.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab { color: #9aa0a6; }
-.active .kaze-tab-button { color: #e8eaed; }
+#kaze-tabs, #kaze-window-titlebar { background-color: #141e1b; }
+.kaze-tab:hover { background-color: #293b34; }
+.kaze-tab.active {
+  background-image: linear-gradient(to right, #36594b, #293e35 80%);
+  border-color: #789c8d;
+  box-shadow: inset 0 -2px #9de4ce;
+}
+.kaze-tab-button, .kaze-tab-close, .kaze-tool-button, #kaze-new-tab { color: #d5e5de; }
+.kaze-tab-button { font-size: 13px; }
+.active .kaze-tab-button { color: #f1f7f4; }
+.kaze-tab.discarded { opacity: 1; }
+.kaze-tab.discarded .kaze-tab-button { color: #b7cac2; font-style: italic; }
 .kaze-tab-button:hover, .kaze-tab-close:hover, .kaze-tool-button:hover, #kaze-new-tab:hover {
-  background-color: #3c4043;
+  background-color: #324b40;
 }
 .kaze-tab:hover .kaze-tab-button:hover, .kaze-tab:hover .kaze-tab-close:hover {
-  background-color: #4a4d51;
+  background-color: #3f5c50;
 }
-.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus {
-  border-color: #8ab4f8;
+.kaze-tab-button:focus, .kaze-tab-close:focus, .kaze-tool-button:focus, #kaze-new-tab:focus,
+#kaze-window-titlebar button.titlebutton:focus {
+  border-color: #9de4ce;
+  box-shadow: inset 0 0 0 1px #9de4ce;
 }
-.kaze-tool-button:disabled { color: #5f6368; }
-#kaze-toolbar { background-color: #35363a; border-bottom-color: #3c4043; }
-#kaze-address { background: #202124; color: #e8eaed; }
-#kaze-address:focus { background: #202124; border-color: #8ab4f8; }
-#kaze-address progress { background-color: #8ab4f8; border-color: #8ab4f8; }
-#kaze-address-bookmark.saved { color: #8ab4f8; }
-#kaze-bookmarks-bar { background: #292a2d; border-color: #3c4043; }
-.kaze-bookmark-item { color: #e8eaed; }
-.kaze-bookmark-item:hover { background: #3c4043; }
-.kaze-bookmark-item:focus { border-color: #8ab4f8; }
-#kaze-status { background-color: #3c4043; color: #e8eaed; border-color: #3c4043; }
+.kaze-tool-button:disabled { color: #8ca49a; }
+#kaze-window-titlebar button.titlebutton { color: #d5e5de; }
+#kaze-toolbar { background-color: #141e1b; border-bottom-color: #4c635a; }
+#kaze-address {
+  background: #23332d;
+  color: #f1f7f4;
+  border-color: #859f94;
+  caret-color: #f1f7f4;
+  font-size: 14px;
+}
+#kaze-address:focus { border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
+#kaze-address selection { color: #13231e; background-color: #9de4ce; }
+#kaze-address progress { background-color: #9de4ce; border-color: #9de4ce; }
+#kaze-address-bookmark.saved { color: #9de4ce; }
+#kaze-bookmarks-bar { background: #202e29; border-color: #4c635a; }
+.kaze-bookmark-item { color: #f1f7f4; }
+.kaze-bookmark-item:hover { background: #324b40; }
+.kaze-bookmark-item:focus { border-color: #9de4ce; }
+#kaze-status { background-color: #23332d; color: #f1f7f4; border-color: #789c8d; }
 
-#kaze-library, #kaze-downloads, #kaze-menu { background: #292a2d; color: #e8eaed; }
-#kaze-library .kaze-library-row { color: #e8eaed; }
-#kaze-library .kaze-library-row:hover { background: #3c4043; }
-#kaze-library .kaze-library-row:focus { border-color: #8ab4f8; }
-#kaze-library .kaze-library-empty { color: #9aa0a6; }
-#kaze-menu .kaze-menu-item { color: #e8eaed; }
-#kaze-menu .kaze-menu-item:hover { background: #3c4043; }
-#kaze-menu .kaze-menu-shortcut { color: #bdc1c6; }
-#kaze-menu .kaze-menu-divider { background: #3c4043; }
-#kaze-menu .kaze-menu-item:focus { border-color: #8ab4f8; }
-#kaze-menu list row { color: #e8eaed; }
-#kaze-menu list row:hover { background: #3c4043; }
-#kaze-menu list row:selected { background: #394457; color: #e8f0fe; }
-#kaze-menu list row:selected label { color: #e8f0fe; }
+#kaze-library, #kaze-downloads, #kaze-menu, #kaze-site-popover {
+  background: #202e29;
+  color: #f1f7f4;
+}
+#kaze-library .kaze-library-row { color: #f1f7f4; }
+#kaze-library .kaze-library-row:hover { background: #324b40; }
+#kaze-library .kaze-library-row:focus { border-color: #9de4ce; }
+#kaze-library .kaze-library-empty { color: #b7cac2; }
+#kaze-menu .kaze-menu-item { color: #f1f7f4; }
+#kaze-menu .kaze-menu-item:hover { background: #324b40; }
+#kaze-menu .kaze-menu-shortcut { color: #b7cac2; }
+#kaze-menu .kaze-menu-divider { background: #4c635a; }
+#kaze-menu .kaze-menu-item:focus { border-color: #9de4ce; }
+#kaze-menu list row { color: #f1f7f4; }
+#kaze-menu list row:hover { background: #324b40; }
+#kaze-menu list row:selected { background: #36594b; color: #f1f7f4; }
+#kaze-menu list row:selected label { color: #f1f7f4; }
+#kaze-find { background-color: #202e29; color: #f1f7f4; border-bottom-color: #4c635a; }
 
-#kaze-find { background-color: #292a2d; color: #e8eaed; border-bottom-color: #3c4043; }
-#kaze-window-titlebar { background: #202124; }
+.kaze-choice-popover { background: #202e29; color: #f1f7f4; }
+.kaze-choice-popover row:hover { background: #324b40; }
+.kaze-choice-popover row:selected { background: #36594b; color: #f1f7f4; }
+.kaze-choice-popover row:selected label { color: #f1f7f4; }
 
-.kaze-choice-popover { background: #292a2d; color: #e8eaed; }
-.kaze-choice-popover row:hover { background: #3c4043; }
-.kaze-choice-popover row:selected { background: #394457; color: #e8f0fe; }
-.kaze-choice-popover row:selected label { color: #e8f0fe; }
+.kaze-permission-unavailable { color: #b7cac2; }
+#kaze-site-notice { background: #202e29; color: #f1f7f4; }

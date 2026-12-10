@@ -15,6 +15,7 @@ pub(super) enum Method {
     TakeRecords,
     Notification,
     RequestPermission,
+    NotificationPermission,
     Close,
     Share,
     CanShare,
@@ -64,10 +65,7 @@ impl Realm {
             Value::String("Notification".into()),
             Attributes::data(false, false, true),
         );
-        for (name, value) in [
-            ("permission", Value::String("default".into())),
-            ("maxActions", Value::Number(2.0)),
-        ] {
+        for (name, value) in [("maxActions", Value::Number(2.0))] {
             for owner in [notification, notification_prototype] {
                 self.objects[owner.0]
                     .properties
@@ -77,6 +75,15 @@ impl Realm {
                     .insert(name.into(), Attributes::data(false, true, true));
             }
         }
+        let permission = self.function_builtin(
+            "get permission",
+            0,
+            Native::Misc(Method::NotificationPermission),
+        );
+        self.objects[notification.0].descriptors.insert(
+            "permission".into(),
+            Attributes::getter(Value::Object(permission)),
+        );
         let request_permission = self.function_builtin(
             "requestPermission",
             0,
@@ -232,13 +239,15 @@ impl Realm {
                             .insert("body".into(), body);
                     }
                 }
+                let title = self.read_property(&Value::Object(object), &"title".into())?;
+                let body = self.read_property(&Value::Object(object), &"body".into())?;
+                self.notify_site(object, title, body)?;
                 Ok(Value::Object(object))
             }
-            Method::RequestPermission => {
-                let promise = self.host_promise()?;
-                self.settle(promise, Value::String("default".into()), false);
-                Ok(Value::Object(promise))
-            }
+            Method::NotificationPermission => Ok(Value::String(
+                self.notification_decision().notification().into(),
+            )),
+            Method::RequestPermission => self.request_notifications(argument(0)),
             Method::Close => {
                 if let Value::Object(id) = &receiver
                     && matches!(self.objects[id.0].kind, ObjectKind::Notification)

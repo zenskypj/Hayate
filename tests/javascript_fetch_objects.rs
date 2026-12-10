@@ -59,6 +59,28 @@ fn file_extends_blob_with_name_and_last_modified() {
     assert_eq!(result, Value::Boolean(true));
 }
 #[test]
+fn file_preserves_line_endings_unless_native_is_requested() {
+    let mut page = kaze::js::ScriptPage::parse("<body></body>", Limits::default());
+    let native_size = if cfg!(windows) { 9 } else { 6 };
+    let result = page
+        .evaluate(&format!(
+            r#"
+        const text = "a\r\nb\rc\n";
+        let reads = 0;
+        const options = {{get endings() {{ reads++; return "native"; }}}};
+        new File([text], "note.txt").size === 7 &&
+            new File([text], "note.txt", {{}}).size === 7 &&
+            new File([text], "note.txt", {{endings: "transparent"}}).size === 7 &&
+            new File([text], "note.txt", options).size === {native_size} &&
+            new File([new Uint8Array([13, 10])], "data.bin", options).size === 2 &&
+            reads === 2
+        "#,
+        ))
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
 fn response_constructor_exposes_status_headers_and_body() {
     assert_eq!(
         check(

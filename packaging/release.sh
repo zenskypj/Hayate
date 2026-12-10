@@ -9,17 +9,14 @@ Build x86-64 AppImage, deb and Windows EXE, SHA256SUMS, and license files.
 Set KAZE_MSYS_PREFIX to the reviewed MSYS2 mingw64 GTK runtime.
 Set KAZE_MSYS_PACKAGE_MANIFEST to the package name/version list for that prefix.
 Set KAZE_APPIMAGETOOL if appimagetool is outside PATH.
-With --publish, use a clean checkout of GitHub main or an existing release tag. Set
-KAZE_NATIVE_SOURCE_URL to the corresponding source location for its bundled
-native libraries, or set KAZE_NATIVE_SOURCES_FILE to a reviewed Markdown index
-of the exact source packages. The release is published as an experimental prerelease.
+With --publish, publish the smoke-tested GitHub Actions draft for this tag.
+Set KAZE_NATIVE_SOURCE_URL or KAZE_NATIVE_SOURCES_FILE for native source notices.
 EOF
 }
 
-publish=false
 case "${1:-}" in
     "") ;;
-    --publish) publish=true ;;
+    --publish) (($# == 1)) || { usage >&2; exit 2; }; exec bash "$(dirname -- "$0")/publish-release.sh" ;;
     -h|--help) usage; exit ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -55,6 +52,9 @@ if [[ -n ${KAZE_MSYS_PACKAGE_MANIFEST:-} ]]; then
     [[ -s "$msys_manifest" ]] || { echo "MSYS2 package manifest is empty." >&2; exit 1; }
 fi
 changes=
+if [[ -r "docs/releases/$tag.md" ]]; then
+    changes=$root/docs/releases/$tag.md
+fi
 if [[ -n ${KAZE_RELEASE_CHANGES:-} ]]; then
     changes=$(realpath "$KAZE_RELEASE_CHANGES")
     [[ -r "$changes" ]] || { echo "Release changes file is unreadable." >&2; exit 1; }
@@ -72,49 +72,6 @@ scratch=$(mktemp -d "$(dirname -- "$out")/.build-$tag.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/assets"
 
-if $publish; then
-    [[ -n "$msys_manifest" ]] || { echo "Publishing requires the MSYS2 package manifest." >&2; exit 1; }
-    if [[ -z "$native_sources" ]]; then
-        [[ ${KAZE_NATIVE_SOURCE_URL:-} =~ ^https://[^[:space:]]+$ ]] || {
-            echo "Set KAZE_NATIVE_SOURCE_URL or KAZE_NATIVE_SOURCES_FILE for the bundled native libraries." >&2
-            exit 1
-        }
-        python3 - "$KAZE_NATIVE_SOURCE_URL" <<'PY'
-from ipaddress import ip_address
-from sys import argv
-from urllib.parse import urlsplit
-
-url = urlsplit(argv[1])
-host = url.hostname or ""
-try:
-    public = ip_address(host).is_global
-except ValueError:
-    public = "." in host and not host.endswith((".local", ".localhost", ".test", ".invalid", ".example"))
-if not public or url.username is not None or url.password is not None or url.query:
-    raise SystemExit("Use a public native-source URL without credentials or query parameters.")
-PY
-        curl --fail --silent --show-error --location --head --max-time 20 "$KAZE_NATIVE_SOURCE_URL" >/dev/null
-    fi
-    [[ -z "$(git status --porcelain --untracked-files=all)" ]] || {
-        echo "Publish from a clean Git checkout." >&2; exit 1;
-    }
-    commit=$(git rev-parse HEAD)
-    remote_refs=$(git ls-remote "https://github.com/$repo.git" refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
-    tagged_commit=$(awk '$2 ~ /^refs\/tags\// { commit=$1 } END { print commit }' <<< "$remote_refs")
-    if [[ -n "$tagged_commit" ]]; then
-        [[ "$commit" == "$tagged_commit" ]] || { echo "GitHub tag $tag does not match HEAD." >&2; exit 1; }
-        tag_options=(--verify-tag)
-    else
-        main_commit=$(awk '$2 == "refs/heads/main" { print $1 }' <<< "$remote_refs")
-        [[ "$commit" == "$main_commit" ]] || { echo "Push the reviewed source to GitHub main before publishing." >&2; exit 1; }
-        tag_options=(--target "$commit")
-    fi
-    mkdir "$scratch/source"
-    git archive HEAD | tar -xf - -C "$scratch/source"
-    gitleaks dir --no-banner --redact=100 "$scratch/source"
-    export KAZE_PUBLIC_RELEASE=1
-    cd "$scratch/source"
-fi
 
 export CARGO_TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$root/target/release-packaging}")
 cargo_dir=${CARGO_HOME:-$HOME/.cargo}
@@ -211,23 +168,6 @@ if [[ -n "$changes" ]]; then
     printf '\n### 変更内容\n\n' >> "$scratch/assets/RELEASE_NOTES.md"
     cat -- "$changes" >> "$scratch/assets/RELEASE_NOTES.md"
 fi
-if $publish; then
-    if [[ -n "$native_sources" ]]; then
-        printf '\n同梱するネイティブライブラリの対応ソースは **NATIVE_SOURCES.md** をご覧ください。\n' \
-            >> "$scratch/assets/RELEASE_NOTES.md"
-    else
-        printf '\n同梱するネイティブライブラリの対応ソースは %s にあります。\n' \
-            "$KAZE_NATIVE_SOURCE_URL" >> "$scratch/assets/RELEASE_NOTES.md"
-    fi
-    gitleaks dir --no-banner --redact=100 "$scratch/Kaze.AppDir"
-    gitleaks dir --no-banner --redact=100 --max-archive-depth 2 "$scratch/assets"
-fi
 
 mv -T -- "$scratch/assets" "$out"
 printf 'Release files: %s\n' "$out"
-if $publish; then
-    for i in "${!assets[@]}"; do assets[$i]="$out/${assets[$i]}"; done
-    gh release create "$tag" --repo "$repo" "${tag_options[@]}" --prerelease \
-        --title "Kaze Browser $version (experimental)" --notes-file "$out/RELEASE_NOTES.md" \
-        "${assets[@]}" "$out/SHA256SUMS"
-fi

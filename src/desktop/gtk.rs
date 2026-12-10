@@ -85,6 +85,7 @@ pub(super) struct GdkRgba {
 unsafe extern "C" {
     pub(super) fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> c_int;
     pub(super) fn gtk_css_provider_new() -> *mut Widget;
+    pub(super) fn gtk_settings_get_default() -> *mut Widget;
     #[cfg(windows)]
     pub(super) fn gtk_icon_theme_get_default() -> *mut Widget;
     #[cfg(windows)]
@@ -215,6 +216,7 @@ unsafe extern "C" {
     pub(super) fn gtk_native_dialog_destroy(dialog: *mut Widget);
     pub(super) fn gtk_popover_popup(popover: *mut Widget);
     pub(super) fn gtk_widget_get_visible(widget: *mut Widget) -> c_int;
+    pub(super) fn gtk_widget_get_mapped(widget: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_is_ancestor(widget: *mut Widget, ancestor: *mut Widget) -> c_int;
     pub(super) fn gtk_window_get_focus(window: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_list_box_new() -> *mut Widget;
@@ -360,6 +362,7 @@ unsafe extern "C" {
     pub(super) fn gtk_entry_set_width_chars(entry: *mut Widget, width: c_int);
     pub(super) fn gtk_entry_set_max_length(entry: *mut Widget, length: c_int);
     pub(super) fn gtk_editable_select_region(editable: *mut Widget, start: c_int, end: c_int);
+    pub(super) fn gtk_text_view_set_monospace(view: *mut Widget, monospace: c_int);
     pub(super) fn gtk_text_view_new() -> *mut Widget;
     pub(super) fn gtk_text_view_get_buffer(view: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_combo_box_text_new() -> *mut Widget;
@@ -495,6 +498,7 @@ unsafe extern "C" {
     pub(super) fn g_object_unref(object: *mut c_void);
     pub(super) fn g_signal_emit_by_name(instance: *mut Widget, signal: *const c_char, ...);
     pub(super) fn g_object_get(object: *mut Widget, property: *const c_char, ...);
+    pub(super) fn g_object_set(object: *mut Widget, property: *const c_char, ...);
     pub(super) fn g_signal_connect_data(
         instance: *mut Widget,
         detailed_signal: *const c_char,
@@ -532,6 +536,12 @@ unsafe extern "C" {
 )]
 #[cfg_attr(windows, link(name = "libgio-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    #[cfg(target_os = "linux")]
+    pub(super) fn g_cancellable_new() -> *mut c_void;
+    #[cfg(target_os = "linux")]
+    pub(super) fn g_cancellable_cancel(cancellable: *mut c_void);
+    #[cfg(target_os = "linux")]
+    pub(super) fn g_error_free(error: *mut c_void);
     pub(super) fn g_memory_input_stream_new_from_data(
         data: *const u8,
         len: isize,

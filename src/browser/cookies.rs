@@ -236,13 +236,13 @@ impl CookieJar {
             Site::Opaque => return Ok(()),
         };
         let mut contents = self.contents();
-        contents.cookies.retain(|entry| entry.site != site);
         if let Some(database) = &self.persistence {
             database
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .save(&contents)?;
+                .clear_site(&site)?;
         }
+        contents.cookies.retain(|entry| entry.site != site);
         Ok(())
     }
 
@@ -529,6 +529,45 @@ mod site_clear_tests {
         assert!(!get(&jar, "https://shop.example.com/").contains("shop"));
         assert!(get(&jar, "https://other.test/").contains("other"));
     }
+    #[test]
+    fn parent_site_clear_is_visible_to_cookie_clients_and_survives_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cookies.sqlite3");
+        let parent = CookieJar::persistent(&path).unwrap();
+        let client = CookieJar::remote({
+            let parent = Arc::clone(&parent);
+            move |operation| parent.execute(operation)
+        });
+        let site = "https://www.example.com/";
+        let other = "https://other.test/";
+        for (url, value) in [(site, "first"), (other, "second")] {
+            parent.execute(Operation::Set {
+                url: Url::parse(url).unwrap(),
+                values: vec![format!("token={value}; Max-Age=3600")],
+                script: false,
+                first_party: true,
+            });
+        }
+        parent.flush().unwrap();
+        let another_window = CookieJar::persistent(&path).unwrap();
+        let subdomain = Url::parse("https://shop.example.com/").unwrap();
+        another_window.receive(
+            &subdomain,
+            ["token=another; Max-Age=3600"].iter(),
+            true,
+            true,
+        );
+        another_window.flush().unwrap();
+        assert_eq!(get(&client, site), "token=first");
+        parent.clear_site(&Url::parse(site).unwrap()).unwrap();
+        assert_eq!(get(&client, site), "");
+        assert_eq!(get(&client, other), "token=second");
+        let reopened = CookieJar::persistent(&path).unwrap();
+        assert_eq!(get(&reopened, site), "");
+        assert_eq!(get(&reopened, subdomain.as_str()), "");
+        assert_eq!(get(&reopened, other), "token=second");
+    }
+
     fn site_domain(url: &str) -> Option<String> {
         match Site::of(&Url::parse(url).unwrap()) {
             Site::Http { domain, .. } => Some(domain),

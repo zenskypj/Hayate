@@ -557,6 +557,29 @@ impl Realm {
                     );
                 }
                 let kind = self.as_string(argument())?.to_string_lossy();
+                #[cfg(any(target_os = "linux", windows))]
+                if kind == "webgpu" {
+                    if !self.webgpu_secure()
+                        || self
+                            .dom
+                            .as_ref()
+                            .unwrap()
+                            .webgl_contexts
+                            .contains_key(&node)
+                    {
+                        return Ok(Value::Null);
+                    }
+                    if let Some(&id) = self.dom.as_ref().unwrap().canvas_contexts.get(&node) {
+                        return Ok(if self.is_gpu_canvas(id) {
+                            Value::Object(id)
+                        } else {
+                            Value::Null
+                        });
+                    }
+                    let id = self.new_gpu_canvas(node, receiver)?;
+                    self.dom.as_mut().unwrap().canvas_contexts.insert(node, id);
+                    return Ok(Value::Object(id));
+                }
                 // A canvas keeps a single context mode: asking for a second
                 // kind (2d after webgl, or the reverse) yields null.
                 if kind == "webgl" || kind == "experimental-webgl" || kind == "webgl2" {
@@ -570,7 +593,18 @@ impl Realm {
                         return Ok(Value::Null);
                     }
                     if let Some(&id) = self.dom.as_ref().unwrap().webgl_contexts.get(&node) {
-                        return Ok(Value::Object(id));
+                        return Ok(if self.webgl_context_matches(id, kind == "webgl2") {
+                            Value::Object(id)
+                        } else {
+                            Value::Null
+                        });
+                    }
+                    if let Some(options @ Value::Object(_)) = arguments.get(1)
+                        && self
+                            .read_property(options, &"failIfMajorPerformanceCaveat".into())?
+                            .truthy()
+                    {
+                        return Ok(Value::Null);
                     }
                     let value = self.new_webgl_context(node, kind == "webgl2")?;
                     if let Value::Object(id) = value {
@@ -592,7 +626,13 @@ impl Realm {
                     return Ok(Value::Null);
                 }
                 if let Some(&id) = self.dom.as_ref().unwrap().canvas_contexts.get(&node) {
-                    return Ok(Value::Object(id));
+                    return Ok(
+                        if matches!(self.objects[id.0].kind, ObjectKind::Canvas2d(_)) {
+                            Value::Object(id)
+                        } else {
+                            Value::Null
+                        },
+                    );
                 }
                 let id = self.object(ObjectKind::Canvas2d(node))?;
                 let dom = self.dom.as_mut().unwrap();
@@ -1250,19 +1290,11 @@ impl Realm {
                     dimension(self.dom.as_ref().unwrap().document.node(node), false);
                 {
                     let document = &mut self.dom.as_mut().unwrap().document;
-                    if !document.canvas_images.contains_key(&node) {
-                        let Some(image) = crate::resources::RasterImage::transparent(
-                            document_width,
-                            document_height,
-                        ) else {
-                            return Ok(Value::Undefined);
-                        };
-                        document
-                            .canvas_images
-                            .insert(node, std::sync::Arc::new(image));
-                    }
-                    let bitmap =
-                        std::sync::Arc::make_mut(document.canvas_images.get_mut(&node).unwrap());
+                    let Some(bitmap) =
+                        document.canvas_surface(node, document_width, document_height, false)
+                    else {
+                        return Ok(Value::Undefined);
+                    };
                     for row in 0..height {
                         let target_y = offset_y as i64 + row as i64;
                         if target_y < 0 || target_y >= i64::from(bitmap.height) {
@@ -1934,21 +1966,11 @@ impl Realm {
         let document = &mut self.dom.as_mut().unwrap().document;
         let width = dimension(document.node(node), true);
         let height = dimension(document.node(node), false);
-        if !document.canvas_images.contains_key(&node) {
-            let pixels = document
-                .canvas_images
-                .values()
-                .map(|image| image.pixel_count())
-                .sum::<u64>();
-            if pixels.saturating_add(u64::from(width) * u64::from(height)) > 24_000_000 {
-                return Ok(());
-            }
-            let Some(image) = crate::resources::RasterImage::transparent(width, height) else {
-                return Ok(());
-            };
-            document
-                .canvas_images
-                .insert(node, std::sync::Arc::new(image));
+        if document
+            .canvas_surface(node, width, height, false)
+            .is_none()
+        {
+            return Ok(());
         }
         let bitmap = std::sync::Arc::make_mut(document.canvas_images.get_mut(&node).unwrap());
         crate::raster::draw_canvas(bitmap, &document.canvas_styles[&node], command)
@@ -2043,6 +2065,14 @@ impl Realm {
         };
         let dom = self.dom.as_ref().unwrap();
         let document = &dom.document;
+        if forms::is_html(document.node(node), "video") {
+            return Ok(document.canvas_images.get(&node).map(|image| {
+                (
+                    image.clone(),
+                    [f64::from(image.width), f64::from(image.height)],
+                )
+            }));
+        }
         if forms::is_html(document.node(node), "canvas") {
             let size = [
                 f64::from(dimension(document.node(node), true)),

@@ -89,13 +89,11 @@ polls GitHub until the draft is published and re-verifies `SHA256SUMS`, then
 prints the URL. Use it instead of `pgrep -f release.sh` loops: a pattern that
 appears in the watcher's own command line matches itself and never exits.
 
-`packaging/publish-release.sh [--check] [changes.md]` wraps the local release
-path: it finds the cross compiler, `cargo-about`, `appimagetool` and the MSYS
-runtime under `/tmp` (or `KAZE_TOOLS_DIR`), generates `NATIVE_SOURCES.md` from
-the previous release with the new version, runs `packaging/release.sh
---publish`, and exits with the published URL. `--check` only reports the
-resolved toolchain. The optional markdown argument is appended to the release
-notes as the change list.
+`packaging/publish-release.sh [--check] [changes.md]` verifies the draft's
+checksums against the artifacts from a successful smoke run for the same tag
+and commit. It publishes those existing assets after checking the native source
+notices. With `--check`, it verifies the draft without publishing. The optional
+Markdown file adds a change list to the release notes.
 
 On Linux, the existing `packaging/release.sh` builds the AppImage, deb and Windows
 EXE plus Rust/native license files and `SHA256SUMS`. It is invoked in build mode.
@@ -105,10 +103,10 @@ findings. The build retains native notice checks through `KAZE_PUBLIC_RELEASE=1`
 
 The workflow then runs `tools/smoke_packaged_browser.py` against the AppImage and
 installed deb under Xvfb. A Windows runner installs the produced EXE silently,
-checks its page sandbox, renders the local Unicode fixture, and checks that the
-desktop process remains alive. Logs, PNG output and a JSON report are artifacts.
-The startup test observes five seconds of process lifetime; it does not inspect
-every window control or replace interactive testing.
+checks its page sandbox, and renders the local Unicode fixture. Smoke tests
+decode the PNG and look for the fixture's green swatch. Desktop startup checks
+that the mapped GTK canvas painted the built-in licenses page using a tile from
+the page engine. Logs, PNG output and a JSON report are preserved as artifacts.
 
 Only after these jobs pass does a separate `contents: write` job create a
 **draft** GitHub release. It verifies the asset checksums again. There is no
@@ -123,3 +121,10 @@ Official action pins can be verified in their source repositories:
 [upload-artifact](https://github.com/actions/upload-artifact/commit/b7c566a772e6b6bfb58ed0dc250532a479d7789f),
 [download-artifact](https://github.com/actions/download-artifact/commit/018cc2cf5baa6db3ef3c5f8a56943fffe632ef53),
 and [setup-msys2](https://github.com/msys2/setup-msys2/commit/3c51bf698df1e37b2261f53cb67797b97761185c).
+
+
+Linux の .deb はカメラとマイクの入力に FFmpeg、位置情報に GeoClue とその
+クライアントライブラリを推奨します。AppImage ではホスト側にこれらを導入します。
+GeoClue のシステム側の許可設定はパッケージで変更しません。カメラとマイクは
+ブラウザーの権限確認を経て、利用中はツールバーに停止ボタンを表示します。CI は
+ラボ用の映像・音声入力を使ってパイプラインを検査します。

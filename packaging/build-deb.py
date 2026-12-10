@@ -59,7 +59,9 @@ def package(binary, version, output):
             f"Package: kaze-browser\nVersion: {version}\nArchitecture: amd64\n"
             "Section: web\nPriority: optional\n"
             "Maintainer: Kaze Browser <noreply@users.noreply.github.com>\n"
-            f"Depends: {depends}\nHomepage: https://github.com/zenskypj/Kaze\n"
+            f"Depends: {depends}\n"
+            "Recommends: libvulkan1, mesa-vulkan-drivers, ffmpeg, geoclue-2.0, libgeoclue-2-0\n"
+            "Homepage: https://github.com/zenskypj/Kaze\n"
             "Description: Experimental browser with the Kaze engine\n",
             encoding="utf-8",
         )
