@@ -1,25 +1,45 @@
-# WebRTC in Kaze
+# Media capture and experimental WebRTC
 
-Kaze runs WebRTC in the desktop broker, not the sandboxed page process. A site cannot nominate a socket destination or start camera/microphone capture without the usual browser permission. The capture indicator remains active while capture is in use. Press it to stop. Playback requires a click in the receiving tab and a live remote track; packets cannot open an audio device on their own.
+Capture and a remote call are separate. A trusted HTTPS page can ask for local camera or microphone permission without enabling WebRTC. A camera can preview in `video.srcObject`; the microphone recording path produces WAV. A local preview or recording does not demonstrate a remote call. The address-bar permission panel shows the origin; the browser's capture indicator can stop active capture. Don't enable an input you don't intend to use.
 
-The calling profile uses PCMU mono audio and H.264 Baseline video, with SCTP data available in the same-computer test mode only. ICE is gathered to completion before exchanging the complete local description. This is not yet a drop-in implementation for conferencing sites built around other codecs, simulcast, page-selected relays or arbitrary trickle ICE.
+| Mode | What you can test | Prerequisite |
+| --- | --- | --- |
+| Local capture | Preview and a short recording on a test page you control | Supported Linux or Windows capture stack, OS access and a site grant |
+| Same-computer WebRTC | A fixture on the opted-in origin; SCTP data channels and local media paths | Exact numeric loopback origin; same browser profile |
+| Managed WebRTC | Remote mono PCMU audio and H.264 Baseline video | An approved HTTPS origin and one configured TURN relay, used by both endpoints |
 
-## Same-computer testing
+## Try loopback without opening a device
 
-Set `KAZE_RTC_LOOPBACK_ORIGIN` to one exact numeric loopback HTTP(S) origin including the server's port, then launch Kaze from the same environment. For example: `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787`. This mode can connect local peers in the same browser profile at the opted-in origin. It cannot contact an external peer. A page at a different origin does not get a peer interface.
+Set `KAZE_RTC_LOOPBACK_ORIGIN=http://127.0.0.1:8787` in the environment launching Kaze if your test server uses that exact HTTP origin. Supply its actual port; `localhost` is not the numeric origin in this example. Turn the setting off and restart to return to normal. Browser defaults do not expose the experimental peer interface. To run the existing synthetic data-channel test on Linux after building:
 
-## Managed relay testing
+```sh
+python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --cross-tab
+python3 tools/test_rtc_desktop_loopback.py target/debug/kaze --disabled
+```
 
-Set `KAZE_RTC_MANAGED_CONFIG` to an absolute path to a local JSON file, accessible only to the account running Kaze. Keep it outside the page-worker profile and never put it in source control or a shared folder. Use file permissions of `0600` on Linux and a private ACL on Windows. Do not place credentials in page configuration, SDP or media events. The fields are:
+The first opens two independent tabs and checks data exchange. The second checks that the interface is absent without enabling the test origin; neither opens your real microphone or camera.
 
-- `site`: exact canonical HTTPS origin, without trailing slash.
-- `listener`: numeric public IPv4 and UDP port of the managed TURN listener.
-- `first_port`, `last_port`: the inclusive allocation range on the same relay IP, both at least 1024.
-- `username`, `credential`: TURN credentials for this deployment.
+## Configure an approved TURN deployment
 
-Use a relay you control and configure its own peer-address policy to match the deployment. The managed mode accepts audio/video only, not SCTP data channels. Both endpoints must use an allocation on that server and exchange a complete offer and answer through the site. The browser deliberately refuses direct remote endpoints, arbitrary TURN or STUN servers, and private/alternate addresses. Restart Kaze after editing or removing the managed configuration. A configured managed origin takes precedence over loopback.
+Set `KAZE_RTC_MANAGED_CONFIG` to an absolute path to a local JSON file on each browser host. Keep the file out of the page profile, repository, shared folders and logs. Restrict access (0600 on Linux; private ACL on Windows). The fields are:
 
-## Devices
+| Key | Meaning |
+| --- | --- |
+| `site` | Exact canonical HTTPS origin, no trailing path or slash |
+| `listener` | One numeric public IPv4 address and UDP port of the TURN listener |
+| `first_port`, `last_port` | Inclusive allocation port range on the same relay address; both at least 1024 |
+| `username`, `credential` | Deployment's TURN credentials; never pass them to the page, SDP or media logs |
 
-- Windows x64 uses the packaged Media Foundation capture and video codec plus WinMM audio playback. No system FFmpeg is needed. Use the installed executable and helper files together.
-- Linux x86-64 uses system FFmpeg and Bubblewrap for isolated video encoding/decoding, and `paplay` with a local PulseAudio-compatible server for remote audio playback. The codec refuses to operate if the required process isolation cannot be established.
+Use a relay you control. Both peers must use an allocation on that relay. Exchange a **complete** gathered offer and answer through the test site; don't assume arbitrary trickle ICE. The browser accepts no page-chosen STUN/TURN host, direct endpoint or private/alternate relay. Managed mode takes precedence over loopback and accepts audio/video, not SCTP. Restart after changing or removing the configuration. Click in the receiving tab to enable audio playout; a remote packet does not open an audio device on its own.
+
+## Devices, engine and evidence
+
+Windows x64 uses the installed Media Foundation capture/codec helpers and WinMM playout, without system FFmpeg. The first device is selected; there is no capture device picker. Windows N may lack Media Foundation; see [Windows capture](windows-media-capture.md). Linux x86-64 uses system FFmpeg and Bubblewrap for isolated video codecs and `paplay` with a local PulseAudio-compatible server for sound. If the codec cannot establish required process isolation, it refuses to run.
+
+The [RTC document host](../src/browser/rtc_document.rs) and [peer broker](../src/browser/rtc.rs) are on the desktop side. A capture grant belongs to the active document; the bridge handles a bounded set of messages and frames. [Relay setup](../src/browser/rtc_managed.rs) lives outside the page, and [relay transport](../src/browser/rtc_relay_runtime.rs) pins socket traffic to the configured listener. The page API is narrower than arbitrary WebRTC. Simulcast, arbitrary codecs and general conferencing interoperability are not implied.
+
+For v0.1.92, synthetic audio and video passed through an isolated TURN relay, local video painting and cross-tab exchange were tested, and the Linux and Windows distribution packages passed startup/render smoke tests. These results do not test physical cameras or microphones, remote production relays, or commercial conferencing sites.
+
+---
+
+[日本語](../docs-ja/webrtc.md) · [Documentation index](README.md)

@@ -2,6 +2,10 @@
 
 Linux と Windows 向けの独自エンジンブラウザです。Rust で開発しているエンジンと、描画・操作を試せる Python 試作版があります。
 
+**[公式サイト](https://zenskypj.github.io/Kaze/)** · **ドキュメント:** [日本語](docs-ja/README.md) · [English](docs/README.md)
+
+操作手順、対応範囲、内部構成、検証方法は日英のガイドから確認できます。
+
 ## 📣 機能提案・不具合報告は Issue へ！
 
 **思いついたら、とりあえず [Issue に投げまくってください！！](https://github.com/zenskypj/Kaze/issues)**
@@ -101,12 +105,12 @@ JavaScript の配列は `at`、`includes`、`indexOf`、`find`、`findIndex`、`
 
 DOM の主要操作として `innerHTML` / `outerHTML`（取得・設定）、`insertAdjacentHTML()`、`dataset`、`toggleAttribute()`、`getAttributeNames()` に対応します。`location.href` / `assign()` / `replace()` による JavaScript からの遷移と、`window.parent` / `top` 経由のリダイレクトも扱います。`innerHTML` はコンテキスト要素に応じたフラグメントとして解析し、挿入されたスクリプトは実行しません。
 
-`getComputedStyle()` は色、文字、表示形式などの主要プロパティとカスタムプロパティを読み取れます。幅・高さは取得できる場合にレイアウト結果を返します。戻り値は読み取り専用で、同じオブジェクトから DOM の変更後の値を取得できます。擬似要素のスタイル、全プロパティのシリアライズ、CSSOM のスタイルシート操作は未対応です。
+`getComputedStyle()` は色、文字、表示形式などの主要プロパティとカスタムプロパティを読み取れます。幅・高さは取得できる場合にレイアウト結果を返します。戻り値は読み取り専用で、同じオブジェクトから DOM の変更後の値を取得できます。擬似要素のスタイルと全プロパティのシリアライズは未対応です。スタイルシートを編集する CSSOM API は別経路で部分対応しています。
 
 
 `matchMedia()` は CSS と共通の評価器を使い、ビューポートの幅・高さ・縦横比・向きを確認できます。比較演算子による範囲、条件の組み合わせ、サイズ変更に伴う `change` イベントに対応します。ウィンドウや iframe のビューポートの幅・高さは `innerWidth` と `innerHeight` で取得できます。端末設定に依存するメディア機能は未対応です。
 
-`performance.now()` はページ内の単調増加時計をミリ秒単位で返し、`performance.timeOrigin` で起点を取得できます。`mark()`、`measure()`、`getEntries()`、`getEntriesByName()`、`getEntriesByType()`、`clearMarks()`、`clearMeasures()` を実装しています。Resource / Navigation Timing の実測値と PerformanceObserver は未対応です。`new Image()` は文書に未挿入でも `src` の設定で読み込み対象になり、`load` / `error`、`naturalWidth` / `naturalHeight`、`complete` を扱います。
+`performance.now()` はページ内の単調増加時計をミリ秒単位で返し、`performance.timeOrigin` で起点を取得できます。`mark()`、`measure()`、`getEntries()`、`getEntriesByName()`、`getEntriesByType()`、`clearMarks()`、`clearMeasures()` を実装しています。一部の Navigation Timing は文書取得と DOM 処理の実測時刻を返します。完全な Resource Timing と PerformanceObserver は未対応です。`new Image()` は文書に未挿入でも `src` の設定で読み込み対象になり、`load` / `error`、`naturalWidth` / `naturalHeight`、`complete` を扱います。
 
 インラインスクリプトと通常の外部スクリプトは解析順に実行し、外部スクリプトの `defer` に対応します。要素の検索・作成・更新、解析中の `document.write`、基本的なイベントを利用できます。JavaScript の `async` 関数・`await`、非同期ジェネレーター、`for await…of` に対応します。モジュールは静的 `import` / `export`、動的 `import()`、`import.meta.url`、基本的な import map と依存グラフの評価を実装しています。top-level await、import map の `scopes`、モジュールの strict semantics 全体と namespace exotic object の完全準拠、Promise の未処理拒否イベントは未対応です。ページ処理の分離については後述のサンドボックスの説明を参照してください。
 
@@ -126,7 +130,7 @@ GET の 200 応答には、ページ処理プロセスごとに上限 64 MiB の
 
 タブのセッション履歴は `history.state`、`pushState()`、`replaceState()`、`back()`、`forward()`、`go()` に対応します。同一文書の履歴を戻る・進むと `popstate` が発生します。履歴状態に保存できるのは基本値、配列、通常のオブジェクトです。
 
-Web Storage はオリジンごとに管理します。GTK 版の `localStorage` は `$XDG_DATA_HOME/kaze/webstorage/local.sqlite3` に保存し、未設定時は `~/.local/share` を使います。`sessionStorage` はタブごとに保持し、タブを閉じると消えます。各オリジンの容量はそれぞれ 5 MiB です。同一オリジンの別タブには `storage` イベントを通知します。別のブラウザプロセス間では保存値を共有し、イベント通知はプロセス内で行います。
+Web Storage はオリジンごとに管理します。通常ウィンドウの `localStorage` は、ページ用プロファイル内の `page-data/webstorage/local.sqlite3` に保存します。Linux のプロファイルの基準は `$XDG_DATA_HOME/kaze`（既定は `~/.local/share/kaze`）、Windows は `%LOCALAPPDATA%\kaze` です。`sessionStorage` はタブごとに保持し、タブを閉じると消えます。各オリジンの容量はそれぞれ 5 MiB です。同一オリジンのデータを共有しても、別ページワーカーへの `storage` イベントの配信は未対応です。
 
 フォームはテキスト、パスワード、複数行入力、チェックボックス、ラジオボタン、単一・複数選択、ファイル添付、送信ボタンの基本操作に対応します。入力欄の見た目はページの HTML/CSS で描画し、GTK は文字入力・IME、Ctrl/Shift を使う複数選択、ファイル選択に使います。`:enabled`、`:disabled`、`:required`、`:optional`、`:valid`、`:invalid` を利用でき、`select.value`、`selectedIndex`、`option.selected`、ライブの `selectedOptions` を扱えます。単一選択では `selectedcontent` に選択肢の内容を反映します。GET、URL エンコード・プレーンテキスト・multipart/form-data の POST を送信できます。送信先タブの指定は今後の実装です。
 
@@ -191,7 +195,7 @@ printf '<p>test</p><script>document.querySelector("p").textContent = "ok"</scrip
 
 GUI は GTK のウィンドウ・操作・保存ダイアログを持つプロセスと、タブを動かすページ処理プロセスに分かれています。ページ処理プロセスがネットワーク、HTML・CSS・JavaScript・WASM、DOM、レイアウト、表示領域のラスタライズを担当します。GTK 側はパイプから操作状態とピクセルを受け取り、表示を合成します。ダウンロード本体はパイプから順次読み込み、利用者が選んだファイルへ GTK 側で保存します。
 
-GUI はタブごとにページ処理プロセスを起動します。起動完了の待機は GTK スレッドの外で行い、同じプロファイル用の待機プロセスを最大1つ準備します。待機プロセスは未使用で2分経つと終了します。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie は同じウィンドウのタブで共有し、sessionStorage はタブ単位です。通常モードの localStorage の永続データは同一オリジンのタブで共有します。プライベートモードの localStorage は各タブのメモリに保持します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
+GUI はタブごとにページ処理プロセスを起動します。起動完了の待機は GTK スレッドの外で行い、同じプロファイル用の待機プロセスを最大1つ準備します。待機プロセスは未使用で2分経つと終了します。タブを閉じるとページ処理を終了し、そのタブで始めたダウンロードがある場合は処理が終わるまでプロセスを維持します。プロセスが停止した場合は、該当するタブを再読み込みするとそのタブのプロセスを再起動します。Cookie は同じウィンドウのタブで共有し、sessionStorage はタブ単位です。通常モードの localStorage の永続データは同一オリジンのタブで共有します。プライベートモードの localStorage は同じウィンドウの同一オリジンでメモリ上のデータを共有します。サイトをまたぐ同一タブ内のプロセス切り替え、クロスサイト iframe のプロセス分離、別プロセスのタブへの storage イベント配信は今後の実装です。
 
 Linux x86-64 では Landlock を有効にした Linux 5.13 以降が必要です（ABI 3 未満のカーネルでも起動し、その場合はファイル切り詰めの制限だけが無効になります）。ページ処理プロセスのファイルアクセスは `page-data` 内のページ用データ、一時ディレクトリ、ランタイムとフォントなどに限定され、仮想アドレス空間には 3 GiB の上限があります。従来のプロファイルからは設定とページ用 SQLite の整合したスナップショットだけを移行します。Windows ではページ処理を専用の AppContainer と Job Object で実行します。同梱ランタイムは読み取り・実行専用で、アプリのデータではページ用プロファイルだけを共有します。両 OS で Cookie、パスワード保管庫、閲覧履歴、セッションのデータベースをページ用データから分離します。Job Object でプロセスツリー全体のメモリを 3 GiB に制限します。Windows のラスター画像と CSS の処理は、ブラウザ本体が別の AppContainer で起動するネットワーク権限なしのワーカーに委ねます。
 

@@ -1,5 +1,7 @@
 # Web 仕様査読と実装計画
 
+> これは当時の査読です。現行の操作・仕様は [日本語ガイド](../docs-ja/README.md)／[English documentation](README.md) を参照してください。
+
 査読日: 2026-12-09 (JST)。初回査読対象: `00e957a09479ded8c1ea3cf7cf11de0a750ce38f`。
 提出版は上流 main `e8cedbc93ce2f4737774c491eef130e349e55ebf`（v0.1.1）を取り込む。作業中に追加された GC（`4dce802`）、Fetch 本文上限等（`bb9f061`）、画像 worker 入力上限（`056fcda`）、タブの Fetch body budget と拡張 resource 上限（`e8cedbc`）は、以下の該当記述を再確認して更新した。
 本書はソースを読んで確認した差分を扱う。全 WPT / Test262 の合格率や Chrome と同等の対応率を示すものではない。
