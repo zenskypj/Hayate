@@ -61,7 +61,7 @@ impl Element {
         ("Float64Array", Self::F64),
     ];
 
-    fn size(self) -> usize {
+    pub(super) fn size(self) -> usize {
         match self {
             Self::U8 | Self::I8 | Self::U8Clamped => 1,
             Self::U16 | Self::I16 => 2,

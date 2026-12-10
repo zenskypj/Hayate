@@ -421,13 +421,7 @@ impl Realm {
                         "unknown permission name".into(),
                     )?));
                 }
-                let status = self.object(ObjectKind::Ordinary)?;
-                self.set_property(status, "name".into(), Value::String(name.as_str().into()))?;
-                self.set_property(status, "state".into(), Value::String("prompt".into()))?;
-                self.set_property(status, "onchange".into(), Value::Null)?;
-                let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::Object(status))?;
-                Ok(Value::Object(promise))
+                self.query_permission(&name)
             }
             Method::StorageEstimate => {
                 let estimate = self.object(ObjectKind::Ordinary)?;
@@ -474,10 +468,16 @@ impl Realm {
                 // such queue is connected yet; false lets callers fall back.
                 Ok(Value::Boolean(false))
             }
-            Method::ClipboardReadText | Method::ClipboardRead => self.clipboard_unavailable(),
+            Method::ClipboardReadText => {
+                self.clipboard_site(crate::browser::permissions::Operation::ClipboardRead)
+            }
+            Method::ClipboardRead => self.clipboard_unavailable(),
             Method::ClipboardWriteText => {
-                let _text = self.as_string(argument(0))?;
-                self.clipboard_unavailable()
+                let text = self.as_string(argument(0))?.to_string_lossy();
+                if text.len() > 256 * 1024 {
+                    return self.clipboard_unavailable();
+                }
+                self.clipboard_site(crate::browser::permissions::Operation::ClipboardWrite(text))
             }
             Method::ClipboardWrite => {
                 // Retain argument validation even while permission is denied.
@@ -584,30 +584,12 @@ impl Realm {
                 self.resolve_host(promise, value)?;
                 Ok(Value::Object(promise))
             }
-            Method::GeoGetCurrentPosition | Method::GeoWatchPosition => {
-                let error_callback = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-                if self.callable(&error_callback) {
-                    let error = self.object(ObjectKind::Ordinary)?;
-                    self.set_property(error, "code".into(), Value::Number(1.0))?;
-                    self.set_property(
-                        error,
-                        "message".into(),
-                        Value::String("User denied Geolocation".into()),
-                    )?;
-                    self.set_property(error, "PERMISSION_DENIED".into(), Value::Number(1.0))?;
-                    self.set_property(error, "POSITION_UNAVAILABLE".into(), Value::Number(2.0))?;
-                    self.set_property(error, "TIMEOUT".into(), Value::Number(3.0))?;
-                    self.call(error_callback, Value::Undefined, vec![Value::Object(error)])?;
-                }
-                Ok(Value::Number(
-                    if matches!(method, Method::GeoWatchPosition) {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                ))
-            }
-            Method::GeoClearWatch => Ok(Value::Undefined),
+            Method::GeoGetCurrentPosition | Method::GeoWatchPosition => self.locate_site(
+                [argument(0), argument(1)],
+                argument(2),
+                matches!(method, Method::GeoWatchPosition),
+            ),
+            Method::GeoClearWatch => self.stop_site_watch(argument(0)),
             Method::MediaEnumerateDevices | Method::GetGamepads => {
                 let promise = self.host_promise()?;
                 let array = self.array_values(std::iter::empty())?;
@@ -617,15 +599,7 @@ impl Realm {
                 self.resolve_host(promise, array)?;
                 Ok(Value::Object(promise))
             }
-            Method::MediaGetUserMedia => {
-                let promise = self.host_promise()?;
-                let error = self.dom_exception(
-                    "NotAllowedError".into(),
-                    "no media devices are available".into(),
-                )?;
-                self.settle(promise, error, true);
-                Ok(Value::Object(promise))
-            }
+            Method::MediaGetUserMedia => self.capture_site(argument(0)),
             Method::MediaCapabilitiesDecoding | Method::MediaCapabilitiesEncoding => {
                 let capabilities = self.object(ObjectKind::Ordinary)?;
                 self.set_property(capabilities, "supported".into(), Value::Boolean(true))?;

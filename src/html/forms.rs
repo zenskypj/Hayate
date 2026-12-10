@@ -158,6 +158,13 @@ pub(crate) fn disabled(doc: &Document, id: NodeId) -> bool {
         })
 }
 
+pub(crate) fn is_image_submitter(node: &Node) -> bool {
+    is_html(node, "input")
+        && node
+            .attribute("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+}
+
 pub(crate) fn is_submitter(doc: &Document, id: NodeId) -> bool {
     let node = doc.node(id);
     input(node) == Some(Input::Submit)
@@ -511,15 +518,28 @@ impl FormState {
     ) -> Vec<(String, FormEntry)> {
         let mut entries = Vec::new();
         for (id, node) in doc.walk(Document::ROOT) {
-            let Some(name) = node.attribute("name").filter(|name| !name.is_empty()) else {
-                continue;
-            };
             let kind = input(node);
             if !(kind.is_some() || is_html(node, "select") || is_html(node, "button"))
                 || owner(doc, id) != Some(form)
                 || disabled(doc, id)
                 || ancestors(doc, id).any(|parent| is_html(doc.node(parent), "datalist"))
             {
+                continue;
+            }
+
+            let name = node.attribute("name").unwrap_or("");
+            if is_image_submitter(node) && Some(id) == submitter {
+                for coordinate in ["x", "y"] {
+                    let key = if name.is_empty() {
+                        coordinate.into()
+                    } else {
+                        format!("{name}.{coordinate}")
+                    };
+                    entries.push((key, FormEntry::Text("0".into())));
+                }
+                continue;
+            }
+            if name.is_empty() {
                 continue;
             }
 

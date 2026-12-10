@@ -7,7 +7,7 @@ mod value;
 
 pub use bigint::BigInt;
 pub use runtime::{Limits, Realm, ScriptPage};
-pub(crate) use runtime::{ParserResources, PointerClick};
+pub(crate) use runtime::{NavigationTiming, ParserResources, PointerClick};
 pub(crate) use runtime::{history, windows};
 pub use value::{JsString, Symbol, Value};
 

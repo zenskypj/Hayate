@@ -7,6 +7,8 @@ pub(crate) use custom_elements::CustomElementMutation;
 pub(crate) use mutations::{InsertPosition, TreeError};
 pub(crate) use observers::{Mutation, MutationRecord, ObserverKey, ObserverOptions};
 
+use std::{cell::RefCell, collections::HashMap};
+
 use super::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer, forms};
 
 #[derive(
@@ -14,7 +16,7 @@ use super::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer, form
 )]
 pub struct NodeId(usize);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Namespace {
     Html,
     Svg,
@@ -104,6 +106,12 @@ pub(crate) struct CssomRule {
     pub selector: Option<String>,
 }
 
+#[derive(Debug, Default)]
+struct SiblingPositions {
+    revision: u64,
+    parents: HashMap<NodeId, HashMap<NodeId, [usize; 4]>>,
+}
+
 #[derive(Debug)]
 pub struct Document {
     nodes: Vec<Node>,
@@ -126,6 +134,7 @@ pub struct Document {
     /// Element namespaces expressed as URIs, for the namespaces
     /// `Namespace::Other` cannot carry on its own.
     node_namespaces: std::collections::HashMap<NodeId, String>,
+    sibling_positions: RefCell<SiblingPositions>,
 }
 
 impl Clone for Document {
@@ -147,6 +156,7 @@ impl Clone for Document {
             canvas_images: self.canvas_images.clone(),
             svg_epoch: self.svg_epoch,
             node_namespaces: self.node_namespaces.clone(),
+            sibling_positions: RefCell::default(),
         }
     }
 }
@@ -182,11 +192,65 @@ impl Document {
             canvas_images: Default::default(),
             svg_epoch: 0,
             node_namespaces: Default::default(),
+            sibling_positions: RefCell::default(),
         }
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0]
+    }
+
+    /// The zero-based positions among elements and among elements of the
+    /// same type, in both sibling orders. Small lists are cheaper to scan.
+    pub(crate) fn sibling_position(
+        &self,
+        id: NodeId,
+        of_type: bool,
+        reverse: bool,
+    ) -> Option<usize> {
+        let parent = self.node(id).parent?;
+        let children = &self.node(parent).children;
+        if children.len() < 16 {
+            return None;
+        }
+        let mut cache = self.sibling_positions.borrow_mut();
+        if cache.revision != self.revision {
+            cache.revision = self.revision;
+            cache.parents.clear();
+        }
+        let positions = cache.parents.entry(parent).or_insert_with(|| {
+            let elements = |id| {
+                self.node(id)
+                    .name()
+                    .map(|name| (id, (self.node(id).namespace(), name)))
+            };
+            let mut positions = HashMap::new();
+            let mut types = HashMap::new();
+            for (position, (id, name)) in children.iter().copied().filter_map(elements).enumerate()
+            {
+                let ordinal = types.entry(name).or_insert(0);
+                positions.insert(id, [position, 0, *ordinal, 0]);
+                *ordinal += 1;
+            }
+            types.clear();
+            for (position, (id, name)) in children
+                .iter()
+                .rev()
+                .copied()
+                .filter_map(elements)
+                .enumerate()
+            {
+                let ordinal = types.entry(name).or_insert(0);
+                let ordinals = positions.get_mut(&id).unwrap();
+                ordinals[1] = position;
+                ordinals[3] = *ordinal;
+                *ordinal += 1;
+            }
+            positions
+        });
+        positions
+            .get(&id)
+            .map(|positions| positions[usize::from(of_type) * 2 + usize::from(reverse)])
     }
 
     pub(super) fn new_xml() -> Self {
@@ -447,11 +511,10 @@ impl Document {
             (None, None) => return,
         };
         self.revision += 1;
-        if changed.namespace.is_none()
-            && matches!(changed.name.as_str(), "width" | "height")
-            && let Some(style) = self.canvas_styles.get_mut(&node)
-        {
-            *style = Default::default();
+        if changed.namespace.is_none() && matches!(changed.name.as_str(), "width" | "height") {
+            if let Some(style) = self.canvas_styles.get_mut(&node) {
+                *style = Default::default();
+            }
             self.canvas_images.remove(&node);
         }
         if let Some(custom) = &mut self.custom_elements

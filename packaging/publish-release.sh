@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
-# One-shot release: find the local toolchain, build, publish, then exit.
+# Verify and publish the draft produced by the version tag's package smoke tests.
 #
 # Usage: packaging/publish-release.sh [--check] [changes.md]
-#
-# --check verifies the toolchain and inputs without building anything.
-# The optional markdown file is appended to the release notes as the change
-# list; without it the notes keep only the generic download section.
+# --check verifies the draft and all its assets without publishing.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-tools=${KAZE_TOOLS_DIR:-/tmp/kaze-publication-tools}
-PATH="$tools:$PATH"
+repo=zenskypj/Kaze
 check=false
-changes=
+changes=${KAZE_RELEASE_CHANGES:-}
 for argument in "$@"; do
     case "$argument" in
         --check) check=true ;;
         -h|--help)
-            sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         -*)
@@ -29,82 +25,78 @@ for argument in "$@"; do
     esac
 done
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 2
 tag=v$version
-missing=()
-
-# The host usually has no cross compiler, so fall back to the prefix under
-# /tmp that was extracted from the rust:1.92-bookworm container.
-if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
-    if [[ -x /tmp/mingw-bin/x86_64-w64-mingw32-gcc ]]; then
-        PATH="/tmp/mingw-bin:/tmp/mingw/usr/bin:$PATH"
-    else
-        missing+=("x86_64-w64-mingw32-gcc (or /tmp/mingw-bin)")
-    fi
-fi
-if ! command -v cargo-about >/dev/null; then
-    for directory in "$tools"/cargo-about-*; do
-        if [[ -x "$directory/cargo-about" ]]; then
-            PATH="$directory:$PATH"
-            break
-        fi
-    done
-    command -v cargo-about >/dev/null || missing+=("cargo-about")
-fi
-if [[ -z ${KAZE_APPIMAGETOOL:-} ]]; then
-    found=$(command -v appimagetool || true)
-    for candidate in "$root/.build-tools/bin/appimagetool" /tmp/appimage_extracted_*/usr/bin/appimagetool; do
-        [[ -n $found ]] && break
-        [[ -x $candidate ]] && found=$candidate
-    done
-    if [[ -n $found ]]; then
-        export KAZE_APPIMAGETOOL=$found
-    else
-        missing+=("appimagetool")
-    fi
-fi
-export KAZE_MSYS_PREFIX=${KAZE_MSYS_PREFIX:-$tools/verified-msys}
-[[ -d $KAZE_MSYS_PREFIX/bin ]] || missing+=("KAZE_MSYS_PREFIX ($KAZE_MSYS_PREFIX)")
-export KAZE_MSYS_PACKAGE_MANIFEST=${KAZE_MSYS_PACKAGE_MANIFEST:-$tools/msys-official-manifest.tsv}
-[[ -s $KAZE_MSYS_PACKAGE_MANIFEST ]] || missing+=("KAZE_MSYS_PACKAGE_MANIFEST ($KAZE_MSYS_PACKAGE_MANIFEST)")
-if [[ -z ${KAZE_NATIVE_SOURCES_FILE:-} ]]; then
-    previous=$(find dist/releases -mindepth 2 -maxdepth 2 -name NATIVE_SOURCES.md 2>/dev/null | sort -V | tail -1 || true)
-    if [[ -n $previous ]]; then
-        staged=$(mktemp)
-        sed "s/[0-9]\+\.[0-9]\+\.[0-9]\+/$version/g" "$previous" > "$staged"
-        export KAZE_NATIVE_SOURCES_FILE=$staged
-        trap 'rm -f -- "$staged"' EXIT
-    else
-        missing+=("KAZE_NATIVE_SOURCES_FILE")
-    fi
-fi
-if [[ -n $changes ]]; then
-    [[ -r $changes ]] || missing+=("changes file ($changes)")
-    export KAZE_RELEASE_CHANGES=$changes
-fi
-for tool in cargo python3 gh glib-compile-schemas dpkg-deb dpkg-shlibdeps sha256sum gitleaks; do
-    command -v "$tool" >/dev/null || missing+=("$tool")
-done
-
-if ((${#missing[@]})); then
-    printf 'Missing release requirements:\n' >&2
-    printf '  - %s\n' "${missing[@]}" >&2
+commit=$(git rev-parse HEAD)
+tagged_commit=$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}" |
+    awk '$2 ~ /\^\{\}$/ { peeled=$1 } $2 !~ /\^\{\}$/ { ref=$1 } END { print peeled ? peeled : ref }')
+[[ "$commit" == "$tagged_commit" ]] || {
+    echo "The pushed tag $tag must point at this checkout." >&2
     exit 1
-fi
-printf 'Release %s: mingw=%s cargo-about=%s appimagetool=%s\n' \
-    "$version" \
-    "$(command -v x86_64-w64-mingw32-gcc)" \
-    "$(command -v cargo-about)" \
-    "$KAZE_APPIMAGETOOL"
+}
+run=$(gh run list --repo "$repo" --workflow release-draft.yml --event push \
+    --commit "$commit" --status success --limit 20 --json databaseId,headBranch \
+    --jq "map(select(.headBranch == \"$tag\")) | first | .databaseId // empty")
+[[ -n "$run" ]] || {
+    echo "Package smoke tests have not passed for $tag." >&2
+    exit 1
+}
+[[ $(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) == true ]] || {
+    echo "$tag has no unpublished draft." >&2
+    exit 1
+}
 
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+gh run download "$run" --repo "$repo" --name release-assets --dir "$scratch/tested"
+gh release download "$tag" --repo "$repo" --dir "$scratch/draft" \
+    --pattern '*.AppImage' --pattern '*.deb' --pattern '*.exe' --pattern SHA256SUMS \
+    --pattern OPEN_SOURCE_LICENSES.html --pattern NATIVE_LICENSE_NOTICES.tar.gz
+cmp "$scratch/tested/SHA256SUMS" "$scratch/draft/SHA256SUMS"
+(cd "$scratch/draft" && sha256sum --check --strict SHA256SUMS)
 if $check; then
-    printf 'Toolchain ready for %s; run without --check to build and publish.\n' "$tag"
+    printf 'Verified draft %s against package smoke run %s.\n' "$tag" "$run"
     exit 0
 fi
 
-if [[ -n $(git status --porcelain --untracked-files=all) ]]; then
-    echo "Commit every change first: publishing needs a clean checkout." >&2
+[[ -z $(git status --porcelain --untracked-files=all) ]] || {
+    echo "Publish from a clean Git checkout." >&2
     exit 1
-fi
+}
+mkdir "$scratch/reviewed"
+gh release view "$tag" --repo "$repo" --json body --jq .body > "$scratch/reviewed/notes.md"
+if [[ -n "${KAZE_NATIVE_SOURCES_FILE:-}" ]]; then
+    cp -- "$KAZE_NATIVE_SOURCES_FILE" "$scratch/reviewed/NATIVE_SOURCES.md"
+    [[ -s "$scratch/reviewed/NATIVE_SOURCES.md" ]]
+    printf '\n同梱するネイティブライブラリの対応ソースは **NATIVE_SOURCES.md** をご覧ください。\n' >> "$scratch/reviewed/notes.md"
+else
+    source_url=${KAZE_NATIVE_SOURCE_URL:-}
+    python3 - "$source_url" <<'PY'
+from ipaddress import ip_address
+from sys import argv
+from urllib.parse import urlsplit
 
-bash packaging/release.sh --publish
-printf 'Published https://github.com/zenskypj/Kaze/releases/tag/%s\n' "$tag"
+url = urlsplit(argv[1])
+host = url.hostname or ""
+try:
+    public = ip_address(host).is_global
+except ValueError:
+    public = "." in host and not host.endswith((".local", ".localhost", ".test", ".invalid", ".example"))
+if (url.scheme != "https" or not public or url.username is not None or url.password is not None
+        or url.query or any(character.isspace() for character in argv[1])):
+    raise SystemExit("Set KAZE_NATIVE_SOURCES_FILE or a public KAZE_NATIVE_SOURCE_URL without credentials.")
+PY
+    curl --fail --silent --show-error --location --head --max-time 20 "$source_url" >/dev/null
+    printf '\n同梱するネイティブライブラリの対応ソースは %s にあります。\n' "$source_url" >> "$scratch/reviewed/notes.md"
+fi
+if [[ -n "$changes" ]]; then
+    printf '\n### 変更内容\n\n' >> "$scratch/reviewed/notes.md"
+    cat -- "$changes" >> "$scratch/reviewed/notes.md"
+fi
+gitleaks dir --no-banner --redact=100 --max-archive-depth 2 "$scratch/draft"
+gitleaks dir --no-banner --redact=100 "$scratch/reviewed"
+if [[ -f "$scratch/reviewed/NATIVE_SOURCES.md" ]]; then
+    gh release upload "$tag" --repo "$repo" --clobber "$scratch/reviewed/NATIVE_SOURCES.md"
+fi
+gh release edit "$tag" --repo "$repo" --notes-file "$scratch/reviewed/notes.md" --prerelease --draft=false
+gh release view "$tag" --repo "$repo" --json url --jq .url

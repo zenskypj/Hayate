@@ -1268,6 +1268,7 @@ impl Realm {
                         | ObjectKind::AudioDestination
                         | ObjectKind::PerformanceObserver(_)
                         | ObjectKind::Notification
+                        | ObjectKind::Capture(_)
                         | ObjectKind::BroadcastChannel { .. }
                         | ObjectKind::WebSocket(_)
                 ) =>

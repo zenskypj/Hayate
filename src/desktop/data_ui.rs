@@ -169,6 +169,11 @@ impl State {
                 dialog.errors.push("Web Storage を消去できません".into());
             }
         }
+        if storage && super::is_private() && self.private_storage.clear_since(since).is_err() {
+            dialog
+                .errors
+                .push("プライベートウィンドウの Web Storage を消去できません".into());
+        }
         for tab in &self.tabs {
             if tab.engine_online && !tab.engine.is_closed() && (storage || cache) {
                 if tab

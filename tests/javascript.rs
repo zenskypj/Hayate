@@ -4939,11 +4939,56 @@ fn form_submission_helpers_and_extra_idl_reflection() {
         form.requestSubmit();
         if (submits !== 1) throw "requestSubmit validates first";
         input.value = "ok";
-        form.requestSubmit();
+        form.requestSubmit(null);
         if (submits !== 2) throw "requestSubmit after valid";
+
+        const otherForm = document.createElement("form");
+        const foreignButton = document.createElement("button");
+        otherForm.append(foreignButton);
+        document.body.append(otherForm);
+        for (const [submitter, expected] of [[input, "TypeError"], [foreignButton, "NotFoundError"]]) {
+            let observed;
+            try { form.requestSubmit(submitter); } catch (error) { observed = error.name; }
+            if (observed !== expected) throw "submitter check: " + observed;
+        }
+        if (submits !== 2) throw "invalid submitters do not fire submit";
+
+        const button = document.createElement("button");
+        button.setAttribute("formnovalidate", "");
+        form.append(button);
+        input.value = "";
+        let expectedSubmitter = false;
+        form.addEventListener("submit", event => {
+            expectedSubmitter = event.submitter === button;
+            form.requestSubmit(button);
+        });
+        form.requestSubmit(button);
+        if (!expectedSubmitter || submits !== 3) throw "formnovalidate or recursive submit";
         form.submit();
-        if (submits !== 2) throw "submit stays silent";
+        if (submits !== 3) throw "submit stays silent";
         true;
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn nth_sibling_positions_follow_dom_mutations() {
+    let markup = format!("<main>{}</main>", "<div></div><p></p>".repeat(12));
+    let mut page = ScriptPage::parse(&markup, Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const host = document.querySelector("main");
+        const first = host.firstElementChild;
+        const second = first.nextElementSibling;
+        if (!first.matches(":nth-child(1):nth-last-of-type(12)") ||
+            !second.matches(":nth-child(2):nth-of-type(1)")) throw "initial ordinals";
+        host.append(first);
+        if (!first.matches(":nth-last-child(1):nth-of-type(12)") ||
+            !second.matches(":nth-child(1):nth-last-of-type(12)")) throw "updated ordinals";
+        true
     "#,
         )
         .unwrap();
@@ -4961,7 +5006,7 @@ fn webstore_shim_queues_an_install_request() {
             throw "chrome.webstore.install is missing";
         let succeeded = 0;
         chrome.webstore.install("https://chromewebstore.google.com/detail/{id}", () => succeeded++);
-        if (succeeded !== 1) throw "success callback";
+        if (succeeded !== 0) throw "installation has not happened";
         true;
     "#
         ))
@@ -4970,6 +5015,31 @@ fn webstore_shim_queues_an_install_request() {
     assert_eq!(
         page.take_extension_install(),
         Some(format!("https://chromewebstore.google.com/detail/{id}"))
+    );
+    page.complete_extension_install(Ok(())).unwrap();
+    page.complete_extension_install(Ok(())).unwrap();
+    assert_eq!(page.evaluate("succeeded").unwrap(), Value::Number(1.0));
+}
+
+#[test]
+fn webstore_shim_reports_cancelled_installation_once() {
+    let mut page = ScriptPage::parse("<body></body>", Limits::default());
+    page.evaluate(&format!(
+        r#"
+        let success = 0, failures = [];
+        chrome.webstore.install("https://chromewebstore.google.com/detail/{}",
+            () => success++, reason => failures.push(reason));
+    "#,
+        "a".repeat(32)
+    ))
+    .unwrap();
+    assert!(page.take_extension_install().is_some());
+    page.complete_extension_install(Err("cancelled")).unwrap();
+    page.complete_extension_install(Err("late")).unwrap();
+    assert_eq!(
+        page.evaluate("success === 0 && failures.join(',') === 'cancelled'")
+            .unwrap(),
+        Value::Boolean(true)
     );
 }
 
@@ -4988,4 +5058,59 @@ fn webstore_shim_rejects_unknown_sites() {
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
     assert_eq!(page.take_extension_install(), None);
+}
+
+#[test]
+fn webgl_default_color_buffer_can_be_read_and_drawn_onto_a_canvas() {
+    let page = ScriptPage::parse(
+        r#"
+        <canvas id="source" width="2" height="2"></canvas>
+        <canvas id="target" width="2" height="2"></canvas>
+        <script>
+        const source = document.getElementById("source");
+        if (source.getContext("webgl", {failIfMajorPerformanceCaveat: true}) !== null)
+            throw "software check";
+        const gl = source.getContext("webgl");
+        if (gl !== source.getContext("experimental-webgl") ||
+            source.getContext("webgl2") !== null || source.getContext("2d") !== null)
+            throw "context mode";
+        gl.clearColor(1, 0, 0, 0.5);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.scissor(0, 0, 1, 1);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.colorMask(false, true, true, true);
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pixels = new Uint8Array(18).fill(23);
+        gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, pixels.subarray(1, 17));
+        if (Array.from(pixels).join() !== "23,255,255,0,255,255,0,0,128,255,0,0,128,255,0,0,128,23")
+            throw Array.from(pixels).join();
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 8);
+        const aligned = new Uint8Array(12).fill(23);
+        gl.readPixels(0, 0, 1, 2, gl.RGBA, gl.UNSIGNED_BYTE, aligned);
+        if (Array.from(aligned).join() !== "255,255,0,255,23,23,23,23,255,0,0,128")
+            throw "pack alignment";
+        const ctx = document.getElementById("target").getContext("2d");
+        ctx.drawImage(source, 0, 0);
+        if (Array.from(ctx.getImageData(0, 0, 1, 2).data).join() !== "255,0,0,128,255,255,0,255")
+            throw "visible output";
+        gl.readPixels(0, 0, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+        if (gl.getError() !== gl.INVALID_OPERATION || gl.getError() !== gl.NO_ERROR)
+            throw "short destination";
+        source.width = 3;
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.drawingBufferWidth !== 3 || Array.from(pixels.subarray(0, 4)).join() !== "0,0,0,0")
+            throw "resize";
+        const gl2 = new OffscreenCanvas(1, 1).getContext("webgl2");
+        gl2.clearColor(0, 0, 1, 1);
+        gl2.clear(gl2.COLOR_BUFFER_BIT);
+        const gl2Pixels = new Uint8Array(6).fill(42);
+        gl2.readPixels(0, 0, 1, 1, gl2.RGBA, gl2.UNSIGNED_BYTE, gl2Pixels, 1);
+        if (Array.from(gl2Pixels).join() !== "42,0,0,255,255,42")
+            throw "offscreen WebGL2 offset";
+        </script>
+        "#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
 }

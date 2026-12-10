@@ -12,10 +12,19 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceStyle {
+    #[default]
+    Modern,
+    Classic,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub appearance_style: AppearanceStyle,
     pub tab_bar_position: TabBarPosition,
     pub zoom: u16,
     pub language: Option<String>,
@@ -331,6 +340,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Light,
+            appearance_style: AppearanceStyle::Modern,
             tab_bar_position: TabBarPosition::Top,
             zoom: 100,
             language: None,
@@ -394,6 +404,13 @@ impl Settings {
                         _ => continue,
                     };
                     self.theme = theme;
+                }
+                "appearance_style" => {
+                    self.appearance_style = match value.as_ref() {
+                        "modern" => AppearanceStyle::Modern,
+                        "classic" => AppearanceStyle::Classic,
+                        _ => continue,
+                    };
                 }
                 "tab_bar_position" => {
                     if let Some((position, _, _)) = TabBarPosition::OPTIONS
@@ -623,6 +640,17 @@ fn time_zone(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn appearance_style_is_independent_of_light_and_dark() {
+        let mut settings: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(settings.appearance_style, AppearanceStyle::Modern);
+        assert!(settings.apply_query("appearance_style=classic"));
+        assert_eq!(settings.theme, Theme::Dark);
+        assert!(settings.apply_query("theme=light"));
+        assert_eq!(settings.appearance_style, AppearanceStyle::Classic);
+        assert!(!settings.apply_query("appearance_style=unknown"));
+    }
+
     use super::*;
 
     fn search_query(template: &str) -> String {

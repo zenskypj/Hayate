@@ -1,6 +1,6 @@
 [package]
 name = "kaze"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
@@ -52,6 +52,13 @@ zeroize = "=1.9.2"
 resvg = { version = "=0.50.0", default-features = false }
 stacker = "=0.1.25"
 icu_collator = "=2.4.0"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+pollster = "=0.4.0"
+wgpu = { version = "=28.0.0", default-features = false, features = ["std", "vulkan", "wgsl", "glsl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "=0.8.9"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc = "=0.2.191"

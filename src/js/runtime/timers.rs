@@ -34,6 +34,14 @@ pub(super) enum PerformanceMethod {
     ToJson,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NavigationTiming {
+    pub origin: Instant,
+    pub fetch_start: Instant,
+    pub response_start: Instant,
+    pub response_end: Instant,
+}
+
 struct PerformanceEntry {
     name: super::JsString,
     entry_type: &'static str,
@@ -68,6 +76,10 @@ pub(super) struct Timers {
     nesting: u32,
     origin: Option<Instant>,
     marks: Vec<PerformanceEntry>,
+    performance: Option<ObjectId>,
+    legacy_timing: Option<ObjectId>,
+    live_navigation: bool,
+    time_origin: f64,
 }
 
 impl Timers {
@@ -86,6 +98,9 @@ impl Timers {
         }
         for &signal in self.abort.values() {
             mark.object(signal);
+        }
+        for id in [self.performance, self.legacy_timing].into_iter().flatten() {
+            mark.object(id);
         }
         for entry in &self.marks {
             mark.object(entry.object);
@@ -165,8 +180,10 @@ impl Realm {
     fn install_performance(&mut self) {
         let start = Instant::now();
         self.timers.origin = Some(start);
-        let since_epoch = super::date::epoch_millis();
+        let since_epoch = super::date::epoch_millis().floor();
+        self.timers.time_origin = since_epoch;
         let performance = self.builtin(ObjectKind::Performance(start));
+        self.timers.performance = Some(performance);
         // Navigation timing is always resolvable by name; pages measure against
         // `navigationStart` before creating any marks of their own.
         if let Ok(object) = self.object(ObjectKind::Ordinary) {
@@ -212,6 +229,7 @@ impl Realm {
             .descriptors
             .insert("timeOrigin".into(), Attributes::data(false, true, true));
         let timing = self.builtin(ObjectKind::Ordinary);
+        self.timers.legacy_timing = Some(timing);
         self.objects[timing.0]
             .properties
             .insert("navigationStart".into(), Value::Number(since_epoch.floor()));
@@ -263,6 +281,77 @@ impl Realm {
         self.define_global("performance", performance);
     }
 
+    pub(super) fn start_navigation_timing(&mut self, url: &url::Url, timing: NavigationTiming) {
+        self.timers.origin = Some(timing.origin);
+        self.timers.live_navigation = true;
+        let wall_origin =
+            (super::date::epoch_millis() - timing.origin.elapsed().as_secs_f64() * 1000.0).floor();
+        self.timers.time_origin = wall_origin;
+        if let Some(performance) = self.timers.performance {
+            self.objects[performance.0].kind = ObjectKind::Performance(timing.origin);
+            self.objects[performance.0]
+                .properties
+                .insert("timeOrigin".into(), Value::Number(wall_origin));
+        }
+        if let Some(legacy) = self.timers.legacy_timing {
+            self.objects[legacy.0]
+                .properties
+                .insert("navigationStart".into(), Value::Number(wall_origin));
+        }
+        if let Some(entry) = self
+            .timers
+            .marks
+            .iter_mut()
+            .find(|entry| entry.entry_type == "navigation")
+        {
+            entry.name = url.as_str().into();
+            let object = &mut self.objects[entry.object.0];
+            object
+                .properties
+                .insert("name".into(), Value::String(entry.name.clone()));
+            for key in [
+                "domInteractive",
+                "domContentLoadedEventStart",
+                "domContentLoadedEventEnd",
+                "domComplete",
+                "loadEventStart",
+                "loadEventEnd",
+            ] {
+                object.properties.insert(key.into(), Value::Number(0.0));
+            }
+        }
+        self.navigation_milestone("fetchStart", timing.fetch_start);
+        self.navigation_milestone("responseStart", timing.response_start);
+        self.navigation_milestone("responseEnd", timing.response_end);
+    }
+
+    pub(super) fn navigation_milestone(&mut self, name: &'static str, time: Instant) {
+        if !self.timers.live_navigation {
+            return;
+        }
+        let origin = self.timers.origin.unwrap();
+        let ms = (time.saturating_duration_since(origin).as_secs_f64() * 1000.0).floor();
+        if let Some(entry) = self
+            .timers
+            .marks
+            .iter()
+            .find(|entry| entry.entry_type == "navigation")
+        {
+            let object = &mut self.objects[entry.object.0];
+            object.properties.insert(name.into(), Value::Number(ms));
+            if name == "loadEventEnd" {
+                object
+                    .properties
+                    .insert("duration".into(), Value::Number(ms));
+            }
+        }
+        if let Some(legacy) = self.timers.legacy_timing {
+            self.objects[legacy.0]
+                .properties
+                .insert(name.into(), Value::Number(self.timers.time_origin + ms));
+        }
+    }
+
     pub(super) fn performance_now(&self, receiver: Value) -> RuntimeResult<Value> {
         if let Value::Object(id) = receiver
             && let ObjectKind::Performance(start) = self.objects[id.0].kind
@@ -277,7 +366,10 @@ impl Realm {
             .marks
             .iter()
             .rev()
-            .find(|entry| matches!(entry.entry_type, "mark" | "navigation") && &entry.name == name)
+            .find(|entry| {
+                entry.entry_type == "mark" && &entry.name == name
+                    || entry.entry_type == "navigation" && name == &"navigationStart".into()
+            })
             .map(|entry| entry.start)
     }
 
@@ -468,10 +560,9 @@ impl Realm {
             }
             PerformanceMethod::ToJson => {
                 let object = self.object(ObjectKind::Ordinary)?;
-                self.objects[object.0].properties.insert(
-                    "timeOrigin".into(),
-                    Value::Number(super::date::epoch_millis().floor()),
-                );
+                self.objects[object.0]
+                    .properties
+                    .insert("timeOrigin".into(), Value::Number(self.timers.time_origin));
                 Ok(Value::Object(object))
             }
             PerformanceMethod::ClearMarks | PerformanceMethod::ClearMeasures => {

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use encoding_rs::Encoding;
 use url::{Url, form_urlencoded::byte_serialize};
 
-use crate::html::{NodeId, forms};
+use crate::html::{Document, NodeId, forms};
 
 use super::{LoadError, Page, document_base, resource_address};
 
@@ -66,128 +66,162 @@ impl Page {
         if !self.document.submit(form, submitter).unwrap_or(false) {
             return Ok(None);
         }
-        let doc = self.document();
-        if forms::dialog_submission(doc, form, submitter) {
+        if forms::dialog_submission(self.document(), form, submitter) {
             let _ = self.document.submit_dialog(form, submitter);
             return Ok(None);
         }
-        if !doc
-            .walk(crate::html::Document::ROOT)
-            .any(|(id, _)| id == form)
-        {
-            return Ok(None);
+        prepare(
+            self.document(),
+            self.document.forms(),
+            self.script_url(),
+            self.encoding,
+            form,
+            submitter,
+        )?
+        .map(|submission| submission.resolve(settings))
+        .transpose()
+    }
+
+    pub(crate) fn take_scripted_form_submission(
+        &mut self,
+        settings: &super::settings::Settings,
+    ) -> Result<Option<Submission>, LoadError> {
+        self.document
+            .take_form_submission()
+            .transpose()?
+            .map(|submission| submission.resolve(settings))
+            .transpose()
+    }
+}
+
+pub(crate) enum PreparedSubmission {
+    Navigate(Submission),
+    Search { query: String, source: Url },
+}
+
+impl PreparedSubmission {
+    fn resolve(self, settings: &super::settings::Settings) -> Result<Submission, LoadError> {
+        match self {
+            Self::Navigate(submission) => Ok(submission),
+            Self::Search { query, source } => Ok(Submission {
+                url: super::address_with_search(&query, settings)?,
+                post: None,
+                secure: false,
+                source,
+            }),
         }
-        let node = doc.node(form);
-        let attribute = |override_name, name| {
-            submitter
-                .and_then(|id| doc.node(id).attribute(override_name))
-                .or_else(|| node.attribute(name))
-        };
-        let source = self.script_url();
-        let base = document_base(doc, source);
-        let target = attribute("formtarget", "target").or_else(|| {
-            doc.walk(crate::html::Document::ROOT).find_map(|(_, node)| {
-                forms::is_html(node, "base")
-                    .then(|| node.attribute("target"))
-                    .flatten()
-            })
-        });
-        if target.is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("_self")) {
+    }
+}
+
+pub(crate) fn prepare(
+    doc: &Document,
+    state: &forms::FormState,
+    source: &Url,
+    encoding: &'static Encoding,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Result<Option<PreparedSubmission>, LoadError> {
+    if !forms::ancestors(doc, form).any(|ancestor| ancestor == Document::ROOT) {
+        return Ok(None);
+    }
+    let node = doc.node(form);
+    let attribute = |override_name, name| {
+        submitter
+            .and_then(|id| doc.node(id).attribute(override_name))
+            .or_else(|| node.attribute(name))
+    };
+    let base = document_base(doc, source);
+    let target = attribute("formtarget", "target").or_else(|| {
+        doc.walk(crate::html::Document::ROOT).find_map(|(_, node)| {
+            forms::is_html(node, "base")
+                .then(|| node.attribute("target"))
+                .flatten()
+        })
+    });
+    if target.is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("_self")) {
+        return Err(LoadError::UnsupportedForm);
+    }
+    let mut url = match attribute("formaction", "action").filter(|value| !value.trim().is_empty()) {
+        Some("kaze:settings") if super::is_settings(source) => source.clone(),
+        Some(super::HOME) if source.as_str() == super::HOME => source.clone(),
+        Some(action) => resource_address(&base, action).ok_or(LoadError::UnsupportedForm)?,
+        None if matches!(source.scheme(), "http" | "https") => source.clone(),
+        None => return Err(LoadError::UnsupportedForm),
+    };
+    let secure = source.scheme() == "https";
+    if secure && url.scheme() != "https" {
+        return Err(LoadError::MixedContent);
+    }
+    let method = attribute("formmethod", "method").unwrap_or("");
+    let posting = method.eq_ignore_ascii_case("post");
+    let enctype = attribute("formenctype", "enctype").unwrap_or("");
+    let multipart = posting && enctype.eq_ignore_ascii_case("multipart/form-data");
+    let plain = posting && enctype.eq_ignore_ascii_case("text/plain");
+    let encoding = node
+        .attribute("accept-charset")
+        .and_then(|labels| {
+            labels
+                .split_ascii_whitespace()
+                .find_map(|label| Encoding::for_label(label.as_bytes()))
+        })
+        .unwrap_or(encoding)
+        .output_encoding();
+    if url.as_str() == super::HOME {
+        if posting {
             return Err(LoadError::UnsupportedForm);
         }
-        let mut url = match attribute("formaction", "action")
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some("kaze:settings") if super::is_settings(source) => source.clone(),
-            Some(super::HOME) if source.as_str() == super::HOME => source.clone(),
-            Some(action) => resource_address(&base, action).ok_or(LoadError::UnsupportedForm)?,
-            None if matches!(source.scheme(), "http" | "https") => source.clone(),
-            None => return Err(LoadError::UnsupportedForm),
-        };
-        let secure = source.scheme() == "https";
-        if secure && url.scheme() != "https" {
-            return Err(LoadError::MixedContent);
+        let entries = state.entries(doc, form, submitter, encoding.name());
+        let input = entries
+            .iter()
+            .find(|(name, _)| name == "q")
+            .map_or("", |(_, value)| value.trim());
+        if input.is_empty() {
+            return Ok(None);
         }
-        let method = attribute("formmethod", "method").unwrap_or("");
-        let posting = method.eq_ignore_ascii_case("post");
-        let enctype = attribute("formenctype", "enctype").unwrap_or("");
-        let multipart = posting && enctype.eq_ignore_ascii_case("multipart/form-data");
-        let plain = posting && enctype.eq_ignore_ascii_case("text/plain");
-        let encoding = node
-            .attribute("accept-charset")
-            .and_then(|labels| {
-                labels
-                    .split_ascii_whitespace()
-                    .find_map(|label| Encoding::for_label(label.as_bytes()))
-            })
-            .unwrap_or(self.encoding)
-            .output_encoding();
-        let entries = self
-            .document
-            .forms()
-            .entries(doc, form, submitter, encoding.name());
-        if url.as_str() == super::HOME {
-            if posting {
-                return Err(LoadError::UnsupportedForm);
-            }
-            let input = entries
-                .iter()
-                .find(|(name, _)| name == "q")
-                .map_or("", |(_, value)| value.trim());
-            if input.is_empty() {
-                return Ok(None);
-            }
-            url = super::address_with_search(input, settings)?;
-            return Ok(Some(Submission {
-                url,
-                post: None,
-                secure,
-                source: source.clone(),
-            }));
-        }
-        if multipart {
-            let entries = self
-                .document
-                .forms()
-                .entry_list(doc, form, submitter, encoding.name());
-            let (body, content_type) =
-                forms::multipart::encode(&entries, encoding).map_err(|_| LoadError::Budget)?;
-            return Ok(Some(Submission {
-                url,
-                post: Some(Post { body, content_type }),
-                secure,
-                source: source.clone(),
-            }));
-        }
-        let body = serialize(
-            entries,
-            encoding,
-            plain,
-            if posting { MAX_BODY } else { 64 * 1024 },
-        )?;
-        let post = if posting {
-            Some(Post {
-                content_type: if plain {
-                    "text/plain"
-                } else {
-                    "application/x-www-form-urlencoded"
-                }
-                .into(),
-                body,
-            })
-        } else {
-            url.set_query(Some(
-                std::str::from_utf8(&body).expect("URL encoding is ASCII"),
-            ));
-            None
-        };
-        Ok(Some(Submission {
+        return Ok(Some(PreparedSubmission::Search {
+            query: input.to_owned(),
+            source: source.clone(),
+        }));
+    }
+    if multipart {
+        let entries = state.entry_list(doc, form, submitter, encoding.name());
+        let (body, content_type) =
+            forms::multipart::encode(&entries, encoding).map_err(|_| LoadError::Budget)?;
+        return Ok(Some(PreparedSubmission::Navigate(Submission {
             url,
-            post,
+            post: Some(Post { body, content_type }),
             secure,
             source: source.clone(),
-        }))
+        })));
     }
+    let body = serialize(
+        state.entries(doc, form, submitter, encoding.name()),
+        encoding,
+        plain,
+        if posting { MAX_BODY } else { 64 * 1024 },
+    )?;
+    let post = if posting {
+        Some(Post {
+            content_type: if plain {
+                "text/plain"
+            } else {
+                "application/x-www-form-urlencoded"
+            }
+            .into(),
+            body,
+        })
+    } else {
+        url.set_query(Some(
+            std::str::from_utf8(&body).expect("URL encoding is ASCII"),
+        ));
+        None
+    };
+    Ok(Some(PreparedSubmission::Navigate(Submission {
+        url,
+        post,
+        secure,
+        source: source.clone(),
+    })))
 }
 
 fn serialize(
@@ -254,6 +288,27 @@ fn normalize(value: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_submit_with_an_image_button_serializes_default_coordinates() {
+        let mut page = Page::internal(
+            Url::parse("https://example.test/form").unwrap(),
+            r#"<form action="/submit"><input type="image" name="send"></form>"#.into(),
+        );
+        page.scripts()
+            .evaluate(
+                "document.querySelector('form').requestSubmit(document.querySelector('input'))",
+            )
+            .unwrap();
+        let submission = page
+            .take_scripted_form_submission(&Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            submission.url().as_str(),
+            "https://example.test/submit?send.x=0&send.y=0"
+        );
+    }
 
     #[test]
     fn forms_multipart_submission_preserves_binary_files_and_checks_validity_before_submit() {

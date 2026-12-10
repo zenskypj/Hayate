@@ -946,18 +946,25 @@ impl Simple {
 
 impl Nth {
     fn matches(&self, document: &Document, id: NodeId, forms: Option<&FormState>) -> bool {
-        let position = if self.of_type {
-            self.position(siblings_of_type(document, id), id)
+        let cached = if self.filter.is_none() {
+            document.sibling_position(id, self.of_type, self.reverse)
         } else {
-            let siblings = element_siblings(document, id).filter(|&sibling| {
-                self.filter.as_ref().is_none_or(|filter| {
-                    filter
-                        .iter()
-                        .any(|selector| selector.matches_with_forms(document, sibling, forms))
-                })
-            });
-            self.position(siblings, id)
+            None
         };
+        let position = cached.or_else(|| {
+            if self.of_type {
+                self.position(siblings_of_type(document, id), id)
+            } else {
+                let siblings = element_siblings(document, id).filter(|&sibling| {
+                    self.filter.as_ref().is_none_or(|filter| {
+                        filter
+                            .iter()
+                            .any(|selector| selector.matches_with_forms(document, sibling, forms))
+                    })
+                });
+                self.position(siblings, id)
+            }
+        });
         position.is_some_and(|position| {
             let distance = position as i128 + 1 - i128::from(self.offset);
             let step = i128::from(self.step);

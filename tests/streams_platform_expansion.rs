@@ -220,6 +220,33 @@ fn pipe_options_and_cancellation_release_both_locks() {
 }
 
 #[test]
+fn piping_uses_stream_slots_instead_of_overridden_methods() {
+    assert_eq!(
+        run(r#"
+        function overridden() { throw new Error('public method was called'); }
+        const source = ReadableStream.from(['kept']);
+        const output = [];
+        const destination = new WritableStream({write(value) { output.push(value); }});
+        source.getReader = overridden;
+        destination.getWriter = overridden;
+        ReadableStreamDefaultReader.prototype.read = overridden;
+        ReadableStreamDefaultReader.prototype.releaseLock = overridden;
+        WritableStreamDefaultWriter.prototype.write = overridden;
+        WritableStreamDefaultWriter.prototype.releaseLock = overridden;
+        source.pipeTo(destination).then(() => {
+            console.log(output.join(','), source.locked, destination.locked);
+            const next = ReadableStream.from(['through']);
+            next.pipeTo = overridden;
+            return next.pipeThrough(new TransformStream())
+                .pipeTo(new WritableStream({write(value) { output.push(value); }}));
+        }).then(() => console.log(output.join(',')))
+          .catch(error => console.log(error.message));
+    "#),
+        ["kept false false", "kept,through"]
+    );
+}
+
+#[test]
 fn pipe_abort_propagates_the_signal_reason_to_source_and_sink() {
     assert_eq!(
         run(r#"

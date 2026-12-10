@@ -198,6 +198,7 @@ fn decode_packet(mut packet: &[u8]) -> io::Result<Vec<RasterImage>> {
             pixel_width,
             pixel_height,
             pixels,
+            webgl_rgba: None,
         });
     }
     if !packet.is_empty() {

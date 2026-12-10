@@ -101,6 +101,14 @@ unsafe extern "C" {
         w: c_double,
         h: c_double,
     );
+    fn cairo_pdf_surface_create_for_stream(
+        write: unsafe extern "C" fn(*mut c_void, *const u8, c_uint) -> c_int,
+        closure: *mut c_void,
+        width: c_double,
+        height: c_double,
+    ) -> *mut CairoSurface;
+    fn cairo_show_page(context: *mut CairoContext);
+    fn cairo_surface_finish(surface: *mut CairoSurface);
     fn cairo_fill(context: *mut CairoContext);
     fn cairo_clip(context: *mut CairoContext);
     fn cairo_set_fill_rule(context: *mut CairoContext, fill_rule: c_int);
@@ -1362,6 +1370,82 @@ pub(crate) fn grapheme_ends(text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Produces an A4 PDF of the laid-out page using the existing Cairo painter.
+pub(crate) fn page_pdf(page: &LayoutPage) -> Result<Vec<u8>, RasterError> {
+    const PDF_BYTES: usize = 64 * 1024 * 1024;
+    const PAPER_WIDTH: f64 = 595.28;
+    const PAPER_HEIGHT: f64 = 841.89;
+    const MARGIN: f64 = 28.35;
+    unsafe extern "C" fn write_pdf(closure: *mut c_void, data: *const u8, length: c_uint) -> c_int {
+        const WRITE_ERROR: c_int = 11;
+        if length == 0 {
+            return 0;
+        }
+        let output = unsafe { &mut *closure.cast::<Vec<u8>>() };
+        let length = length as usize;
+        if length > PDF_BYTES.saturating_sub(output.len()) || output.try_reserve(length).is_err() {
+            return WRITE_ERROR;
+        }
+        output.extend_from_slice(unsafe { std::slice::from_raw_parts(data, length) });
+        0
+    }
+
+    let content_width = PAPER_WIDTH - 2.0 * MARGIN;
+    let content_height = PAPER_HEIGHT - 2.0 * MARGIN;
+    if !page.container.width.is_finite()
+        || page.container.width <= 0.0
+        || !page.container.height.is_finite()
+        || page.container.height < 0.0
+    {
+        return Err(RasterError("印刷するページの寸法が無効です。".into()));
+    }
+    let scale = (content_width / page.container.width).min(0.75);
+    let slice_height = content_height / scale;
+    let pages = (page.container.height / slice_height).ceil().max(1.0);
+    if pages > 64.0 {
+        return Err(RasterError(
+            "PDF 出力のページ数が上限の64ページを超えています。".into(),
+        ));
+    }
+
+    let mut output = Vec::new();
+    let surface = unsafe {
+        cairo_pdf_surface_create_for_stream(
+            write_pdf,
+            (&mut output as *mut Vec<u8>).cast(),
+            PAPER_WIDTH,
+            PAPER_HEIGHT,
+        )
+    };
+    let surface = Surface(NonNull::new(surface).ok_or_else(allocation)?);
+    let context = Context::new(&surface)?;
+    let cairo = context.0.as_ptr();
+    for index in 0..pages as usize {
+        unsafe { cairo_save(cairo) };
+        context.rectangle(Rect {
+            x: MARGIN,
+            y: MARGIN,
+            width: content_width,
+            height: content_height,
+        });
+        unsafe {
+            cairo_clip(cairo);
+            cairo_translate(cairo, MARGIN, MARGIN);
+            cairo_scale(cairo, scale, scale);
+            cairo_translate(cairo, 0.0, -(index as f64) * slice_height);
+        }
+        let painted = paint_page(page, &context);
+        unsafe { cairo_restore(cairo) };
+        painted?;
+        unsafe { cairo_show_page(cairo) };
+    }
+    drop(context);
+    unsafe { cairo_surface_finish(surface.0.as_ptr()) };
+    cairo_result(unsafe { cairo_surface_status(surface.0.as_ptr()) })?;
+    drop(surface);
+    Ok(output)
+}
+
 pub fn write_png(page: &LayoutPage, path: &Path) -> Result<(i32, i32), RasterError> {
     let (surface, width, height) = rendered_surface(page, 1.0)?;
     surface.write_png(path)?;
@@ -2224,6 +2308,23 @@ fn gradient_source(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+
+    #[test]
+    fn pdf_export_paints_multiple_a4_pages() {
+        let document = crate::html::parse(
+            "<p>First page</p><div style='height:1350px'></div><p>Last page</p>",
+        );
+        let viewport = crate::css::Viewport {
+            width: 718.0,
+            height: 1048.0,
+        };
+        let mut measurer = RasterMeasurer::new().unwrap();
+        let layout = crate::layout::layout(&document, viewport, &mut measurer);
+        let exported = page_pdf(&layout).unwrap();
+        assert!(exported.starts_with(b"%PDF-"));
+        let document = hayro::hayro_syntax::Pdf::new(exported).unwrap();
+        assert_eq!(document.pages().len(), 2);
+    }
 
     #[test]
     fn document_font_aliases_shape_and_do_not_reuse_system_metric_cache_entries() {

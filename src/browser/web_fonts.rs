@@ -14,7 +14,11 @@ use std::{
     collections::{HashMap, HashSet},
     io::Read,
     rc::Rc,
-    sync::atomic::Ordering,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
 };
 use url::Url;
 
@@ -22,18 +26,118 @@ use url::Url;
 struct Face {
     face: FontFace,
     urls: Vec<String>,
+    swap: bool,
 }
 impl Face {
     fn key(&self) -> String {
         format!(
-            "{}:{}:{}:{:?}:{:?}",
+            "{}:{}:{}:{:?}:{:?}:{}",
             self.face.family.to_ascii_lowercase(),
             self.face.weight,
             self.face.italic,
             self.face.ranges,
-            self.urls
+            self.urls,
+            self.swap,
         )
     }
+}
+
+type FontResult = (String, Option<Arc<FontFile>>);
+
+pub(super) struct PendingFonts {
+    tasks: Sender<(String, Face)>,
+    results: Receiver<FontResult>,
+    cancel: Arc<AtomicBool>,
+    queued: usize,
+}
+
+impl PendingFonts {
+    fn start(loading: &Load<'_>, page: Url) -> Option<Self> {
+        let network = loading.network.clone();
+        let referrer = loading.image_referrer;
+        let (tasks, request) = mpsc::channel::<(String, Face)>();
+        let (result, results) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("kaze-web-font".into())
+            .spawn(move || {
+                let mut budget = DOCUMENT_FONT_LIMIT;
+                for (key, face) in request {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut loading = Load::new(&network, &stop, Some(page.clone()), false);
+                    loading.image_referrer = referrer;
+                    let file = loading.load_face(face, &page, budget);
+                    if let Some(file) = &file {
+                        budget -= file.bytes;
+                    }
+                    if result.send((key, file)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            tasks,
+            results,
+            cancel,
+            queued: 0,
+        })
+    }
+
+    fn queue(&mut self, key: String, face: Face) -> bool {
+        if self.tasks.send((key, face)).is_err() {
+            return false;
+        }
+        self.queued += 1;
+        true
+    }
+
+    pub(super) fn poll(&mut self, assets: &mut Resources) -> (bool, bool) {
+        let mut changed = false;
+        let mut bytes = font_bytes(assets);
+        loop {
+            let (key, file) = match self.results.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.queued = 0;
+                    break;
+                }
+            };
+            self.queued -= 1;
+            if let Some(file) = file
+                && assets.attempted_fonts.contains(&key)
+                && !assets.font_files.contains_key(&key)
+                && assets.font_files.len() < 32
+                && file.bytes <= DOCUMENT_FONT_LIMIT - bytes
+            {
+                bytes += file.bytes;
+                assets.font_files.insert(key, file);
+                changed = true;
+            }
+        }
+        if changed {
+            update_web_fonts(assets);
+        }
+        (changed, self.queued == 0)
+    }
+}
+
+impl Drop for PendingFonts {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn font_bytes(assets: &Resources) -> usize {
+    assets.font_files.values().map(|file| file.bytes).sum()
+}
+
+fn update_web_fonts(assets: &mut Resources) {
+    assets.web_fonts = WebFonts::new(assets.font_files.values().cloned().collect());
 }
 
 impl Load<'_> {
@@ -69,6 +173,7 @@ impl Load<'_> {
         document: &Document,
         page_url: &Url,
         assets: &mut Resources,
+        mut progressive: Option<&mut Option<PendingFonts>>,
     ) {
         let mut faces = Vec::new();
         for sheet in assets.styles.values() {
@@ -131,11 +236,7 @@ impl Load<'_> {
             }
             styles.insert(node, style);
         }
-        let mut bytes = assets
-            .font_files
-            .values()
-            .map(|file| file.bytes)
-            .sum::<usize>();
+        let mut bytes = font_bytes(assets);
         for face in faces {
             if assets.font_files.len() >= 32
                 || assets.attempted_fonts.len() >= 128
@@ -159,44 +260,64 @@ impl Load<'_> {
             {
                 continue;
             }
-            assets.attempted_fonts.insert(key.clone());
-            for source in &face.urls {
-                let data = if source.starts_with("data:") {
-                    if source.len() > 24 * 1024 * 1024 {
-                        continue;
+            if face.swap
+                && let Some(pending) = progressive.as_deref_mut()
+            {
+                if pending.is_none() {
+                    *pending = PendingFonts::start(self, page_url.clone());
+                }
+                if let Some(batch) = pending {
+                    if batch.queue(key.clone(), face) {
+                        assets.attempted_fonts.insert(key);
                     }
-                    let Some(data) = data_url::DataUrl::process(source)
-                        .ok()
-                        .and_then(|data| data.decode_to_vec().ok())
-                        .map(|(data, _)| data)
-                    else {
-                        continue;
-                    };
-                    data
-                } else {
-                    let Some(url) = super::resource_address(page_url, source) else {
-                        continue;
-                    };
-                    let Some(data) = self.fetch_font(url, page_url.scheme() == "https") else {
-                        continue;
-                    };
-                    data
-                };
-                if bytes.saturating_add(data.len()) > DOCUMENT_FONT_LIMIT {
                     continue;
                 }
-                let Some(file) = FontFile::new(face.face.clone(), &data) else {
-                    continue;
-                };
+            }
+            assets.attempted_fonts.insert(key.clone());
+            if let Some(file) = self.load_face(face, page_url, DOCUMENT_FONT_LIMIT - bytes) {
                 bytes += file.bytes;
-                assets.font_files.insert(key.clone(), file);
+                assets.font_files.insert(key, file);
                 changed = true;
-                break;
             }
         }
         if changed {
-            assets.web_fonts = WebFonts::new(assets.font_files.values().cloned().collect());
+            update_web_fonts(assets);
         }
+    }
+
+    fn load_face(&mut self, face: Face, page_url: &Url, remaining: usize) -> Option<Arc<FontFile>> {
+        if remaining == 0 {
+            return None;
+        }
+        for source in &face.urls {
+            let data = if source.starts_with("data:") {
+                if source.len() > 24 * 1024 * 1024 {
+                    continue;
+                }
+                let Some(data) = data_url::DataUrl::process(source)
+                    .ok()
+                    .and_then(|data| data.decode_to_vec().ok())
+                    .map(|(data, _)| data)
+                else {
+                    continue;
+                };
+                data
+            } else {
+                let Some(url) = super::resource_address(page_url, source) else {
+                    continue;
+                };
+                let Some(data) = self.fetch_font(url, page_url.scheme() == "https") else {
+                    continue;
+                };
+                data
+            };
+            if data.len() <= remaining
+                && let Some(file) = FontFile::new(face.face.clone(), &data)
+            {
+                return Some(file);
+            }
+        }
+        None
     }
 }
 
@@ -263,6 +384,7 @@ fn parse_face(block: &[Component]) -> Option<Face> {
     let mut sources = None;
     let mut weight = 400;
     let mut italic = false;
+    let mut swap = false;
     let mut ranges = Vec::new();
     for declaration in parse_declarations(block) {
         if declaration.important {
@@ -320,6 +442,10 @@ fn parse_face(block: &[Component]) -> Option<Face> {
                     _ => return None,
                 }
             }
+            "font-display" => {
+                swap = matches!(values.as_slice(), [Component::Token(Token::Ident(name))]
+                    if name.eq_ignore_ascii_case("swap"));
+            }
             "unicode-range" => ranges = unicode_ranges(&serialize_components(&declaration.value))?,
             _ => {}
         }
@@ -369,6 +495,7 @@ fn parse_face(block: &[Component]) -> Option<Face> {
             ranges,
         },
         urls,
+        swap,
     })
 }
 
@@ -468,7 +595,7 @@ mod tests {
         });
         let css = format!(
             r#"
-            @font-face{{font-family:Allowed;src:url('{target}/allowed');unicode-range:U+0-7F}}
+            @font-face{{font-family:Allowed;src:url('{target}/allowed');unicode-range:U+0-7F;font-display:swap}}
             @font-face{{font-family:Denied;src:url('{target}/denied')}}
             @font-face{{font-family:Unused;src:url('{target}/unused')}}
             @font-face{{font-family:Hidden;src:url('{target}/hidden')}}
@@ -480,7 +607,10 @@ mod tests {
         let document = crate::html::parse(
             "<style id=fonts></style><h1>Allowed text</h1><h2>Denied text</h2><aside><span>Hidden text</span></aside><p>ASCII range</p>",
         );
-        let network = super::super::Network::default();
+        let network = super::super::Network {
+            progressive_images: true,
+            ..Default::default()
+        };
         let cancel = AtomicBool::new(false);
         let mut loading = Load::new(&network, &cancel, Some(source.clone()), false);
         let mut resources = Resources::default();
@@ -491,8 +621,22 @@ mod tests {
                 inline_source: Some(Arc::from("")),
             },
         );
-        loading.font_assets(&document, &source, &mut resources);
+        let mut pending = None;
+        loading.font_assets(&document, &source, &mut resources, Some(&mut pending));
+        assert!(
+            resources.web_fonts.is_none(),
+            "fallback stays available before polling"
+        );
         assert_eq!(server.join().unwrap(), ["/allowed", "/denied"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut batch = pending.unwrap();
+        loop {
+            if batch.poll(&mut resources).1 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         assert_eq!(resources.font_files.len(), 1);
         assert_eq!(resources.attempted_fonts.len(), 2);
         assert!(
@@ -514,7 +658,7 @@ mod tests {
         // A resource refresh neither requests the failed source again nor
         // replaces the immutable context while the same face set is present.
         let context = resources.web_fonts.as_ref().unwrap().id;
-        loading.font_assets(&document, &source, &mut resources);
+        loading.font_assets(&document, &source, &mut resources, None);
         assert_eq!(resources.web_fonts.as_ref().unwrap().id, context);
     }
 

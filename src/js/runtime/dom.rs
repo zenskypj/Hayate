@@ -6,7 +6,13 @@ use super::{
 };
 use crate::resources::Resources;
 use crate::{
-    browser::{cookies::DocumentCookies, fetch::FetchContext, storage::Area},
+    browser::{
+        LoadError,
+        cookies::DocumentCookies,
+        fetch::FetchContext,
+        storage::Area,
+        submission::{self, PreparedSubmission},
+    },
     css::{Viewport, compile_selectors, supports_property, supports_text},
     html::{
         Attribute, AttributeNamespace, Document, FragmentContext, InsertPosition, Namespace,
@@ -518,9 +524,12 @@ pub(super) struct DomState {
     document_domain: Option<String>,
     pub(super) history: super::history::History,
     location_object: ObjectId,
-    pub(super) navigation: Option<String>,
+    navigation: Option<String>,
+    pending_form_submission: Option<Result<PreparedSubmission, LoadError>>,
+    firing_form_submission_events: HashSet<NodeId>,
     /// `chrome.webstore.install()` request raised by a store page.
     pub(super) extension_install: Option<String>,
+    pub(super) extension_install_callbacks: Option<[Value; 2]>,
     collections: HashMap<(NodeId, bool), ObjectId>,
     image_collections: HashMap<NodeId, ObjectId>,
     option_collections: HashMap<(NodeId, bool), ObjectId>,
@@ -584,6 +593,11 @@ struct ShadowRoot {
 
 impl DomState {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(callbacks) = &self.extension_install_callbacks {
+            for callback in callbacks {
+                mark.value(callback);
+            }
+        }
         self.custom_elements.trace(mark);
         for object in self.document.observer_objects() {
             mark.object(ObjectId(object));
@@ -709,6 +723,12 @@ pub(crate) struct PointerClick {
 }
 
 pub(crate) trait ParserResources {
+    fn blocked_site_permissions(&self) -> Vec<crate::browser::permissions::Kind> {
+        Vec::new()
+    }
+    fn site_permissions(&self) -> bool {
+        false
+    }
     fn script(
         &mut self,
         _: &Document,
@@ -720,6 +740,9 @@ pub(crate) trait ParserResources {
     }
     fn script_policy(&self) -> ScriptPolicy {
         ScriptPolicy::default()
+    }
+    fn navigation_timing(&self) -> Option<super::NavigationTiming> {
+        None
     }
     fn character_set(&self) -> &'static str {
         "UTF-8"
@@ -821,7 +844,7 @@ impl ScriptPage {
         self.realm
             .dom
             .as_ref()
-            .is_some_and(|dom| dom.navigation.is_some())
+            .is_some_and(|dom| dom.navigation.is_some() || dom.pending_form_submission.is_some())
     }
 
     pub(crate) fn extension_filter(&self) -> ExtensionRequestFilter {
@@ -840,6 +863,31 @@ impl ScriptPage {
             .dom
             .as_mut()
             .and_then(|dom| dom.navigation.take())
+    }
+
+    pub fn complete_extension_install(&mut self, result: Result<(), &str>) -> Result<(), Error> {
+        let Some([success, failure]) = self.realm.dom.as_mut().and_then(|dom| {
+            dom.extension_install = None;
+            dom.extension_install_callbacks.take()
+        }) else {
+            return Ok(());
+        };
+        let (callback, arguments) = match result {
+            Ok(()) => (success, Vec::new()),
+            Err(message) => (failure, vec![Value::String(message.into())]),
+        };
+        if self.realm.callable(&callback) {
+            self.realm.reset_budget();
+            let result = self.realm.call(callback, Value::Undefined, arguments);
+            let errors = self.realm.microtask_checkpoint();
+            self.realm.dom.as_mut().unwrap().errors.extend(errors);
+            result.map_err(|fault| self.realm.public_error(fault))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_form_submission(&mut self) -> Option<Result<PreparedSubmission, LoadError>> {
+        self.realm.dom.as_mut()?.pending_form_submission.take()
     }
 
     pub fn parse(source: &str, limits: Limits) -> Self {
@@ -916,8 +964,13 @@ impl ScriptPage {
             .map_or_else(Default::default, |(fetch, _)| fetch.preferences());
         realm.install_dom(user_agent, preferences.clone());
         realm.dom.as_mut().unwrap().character_set = loader.character_set();
+        realm.site_permissions.enabled = loader.site_permissions();
+        realm.site_permissions.blocked = loader.blocked_site_permissions();
         realm.install_timers();
         if let Some((fetch, _)) = &web {
+            if let Some(timing) = loader.navigation_timing() {
+                realm.start_navigation_timing(fetch.document_url(), timing);
+            }
             realm
                 .dom
                 .as_mut()
@@ -1066,6 +1119,7 @@ impl ScriptPage {
         state.ready = ReadyState::Interactive;
         let root = state.wrappers[&Document::ROOT];
         realm.steps = state.script_steps;
+        realm.navigation_milestone("domInteractive", std::time::Instant::now());
         if let Err(fault) = realm.run_custom_element_reactions() {
             let error = realm.public_error(fault);
             realm.dom.as_mut().unwrap().errors.push(error);
@@ -1097,6 +1151,7 @@ impl ScriptPage {
         extensions
             .borrow_mut()
             .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentEnd);
+        realm.navigation_milestone("domContentLoadedEventStart", std::time::Instant::now());
         realm.dispatch_listeners(root, "DOMContentLoaded", true);
         extensions.borrow_mut().event(
             realm.dom.as_mut().unwrap(),
@@ -1105,7 +1160,9 @@ impl ScriptPage {
             None,
             &[],
         );
+        realm.navigation_milestone("domContentLoadedEventEnd", std::time::Instant::now());
         realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
+        realm.navigation_milestone("domComplete", std::time::Instant::now());
         extensions
             .borrow_mut()
             .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
@@ -1130,7 +1187,9 @@ impl ScriptPage {
             let handler = format!("window.onload = function(event) {{\n{source}\n}};");
             realm.evaluate_page_script(body, &handler, "body onload");
         }
+        realm.navigation_milestone("loadEventStart", std::time::Instant::now());
         realm.dispatch_listeners(ObjectId(0), "load", false);
+        realm.navigation_milestone("loadEventEnd", std::time::Instant::now());
         realm.run_inserted_scripts(&mut loader);
         extensions.borrow_mut().load(realm.dom.as_mut().unwrap());
         Self { realm, extensions }
@@ -1459,6 +1518,7 @@ impl ScriptPage {
         };
         if !input.middle {
             self.realm.activate_audio();
+            self.realm.activate_site_permissions();
             self.realm
                 .dispatch_event_with(target, "pointerdown", true, None, &extra);
             self.realm
@@ -1532,15 +1592,8 @@ impl ScriptPage {
         submitter: Option<NodeId>,
     ) -> Result<bool, Error> {
         self.realm.reset_budget();
-        let dom = self.realm.dom.as_ref().unwrap();
-        if dom.document.node(form).attribute("novalidate").is_some()
-            || submitter
-                .is_some_and(|id| dom.document.node(id).attribute("formnovalidate").is_some())
-        {
-            return Ok(true);
-        }
         self.realm
-            .validate_control(form, true)
+            .validate_form_controls(form, submitter)
             .map_err(|fault| self.realm.public_error(fault))
     }
 
@@ -2049,6 +2102,8 @@ impl Realm {
             );
         }
         self.install_navigator_extras(navigator, &identity);
+        #[cfg(any(target_os = "linux", windows))]
+        self.install_webgpu(navigator);
         self.define_global("navigator", navigator);
     }
 
@@ -2248,6 +2303,7 @@ impl Realm {
         self.install_worker_api(events.target_prototype);
         self.install_form_api(events.target_prototype);
         self.install_misc_api(events.target_prototype);
+        self.install_capture(events.target_prototype);
         self.install_audio(events.target_prototype);
         let abort = self.install_abort(events.target_prototype);
         let node_prototype = self.builtin(ObjectKind::Ordinary);
@@ -2855,7 +2911,10 @@ impl Realm {
             location_object: location,
             history,
             navigation: None,
+            pending_form_submission: None,
+            firing_form_submission_events: HashSet::new(),
             extension_install: None,
+            extension_install_callbacks: None,
             collections: HashMap::new(),
             image_collections: HashMap::new(),
             option_collections: HashMap::new(),
@@ -3201,6 +3260,23 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         Ok(match name.as_str() {
+            "srcObject" if forms::is_html(entry, "video") => self.get_video_stream(node),
+            "play" | "pause" if forms::is_html(entry, "video") => {
+                return self.capture_video_method(name == "play");
+            }
+            "paused" if forms::is_html(entry, "video") => {
+                Value::Boolean(self.capture_video_paused(node))
+            }
+            "videoWidth" | "videoHeight" if forms::is_html(entry, "video") => {
+                Value::Number(dom.document.canvas_images.get(&node).map_or(0.0, |image| {
+                    f64::from(if name == "videoWidth" {
+                        image.width
+                    } else {
+                        image.height
+                    })
+                }))
+            }
+
             "src" if forms::is_html(entry, "iframe") => {
                 let Some(src) = entry.attribute("src") else {
                     return Ok(Value::String("".into()));
@@ -4400,6 +4476,11 @@ impl Realm {
             .name()
             .is_some();
         match name.as_str() {
+            "srcObject"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "video") =>
+            {
+                return self.set_video_stream(node, value);
+            }
             "title"
                 if matches!(
                     self.dom.as_ref().unwrap().document.node(node).kind,
@@ -5764,36 +5845,38 @@ impl Realm {
                 dom.forms.revision += 1;
                 Ok(Value::Undefined)
             }
-            DomMethod::Submit => {
-                // Real navigation is driven by the desktop session, so from the
-                // engine's point of view submit() only has to stay silent: it
-                // must not fire the submit event and must not validate.
-                Ok(Value::Undefined)
-            }
-            DomMethod::RequestSubmit => {
-                let submitter = match arg(0) {
-                    Value::Object(id) => match self.objects[id.0].kind {
-                        ObjectKind::DomNode(target) => Some(target),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let novalidate = self
-                    .dom
-                    .as_ref()
-                    .unwrap()
-                    .document
-                    .node(node)
-                    .attribute("novalidate")
-                    .is_some();
-                if !novalidate && !self.validate_control(node, true)? {
-                    return Ok(Value::Undefined);
+            DomMethod::Submit | DomMethod::RequestSubmit => {
+                let doc = &self.dom.as_ref().unwrap().document;
+                if !forms::is_html(doc.node(node), "form") {
+                    return Err(
+                        Error::new(ErrorKind::Type, "HTMLFormElement receiver required").into(),
+                    );
                 }
-                let wrapper = self.dom_wrapper(node)?;
-                let submitter = submitter
-                    .map(|target| self.dom_wrapper(target))
-                    .transpose()?;
-                self.fire_event(wrapper, "submit", true, submitter, &[], false);
+                let request = matches!(method, DomMethod::RequestSubmit);
+                let value = arg(0);
+                let submitter = if request && !value.nullish() {
+                    let target = self.node_id(&value)?;
+                    if !forms::is_submitter(doc, target)
+                        && !forms::is_image_submitter(doc.node(target))
+                    {
+                        return Err(Error::new(ErrorKind::Type, "Submit button required").into());
+                    }
+                    if forms::owner(doc, target) != Some(node) {
+                        let exception = self.dom_exception(
+                            "NotFoundError".into(),
+                            "Submit button does not belong to this form".into(),
+                        )?;
+                        return Err(Fault::Throw(exception));
+                    }
+                    Some(target)
+                } else {
+                    None
+                };
+                if forms::ancestors(doc, node).any(|ancestor| ancestor == Document::ROOT)
+                    && (!request || self.request_form_submission(node, submitter)?)
+                {
+                    self.queue_form_submission(node, submitter)?;
+                }
                 Ok(Value::Undefined)
             }
             DomMethod::Focus => {
@@ -5938,6 +6021,79 @@ impl Realm {
         Ok(())
     }
 
+    fn validate_form_controls(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> RuntimeResult<bool> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        if doc.node(form).attribute("novalidate").is_some()
+            || submitter.is_some_and(|id| doc.node(id).attribute("formnovalidate").is_some())
+        {
+            return Ok(true);
+        }
+        self.validate_control(form, true)
+    }
+
+    fn request_form_submission(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> RuntimeResult<bool> {
+        if !self
+            .dom
+            .as_mut()
+            .unwrap()
+            .firing_form_submission_events
+            .insert(form)
+        {
+            return Ok(false);
+        }
+        let result = (|| {
+            if !self.validate_form_controls(form, submitter)? {
+                return Ok(false);
+            }
+            let wrapper = self.dom_wrapper(form)?;
+            let submitter = submitter.map(|id| self.dom_wrapper(id)).transpose()?;
+            Ok(self.dispatch_event(wrapper, "submit", true, submitter))
+        })();
+        self.dom
+            .as_mut()
+            .unwrap()
+            .firing_form_submission_events
+            .remove(&form);
+        result
+    }
+
+    fn queue_form_submission(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        if !forms::ancestors(&dom.document, form).any(|ancestor| ancestor == Document::ROOT) {
+            return Ok(());
+        }
+        if forms::dialog_submission(&dom.document, form, submitter) {
+            return self.finish_dialog_submission(form, submitter);
+        }
+        let encoding = encoding_rs::Encoding::for_label(dom.character_set.as_bytes())
+            .unwrap_or(encoding_rs::UTF_8);
+        let submission = submission::prepare(
+            &dom.document,
+            &dom.forms,
+            &dom.location,
+            encoding,
+            form,
+            submitter,
+        );
+        if let Some(submission) = submission.transpose() {
+            dom.navigation = None;
+            dom.pending_form_submission = Some(submission);
+        }
+        Ok(())
+    }
+
     fn activate_dialog_submitter(&mut self, node: NodeId, allowed: bool) -> RuntimeResult<()> {
         let doc = &self.dom.as_ref().unwrap().document;
         if allowed
@@ -5945,14 +6101,7 @@ impl Realm {
             && let Some(form) = forms::owner(doc, node)
             && forms::dialog_submission(doc, form, Some(node))
         {
-            let skip_validation = doc.node(form).attribute("novalidate").is_some()
-                || doc.node(node).attribute("formnovalidate").is_some();
-            if !skip_validation && !self.validate_control(form, true)? {
-                return Ok(());
-            }
-            let form_wrapper = self.dom_wrapper(form)?;
-            let submitter = self.dom_wrapper(node)?;
-            if self.fire_event(form_wrapper, "submit", true, Some(submitter), &[], false) {
+            if self.request_form_submission(form, Some(node))? {
                 self.finish_dialog_submission(form, Some(node))?;
             }
         }
@@ -6267,8 +6416,14 @@ impl Realm {
 
     pub(super) fn navigate_location(&mut self, value: Value) -> RuntimeResult<()> {
         let url = self.as_string(value)?.to_string_lossy();
-        self.dom.as_mut().unwrap().navigation = Some(url);
+        self.queue_location_navigation(url);
         Ok(())
+    }
+
+    pub(super) fn queue_location_navigation(&mut self, url: String) {
+        let dom = self.dom.as_mut().unwrap();
+        dom.pending_form_submission = None;
+        dom.navigation = Some(url);
     }
 
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> RuntimeResult<()> {

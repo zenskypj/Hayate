@@ -76,6 +76,35 @@ pub(crate) fn will_validate(doc: &Document, id: NodeId) -> bool {
     true
 }
 
+fn compile_form_pattern(source: &str) -> Option<fancy_regex::Regex> {
+    if source.len() > 8192 {
+        return None;
+    }
+    let mut translated = String::with_capacity(source.len());
+    let mut characters = source.chars();
+    while let Some(ch) = characters.next() {
+        if ch != '\\' {
+            translated.push(ch);
+            continue;
+        }
+        match characters.next()? {
+            'd' => translated.push_str("[0-9]"),
+            'D' => translated.push_str("[^0-9]"),
+            'w' => translated.push_str("[a-zA-Z0-9_]"),
+            'W' => translated.push_str("[^a-zA-Z0-9_]"),
+            escaped => {
+                translated.push('\\');
+                translated.push(escaped);
+            }
+        }
+    }
+    fancy_regex::RegexBuilder::new(&format!(r"\A(?:{translated})\z"))
+        .delegate_size_limit(8 * 1024 * 1024)
+        .backtrack_limit(10_000)
+        .build()
+        .ok()
+}
+
 impl FormState {
     pub(crate) fn validity(&self, doc: &Document, id: NodeId) -> Validity {
         let node = doc.node(id);
@@ -187,20 +216,15 @@ impl FormState {
         {
             // Invalid patterns do not apply a constraint. Bound both source and
             // backtracking so an untrusted form cannot monopolize the UI.
-            if pattern.len() <= 8192 {
-                if let Ok(pattern) = fancy_regex::RegexBuilder::new(&format!("\\A(?:{pattern})\\z"))
-                    .backtrack_limit(10_000)
-                    .build()
-                {
-                    let matches = |text: &str| pattern.is_match(text).unwrap_or(true);
-                    state.pattern_mismatch = if multiple_email {
-                        value.split(',').any(|value| {
-                            !matches(value.trim_matches(|c: char| c.is_ascii_whitespace()))
-                        })
-                    } else {
-                        !matches(&value)
-                    };
-                }
+            if let Some(pattern) = compile_form_pattern(pattern) {
+                let matches = |text: &str| pattern.is_match(text).unwrap_or(true);
+                state.pattern_mismatch = if multiple_email {
+                    value.split(',').any(|value| {
+                        !matches(value.trim_matches(|c: char| c.is_ascii_whitespace()))
+                    })
+                } else {
+                    !matches(&value)
+                };
             }
         }
         if kind == "number" {

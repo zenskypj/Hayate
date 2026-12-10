@@ -12,9 +12,13 @@ use std::{
 
 use kaze::{browser::Network, js::Value};
 
+const CACHE_FIXTURE: &str =
+    "<!doctype html><title>Cache comparison</title><p>Identical document contents</p>";
+
 struct Server {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<(String, HashMap<String, String>)>>>,
+    body_bytes: Arc<Mutex<HashMap<String, usize>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -25,6 +29,8 @@ impl Server {
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let received = requests.clone();
+        let body_bytes = Arc::new(Mutex::new(HashMap::new()));
+        let transferred = Arc::clone(&body_bytes);
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         let thread = thread::spawn(move || {
@@ -75,6 +81,8 @@ impl Server {
                             "ETag: \"first\"\r\n",
                             "<title>cached document</title><p>retained body</p>",
                         ),
+                        "/perf-cached" => ("200 OK", "max-age=600", "", CACHE_FIXTURE),
+                        "/perf-control" => ("200 OK", "no-store", "", CACHE_FIXTURE),
                         "/no-store" => ("200 OK", "no-store", "", "<p>uncacheable</p>"),
                         "/cookie" => (
                             "200 OK",
@@ -112,12 +120,14 @@ impl Server {
                         ),
                     }
                 };
+                *transferred.lock().unwrap().entry(path).or_default() += body.len();
                 write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: {cache}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
         Self {
             address,
             requests,
+            body_bytes,
             stop,
             thread: Some(thread),
         }
@@ -142,6 +152,43 @@ impl Drop for Server {
         self.stop.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(self.address);
         self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+#[test]
+fn repeated_navigation_reduces_body_transfer_against_no_store() {
+    const VISITS: usize = 12;
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut samples = [Vec::new(), Vec::new()];
+    for visit in 0..VISITS {
+        for arm in [visit % 2, 1 - visit % 2] {
+            let path = ["/perf-cached", "/perf-control"][arm];
+            let start = Instant::now();
+            let page = network.load(server.url(path), &cancel).unwrap();
+            assert_eq!(page.title(), "Cache comparison");
+            samples[arm].push(start.elapsed());
+        }
+    }
+    assert_eq!(server.count("/perf-cached"), 1);
+    assert_eq!(server.count("/perf-control"), VISITS);
+    let bytes = server.body_bytes.lock().unwrap();
+    assert_eq!(bytes["/perf-cached"], CACHE_FIXTURE.len());
+    assert_eq!(bytes["/perf-control"], CACHE_FIXTURE.len() * VISITS);
+    for (arm, (label, samples)) in ["cached", "control"]
+        .into_iter()
+        .zip(&mut samples)
+        .enumerate()
+    {
+        samples.sort_unstable();
+        let path = ["/perf-cached", "/perf-control"][arm];
+        eprintln!(
+            "{label} requests={} response_body_bytes={} median_navigation_us={}",
+            server.count(path),
+            bytes[path],
+            (samples[5].as_micros() + samples[6].as_micros()) / 2
+        );
     }
 }
 

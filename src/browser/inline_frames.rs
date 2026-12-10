@@ -159,6 +159,7 @@ fn load(
     parent: &Page,
     network: &Network,
     url: Url,
+    post: Option<super::submission::Post>,
     source: &Url,
     deadline: Instant,
     budget: &Cell<usize>,
@@ -181,6 +182,7 @@ fn load(
             Browse::Frame(
                 url,
                 FrameLoad {
+                    post,
                     source,
                     ancestors,
                     policy: Some(&parent.frame_sources),
@@ -360,7 +362,7 @@ impl Page {
             let window = self.document.frame_window(node);
             let child = match source {
                 Source::Url(url) => load(
-                    self, &network, url, &self.url, deadline, budget, cancel, inert, window,
+                    self, &network, url, None, &self.url, deadline, budget, cancel, inert, window,
                 )
                 .ok(),
                 Source::Markup(markup) => {
@@ -397,6 +399,7 @@ impl Page {
                 .filter_map(|slot| slot.page.as_ref())
                 .any(|page| {
                     page.has_pending_fetch()
+                        || page.scripts_have_navigation()
                         || page.has_pending_images()
                         || page.intersection_sample_delay().is_some()
                         || page.next_timer_delay() == Some(Duration::ZERO)
@@ -481,14 +484,27 @@ impl Page {
                 | images_finished
                 | sample_due
                 | page.poll_frame_tasks(cancel, remaining);
-            if let Some(target) = page.scripts().take_navigation()
-                && let Some(url) = resource_address(&page.url, &target)
-                && url != page.url
-            {
+            let target = page.scripts().take_navigation();
+            let submission = if slot.inert {
+                page.scripts().take_form_submission();
+                None
+            } else {
+                page.take_scripted_form_submission(&slot.network.preferences())
+                    .ok()
+                    .flatten()
+            };
+            let navigation = submission
+                .map(|form| (form.url, form.post, form.source))
+                .or_else(|| {
+                    let url = resource_address(&page.url, &target?)?;
+                    (url != page.url).then(|| (url, None, page.url.clone()))
+                });
+            if let Some((url, post, source)) = navigation {
                 navigations.push((
                     id,
                     url,
-                    page.url.clone(),
+                    post,
+                    source,
                     slot.network.with_viewport(page.viewport),
                     slot.inert,
                 ));
@@ -496,10 +512,10 @@ impl Page {
         }
         let budget = Cell::new(MAX_INLINE_FRAMES);
         let deadline = Instant::now() + Duration::from_secs(8);
-        for (id, url, source, network, inert) in navigations {
+        for (id, url, post, source, network, inert) in navigations {
             let window = self.document.frame_window(id);
             if let Ok(page) = load(
-                self, &network, url, &source, deadline, &budget, cancel, inert, window,
+                self, &network, url, post, &source, deadline, &budget, cancel, inert, window,
             ) {
                 self.inline_frames.slots.get_mut(&id).unwrap().page = Some(page);
                 self.document.queue_frame_load(id);
@@ -664,6 +680,7 @@ impl Page {
             self,
             &network,
             url,
+            None,
             &source,
             Instant::now() + Duration::from_secs(12),
             &budget,
