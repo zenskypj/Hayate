@@ -3,7 +3,7 @@
 use std::{
     ffi::{c_char, c_int, c_void},
     ptr::NonNull,
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -76,10 +76,13 @@ fn locate(cancellable: &Cancellation, precise: bool) -> Option<Position> {
         unsafe extern "C" fn(*const c_char, c_int, *mut c_void, *mut *mut c_void) -> *mut c_void;
     type GetLocation = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
     type Coordinate = unsafe extern "C" fn(*mut c_void) -> f64;
-    // The system library is optional on desktop Linux. The browser never falls
-    // back to an external IP-based location service.
+    // GLib keeps GeoClue's registered types after the request and may run their
+    // callbacks later. Keep the optional system library loaded for the process.
+    static LIBRARY: OnceLock<Option<libloading::Library>> = OnceLock::new();
     unsafe {
-        let library = libloading::Library::new("libgeoclue-2.so.0").ok()?;
+        let library = LIBRARY
+            .get_or_init(|| libloading::Library::new("libgeoclue-2.so.0").ok())
+            .as_ref()?;
         let create = library.get::<Create>(b"gclue_simple_new_sync\0").ok()?;
         let get_location = library
             .get::<GetLocation>(b"gclue_simple_get_location\0")

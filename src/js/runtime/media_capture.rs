@@ -621,14 +621,20 @@ mod tests {
         page.enable_test_capture();
         page.evaluate(
             r#"
-            var stream, recorder, recordedSize = 0;
+            var stream, recorder, recordedSize = 0, recordedHeader = '';
             navigator.mediaDevices.getUserMedia({audio:true, video:true}).then(value => {
                 stream = value;
                 const video = document.querySelector("video");
                 video.srcObject = stream;
                 video.play();
                 recorder = new MediaRecorder(stream, {mimeType:"audio/wav"});
-                recorder.ondataavailable = event => { recordedSize = event.data.size; };
+                recorder.ondataavailable = event => {
+                    recordedSize = event.data.size;
+                    event.data.arrayBuffer().then(buffer => {
+                        const data = new Uint8Array(buffer);
+                        recordedHeader = String.fromCharCode(data[0], data[1], data[2], data[3]);
+                    });
+                };
                 recorder.start();
             });
         "#,
@@ -672,6 +678,10 @@ mod tests {
                     .as_str()
                     .into()
             )
+        );
+        assert_eq!(
+            page.evaluate("recordedHeader").unwrap(),
+            Value::String("RIFF".into())
         );
         assert_eq!(page.take_site_permission_requests().len(), 2);
     }

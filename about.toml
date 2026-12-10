@@ -13,5 +13,8 @@ accepted = [
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
 ignore-dev-dependencies = true
 
+[hexf-parse]
+accepted = ["CC0-1.0"]
+
 [ring]
 accepted = ["OpenSSL"]

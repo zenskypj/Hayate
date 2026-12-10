@@ -28,14 +28,32 @@ SUPPLEMENTAL = {
     ("brotli-decompressor", "5.0.3"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
     ("cms", "0.2.3"): ("Apache-2.0", "Apache-2.0.txt"),
     ("constant_time_eq", "0.6.2"): ("Apache-2.0", "Apache-2.0.txt"),
+    ("gpu-descriptor", "0.3.2"): ("MIT", "gpu-descriptor-MIT.txt"),
+    ("gpu-descriptor-types", "0.2.0"): ("MIT", "gpu-descriptor-MIT.txt"),
+    ("hexf-parse", "0.2.1"): ("CC0-1.0", "../Hayro-Color-Profiles-CC0-1.0.txt"),
     ("libm", "0.2.16"): ("MIT and upstream notices", "libm-LICENSE.txt"),
+    ("profiling", "1.0.18"): ("MIT", "profiling-MIT.txt"),
+    ("spirv", "0.3.0+sdk-1.3.268.0"): ("Apache-2.0", "spirv-Apache-2.0.txt"),
     ("wasmi", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_collections", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_core", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_ir", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmparser", "0.228.0"): ("MIT", "wasm-tools-MIT.txt"),
+    ("windows", "0.62.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-collections", "0.3.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-core", "0.62.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-future", "0.3.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-implement", "0.60.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-interface", "0.59.3"): ("MIT", "windows-rs-MIT.txt"),
     ("windows-link", "0.2.1"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-numerics", "0.3.1"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-result", "0.4.1"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-strings", "0.5.1"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-sys", "0.52.0"): ("MIT", "windows-rs-MIT.txt"),
     ("windows-sys", "0.61.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-targets", "0.52.6"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-threading", "0.2.1"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows_x86_64_gnu", "0.52.6"): ("MIT", "windows-rs-MIT.txt"),
 }
 
 HEADER = """<!doctype html>
@@ -67,7 +85,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .875em/1.5 monospace
 
 
 def notice(title, body):
-    return f"<details><summary>{escape(title)}</summary>\n<pre>{escape(body.strip())}</pre></details>\n"
+    text = body.replace("\r\n", "\n").strip()
+    return f"<details><summary>{escape(title)}</summary>\n<pre>{escape(text)}</pre></details>\n"
 
 
 def render(report):

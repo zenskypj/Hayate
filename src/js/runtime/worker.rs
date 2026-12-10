@@ -27,6 +27,7 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     Blob,
+    BlobArrayBuffer,
     File,
     Worker,
     CreateUrl,
@@ -132,6 +133,7 @@ impl Realm {
             let prototype = self.builtin(ObjectKind::Ordinary);
             self.link_constructor(constructor, prototype);
             if matches!(method, Method::Blob) {
+                self.install_worker_method(prototype, "arrayBuffer", 0, Method::BlobArrayBuffer);
                 self.symbol_property(
                     prototype,
                     self.symbol_key(WellKnown::ToStringTag),
@@ -395,6 +397,27 @@ impl Realm {
         match method {
             Method::Blob | Method::File | Method::Worker => {
                 return Err(Error::new(ErrorKind::Type, "Constructor requires new").into());
+            }
+            Method::BlobArrayBuffer => {
+                let bytes = match receiver {
+                    Value::Object(id) => match &self.objects[id.0].kind {
+                        ObjectKind::Blob(blob) => Some(Arc::clone(&blob.bytes)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let promise = self.host_promise()?;
+                if let Some(bytes) = bytes {
+                    self.charge(1 + bytes.len() / 8)?;
+                    let buffer = self.array_buffer(bytes.to_vec())?;
+                    self.settle(promise, Value::Object(buffer), false);
+                } else {
+                    self.settle_host_promise(
+                        promise,
+                        Err(Error::new(ErrorKind::Type, "Invalid Blob receiver").into()),
+                    )?;
+                }
+                return Ok(Value::Object(promise));
             }
             Method::CreateUrl => {
                 let Value::Object(id) = arg(0) else {
