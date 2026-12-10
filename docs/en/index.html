@@ -1,24 +1,47 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Kaze Browser: an experimental Linux and Windows browser with an independent Rust engine, downloads and bilingual guides.">
-<title>Kaze Browser | Official site</title>
-<link rel="icon" type="image/svg+xml" href="../assets/kaze-site.svg"><link rel="stylesheet" href="../assets/site.css">
-<link rel="alternate" hreflang="ja" href="../"></head>
-<body><a class="skip" href="#main">Skip to content</a>
-<header><div class="shell nav"><a class="brand" href="../"><img alt="" width="34" height="34" src="../assets/kaze-site.svg">Kaze Browser</a>
-<nav aria-label="Primary" class="navlinks"><a href="#features">Features</a><a href="#download">Download</a><a href="#guide">Documentation</a><a href="../">日本語</a></nav></div></header>
-<main id="main">
-<section class="hero shell"><div><div class="eyebrow">Kaze Browser / Experimental</div><h1>The browser<span>built from scratch.</span></h1><p class="lead">An experimental desktop browser for Linux and Windows, built around Kaze’s own Rust engine. Try the preview and see which parts of the web it supports.</p>
-<div class="actions"><a class="button primary" href="#download">Choose a download</a><a class="button" href="#guide">Read the guides</a></div>
-<div class="stateline"><span class="tag">v0.1.92</span><span class="tag">Linux</span><span class="tag">Windows x64</span></div></div>
-<figure class="plate"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>kaze:home</span></div><div class="illustration"><svg viewBox="0 0 410 258" aria-hidden="true" focusable="false">
-<path d="M-25 200C68 128 157 219 252 160C311 125 347 62 435 72V275H-25Z" fill="#b4d392"/>
-<path d="M-25 223C84 166 159 251 264 199C339 161 376 116 435 115V275H-25Z" fill="#7aa980"/>
-<path d="M-25 256C106 201 176 268 261 237C344 206 390 169 435 169V275H-25Z" fill="#3e7461"/>
-<circle cx="111" cy="84" r="27" fill="#f5efb9"/><g fill="none" stroke="#396656" stroke-linecap="round" stroke-width="3"><path d="M171 102h111a17 17 0 1 0-17-17M152 124h184M220 146h68a14 14 0 1 1-14 14"/></g>
-</svg></div><figcaption>Illustration of the browser window</figcaption></figure></section>
-<section id="features" class="section shell"><span class="kicker">Features</span><h2>A browser you can explore</h2><div class="cards"><article class="card"><span class="kicker">01 / ENGINE</span><h3>An independent engine</h3><p>HTML, CSS, JavaScript and layout run in Kaze’s own engine. Website compatibility is still partial.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/platform.md">Support map</a></article><article class="card"><span class="kicker">02 / BROWSING</span><h3>Desktop essentials</h3><p>Tabs, bookmarks, downloads, private windows and a separate worker for page processing.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/browsing.md">Everyday browsing</a></article><article class="card"><span class="kicker">03 / MEDIA</span><h3>Experimental calls</h3><p>Opt in to test WebRTC with a compatible page and a configured relay. General conferencing compatibility is not promised.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/webrtc.md">Media guide</a></article></div></section>
-<section id="download" class="downloads"><div class="shell"><span class="kicker">Downloads</span><h2>Choose your download</h2><p class="short">Experimental preview v0.1.92. Check the full SHA-256 before opening a download. The Windows installer is unsigned.</p><div class="cards"><article class="card"><h3>AppImage</h3><p>Portable Linux x86-64 build.</p><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/KazeBrowser-0.1.92-x86_64.AppImage">Download AppImage</a></article><article class="card"><h3>Debian / Ubuntu</h3><p>Linux amd64 package.</p><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/kaze-browser_0.1.92_amd64.deb">Download .deb</a></article><article class="card"><h3>Windows x64</h3><p>Installer with the accompanying runtime.</p><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/KazeBrowser-0.1.92-Windows-x64.exe">Download .exe</a></article></div><p class="notes">Linux and Windows packages passed startup and rendering smoke tests. Real microphones, cameras and conferencing sites are not part of that result.<br><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/SHA256SUMS">SHA-256 checksums</a> · <a href="https://github.com/zenskypj/Kaze/releases/tag/v0.1.92">Release notes</a></p></div></section>
-<section id="guide" class="section shell"><span class="kicker">Documentation</span><h2>Read the documentation</h2><div class="cards"><article class="card"><h3>Get started</h3><p>Installation, checksum verification and which build to choose.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/getting-started.md">Getting started</a></article><article class="card"><h3>Browse and troubleshoot</h3><p>Shortcuts, site permissions, PDF, WebRTC and troubleshooting.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/README.md">User guide index</a></article><article class="card"><h3>Work on the engine</h3><p>Process boundaries, code map, CLI fixtures and the release workflow.</p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/architecture.md">Architecture</a></article></div></section></main>
-<footer><div class="shell"><span>Kaze Browser · ZenSky Project</span><span><a href="https://github.com/zenskypj/Kaze">GitHub</a> · <a href="https://github.com/zenskypj/Kaze/issues">Report an issue</a> · <a href="https://github.com/zenskypj/Kaze/tree/main/docs">English docs</a></span></div></footer>
-</body></html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Kaze is an experimental web browser for Linux and Windows. Its HTML, CSS, and JavaScript engine is written in Rust.">
+<title>Kaze Browser</title>
+<link rel="icon" type="image/png" href="../assets/kaze-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="alternate" hreflang="ja" href="../">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="../"><img src="../assets/kaze-icon.png" width="32" height="32" alt="">Kaze Browser</a>
+    <nav aria-label="Main navigation">
+      <a href="#download">Download</a>
+      <a href="#guide">Documentation</a>
+      <a href="https://github.com/zenskypj/Kaze">GitHub</a>
+      <a href="../">日本語</a>
+    </nav>
+  </div>
+</header>
+<main id="main" class="wrap">
+  <div class="overview">
+    <div>
+      <h1>Kaze Browser</h1>
+      <p>Kaze is an experimental web browser for Linux and Windows. Its HTML, CSS, and JavaScript engine is written in Rust.</p>
+      <p>Some websites may not display or work correctly. See the compatibility guide before relying on it for everyday use.</p>
+      <p><a href="https://github.com/zenskypj/Kaze/blob/main/docs/platform.md">Web platform support</a></p>
+    </div>
+    <section class="downloads" id="download">
+      <h2>Download v0.1.92</h2>
+      <ul><li><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/KazeBrowser-0.1.92-x86_64.AppImage">Linux x86-64 · AppImage</a></li><li><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/kaze-browser_0.1.92_amd64.deb">Debian / Ubuntu amd64 · deb</a></li><li><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/KazeBrowser-0.1.92-Windows-x64.exe">Windows x64 · Installer</a></li></ul>
+      <p class="muted notes">This is a prerelease. The Windows installer is unsigned.</p>
+      <p class="muted"><a href="https://github.com/zenskypj/Kaze/releases/download/v0.1.92/SHA256SUMS">SHA-256 checksums</a> · <a href="https://github.com/zenskypj/Kaze/releases/tag/v0.1.92">Release notes</a></p>
+    </section>
+  </div>
+  <section id="guide" class="guide">
+    <h2>Documentation</h2>
+    <ul><li><a href="https://github.com/zenskypj/Kaze/blob/main/docs/getting-started.md">Getting started</a></li><li><a href="https://github.com/zenskypj/Kaze/blob/main/docs/browsing.md">Everyday browsing</a></li><li><a href="https://github.com/zenskypj/Kaze/blob/main/docs/webrtc.md">Media and WebRTC</a></li><li><a href="https://github.com/zenskypj/Kaze/blob/main/docs/architecture.md">Architecture and developer guide</a></li><li><a href="https://github.com/zenskypj/Kaze/blob/main/docs/README.md">All documentation</a></li></ul>
+  </section>
+</main>
+<footer><div class="wrap">ZenSky Project · <a href="https://github.com/zenskypj/Kaze/issues">Report a problem</a></div></footer>
+</body>
+</html>
