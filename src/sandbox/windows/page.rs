@@ -40,6 +40,20 @@ pub(crate) fn initialize_page_worker(arguments: &[OsString]) -> io::Result<&[OsS
     restriction::restrict()?;
     let profile = Profile::derive(PAGE_PROFILE)?;
     restriction::require_profile(unsafe { GetCurrentProcess() }, null_mut(), profile.0)?;
+    // AppContainer can rewrite TEMP/GetTempPath under its own LocalAppData.
+    // Keep Rust temporary files inside the exact directory the parent created
+    // and will remove, without changing its ACL or granting any new capability.
+    let temporary = std::env::var_os("KAZE_WORKER_TEMP")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other("missing parent-provided worker temp path"))?;
+    if !existing_directory(&temporary)? {
+        return Err(io::Error::other(
+            "parent-provided worker temp directory is missing",
+        ));
+    }
+    tempfile::env::override_temp_dir(&temporary)
+        .map_err(|_| io::Error::other("worker temp path is already initialized"))?;
     helper_broker::connect(arguments)
 }
 
@@ -408,7 +422,7 @@ pub fn run_probe(arguments: &[OsString]) -> io::Result<()> {
     let created = directory.join("created.txt");
     fs::write(&created, b"worker")
         .map_err(|error| io::Error::other(format!("write probe file {created:?}: {error}")))?;
-    let temp = std::env::temp_dir().join("page-temp-probe.txt");
+    let temp = tempfile::env::temp_dir().join("page-temp-probe.txt");
     fs::write(&temp, b"temporary").map_err(|error| {
         io::Error::other(format!("write temporary probe file {temp:?}: {error}"))
     })?;

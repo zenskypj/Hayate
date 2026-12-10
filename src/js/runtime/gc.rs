@@ -315,6 +315,8 @@ impl Realm {
         self.promises.trace(mark);
         self.site_permissions.trace(mark);
         self.media_capture.trace(mark);
+        #[cfg(any(target_os = "linux", windows))]
+        self.rtc_peer.trace(mark);
         self.modules.trace(mark);
         self.timers.trace(mark);
         self.workers.trace(mark);

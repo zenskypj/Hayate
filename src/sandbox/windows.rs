@@ -42,6 +42,8 @@ use windows_sys::Win32::{
 };
 
 mod helper_broker;
+mod media_codec;
+pub use media_codec::{WindowsCodec, WindowsCodecFrame, WindowsCodecMode};
 mod page;
 mod restriction;
 
@@ -264,6 +266,7 @@ pub fn prepare_installed_worker() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("expected the Kaze installation directory"))?;
     let profile = Profile::open(PROFILE)?;
     grant_runtime(bin, root, &exe, &profile)?;
+    media_codec::prepare(bin, root)?;
     page::prepare_installed_worker(bin, root, &exe)?;
     let probe = crate::sandbox::capture(
         &["--tokenize-css".into(), "-".into()],
@@ -494,6 +497,7 @@ fn environment_block(
         }
     }
     for (key, value) in [
+        ("KAZE_WORKER_TEMP=", temp.as_slice()),
         ("LOCALAPPDATA=", local.as_slice()),
         ("SystemRoot=", windows),
         ("TEMP=", temp.as_slice()),

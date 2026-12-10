@@ -34,3 +34,39 @@ non-sensitive camera scene; do not send or upload the captured media.
 The C conversion unit test is hardware-independent:
 `cc -Wall -Wextra -Werror tools/test_windows_media_samples.c -o /tmp/kaze-media-samples && /tmp/kaze-media-samples`.
 A cross-build or a no-device Wine smoke test does not verify a Windows device.
+
+## Fixed-format Windows H.264 codec bridge
+
+Separately from capture, the signed-in browser can start one H.264 transform per
+direction using `sandbox::WindowsCodec::start(WindowsCodecMode::{Encode,Decode})`.
+Start on a background thread. It can take five seconds or fail if the installed
+OS lacks a synchronous Media Foundation H.264 MFT or disallows it in a restricted
+worker. No unrestricted fallback exists. The worker opens no devices or sockets.
+
+The installed helper is `bin/kaze-media-codec.exe encode|decode`. Production
+refuses direct launch outside an AppContainer job. The parent creates a dedicated
+zero-capability AppContainer, assigns a kill-on-close job, verifies the SID/job
+before resuming the process, and inherits only the three stdio handles. The
+codec-only job permits one process, caps memory at 256 MiB and CPU at 15%, and
+has a two-hour wall-clock limit. Existing CSS/page sandbox limits are unchanged.
+Drop the instance at track removal, document invalidation or permission revocation.
+
+After Media Foundation negotiation the helper writes four bytes `KMC1` to stdout.
+Both pipes then carry `u32le size, i64le presentation timestamp (100 ns), size bytes`.
+Encode input/decode output is 320×240 RGB24; compressed data is one Annex-B H.264
+access unit (max 512 KiB), not RTP. The helper requests baseline at 8 fps. MFTs
+that retain encoder input are drained and restarted rather than delivering stale
+camera frames; this may increase bandwidth. Do not advertise a negotiated H.264
+profile without checking the actual emitted SPS. Treat corrupt, unsupported or
+changed formats as track errors. Calls to `try_write` and `try_read` are bounded
+and nonblocking after startup. The caller must packetize/depacketize RTP, handle
+backpressure, authorization, shutdown, and ensure a compatible remote codec.
+
+For a hardware-independent developer test, compile `packaging/media-codec.c` with
+the installer's flags plus `-DKAZE_SYNTHETIC_CODEC_TEST` **only for the test
+binary**. Run `python tools/test_windows_media_codec.py [--wine wine] TEST.exe`.
+A separate check with the production build and `--production-refuses-unconfined`
+must reject direct execution. Windows job parameters have a target-specific Rust
+test, `installed_codec_job_enforces_limits`. Passing synthetic Wine tests does not
+establish actual AppContainer MFT activation or interoperability with another browser
+on Windows; both must be checked on a supported Windows installation.

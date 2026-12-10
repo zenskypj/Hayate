@@ -1,6 +1,9 @@
 //! Page loading and the document owned by a browsing context.
+pub(crate) mod rtc_audio_io;
 
 mod apps;
+#[cfg(any(target_os = "linux", windows))]
+mod audio_g711;
 mod cache;
 pub(crate) mod cookies;
 pub(crate) mod download;
@@ -15,6 +18,26 @@ mod internal;
 mod paint_resources;
 pub(crate) mod permissions;
 mod referrer;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod rtc;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_audio;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod rtc_document;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod rtc_linux_codec;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_managed;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_network;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_relay_runtime;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_tracks;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_video;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod rtc_wire;
 pub(crate) mod script_policy;
 pub mod settings;
 mod social_embeds;
@@ -265,6 +288,10 @@ impl Page {
         self.document.site_permission_delay()
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn rtc_data_bridge_active(&self) -> bool {
+        self.document.rtc_data_bridge_active()
+    }
     pub(crate) fn has_site_permission_requests(&self) -> bool {
         self.document.has_site_permission_requests()
     }

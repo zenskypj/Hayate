@@ -42,6 +42,8 @@ enum Request {
     Open {
         tab: u64,
         zoom: u16,
+        #[serde(default)]
+        rtc_loopback_origin: Option<String>,
     },
     Close {
         tab: u64,
@@ -173,6 +175,7 @@ struct Mailboxes {
 
 struct Connection {
     requests: mpsc::Sender<Request>,
+    rtc_video_queued: AtomicBool,
     mail: Mutex<Mailboxes>,
     cookies: Arc<crate::browser::cookies::CookieJar>,
     private_storage: Option<Arc<storage::Store>>,
@@ -187,7 +190,22 @@ fn unavailable() -> io::Error {
 
 impl Connection {
     fn send(&self, request: Request) -> io::Result<()> {
-        self.requests.send(request).map_err(|_| unavailable())
+        let is_video = matches!(
+            &request,
+            Request::Action {
+                command: Command::RtcVideoFrame { .. },
+                ..
+            }
+        );
+        if is_video && self.rtc_video_queued.swap(true, Ordering::AcqRel) {
+            return Ok(()); // Latest frames may be dropped under backpressure.
+        }
+        self.requests.send(request).map_err(|_| {
+            if is_video {
+                self.rtc_video_queued.store(false, Ordering::Release);
+            }
+            unavailable()
+        })
     }
 
     fn close(&self) {
@@ -309,6 +327,7 @@ impl Client {
         let (requests, outgoing) = mpsc::channel();
         let connection = Arc::new(Connection {
             requests,
+            rtc_video_queued: AtomicBool::new(false),
             mail: Mutex::new(Mailboxes::default()),
             cookies,
             private_storage,
@@ -355,6 +374,16 @@ impl Client {
                         }
                         return;
                     }
+                    if matches!(
+                        request,
+                        Request::Action {
+                            command: Command::RtcVideoFrame { .. },
+                            ..
+                        }
+                    ) && let Some(writer) = writer.upgrade()
+                    {
+                        writer.rtc_video_queued.store(false, Ordering::Release);
+                    }
                 }
             })?;
         let expected_pid = client.process.id();
@@ -393,7 +422,11 @@ impl Client {
             tab,
             connection: Arc::clone(&self.connection),
         };
-        tab.connection.send(Request::Open { tab: tab.tab, zoom })?;
+        tab.connection.send(Request::Open {
+            tab: tab.tab,
+            zoom,
+            rtc_loopback_origin: crate::browser::rtc_document::configured_origin(),
+        })?;
         self.opened = true;
         Ok((tab, receiver))
     }
@@ -420,6 +453,10 @@ impl CommandSender {
 }
 
 impl Tab {
+    pub(super) fn is_closed(&self) -> bool {
+        self.connection.mail.lock().map_or(true, |m| m.closed)
+    }
+
     pub(super) fn sender(&self) -> CommandSender {
         CommandSender {
             tab: self.tab,
@@ -589,6 +626,7 @@ impl Drop for RemoteDownload {
 
 struct WorkerTab {
     actions: Arc<mpsc::Sender<Command>>,
+    rtc_video_pending: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
     agent_cancel: Option<(u64, Arc<AtomicBool>)>,
     paint: mpsc::SyncSender<()>,
@@ -845,7 +883,12 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                     let _ = sender.send(value);
                 }
             }
-            Request::Open { tab, zoom } if !assigned => {
+            Request::Open {
+                tab,
+                zoom,
+                rtc_loopback_origin,
+            } if !assigned => {
+                crate::browser::rtc_document::configure_worker(rtc_loopback_origin);
                 assigned = true;
                 let (actions, views) = session::start(network.new_tab(), zoom)?;
                 let frame = Arc::new(Mutex::new(None::<Arc<Frame>>));
@@ -934,6 +977,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                     tab,
                     WorkerTab {
                         actions,
+                        rtc_video_pending: Arc::default(),
                         cancel: None,
                         agent_cancel: None,
                         paint,
@@ -957,6 +1001,14 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
             }
             Request::Action { tab, mut command } => {
                 if let Some(worker) = tabs.get_mut(&tab) {
+                    if let Command::RtcVideoFrame { permit, .. } = &mut command {
+                        if worker.rtc_video_pending.swap(true, Ordering::AcqRel) {
+                            continue;
+                        }
+                        *permit = Some(session::RtcFramePermit(Arc::clone(
+                            &worker.rtc_video_pending,
+                        )));
+                    }
                     worker.prepare(&mut command);
                     if worker.actions.send(command).is_err() {
                         tabs.remove(&tab);
@@ -1013,6 +1065,7 @@ mod tests {
             (
                 Arc::new(Connection {
                     requests,
+                    rtc_video_queued: AtomicBool::new(false),
                     mail: Mutex::default(),
                     cookies,
                     private_storage: None,
@@ -1074,6 +1127,7 @@ mod tests {
             (
                 Arc::new(Connection {
                     requests,
+                    rtc_video_queued: AtomicBool::new(false),
                     mail: Mutex::default(),
                     cookies: Arc::default(),
                     private_storage,
@@ -1181,7 +1235,11 @@ with open(received,'wb') as output:
         let packet = std::fs::read(received).unwrap();
         assert!(matches!(
             serde_json::from_slice::<Request>(&packet).unwrap(),
-            Request::Open { tab: 1, zoom: 125 }
+            Request::Open {
+                tab: 1,
+                zoom: 125,
+                ..
+            }
         ));
     }
 
@@ -1190,6 +1248,7 @@ with open(received,'wb') as output:
         let (requests, incoming) = mpsc::channel();
         let connection = Arc::new(Connection {
             requests,
+            rtc_video_queued: AtomicBool::new(false),
             mail: Mutex::new(Mailboxes::default()),
             cookies: Arc::default(),
             private_storage: None,
@@ -1234,6 +1293,7 @@ with open(received,'wb') as output:
         let (paint, _) = mpsc::sync_channel(1);
         let mut tab = WorkerTab {
             actions: Arc::new(actions),
+            rtc_video_pending: Arc::default(),
             cancel: None,
             agent_cancel: None,
             paint,

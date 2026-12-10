@@ -35,6 +35,8 @@ mod properties;
 mod proxy;
 pub(super) mod regexp;
 mod resumable;
+#[cfg(any(target_os = "linux", windows))]
+mod rtc_peer;
 mod screen;
 mod sequence_methods;
 mod site_permissions;
@@ -269,6 +271,8 @@ enum Native {
     IntlSegmenter(intl::segmenter::Method),
     Path2D(dom::path2d::Method),
     Animation(dom::animation::Method),
+    #[cfg(any(target_os = "linux", windows))]
+    RtcCaptureKind,
     WebSocket(websocket::Method),
     MutationObserver(dom::mutation_observer::Method),
     ResizeObserver(dom::resize_observer::Method),
@@ -615,6 +619,8 @@ pub struct Realm {
     promises: promises::Host,
     site_permissions: site_permissions::State,
     media_capture: media_capture::State,
+    #[cfg(any(target_os = "linux", windows))]
+    rtc_peer: rtc_peer::State,
     modules: modules::Modules,
     fetch: Option<fetch::Host>,
     fetch_bodies: fetch::RetainedBodies,
@@ -745,6 +751,8 @@ impl Realm {
             joining_arrays: HashSet::new(),
             site_permissions: site_permissions::State::default(),
             media_capture: media_capture::State::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            rtc_peer: rtc_peer::State::default(),
             promises: promises::Host::default(),
             modules: modules::Modules::default(),
             fetch: None,
@@ -4350,6 +4358,10 @@ impl Realm {
             Native::IntlSegmenter(method) => self.segmenter_native(method, receiver, arguments),
             Native::Path2D(method) => self.path2d_native(method, receiver, arguments),
             Native::Animation(method) => self.animation_native(method, receiver, arguments),
+            #[cfg(any(target_os = "linux", windows))]
+            Native::RtcCaptureKind => Ok(self
+                .rtc_capture_ref(&first())
+                .map_or(Value::Null, |(_, k)| Value::String(k.name().into()))),
             Native::WebSocket(method) => self.websocket_native(method, receiver, arguments),
             Native::Uri(method) => self.uri_native(method, first()),
             Native::BigInt(method) => self.bigint_native(method, receiver, arguments),

@@ -53,7 +53,10 @@ pub(crate) use windows::{
     start_page_worker,
 };
 #[cfg(windows)]
-pub use windows::{check_installed_page_worker, prepare_installed_worker, run_page_probe};
+pub use windows::{
+    WindowsCodec, WindowsCodecFrame, WindowsCodecMode, check_installed_page_worker,
+    prepare_installed_worker, run_page_probe,
+};
 
 #[cfg(windows)]
 pub fn restrict() -> io::Result<()> {

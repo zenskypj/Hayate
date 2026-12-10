@@ -170,6 +170,12 @@ impl ScriptPage {
 }
 
 impl Realm {
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn rtc_trusted_activation(&self) -> bool {
+        self.site_permissions
+            .gesture
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    }
     pub(super) fn activate_site_permissions(&mut self) {
         self.site_permissions.gesture = Some(Instant::now());
     }

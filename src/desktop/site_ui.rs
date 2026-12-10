@@ -473,6 +473,10 @@ impl State {
                     && capture.id == track
                 {
                     capture.stop(kind);
+                    let ended = owner.clone();
+                    if let Some(host) = self.rtc_capture_host(&ended) {
+                        host.end_capture(ended.tab, ended.version, ended.document, track, kind);
+                    }
                 }
                 self.permission_reply(&target, request.id, Outcome::Complete);
                 return;
@@ -772,9 +776,67 @@ impl State {
             .find(|tab| Target::for_tab(tab).is_some_and(|target| target.same_document(owner)))
     }
 
+    pub(super) fn rtc_capture_granted(
+        &self,
+        tab: u64,
+        version: u64,
+        document: u64,
+        track: u64,
+        kind: Kind,
+    ) -> Option<u64> {
+        self.site_permissions
+            .capture
+            .as_ref()
+            .filter(|(owner, capture)| {
+                owner.tab == tab
+                    && owner.document == document
+                    && self.tabs.iter().any(|t| {
+                        t.id == tab && t.version == version && t.permission_document == document
+                    })
+                    && capture.id == track
+                    && capture.ready
+                    && capture.live().any(|live| live == kind)
+                    && self
+                        .current()
+                        .and_then(|idx| Target::for_tab(&self.tabs[idx]))
+                        .is_some_and(|current| current.same_document(owner))
+                    && self.site_permissions.book.decision(&owner.origin, kind) == Decision::Allow
+            })
+            .map(|(owner, _)| owner.version)
+    }
+
+    fn rtc_capture_host(
+        &mut self,
+        owner: &Target,
+    ) -> Option<&mut crate::browser::rtc_document::Document> {
+        let tab = self.tabs.iter_mut().find(|tab| {
+            tab.id == owner.tab
+                && tab.permission_document == owner.document
+                && Target::for_tab(tab).is_some_and(|target| target.same_document(owner))
+        })?;
+        let (version, document, host) = tab.rtc_host.as_mut()?;
+        (*version == tab.version && *document == owner.document).then_some(host)
+    }
+
+    pub(super) fn end_rtc_capture_for_tab(&mut self, tab: u64) {
+        if self
+            .site_permissions
+            .capture
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.tab == tab)
+        {
+            self.end_device_capture();
+        }
+    }
+
     fn end_device_capture(&mut self) {
         self.site_permissions.hide_capture_indicator();
         if let Some((owner, capture)) = self.site_permissions.capture.take() {
+            if let Some(host) = self.rtc_capture_host(&owner) {
+                for kind in capture.live() {
+                    host.end_capture(owner.tab, owner.version, owner.document, capture.id, kind);
+                }
+            }
             if !capture.ready {
                 self.capture_reply(&owner, capture.id, Outcome::Denied);
             } else if let Some(tab) = self.capture_tab(&owner) {
@@ -833,6 +895,16 @@ impl State {
             }
         }
         let (samples, ended) = capture.poll();
+        if let Some(host) = self.rtc_capture_host(&owner) {
+            for kind in &ended {
+                host.end_capture(owner.tab, owner.version, owner.document, capture.id, *kind);
+            }
+            for sample in &samples {
+                if !ended.contains(&sample.kind) {
+                    host.submit_capture(owner.tab, owner.version, owner.document, sample);
+                }
+            }
+        }
         if let Some(tab) = self.capture_tab(&owner) {
             for sample in samples {
                 let _ = tab.commands.send(Command::MediaSample {

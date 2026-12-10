@@ -351,6 +351,12 @@ def main():
             "-lmf", "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lole32", "-luuid")
         if list(dependencies(media, args.msys_prefix, args.objdump, [])):
             raise ValueError("The media capture helper must use only Windows system DLLs")
+        codec = payload / "bin/kaze-media-codec.exe"
+        run(args.cc, "-Os", "-static", "-Wall", "-Wextra", "-Werror",
+            ROOT / "packaging/media-codec.c", "-o", codec,
+            "-lmf", "-lmfplat", "-lmfuuid", "-lole32", "-luuid", "-ladvapi32")
+        if list(dependencies(codec, args.msys_prefix, args.objdump, [])):
+            raise ValueError("The media codec must use only Windows system DLLs")
         nsis_notice = nsis.parent / "doc/nsis/copyright"
         if nsis_notice.is_file():
             shutil.copyfile(nsis_notice, payload / "licenses/NSIS.txt")

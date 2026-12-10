@@ -17,6 +17,7 @@ use super::{
     Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value, dom::ScriptPage,
 };
 
+pub(super) const REMOTE_TRACK: u64 = 1 << 63;
 const RECORDING_LIMIT: usize = AUDIO_RATE as usize * 2 * 120;
 
 #[derive(Clone, Copy, Debug)]
@@ -181,9 +182,18 @@ impl Realm {
             })))?;
             self.objects[id.0].prototype = self.media_capture.track;
             self.media_capture.captures.insert((capture, kind), id);
-            let (kind_name, label) = match kind {
+            let (kind_name, local_label) = match kind {
                 Kind::Camera => ("video", "Camera"),
                 _ => ("audio", "Microphone"),
+            };
+            let label = if capture & REMOTE_TRACK != 0 {
+                if kind == Kind::Camera {
+                    "Remote video"
+                } else {
+                    "Remote audio"
+                }
+            } else {
+                local_label
             };
             for (key, value) in [
                 ("kind", Value::String(kind_name.into())),
@@ -199,6 +209,28 @@ impl Realm {
             }
             tracks.push(id);
         }
+        if capture & REMOTE_TRACK != 0
+            && let Some(&stream) = self.media_capture.streams.get(&capture)
+        {
+            // A later remote SSRC can replace an ended track while its sibling
+            // remains live. Keep at most the two native active track identities;
+            // old JS references remain ended, never reused for a new source.
+            let active = self
+                .media_capture
+                .captures
+                .iter()
+                .filter_map(|((owner, _), id)| (*owner == capture).then_some(*id))
+                .collect::<Vec<_>>();
+            let ObjectKind::Capture(obj) = &mut self.objects[stream.0].kind else {
+                unreachable!()
+            };
+            let Object::Stream(existing) = obj.as_mut() else {
+                unreachable!()
+            };
+            existing.retain(|id| active.contains(id));
+            existing.extend(tracks);
+            return Ok(Value::Object(stream));
+        }
         let stream = self.object(ObjectKind::Capture(Box::new(Object::Stream(tracks))))?;
         self.objects[stream.0].prototype = self.media_capture.stream;
         self.set_property(
@@ -211,6 +243,41 @@ impl Realm {
         Ok(Value::Object(stream))
     }
 
+    pub(super) fn rtc_remote_track(
+        &mut self,
+        peer: u32,
+        kind: Kind,
+    ) -> RuntimeResult<Option<(Value, Value)>> {
+        let owner = REMOTE_TRACK | u64::from(peer);
+        if self.media_capture.captures.contains_key(&(owner, kind)) {
+            return Ok(None);
+        }
+        let stream = self.new_capture_stream(
+            owner,
+            CaptureRequest {
+                audio: kind == Kind::Microphone,
+                video: kind == Kind::Camera,
+            },
+        )?;
+        let track = self.media_capture.captures[&(owner, kind)];
+        Ok(Some((Value::Object(track), stream)))
+    }
+    fn remote_audio_owner(&self, node: NodeId) -> Option<u32> {
+        let stream = *self.media_capture.preview.get(&node)?;
+        let track = self.stream_track(Value::Object(stream), Kind::Microphone)?;
+        let (
+            _,
+            Object::Track {
+                capture,
+                live: true,
+                ..
+            },
+        ) = self.object_capture(Value::Object(track)).ok()?
+        else {
+            return None;
+        };
+        (capture & REMOTE_TRACK != 0).then_some(*capture as u32)
+    }
     fn object_capture(&self, value: Value) -> Result<(ObjectId, &Object), Error> {
         if let Value::Object(id) = value
             && let ObjectKind::Capture(object) = &self.objects[id.0].kind
@@ -274,8 +341,33 @@ impl Realm {
                 return Err(media_error("video receiver required").into());
             };
             let document = &self.dom.as_ref().unwrap().document;
-            if !crate::html::forms::is_html(document.node(node), "video") {
+            if !crate::html::forms::is_html(document.node(node), "video")
+                && !crate::html::forms::is_html(document.node(node), "audio")
+            {
                 return Err(media_error("video receiver required").into());
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            if let Some(peer) = self.remote_audio_owner(node) {
+                if matches!(method, Method::PauseVideo) {
+                    self.media_capture.paused.insert(node);
+                    let _ = self.rtc_playout_request(peer, false)?;
+                    return Ok(Value::Undefined);
+                }
+                if !self.rtc_trusted_activation()
+                    || self
+                        .property(&Value::Object(receiver), &"muted".into())
+                        .truthy()
+                {
+                    let p = self.host_promise()?;
+                    let error = self.dom_exception(
+                        "NotAllowedError".into(),
+                        "Remote audio requires an unmuted user-initiated play".into(),
+                    )?;
+                    self.settle(p, error, true);
+                    return Ok(Value::Object(p));
+                }
+                self.media_capture.paused.remove(&node);
+                return self.rtc_playout_request(peer, true);
             }
             if matches!(method, Method::PauseVideo) {
                 self.media_capture.paused.insert(node);
@@ -390,7 +482,7 @@ impl Realm {
             return None;
         };
         tracks.iter().copied().find(|&track| matches!(
-            self.object_capture(Value::Object(track)), Ok((_, Object::Track { kind, .. })) if *kind == requested
+            self.object_capture(Value::Object(track)), Ok((_, Object::Track { kind, live:true,.. })) if *kind == requested
         ))
     }
 
@@ -417,6 +509,10 @@ impl Realm {
     }
 
     pub(super) fn set_video_stream(&mut self, node: NodeId, value: Value) -> RuntimeResult<()> {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(peer) = self.remote_audio_owner(node) {
+            let _ = self.rtc_playout_request(peer, false)?;
+        }
         self.media_capture.paused.remove(&node);
         if value.nullish() {
             self.media_capture.preview.remove(&node);
@@ -464,7 +560,12 @@ impl Realm {
             self.set_property(stream, "active".into(), Value::Boolean(false))?;
             self.fire_event(stream, "inactive", false, None, &[], true);
         }
-        if local {
+        #[cfg(any(target_os = "linux", windows))]
+        if capture & REMOTE_TRACK != 0 && kind == Kind::Microphone && self.rtc_peer.handle_active()
+        {
+            let _ = self.rtc_playout_request(capture as u32, false);
+        }
+        if local && capture & REMOTE_TRACK == 0 {
             self.stop_device_capture(capture, kind);
         }
         self.set_property(id, "readyState".into(), Value::String("ended".into()))?;

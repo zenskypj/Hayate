@@ -35,6 +35,12 @@ pub(super) enum Action {
     ReloadUncached,
 }
 
+pub(super) struct RtcFramePermit(pub(super) Arc<AtomicBool>);
+impl Drop for RtcFramePermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Command {
     AgentPage {
@@ -69,6 +75,19 @@ pub(super) enum Command {
         version: u64,
         document: u64,
         sample: crate::browser::permissions::CaptureSample,
+    },
+    RtcVideoFrame {
+        version: u64,
+        document: u64,
+        peer: u32,
+        rgb: String,
+        #[serde(skip)]
+        permit: Option<RtcFramePermit>,
+    },
+    RtcEvent {
+        version: u64,
+        document: u64,
+        json: String,
     },
     MediaEnded {
         version: u64,
@@ -225,6 +244,10 @@ pub(super) struct View {
     pub document_id: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub site_permission_requests: Vec<crate::browser::permissions::Request>,
+    // The receiving browser owns this view's version and document generation;
+    // the payload cannot address another tab or carry a native peer handle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rtc_requests: Vec<String>,
     pub validation_message: Option<(Rect, String)>,
     pub version: u64,
     pub url: String,
@@ -459,6 +482,8 @@ impl Session {
             page.has_pending_images()
                 .then_some(Duration::from_millis(35)),
             page.site_permission_delay(),
+            page.rtc_data_bridge_active()
+                .then_some(Duration::from_millis(35)),
             page.has_site_permission_requests()
                 .then_some(Duration::ZERO),
             page.next_timer_delay(),
@@ -522,6 +547,13 @@ impl Session {
             if page.has_site_permission_requests() {
                 self.emit(None, None, false);
             }
+        }
+        if self
+            .page
+            .as_mut()
+            .is_some_and(|p| p.scripts().has_rtc_request())
+        {
+            self.emit(None, None, false);
         }
         self.poll_extension_install();
     }
@@ -717,6 +749,34 @@ impl Session {
                     && let Some(page) = &mut session.page
                     && page.scripts().receive_capture_sample(sample)
                 {
+                    session.render(None, false);
+                }
+            }
+            Command::RtcVideoFrame {
+                version: _,
+                document,
+                peer,
+                rgb,
+                permit: _permit,
+            } => {
+                if document == session.document
+                    && let Some(p) = &mut session.page
+                    && p.scripts().receive_rtc_video_frame(peer, rgb)
+                {
+                    session.render(None, false);
+                }
+            }
+            Command::RtcEvent {
+                version: _,
+                document,
+                json,
+            } => {
+                if document == session.document
+                    && json.len() <= 128 * 1024
+                    && let Some(page) = &mut session.page
+                    && page.scripts().dispatch_rtc_event(&json).is_ok()
+                {
+                    // JS promises or event handlers can schedule follow-up work.
                     session.render(None, false);
                 }
             }
@@ -2581,6 +2641,13 @@ impl Session {
             site_permission_requests: self.page.as_mut().map_or_else(Vec::new, |page| {
                 page.scripts().take_site_permission_requests()
             }),
+            rtc_requests: self.page.as_mut().map_or_else(Vec::new, |page| {
+                // At most 4 bounded requests per IPC view; never drain an
+                // arbitrary page queue into a single worker message.
+                std::iter::from_fn(|| page.scripts().take_rtc_request().ok().flatten())
+                    .take(4)
+                    .collect()
+            }),
             validation_message,
             version: self.version,
             url: self.address.clone(),
@@ -2895,6 +2962,50 @@ mod history_tests {
         net::TcpListener,
     };
 
+    #[test]
+    fn rtc_events_follow_live_document_across_click_version_not_navigation() {
+        let net = Network::default();
+        let (tx, _rx) = mpsc::channel();
+        let mut session = Session::new(tx, net.clone(), 100);
+        session.page = Some(
+            net.load(Url::parse("kaze:home").unwrap(), &AtomicBool::new(false))
+                .unwrap(),
+        );
+        let doc = session.document;
+        let p = session.page.as_mut().unwrap().scripts();
+        p.enable_rtc_data_bridge().unwrap();
+        p.evaluate("document.body.innerHTML='<div>stay</div>';const pc=new RTCPeerConnection();let trackCount=0;pc.ontrack=()=>{trackCount++;};").unwrap();
+        session.handle(Command::Click {
+            x: 0.0,
+            y: 0.0,
+            input: PointerClick::default(),
+            version: 42,
+            scroll: 0.0,
+            cancel: Arc::default(),
+        });
+        assert_eq!(session.version, 42);
+        assert_eq!(session.document, doc);
+        session.handle(Command::RtcEvent {
+            version: 1,
+            document: doc,
+            json: r#"{"peer":1,"id":0,"kind":"remoteTrack","value":"camera"}"#.into(),
+        });
+        session.handle(Command::RtcEvent {
+            version: 42,
+            document: doc.wrapping_add(1),
+            json: r#"{"peer":1,"id":0,"kind":"remoteTrack","value":"microphone"}"#.into(),
+        });
+        assert_eq!(
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate("trackCount")
+                .unwrap(),
+            Value::Number(1.0)
+        );
+    }
     #[test]
     fn forms_picker_cancel_read_failure_and_stale_reply_preserve_existing_files() {
         let network = Network::default();

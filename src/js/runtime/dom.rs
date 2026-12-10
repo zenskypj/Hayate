@@ -963,6 +963,9 @@ impl ScriptPage {
             .as_ref()
             .map_or_else(Default::default, |(fetch, _)| fetch.preferences());
         realm.install_dom(user_agent, preferences.clone());
+        realm
+            .evaluate(include_str!("rtc_signaling.js"))
+            .expect("built-in WebRTC signaling types");
         realm.dom.as_mut().unwrap().character_set = loader.character_set();
         realm.site_permissions.enabled = loader.site_permissions();
         realm.site_permissions.blocked = loader.blocked_site_permissions();
@@ -977,6 +980,15 @@ impl ScriptPage {
                 .unwrap()
                 .location
                 .clone_from(fetch.document_url());
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if loader.frame_window().is_none()
+            && let Some((fetch, _)) = &web
+            && crate::browser::rtc_document::worker_origin_allows(fetch.document_url())
+        {
+            realm
+                .install_rtc_data_bridge()
+                .expect("built-in RTC data bridge");
         }
         if let Some((frame, url)) = loader.frame_window() {
             realm.attach_frame_window(frame, url, false);
@@ -3260,11 +3272,21 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         Ok(match name.as_str() {
-            "srcObject" if forms::is_html(entry, "video") => self.get_video_stream(node),
-            "play" | "pause" if forms::is_html(entry, "video") => {
+            "srcObject" if forms::is_html(entry, "video") || forms::is_html(entry, "audio") => {
+                self.get_video_stream(node)
+            }
+            "play" | "pause"
+                if forms::is_html(entry, "video")
+                    || (forms::is_html(entry, "audio")
+                        && !self.get_video_stream(node).nullish()) =>
+            {
                 return self.capture_video_method(name == "play");
             }
-            "paused" if forms::is_html(entry, "video") => {
+            "paused"
+                if forms::is_html(entry, "video")
+                    || (forms::is_html(entry, "audio")
+                        && !self.get_video_stream(node).nullish()) =>
+            {
                 Value::Boolean(self.capture_video_paused(node))
             }
             "videoWidth" | "videoHeight" if forms::is_html(entry, "video") => {
@@ -4477,7 +4499,8 @@ impl Realm {
             .is_some();
         match name.as_str() {
             "srcObject"
-                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "video") =>
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "video")
+                    || forms::is_html(self.dom.as_ref().unwrap().document.node(node), "audio") =>
             {
                 return self.set_video_stream(node, value);
             }

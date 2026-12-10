@@ -84,6 +84,8 @@ struct Tab {
     discard_pending: Option<Instant>,
     connection_security: ConnectionSecurity,
     permission_document: u64,
+    rtc_host: Option<(u64, u64, crate::browser::rtc_document::Document)>,
+    rtc_activation: Option<(u64, std::time::Instant)>,
     surface: *mut Widget,
     adjustment: *mut Adjustment,
     scrollbar: *mut Widget,
@@ -1013,6 +1015,8 @@ impl State {
                 discard_pending: None,
                 connection_security: ConnectionSecurity::Unconfirmed,
                 permission_document: 0,
+                rtc_host: None,
+                rtc_activation: None,
                 surface,
                 adjustment,
                 scrollbar,
@@ -1336,8 +1340,14 @@ impl State {
                 return;
             }
         };
+        if self.tabs[index].rtc_host.is_some() {
+            self.end_rtc_capture_for_tab(self.tabs[index].id);
+        }
         let tab = &mut self.tabs[index];
         tab.cancel();
+        tab.rtc_host = None;
+        tab.rtc_activation = None;
+        tab.permission_document = 0;
         tab.commands = commands;
         tab.views = views;
         tab.engine = engine;
@@ -1494,6 +1504,7 @@ impl State {
         let mut page_source = None;
         let mut open_clear_data = false;
         let mut site_requests = Vec::new();
+        let mut rtc_batch = Vec::new();
         let mut permission_refresh = std::collections::HashSet::new();
         let mut discard_tabs = Vec::new();
         let current = self.current();
@@ -1608,6 +1619,26 @@ impl State {
                     }
                 }
                 let accepted = view.version == tab.version;
+                let mut rtc_requests = std::mem::take(&mut view.rtc_requests);
+                if accepted {
+                    let key = (view.version, view.document_id);
+                    if tab.rtc_host.as_ref().is_some_and(|(_, d, _)| *d != key.1) {
+                        tab.rtc_host = None;
+                        tab.rtc_activation = None;
+                    } else if let Some((v, _, _)) = tab.rtc_host.as_mut() {
+                        *v = key.0;
+                    }
+                    let allowed = !rtc_requests.is_empty()
+                        && crate::browser::rtc_document::configured_origin().is_some_and(|o| {
+                            url::Url::parse(&view.url)
+                                .is_ok_and(|u| u.origin().ascii_serialization() == o)
+                        });
+                    if allowed {
+                        for raw in rtc_requests.drain(..).take(4) {
+                            rtc_batch.push((tab.id, key, raw));
+                        }
+                    }
+                }
                 let requests = std::mem::take(&mut view.site_permission_requests);
                 let permission_commit =
                     view.committed || view.document_id != tab.permission_document;
@@ -1624,6 +1655,155 @@ impl State {
                 }
                 if let Some(zoom) = new_zoom {
                     tab.resize(zoom);
+                }
+            }
+        }
+        // A capability lookup is restricted to this desktop/profile, the exact
+        // opted-in top-level origin, and live worker/document generations. Only a
+        // caller already possessing the full gathered SDP (incl. credentials)
+        // can request the matching endpoint. No discovery or enumeration API.
+        if let Some(origin) = crate::browser::rtc_document::configured_origin() {
+            for (tab_id, (version, document), raw) in rtc_batch {
+                let live = |t: &Tab, v: u64, d: u64| {
+                    t.version == v
+                        && t.permission_document == d
+                        && !t.discarded
+                        && !t.commands.is_closed()
+                        && url::Url::parse(&t.address)
+                            .is_ok_and(|u| u.origin().ascii_serialization() == origin)
+                };
+                let Some(req) = crate::browser::rtc_wire::Request::decode(&raw) else {
+                    continue;
+                };
+                let allowed =
+                    if let crate::browser::rtc_wire::Operation::Remote(desc) = &req.operation {
+                        self.tabs.iter().find_map(|t| {
+                            let (v, d, h) = t.rtc_host.as_ref()?;
+                            if !live(t, *v, *d) {
+                                return None;
+                            }
+                            h.matching_local(&desc.sdp, (t.id == tab_id).then_some(req.peer))
+                                .cloned()
+                        })
+                    } else {
+                        None
+                    };
+                let grant = match &req.operation {
+                    crate::browser::rtc_wire::Operation::BindTrack { capture, kind } => Some((
+                        *capture,
+                        *kind,
+                        self.rtc_capture_granted(tab_id, version, document, *capture, *kind),
+                    )),
+                    _ => None,
+                };
+                let focused = self.current().is_some_and(|i| self.tabs[i].id == tab_id);
+                let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id && live(t, version, document))
+                else {
+                    continue;
+                };
+                let (_, _, host) = tab.rtc_host.get_or_insert_with(|| {
+                    (
+                        version,
+                        document,
+                        crate::browser::rtc_document::Document::for_site(&origin),
+                    )
+                });
+                let outcome = match grant {
+                    Some((capture, kind, Some(capture_generation))) => host.bind_authorized_track(
+                        req.peer,
+                        req.id,
+                        tab_id,
+                        capture_generation,
+                        document,
+                        capture,
+                        kind,
+                    ),
+                    Some((_, _, None)) => {
+                        Err("The current page has no live permission for that track".into())
+                    }
+                    None => match &req.operation {
+                        crate::browser::rtc_wire::Operation::Playout { enabled } => {
+                            let gesture = !*enabled
+                                || (focused
+                                    && tab.rtc_activation.take().is_some_and(|(doc, when)| {
+                                        doc == document && when.elapsed() < Duration::from_secs(1)
+                                    }));
+                            host.playout(
+                                req.peer, req.id, tab_id, version, document, *enabled, gesture,
+                            )
+                            .and_then(|json| {
+                                tab.commands
+                                    .send(Command::RtcEvent {
+                                        version,
+                                        document,
+                                        json,
+                                    })
+                                    .map_err(|_| "RTC renderer is gone".to_string())
+                            })
+                        }
+                        _ => host.submit(&raw, allowed.as_ref()),
+                    },
+                };
+                if let Err(reason) = outcome {
+                    let json=serde_json::json!({"peer":req.peer,"id":req.id,"kind":if req.id==0{"fatal"}else{"error"},"value":reason}).to_string();
+                    let _ = tab.commands.send(Command::RtcEvent {
+                        version,
+                        document,
+                        json,
+                    });
+                }
+            }
+        }
+        // CLOSE and navigation are privileged lifecycle events; no document token in a
+        // page-authored request can preserve sockets over a tab/version change.
+        let rtc_foreground = self.current();
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.rtc_host.as_ref().is_some_and(|(_, d, _)| {
+                *d != tab.permission_document || tab.discarded || tab.commands.is_closed()
+            }) {
+                tab.rtc_host = None;
+            }
+            if let Some((version, document, host)) = &mut tab.rtc_host
+                && *version == tab.version
+            {
+                for _ in 0..8 {
+                    let Some(json) = host.poll() else {
+                        break;
+                    };
+                    if tab
+                        .commands
+                        .send(Command::RtcEvent {
+                            version: *version,
+                            document: *document,
+                            json,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                for json in host.drain_received(rtc_foreground == Some(index), Instant::now()) {
+                    let _ = tab.commands.send(Command::RtcEvent {
+                        version: *version,
+                        document: *document,
+                        json,
+                    });
+                }
+                #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+                if let Some((peer, rgb)) = host.latest_video() {
+                    let _ = tab.commands.send(Command::RtcVideoFrame {
+                        version: *version,
+                        document: *document,
+                        peer,
+                        rgb,
+                        permit: None,
+                    });
+                }
+                if host.is_idle() {
+                    tab.rtc_host = None;
                 }
             }
         }
@@ -2029,6 +2209,8 @@ impl State {
         let (version, cancel) = tab.begin();
         if input.middle {
             tab.autoscroll = Some(autoscroll::Autoscroll::new((x, y)));
+        } else if !(input.control || input.shift || input.alt || input.meta) {
+            tab.rtc_activation = Some((tab.permission_document, Instant::now()));
         }
         if tab
             .commands
@@ -2267,6 +2449,19 @@ extern "C" fn destroy(_window: *mut Widget, data: *mut c_void) {
 extern "C" fn timer(data: *mut c_void) -> c_int {
     callback(data, |state| {
         state.poll();
+        1
+    })
+}
+
+extern "C" fn rtc_playout_timer(data: *mut c_void) -> c_int {
+    callback(data, |state| {
+        let focused = state.current();
+        let now = Instant::now();
+        for (index, tab) in state.tabs.iter_mut().enumerate() {
+            if let Some((_, _, rtc)) = tab.rtc_host.as_mut() {
+                rtc.tick_playout(focused == Some(index), now);
+            }
+        }
         1
     })
 }
@@ -2625,6 +2820,7 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             if matches!(key, 0xff0d | 0xff8d) && tab.page_height.is_some() && tab.cancel.is_none() {
                 let scroll = tab.scroll();
                 let (version, cancel) = tab.begin();
+                tab.rtc_activation = Some((tab.permission_document, Instant::now()));
                 if tab
                     .commands
                     .send(Command::ActivateFocus {
@@ -3301,7 +3497,14 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         }
         gtk_widget_grab_focus(entry);
         let timer_id = g_timeout_add(35, timer, data);
+        let playout_timer = crate::browser::rtc_document::configured_origin()
+            .map(|_| g_timeout_add(10, rtc_playout_timer, data));
         gtk_main();
+        if let Some(id) = playout_timer
+            && !g_main_context_find_source_by_id(ptr::null_mut(), id).is_null()
+        {
+            g_source_remove(id);
+        }
         state.borrow_mut().site_permissions.close();
         g_object_unref(outside_click.cast());
         if !g_main_context_find_source_by_id(ptr::null_mut(), timer_id).is_null() {

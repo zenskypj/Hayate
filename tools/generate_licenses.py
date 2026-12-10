@@ -23,6 +23,7 @@ ASSETS = (
 
 # cargo-about otherwise substitutes generic SPDX text for these crate versions.
 SUPPLEMENTAL = {
+    ("asn1-rs-impl", "0.2.0"): ("MIT", "asn1-rs-MIT.txt"),
     ("ab_glyph_rasterizer", "0.1.10"): ("Apache-2.0", "ab_glyph_rasterizer-Apache-2.0.txt"),
     ("alloc-stdlib", "0.2.4"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
     ("brotli-decompressor", "5.0.3"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
@@ -33,12 +34,14 @@ SUPPLEMENTAL = {
     ("hexf-parse", "0.2.1"): ("CC0-1.0", "../Hayro-Color-Profiles-CC0-1.0.txt"),
     ("libm", "0.2.16"): ("MIT and upstream notices", "libm-LICENSE.txt"),
     ("profiling", "1.0.18"): ("MIT", "profiling-MIT.txt"),
+    ("rcgen", "0.14.12"): ("MIT OR Apache-2.0", "rcgen-LICENSE.txt"),
     ("spirv", "0.3.0+sdk-1.3.268.0"): ("Apache-2.0", "spirv-Apache-2.0.txt"),
     ("wasmi", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_collections", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_core", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmi_ir", "2.0.5"): ("MIT", "wasmi-MIT.txt"),
     ("wasmparser", "0.228.0"): ("MIT", "wasm-tools-MIT.txt"),
+    ("winapi-x86_64-pc-windows-gnu", "0.4.0"): ("MIT", "winapi-rs-MIT.txt"),
     ("windows", "0.62.2"): ("MIT", "windows-rs-MIT.txt"),
     ("windows-collections", "0.3.2"): ("MIT", "windows-rs-MIT.txt"),
     ("windows-core", "0.62.2"): ("MIT", "windows-rs-MIT.txt"),
@@ -54,6 +57,15 @@ SUPPLEMENTAL = {
     ("windows-targets", "0.52.6"): ("MIT", "windows-rs-MIT.txt"),
     ("windows-threading", "0.2.1"): ("MIT", "windows-rs-MIT.txt"),
     ("windows_x86_64_gnu", "0.52.6"): ("MIT", "windows-rs-MIT.txt"),
+    # Workspace packages omit the root license in some crates.io archives.
+    # These exact versions all map to rtc commit faec193535109de6d2d3ce4fda5185e2f03c23ba.
+    **{
+        (f"rtc-{name}", "0.21.3"): ("MIT", "webrtc-rs-rtc-MIT.txt")
+        for name in (
+            "crypto", "datachannel", "dtls", "ice", "interceptor", "mdns", "media", "rtcp",
+            "rtp", "sctp", "sdp", "shared", "srtp", "stun", "turn",
+        )
+    },
 }
 
 HEADER = """<!doctype html>

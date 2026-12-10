@@ -290,6 +290,8 @@ sha256sum -c KazeBrowser-development.AppImage.sha256
 
 同じ LAN の Windows PC で配布サーバーの `/windows` を開くと、`KazeBrowser-Windows-x64.exe` を取得できます。インストーラーはユーザーの `%LOCALAPPDATA%\Programs\Kaze Browser` にブラウザと GTK の DLL を配置し、スタートメニューに登録します。Windows 版のローカルストレージは `%LOCALAPPDATA%\kaze\page-data\webstorage\local.sqlite3` に保存します。初回起動時に既存のページ用データをコピーします。インストーラーはワーカーに同梱ランタイムの読み取り・実行権限を設定し、CSS ワーカーの起動、ページワーカーのファイル・プロセス権限、通常のページ処理の起動を確認します。確認に失敗した場合は、インストール先の `css-sandbox-install.log` で詳細を確認できます。インストール済みの `bin\kaze.exe --check-page-sandbox` でもページワーカーの分離を再確認できます。AppContainer のネットワーク制約により、Windows 版のページワーカーからホストの localhost への接続は制限されます。
 
+実験的なマイク・カメラ通話は [WebRTC の設定](docs/webrtc.md) を参照してください。WebRTC は既定で無効で、明示的に指定したオリジン用です。一般の会議サービスでの動作は保証しません。
+
 セットアップ画面は Material Design 3 の配色と丸みのあるボタンを Win32 で実装しています。`build-windows.py` は MinGW-w64 の GCC と windres で画面をクロスビルドし、NSIS でブラウザと共に単一の EXE にまとめます。ファイル配置、アンインストール、および `/S` での無人インストールには NSIS を使います。
 
 Linux でのビルドには Rust の `x86_64-pc-windows-gnu` ターゲット、MinGW-w64、NSIS、`glib-compile-schemas`、GTK 3 を導入した MSYS2 mingw64 プレフィックスが必要です。`packaging/install-build-tools.sh` は amd64 スタブを含む NSIS 3.09 を `.build-tools/nsis` に導入します。`build-windows.py` は `--makensis` を省略すると同梱版を探します。別の MinGW-w64 を使う場合は `--cc`、`--windres`、`--objdump` で実行ファイルを指定できます。
