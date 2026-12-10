@@ -21,7 +21,7 @@ pub(crate) fn encode(
             &mut body,
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"").as_bytes(),
         )?;
-        append(&mut body, &encoding.encode(&escape(name)).0)?;
+        append(&mut body, &encoding.encode(&escape(&normalize(name))).0)?;
         append(&mut body, b"\"")?;
         match entry {
             FormEntry::Text(value) => {
@@ -70,7 +70,7 @@ fn normalize(value: &str) -> String {
 }
 
 fn escape(value: &str) -> String {
-    normalize(value)
+    value
         .replace('"', "%22")
         .replace('\r', "%0D")
         .replace('\n', "%0A")
@@ -113,7 +113,7 @@ mod tests {
             (
                 "upload".into(),
                 FormEntry::File(SelectedFile {
-                    name: "file\".bin".into(),
+                    name: "file\"\n.bin".into(),
                     mime: "application/octet-stream".into(),
                     modified: 0,
                     bytes: vec![0, 255, 13, 10].into(),
@@ -127,7 +127,7 @@ mod tests {
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("name=\"text%22%0D%0A\""));
         assert!(text.contains("one\r\ntwo\r\nthree"));
-        assert!(text.contains("filename=\"file%22.bin\""));
+        assert!(text.contains("filename=\"file%22%0A.bin\""));
         assert!(body.windows(4).any(|part| part == [0, 255, 13, 10]));
         assert_ne!(
             content_type,

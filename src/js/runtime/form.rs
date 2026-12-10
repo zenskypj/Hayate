@@ -99,6 +99,11 @@ impl Realm {
             Value::String("FileList".into()),
             Attributes::data(false, false, true),
         );
+        self.install_form_data();
+        self.install_file_reader(target);
+    }
+
+    pub(super) fn install_form_data(&mut self) {
         let prototype = self.builtin(ObjectKind::Ordinary);
         let constructor = self.function_builtin("FormData", 0, Native::Form(Method::FormData));
         self.link_constructor(constructor, prototype);
@@ -132,8 +137,6 @@ impl Realm {
             Value::Object(entries),
             Attributes::data(true, false, true),
         );
-
-        self.install_file_reader(target);
     }
 
     pub(super) fn install_file_reader(&mut self, target: ObjectId) {

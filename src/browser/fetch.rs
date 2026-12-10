@@ -230,12 +230,18 @@ impl FetchContext {
 
     pub fn resolve(
         &self,
-        document: &Document,
+        document: Option<&Document>,
         address: &str,
         same_origin_only: bool,
     ) -> Result<Url, &'static str> {
-        let url = resource_address(&document_base(document, &self.source), address)
-            .ok_or("Invalid fetch URL")?;
+        let document_base_url;
+        let base = if let Some(document) = document {
+            document_base_url = document_base(document, &self.source);
+            &document_base_url
+        } else {
+            &self.source
+        };
+        let url = resource_address(base, address).ok_or("Invalid fetch URL")?;
         check_target(&url, &self.source, same_origin_only)?;
         Ok(url)
     }

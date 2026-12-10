@@ -31,6 +31,7 @@ pub(super) enum Method {
     BlobBytes,
     BlobSlice,
     BlobText,
+    BlobTextStream,
     File,
     Worker,
     IllegalConstructor,
@@ -50,6 +51,11 @@ pub(super) enum Method {
 pub(super) struct Blob {
     pub(super) bytes: Arc<[u8]>,
     pub(super) mime: String,
+}
+
+enum BlobPart {
+    Object(ObjectId),
+    Text(super::JsString),
 }
 
 enum Source {
@@ -150,6 +156,11 @@ fn blob_type(value: &str) -> String {
     }
 }
 
+fn blob_utf8(bytes: &[u8]) -> super::JsString {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).as_ref().into()
+}
+
 fn blob_slice_offset(number: f64, length: usize) -> usize {
     // The cast clamps to the range of a Web IDL long long and maps NaN to zero.
     let number = number.round_ties_even() as i64;
@@ -178,7 +189,7 @@ impl Realm {
     }
 
     fn install_blob_api(&mut self) {
-        let blob = self.function_builtin("Blob", 1, Native::Worker(Method::Blob));
+        let blob = self.function_builtin("Blob", 0, Native::Worker(Method::Blob));
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(blob, prototype);
         self.workers.blob_prototype = Some(prototype);
@@ -187,6 +198,7 @@ impl Realm {
             ("bytes", Method::BlobBytes),
             ("slice", Method::BlobSlice),
             ("text", Method::BlobText),
+            ("textStream", Method::BlobTextStream),
         ] {
             self.install_worker_method(prototype, name, 0, method);
         }
@@ -241,12 +253,51 @@ impl Realm {
         self.install_builtin_method(target, name, function);
     }
 
-    fn construct_blob(&mut self, parts: Value, options: Value) -> RuntimeResult<ObjectId> {
-        let endings = if matches!(options, Value::Object(_)) {
-            self.read_property(&options, &"endings".into())?
-        } else {
-            Value::Undefined
-        };
+    fn blob_parts(&mut self, parts: Value) -> RuntimeResult<Vec<BlobPart>> {
+        if !matches!(parts, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "Blob requires a sequence of parts").into());
+        }
+        let mut iterator = self.iterate(parts)?;
+        let mut converted = Vec::new();
+        while let Some(part) = iterator.next(self)? {
+            if converted.len() == 4096 {
+                let _ = iterator.close(self);
+                return Err(Error::new(ErrorKind::Range, "Too many Blob parts").into());
+            }
+            let part = match part {
+                Value::Object(id)
+                    if matches!(
+                        self.objects[id.0].kind,
+                        ObjectKind::Blob(_)
+                            | ObjectKind::ArrayBuffer(_)
+                            | ObjectKind::DetachedArrayBuffer
+                            | ObjectKind::TypedArray(_)
+                            | ObjectKind::DataView(_)
+                    ) =>
+                {
+                    BlobPart::Object(id)
+                }
+                value => match self.as_string(value) {
+                    Ok(text) => BlobPart::Text(text),
+                    Err(fault) => {
+                        let _ = iterator.close(self);
+                        return Err(fault);
+                    }
+                },
+            };
+            converted.push(part);
+        }
+        Ok(converted)
+    }
+
+    fn blob_options(&mut self, options: &Value) -> RuntimeResult<(bool, String)> {
+        if options.nullish() {
+            return Ok((false, String::new()));
+        }
+        if !matches!(options, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "Invalid Blob property bag").into());
+        }
+        let endings = self.read_property(options, &"endings".into())?;
         let native_endings = if endings == Value::Undefined {
             false
         } else {
@@ -259,56 +310,50 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "Invalid Blob endings").into());
             }
         };
+        let mime = self.read_property(options, &"type".into())?;
+        let mime = if mime == Value::Undefined {
+            String::new()
+        } else {
+            blob_type(&self.as_string(mime)?.to_string_lossy())
+        };
+        Ok((native_endings, mime))
+    }
+
+    fn construct_blob(
+        &mut self,
+        parts: Vec<BlobPart>,
+        native_endings: bool,
+        mime: String,
+    ) -> RuntimeResult<ObjectId> {
         let mut bytes = Vec::new();
-        if let Value::Object(_) = parts {
-            let length = self.read_property(&parts, &"length".into())?;
-            let length = self.as_number(length)?;
-            if !length.is_finite() || !(0.0..=4096.0).contains(&length) {
-                return Err(Error::new(ErrorKind::Range, "Too many Blob parts").into());
-            }
-            for index in 0..length as usize {
-                let part = self.read_property(&parts, &index.to_string().as_str().into())?;
-                let buffer;
-                let value: &[u8] = if let Value::Object(id) = part
-                    && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
-                {
-                    &blob.bytes
-                } else if let Value::Object(id) = part
-                    && let Some(binary) = self.buffer_source(id)
-                {
-                    binary
-                } else {
-                    let text = self.as_string(part)?.to_string_lossy();
-                    buffer = if native_endings {
-                        let text = super::dom::normalize_newlines(&text);
+        for part in parts {
+            let text;
+            let value = match part {
+                BlobPart::Object(id) => match &self.objects[id.0].kind {
+                    ObjectKind::Blob(blob) => &blob.bytes,
+                    // Copying from a detached buffer contributes no bytes.
+                    _ => self.buffer_source(id).unwrap_or_default(),
+                },
+                BlobPart::Text(value) => {
+                    let value = value.to_string_lossy();
+                    text = if native_endings {
+                        let value = super::dom::normalize_newlines(&value);
                         if cfg!(windows) {
-                            text.replace('\n', "\r\n").into_bytes()
+                            value.replace('\n', "\r\n")
                         } else {
-                            text.into_bytes()
+                            value
                         }
                     } else {
-                        text.into_bytes()
+                        value
                     };
-                    &buffer
-                };
-                if bytes.len().saturating_add(value.len()) > MAX_BYTES {
-                    return Err(Error::new(ErrorKind::Range, "Blob exceeds the size limit").into());
+                    text.as_bytes()
                 }
-                bytes.extend_from_slice(value);
+            };
+            if bytes.len().saturating_add(value.len()) > MAX_BYTES {
+                return Err(Error::new(ErrorKind::Range, "Blob exceeds the size limit").into());
             }
-        } else if parts != Value::Undefined {
-            return Err(Error::new(ErrorKind::Type, "Blob requires a sequence of parts").into());
+            bytes.extend_from_slice(value);
         }
-        let mime = if matches!(options, Value::Object(_)) {
-            let mime = self.read_property(&options, &"type".into())?;
-            if mime == Value::Undefined {
-                String::new()
-            } else {
-                blob_type(&self.as_string(mime)?.to_string_lossy())
-            }
-        } else {
-            String::new()
-        };
         self.new_blob(bytes.into(), mime)
     }
 
@@ -347,24 +392,34 @@ impl Realm {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         let prototype = self.property(&Value::Object(constructor), &"prototype".into());
         let instance = if matches!(method, Method::File) {
-            let id = self.construct_blob(arg(0), arg(2))?;
+            if arguments.len() < 2 {
+                return Err(Error::new(ErrorKind::Type, "File requires parts and a name").into());
+            }
+            let parts = self.blob_parts(arg(0))?;
             let name = self.as_string(arg(1))?.to_string_lossy();
-            self.set_property(id, "name".into(), Value::String(name.as_str().into()))?;
-            let last_modified = match arg(2) {
-                Value::Object(_) => {
-                    let value = self.read_property(&arg(2), &"lastModified".into())?;
-                    if value == Value::Undefined {
-                        now_millis()
-                    } else {
-                        self.as_number(value)?
-                    }
+            let options = arg(2);
+            let (native_endings, mime) = self.blob_options(&options)?;
+            let last_modified = if options.nullish() {
+                now_millis()
+            } else {
+                let value = self.read_property(&options, &"lastModified".into())?;
+                if value == Value::Undefined {
+                    now_millis()
+                } else {
+                    self.as_number(value)?
                 }
-                _ => now_millis(),
             };
+            let id = self.construct_blob(parts, native_endings, mime)?;
+            self.set_property(id, "name".into(), Value::String(name.as_str().into()))?;
             self.set_property(id, "lastModified".into(), Value::Number(last_modified))?;
             id
         } else if matches!(method, Method::Blob) {
-            self.construct_blob(arg(0), arg(1))?
+            let parts = match arg(0) {
+                Value::Undefined => Vec::new(),
+                value => self.blob_parts(value)?,
+            };
+            let (native_endings, mime) = self.blob_options(&arg(1))?;
+            self.construct_blob(parts, native_endings, mime)?
         } else {
             let url = self.as_string(arg(0))?.to_string_lossy();
             if let Value::Object(_) = arg(1) {
@@ -481,12 +536,7 @@ impl Realm {
                                 self.array_buffer(bytes.to_vec()).map(Value::Object)
                             }
                             Method::BlobBytes => self.byte_array(bytes.to_vec()),
-                            Method::BlobText => {
-                                let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                                Ok(Value::String(
-                                    String::from_utf8_lossy(bytes).as_ref().into(),
-                                ))
-                            }
+                            Method::BlobText => Ok(Value::String(blob_utf8(&bytes))),
                             _ => unreachable!(),
                         }
                     }
@@ -494,6 +544,13 @@ impl Realm {
                 };
                 self.settle_host_promise(promise, result)?;
                 return Ok(Value::Object(promise));
+            }
+            Method::BlobTextStream => {
+                let bytes = self.blob_data(receiver)?;
+                self.charge(1 + bytes.len() / 8)?;
+                let text = blob_utf8(&bytes);
+                let chunk = (!text.units().is_empty()).then_some(Value::String(text));
+                return self.stream_from_chunk(chunk, None).map(Value::Object);
             }
             Method::BlobSlice => {
                 let bytes = self.blob_data(receiver)?;
@@ -915,6 +972,7 @@ fn run_worker(
     realm.install_timers();
     let events = realm.install_events(false);
     realm.workers.abort = Some(realm.install_abort(events.target_prototype));
+    realm.install_form_data();
     realm.install_file_reader(events.target_prototype);
     realm.install_file_reader_sync();
     realm.workers.events = Some(events);

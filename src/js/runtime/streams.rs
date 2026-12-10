@@ -240,14 +240,24 @@ impl Realm {
         signal: Option<ObjectId>,
         budget: Option<super::fetch::BodyLease>,
     ) -> RuntimeResult<ObjectId> {
-        let mut queue = VecDeque::new();
-        if !bytes.is_empty() {
+        let chunk = if bytes.is_empty() {
+            None
+        } else {
             let value = self.byte_array(bytes)?;
             if let Some(budget) = budget {
                 self.retain_fetch_value(&value, budget);
             }
-            queue.push_back(value);
-        }
+            Some(value)
+        };
+        self.stream_from_chunk(chunk, signal)
+    }
+
+    pub(super) fn stream_from_chunk(
+        &mut self,
+        chunk: Option<Value>,
+        signal: Option<ObjectId>,
+    ) -> RuntimeResult<ObjectId> {
+        let queue: VecDeque<_> = chunk.into_iter().collect();
         let status = if queue.is_empty() {
             Status::Closed
         } else {

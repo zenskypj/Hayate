@@ -269,7 +269,7 @@ impl Realm {
             .as_ref()
             .ok_or("Worker script requires a document")?
             .document;
-        let url = host.transport.resolve(document, address, true)?;
+        let url = host.transport.resolve(Some(document), address, true)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "accept",
@@ -688,7 +688,7 @@ impl Realm {
             self.settle_host_promise(promise, result)?;
             return Ok(());
         }
-        let document = &self.dom.as_ref().unwrap().document;
+        let document = self.dom.as_ref().map(|dom| &dom.document);
         let url = self
             .fetch
             .as_ref()
