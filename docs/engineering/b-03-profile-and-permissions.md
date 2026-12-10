@@ -32,7 +32,7 @@ Sharing storage and receiving change notifications are different. Another worker
 
 ## Worked example: quota before commit
 
-For persistent localStorage, `set` counts (32 + 2 × (	ext{name units} + 	ext{value units})) bytes, with lengths measured in UTF-16 code units. The 5 MiB limit is per origin in that backing store. `é` as U+00E9 is one code unit; `😀` occupies two. An entry with the three-unit key `tag` and value `é😀` costs 44 accounting bytes, not 32 plus its UTF-8 length. Replacing it with a 100-unit value costs 238 bytes, so the transaction replaces the old 44-byte charge rather than adding both. It checks the aggregate under an immediate transaction and does not replace a row on quota failure. `quota_failure_preserves_the_existing_items` tests that invariant; `deletion_by_time_updates_live_areas_and_keeps_older_entries` tests a different operation.
+For persistent localStorage, `set` counts `32 + 2 × (name units + value units)` bytes, with lengths measured in UTF-16 code units. The 5 MiB limit is per origin in that backing store. `é` as U+00E9 is one code unit; `😀` occupies two. An entry with the three-unit key `tag` and value `é😀` costs 44 accounting bytes, not 32 plus its UTF-8 length. Replacing it with a 100-unit value costs 238 bytes, so the transaction replaces the old 44-byte charge rather than adding both. It checks the aggregate under an immediate transaction and does not replace a row on quota failure. `quota_failure_preserves_the_existing_items` tests that invariant; `deletion_by_time_updates_live_areas_and_keeps_older_entries` tests a different operation.
 
 ## A decision is not an active capability
 

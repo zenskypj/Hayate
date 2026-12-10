@@ -2,6 +2,11 @@
 
 This guide describes the Rust desktop browser at the v0.1.92 source baseline. Linux and Windows release packages, the Python prototype, and the Android WebView shell are different products for compatibility purposes. A feature marked partial or experimental is not a promise that all websites using the API work.
 
+An index for each audience:
+
+- **[User guide](guide/README.md):** what to choose and click, what to expect, and how to recover. No knowledge of browser internals required.
+- **[Engineering textbook](engineering/README.md):** foundations, implementation traces, worked examples and hands-on tests. Start here to change the engine or evaluate evidence.
+
 | I want to… | Read |
 | --- | --- |
 | Install or try a build, check its checksum, choose the right edition | [Getting started](getting-started.md) |
