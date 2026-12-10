@@ -542,7 +542,12 @@ fn run_socket(
             .map_err(|_| "socket closed".to_string())?;
         let mut buffer = Vec::new();
         let mut pending: Option<(u8, Vec<u8>)> = None;
+        let mut close_started = None::<std::time::Instant>;
         loop {
+            if close_started.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+                let _ = events.try_send(Event::Closed(1006, String::new(), false));
+                return Ok(());
+            }
             // Flush queued writes before waiting for input.
             loop {
                 let command = match commands.try_recv() {
@@ -550,6 +555,9 @@ fn run_socket(
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                 };
+                if close_started.is_some() {
+                    continue;
+                }
                 match command {
                     Command::Send(opcode, payload) => {
                         write_frame(&mut connection, opcode, &payload)?;
@@ -558,6 +566,7 @@ fn run_socket(
                         let mut payload = code.to_be_bytes().to_vec();
                         payload.extend_from_slice(reason.as_bytes());
                         write_frame(&mut connection, 0x8, &payload)?;
+                        close_started = Some(std::time::Instant::now());
                     }
                 }
             }
@@ -621,6 +630,12 @@ fn run_socket(
                         }
                     }
                     0x8 => {
+                        if frame.payload.len() == 1 || frame.payload.len() > 125 || !frame.fin {
+                            return Err("invalid WebSocket close frame".into());
+                        }
+                        if close_started.is_none() {
+                            write_frame(&mut connection, 0x8, &frame.payload)?;
+                        }
                         let code = if frame.payload.len() >= 2 {
                             u16::from_be_bytes([frame.payload[0], frame.payload[1]])
                         } else {
@@ -892,6 +907,57 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_close_is_acknowledged_on_loopback() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut key = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(k) = line.strip_prefix("Sec-WebSocket-Key: ") {
+                    key = k.trim().to_owned();
+                }
+            }
+            drop(reader);
+            let accept = base64(&sha1(
+                format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+            ));
+            write!(stream, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").unwrap();
+            stream
+                .write_all(&[0x88, 5, 3, 232, b'b', b'y', b'e'])
+                .unwrap();
+            let mut reply = [0; 11];
+            stream.read_exact(&mut reply).unwrap();
+            assert_eq!(reply[..2], [0x88, 0x85]);
+            let payload: Vec<_> = (0..5).map(|i| reply[6 + i] ^ reply[2 + i % 4]).collect();
+            assert_eq!(payload, [3, 232, b'b', b'y', b'e']);
+        });
+        let (_tx, commands) = mpsc::channel();
+        let (events, rx) = mpsc::sync_channel(4);
+        run_socket(
+            parse_websocket_url(&format!("ws://{addr}/")).unwrap(),
+            vec![],
+            None,
+            commands,
+            events,
+        );
+        server.join().unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::Open(_))));
+        assert!(matches!(rx.try_recv(), Ok(Event::Closed(1000, reason, true)) if reason == "bye"));
+    }
 
     #[test]
     fn subprotocols_require_distinct_http_tokens() {

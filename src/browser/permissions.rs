@@ -33,7 +33,7 @@ impl Kind {
 
     pub(crate) fn supported(self) -> bool {
         match self {
-            Self::Camera | Self::Microphone => cfg!(target_os = "linux"),
+            Self::Camera | Self::Microphone => cfg!(any(target_os = "linux", windows)),
             Self::Location => cfg!(target_os = "linux"),
             _ => true,
         }

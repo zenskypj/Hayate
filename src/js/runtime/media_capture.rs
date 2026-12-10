@@ -605,7 +605,7 @@ fn wav(samples: Vec<u8>) -> Vec<u8> {
     file
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
     use crate::browser::permissions::{Operation, Result as Outcome};

@@ -1,7 +1,6 @@
-//! Capture through the host's FFmpeg and OS audio/video inputs.
+//! Browser-managed capture: Linux FFmpeg or the installed Windows Media Foundation helper.
 
 use std::{
-    fs,
     io::{self, Read},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -11,15 +10,19 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::browser::permissions::{
-    AUDIO_CHUNK, AUDIO_RATE, CaptureRequest, CaptureSample, Kind, VIDEO_HEIGHT, VIDEO_RATE,
-    VIDEO_WIDTH,
+    AUDIO_CHUNK, CaptureRequest, CaptureSample, Kind, VIDEO_HEIGHT, VIDEO_WIDTH,
 };
 
+#[cfg(target_os = "linux")]
+use crate::browser::permissions::{AUDIO_RATE, VIDEO_RATE};
+#[cfg(target_os = "linux")]
 const FFMPEG: &str = "/usr/bin/ffmpeg";
 const VIDEO_BYTES: usize = (VIDEO_WIDTH * VIDEO_HEIGHT * 3) as usize;
 
 pub(super) enum Failure {
     NotFound,
+    #[cfg(windows)]
+    Denied,
     Busy,
 }
 
@@ -41,8 +44,9 @@ struct Source {
 impl Capture {
     pub(super) fn start(id: u64, request: CaptureRequest) -> Result<Self, Failure> {
         let mut sources = Vec::new();
+        #[cfg(target_os = "linux")]
         if request.video {
-            let device = fs::read_dir("/dev")
+            let device = std::fs::read_dir("/dev")
                 .map_err(|_| Failure::NotFound)?
                 .flatten()
                 .find(|entry| {
@@ -62,10 +66,39 @@ impl Capture {
             command.args(["-f", "v4l2", "-i"]).arg(device.path());
             sources.push(Source::start(Kind::Camera, command).map_err(|_| Failure::Busy)?);
         }
+        #[cfg(target_os = "linux")]
         if request.audio {
             let mut command = input_command();
             command.args(["-f", "pulse", "-i", "default"]);
             sources.push(Source::start(Kind::Microphone, command).map_err(|_| Failure::Busy)?);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let exe = std::env::current_exe().map_err(|_| Failure::NotFound)?;
+            let helper = exe.with_file_name("kaze-media-capture.exe");
+            if !helper.is_file() {
+                return Err(Failure::NotFound);
+            }
+            for (enabled, kind, arg, size, capacity) in [
+                (request.video, Kind::Camera, "camera", VIDEO_BYTES, 1),
+                (
+                    request.audio,
+                    Kind::Microphone,
+                    "microphone",
+                    AUDIO_CHUNK,
+                    8,
+                ),
+            ] {
+                if enabled {
+                    let mut cmd = Command::new(&helper);
+                    cmd.arg(arg)
+                        .arg(std::process::id().to_string())
+                        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+                    sources
+                        .push(Source::spawn(kind, cmd, size, capacity).map_err(|_| Failure::Busy)?);
+                }
+            }
         }
         Ok(Self {
             request,
@@ -82,7 +115,17 @@ impl Capture {
                 match source.samples.try_recv() {
                     Ok(sample) => source.first = Some(sample),
                     Err(TryRecvError::Empty) if Instant::now() < self.deadline => {}
-                    Err(_) => return Err(Failure::Busy),
+                    Err(_) => {
+                        #[cfg(windows)]
+                        if let Ok(Some(status)) = source.child.try_wait() {
+                            match status.code() {
+                                Some(3) => return Err(Failure::NotFound),
+                                Some(4) => return Err(Failure::Denied),
+                                _ => {}
+                            }
+                        }
+                        return Err(Failure::Busy);
+                    }
                 }
             }
         }
@@ -126,6 +169,7 @@ impl Capture {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn input_command() -> Command {
     let mut command = Command::new(FFMPEG);
     command.env_remove("LD_LIBRARY_PATH");
@@ -143,6 +187,7 @@ fn input_command() -> Command {
 }
 
 impl Source {
+    #[cfg(target_os = "linux")]
     fn start(kind: Kind, mut command: Command) -> io::Result<Self> {
         let (size, capacity) = if kind == Kind::Camera {
             command.args([
@@ -173,6 +218,10 @@ impl Source {
             ]);
             (AUDIO_CHUNK, 8)
         };
+        Self::spawn(kind, command, size, capacity)
+    }
+
+    fn spawn(kind: Kind, mut command: Command, size: usize, capacity: usize) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -214,7 +263,7 @@ impl Drop for Source {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

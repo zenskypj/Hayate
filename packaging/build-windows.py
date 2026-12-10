@@ -16,7 +16,7 @@ SYSTEM_DLLS = {
     "advapi32", "bcrypt", "bcryptprimitives", "cfgmgr32", "combase", "comctl32", "comdlg32",
     "crypt32", "d3d9", "dcomp", "dinput8", "dnsapi", "dwrite", "dwmapi", "dxgi",
     "gdi32", "gdiplus", "hid", "imm32", "iphlpapi", "kernel32", "msimg32", "msvcrt", "netapi32",
-    "normaliz", "ntdll", "ole32", "oleacc", "oleaut32", "opengl32", "powrprof",
+    "mf", "mfplat", "mfreadwrite", "normaliz", "ntdll", "ole32", "oleacc", "oleaut32", "opengl32", "powrprof",
     "propsys", "psapi", "rpcrt4", "secur32", "setupapi", "shell32", "shlwapi",
     "user32", "userenv", "usp10", "uxtheme", "version", "winhttp", "winmm",
     "winspool.drv", "ws2_32", "wtsapi32",
@@ -344,6 +344,13 @@ def main():
             raise ValueError("The setup window must depend only on Windows system DLLs")
         payload = root / "payload"
         stage(args.binary.resolve(), args.msys_prefix.resolve(), payload, args.objdump, args.package_manifest)
+        # Browser-side helper; never add it to the page sandbox runtime list.
+        media = payload / "bin/kaze-media-capture.exe"
+        run(args.cc, "-Os", "-static", "-Wall", "-Wextra", "-Werror",
+            ROOT / "packaging/media-capture.c", "-o", media,
+            "-lmf", "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lole32", "-luuid")
+        if list(dependencies(media, args.msys_prefix, args.objdump, [])):
+            raise ValueError("The media capture helper must use only Windows system DLLs")
         nsis_notice = nsis.parent / "doc/nsis/copyright"
         if nsis_notice.is_file():
             shutil.copyfile(nsis_notice, payload / "licenses/NSIS.txt")

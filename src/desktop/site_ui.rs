@@ -16,7 +16,7 @@ use super::{
     Command, ConnectionSecurity, State, Tab, callback, connect, ctext, gtk::*, style_class,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod capture;
 #[cfg(target_os = "linux")]
 mod location;
@@ -166,7 +166,7 @@ pub(super) struct Widgets {
     rows: Vec<Row>,
     panel_target: Option<Target>,
     capture_button: *mut Widget,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     capture: Option<(Target, capture::Capture)>,
     prompt: Option<Prompt>,
     notice: *mut Widget,
@@ -245,7 +245,7 @@ impl Widgets {
                 rows,
                 panel_target: None,
                 capture_button,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 capture: None,
                 prompt: None,
                 notice,
@@ -311,10 +311,9 @@ impl Widgets {
             unsafe { gtk_widget_destroy(prompt.dialog) };
         }
         #[cfg(target_os = "linux")]
-        {
-            self.location.take();
-            self.capture.take();
-        }
+        self.location.take();
+        #[cfg(any(target_os = "linux", windows))]
+        self.capture.take();
     }
 }
 
@@ -366,9 +365,9 @@ extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
 
 extern "C" fn stop_capture(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         state.end_device_capture();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = state;
         0
     });
@@ -462,7 +461,7 @@ impl State {
         if self.permission_tab(&target).is_none() {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         match request.operation {
             Operation::Capture(capture) => {
                 self.start_device_capture(target, request, capture, may_prompt);
@@ -630,7 +629,7 @@ impl State {
     }
 
     pub(super) fn poll_site_permissions(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.poll_device_capture();
         if self
             .site_permissions
@@ -711,7 +710,7 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl State {
     fn start_device_capture(
         &mut self,
@@ -750,6 +749,8 @@ impl State {
             Err(capture::Failure::NotFound) => {
                 self.permission_reply(&target, id, Outcome::DeviceNotFound)
             }
+            #[cfg(windows)]
+            Err(capture::Failure::Denied) => self.permission_reply(&target, id, Outcome::Denied),
             Err(capture::Failure::Busy) => self.permission_reply(&target, id, Outcome::DeviceBusy),
         }
     }
@@ -819,8 +820,14 @@ impl State {
                         request: capture.request,
                     },
                 ),
-                Err(_) => {
-                    self.capture_reply(&owner, capture.id, Outcome::DeviceBusy);
+                Err(error) => {
+                    let outcome = match error {
+                        capture::Failure::NotFound => Outcome::DeviceNotFound,
+                        #[cfg(windows)]
+                        capture::Failure::Denied => Outcome::Denied,
+                        capture::Failure::Busy => Outcome::DeviceBusy,
+                    };
+                    self.capture_reply(&owner, capture.id, outcome);
                     return;
                 }
             }

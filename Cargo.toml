@@ -1,6 +1,6 @@
 [package]
 name = "kaze"
-version = "0.1.9"
+version = "0.1.91"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"

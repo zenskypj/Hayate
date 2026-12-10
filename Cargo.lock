@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "kaze"
-version = "0.1.9"
+version = "0.1.91"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",

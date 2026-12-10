@@ -82,7 +82,7 @@ impl State {
 }
 
 impl ScriptPage {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(in crate::js::runtime) fn enable_test_capture(&mut self) {
         self.realm.site_permissions.enabled = true;
     }
