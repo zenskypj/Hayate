@@ -79,9 +79,10 @@ enum NativeControl {
 
 struct Tab {
     id: u64,
+    organization: restore::Organization,
     last_active: Instant,
     discarded: bool,
-    discard_pending: Option<Instant>,
+    discard_pending: Option<DiscardRequest>,
     connection_security: ConnectionSecurity,
     permission_document: u64,
     rtc_host: Option<(u64, u64, crate::browser::rtc_document::Document)>,
@@ -138,6 +139,11 @@ struct Tab {
     credential_draft: Option<password_ui::Draft>,
 }
 
+struct DiscardRequest {
+    version: u64,
+    manual: bool,
+}
+
 struct PrimaryPress {
     point: (f64, f64),
     input: PointerClick,
@@ -184,7 +190,37 @@ impl Tab {
     }
 
     fn saved(&self) -> restore::SavedTab {
-        restore::SavedTab::new(&self.committed, self.zoom, self.target_scroll())
+        let mut saved = restore::SavedTab::new(&self.committed, self.zoom, self.target_scroll());
+        saved.organization = self.organization.clone();
+        saved
+    }
+
+    fn update_tab_label(&self) {
+        let title = if self.address.is_empty() {
+            "新しいタブ"
+        } else {
+            &self.title
+        };
+        let heading = |group: &str| format!("[{group}] {title}");
+        let (mut label, mut tooltip) = if let Some(group) = &self.organization.group {
+            let mut shortened = group.chars().take(8).collect::<String>();
+            if shortened.len() < group.len() {
+                shortened.push('…');
+            }
+            (heading(&shortened), heading(group))
+        } else if self.organization.pinned {
+            (format!("📌 {title}"), format!("ピン留め · {title}"))
+        } else {
+            (title.to_owned(), title.to_owned())
+        };
+        if self.discarded {
+            label.push_str(" · 休止中");
+            tooltip.push_str(" · 休止中");
+        }
+        unsafe {
+            gtk_label_set_text(self.label, ctext(&label).as_ptr());
+            gtk_widget_set_tooltip_text(self.selector, ctext(&tooltip).as_ptr());
+        }
     }
 
     fn cancel(&mut self) {
@@ -510,16 +546,7 @@ impl Tab {
         if view.scroll_delta.is_finite() && view.scroll_delta != 0.0 {
             self.scroll_to(self.scroll_pixels() + view.scroll_delta * self.scale());
         }
-        unsafe {
-            let title = if self.address.is_empty() {
-                "新しいタブ"
-            } else {
-                &self.title
-            };
-            let title = ctext(title);
-            gtk_label_set_text(self.label, title.as_ptr());
-            gtk_widget_set_tooltip_text(self.selector, title.as_ptr());
-        }
+        self.update_tab_label();
         if let Some(update) = view.find {
             self.find = update.result;
             if update.reveal
@@ -736,6 +763,7 @@ struct State {
     data_dialog: Option<data_ui::Dialog>,
     spare_engine: Option<(engine::Client, Instant)>,
     next_spare: Option<Instant>,
+    prewarm_tabs: bool,
     tab_limit: usize,
     discard_after_minutes: u16,
     window: *mut Widget,
@@ -745,6 +773,8 @@ struct State {
     site_title: *mut Widget,
     site_detail: *mut Widget,
     site_cert: *mut Widget,
+    site_data_button: *mut Widget,
+    site_data_target: Option<url::Url>,
     site_permissions: site_ui::Widgets,
     notebook: *mut Widget,
     tab_bar: tab_bar::Widgets,
@@ -832,7 +862,43 @@ impl State {
         } else {
             index.saturating_sub(1)
         };
-        if target == index {
+        let current = &self.tabs[index].organization;
+        let adjacent = &self.tabs[target].organization;
+        if current.pinned != adjacent.pinned {
+            return;
+        }
+        if current == adjacent {
+            self.reorder_tab(index, target);
+        } else {
+            let group = self.tab_block(index);
+            let next = self.tab_block(target);
+            let (left, right) = if right { (group, next) } else { (next, group) };
+            let affected = left.start..right.end;
+            self.tabs[affected.clone()].rotate_left(left.len());
+            for position in affected {
+                let tab = &self.tabs[position];
+                unsafe {
+                    gtk_notebook_reorder_child(self.notebook, tab.surface, position as c_int);
+                    gtk_box_reorder_child(self.tab_bar.strip, tab.header, position as c_int);
+                }
+            }
+            self.update_chrome();
+        }
+        self.save_session();
+    }
+
+    fn tab_block(&self, index: usize) -> std::ops::Range<usize> {
+        let Some(group) = &self.tabs[index].organization.group else {
+            return index..index + 1;
+        };
+        let in_group = |tab: &&Tab| tab.organization.group.as_ref() == Some(group);
+        let left = self.tabs[..index].iter().rev().take_while(in_group).count();
+        let right = self.tabs[index + 1..].iter().take_while(in_group).count();
+        index - left..index + 1 + right
+    }
+
+    fn reorder_tab(&mut self, index: usize, target: usize) {
+        if index == target {
             return;
         }
         let tab = self.tabs.remove(index);
@@ -841,7 +907,37 @@ impl State {
             gtk_box_reorder_child(self.tab_bar.strip, tab.header, target as c_int);
         }
         self.tabs.insert(target, tab);
-        self.select_tab(target);
+        self.update_chrome();
+    }
+
+    fn organize_tab(&mut self, index: usize, organization: restore::Organization) {
+        if self.tabs[index].organization == organization {
+            return;
+        }
+        let other_tabs = || {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| *position != index)
+                .map(|(_, tab)| &tab.organization)
+        };
+        let target = if organization.pinned {
+            other_tabs().take_while(|item| item.pinned).count()
+        } else if organization.group.is_some() {
+            other_tabs()
+                .enumerate()
+                .filter_map(|(position, item)| (item == &organization).then_some(position + 1))
+                .last()
+                .unwrap_or(self.tabs.len() - 1)
+        } else {
+            self.tabs.len() - 1
+        };
+        self.tabs[index].organization = organization;
+        self.tabs[index].update_tab_label();
+        self.reorder_tab(index, target);
+        if self.tab_search.visible() {
+            self.tab_search.refresh(&self.tabs);
+        }
         self.save_session();
     }
 
@@ -946,6 +1042,12 @@ impl State {
                 self.callbacks,
             );
             connect(
+                selector,
+                c"popup-menu",
+                tab_menu::keyboard as *const c_void,
+                self.callbacks,
+            );
+            connect(
                 closer,
                 c"clicked",
                 tab_closed as *const c_void,
@@ -1010,6 +1112,7 @@ impl State {
             let scale = f64::from(zoom) / 100.0;
             self.tabs.push(Tab {
                 id: self.next_tab,
+                organization: restore::Organization::default(),
                 last_active: Instant::now(),
                 discarded: false,
                 discard_pending: None,
@@ -1030,7 +1133,7 @@ impl State {
                 commands,
                 views,
                 engine,
-                title: "Hayate Browser".to_owned(),
+                title: "Hayate".to_owned(),
                 address: String::new(),
                 committed,
                 displayed_address: String::new(),
@@ -1098,6 +1201,7 @@ impl State {
     fn close_at(&mut self, index: usize) {
         self.dismiss_context_menus();
         let tab = self.tabs.remove(index);
+        self.site_permissions.forget_tab(tab.id);
         let closed = if tab.address.starts_with("hayate:") {
             restore::SavedTab::closed(&tab.address, tab.zoom, tab.target_scroll())
         } else {
@@ -1284,6 +1388,36 @@ impl State {
         self.update_chrome();
     }
 
+    fn can_request_discard(&self, index: usize) -> bool {
+        let tab = &self.tabs[index];
+        self.current() != Some(index)
+            && !self.downloads.active()
+            && !tab.discarded
+            && tab.engine_online
+            && !tab.loading
+            && tab.discard_pending.is_none()
+    }
+
+    fn request_discard(&mut self, index: usize, manual: bool) {
+        if !self.can_request_discard(index) {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        tab.last_active = Instant::now();
+        if tab
+            .commands
+            .send(Command::PrepareDiscard {
+                version: tab.version,
+            })
+            .is_ok()
+        {
+            tab.discard_pending = Some(DiscardRequest {
+                version: tab.version,
+                manual,
+            });
+        }
+    }
+
     fn discard_tab(&mut self, index: usize) {
         if self.current() == Some(index) || self.downloads.active() {
             let _ = self.tabs[index].commands.send(Command::Resume);
@@ -1304,11 +1438,8 @@ impl State {
                 gtk_widget_get_style_context(tab.header),
                 c"discarded".as_ptr(),
             );
-            gtk_label_set_text(
-                tab.label,
-                ctext(&format!("休止中 · {}", tab.title)).as_ptr(),
-            );
         }
+        tab.update_tab_label();
     }
 
     fn start_tab_engine(
@@ -1327,7 +1458,9 @@ impl State {
                 Arc::clone(&self.private_storage),
             )?,
         };
-        self.next_spare = Some(Instant::now() + Duration::from_millis(250));
+        self.next_spare = self
+            .prewarm_tabs
+            .then(|| Instant::now() + Duration::from_millis(250));
         let (commands, views) = engine.open(zoom)?;
         Ok((engine, commands, views))
     }
@@ -1344,6 +1477,7 @@ impl State {
             self.end_rtc_capture_for_tab(self.tabs[index].id);
         }
         let tab = &mut self.tabs[index];
+        self.site_permissions.forget_tab(tab.id);
         tab.cancel();
         tab.rtc_host = None;
         tab.rtc_activation = None;
@@ -1507,6 +1641,7 @@ impl State {
         let mut rtc_batch = Vec::new();
         let mut permission_refresh = std::collections::HashSet::new();
         let mut discard_tabs = Vec::new();
+        let mut discard_denied = false;
         let current = self.current();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if current == Some(index) {
@@ -1538,17 +1673,15 @@ impl State {
                     }
                 };
                 if let Some(ready) = view.discard_ready.take() {
-                    if ready
-                        && view.version == tab.version
-                        && current != Some(index)
-                        && !tab.loading
-                        && tab.discard_pending.is_some()
-                    {
+                    let request = tab.discard_pending.take().filter(|request| {
+                        request.version == view.version && view.version == tab.version
+                    });
+                    if ready && current != Some(index) && !tab.loading && request.is_some() {
                         discard_tabs.push(index);
                     } else {
                         let _ = tab.commands.send(Command::Resume);
+                        discard_denied |= request.is_some_and(|request| request.manual);
                     }
-                    tab.discard_pending = None;
                 }
                 if let Some((request, error)) = view.data_cleared.take()
                     && let Some(dialog) = &mut self.data_dialog
@@ -1820,21 +1953,16 @@ impl State {
         for index in discard_tabs {
             self.discard_tab(index);
         }
+        if discard_denied && let Some(index) = self.current() {
+            self.tabs[index].status =
+                "入力中の内容や通信を保護するため、タブを休止できません。".into();
+        }
         if self.discard_after_minutes != 0 && !self.downloads.active() {
-            for (index, tab) in self.tabs.iter_mut().enumerate() {
-                if current != Some(index)
-                    && !tab.discarded
-                    && tab.engine_online
-                    && !tab.loading
-                    && tab.last_active.elapsed()
-                        >= Duration::from_secs(u64::from(self.discard_after_minutes) * 60)
-                    && tab.discard_pending.is_none()
-                {
-                    tab.discard_pending = Some(Instant::now());
-                    tab.last_active = Instant::now(); // Retry protected tabs after another idle interval.
-                    let _ = tab.commands.send(Command::PrepareDiscard {
-                        version: tab.version,
-                    });
+            let idle = Duration::from_secs(u64::from(self.discard_after_minutes) * 60);
+            for index in 0..self.tabs.len() {
+                let tab = &self.tabs[index];
+                if !tab.organization.pinned && tab.last_active.elapsed() >= idle {
+                    self.request_discard(index, false);
                 }
             }
         }
@@ -1882,7 +2010,8 @@ impl State {
             self.library_refresh();
         }
         self.agent.poll(&mut self.tabs);
-        self.downloads.poll(self.window, self.callbacks);
+        self.downloads
+            .poll(self.window, &self.library, self.callbacks);
         self.update_chrome();
         if self.restore.is_some() && Instant::now() >= self.next_save {
             self.save_session();
@@ -1946,7 +2075,7 @@ impl State {
             gtk_window_set_title(
                 self.window,
                 ctext(&format!(
-                    "{} — {}Hayate Browser",
+                    "{} — {}Hayate",
                     tab.title,
                     if is_private() {
                         "プライベート · "
@@ -2005,7 +2134,28 @@ impl State {
         }
     }
 
+    fn current_site_data_url(&self) -> Option<url::Url> {
+        let tab = &self.tabs[self.current()?];
+        let mut url = url::Url::parse(&tab.committed).ok()?;
+        if tab.pending_destination || !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        url.set_path("/");
+        url.set_query(None);
+        url.set_fragment(None);
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        Some(url)
+    }
+
     fn show_site_panel(&mut self) {
+        self.site_data_target = self.current_site_data_url();
+        unsafe {
+            gtk_widget_set_sensitive(
+                self.site_data_button,
+                self.site_data_target.is_some().into(),
+            );
+        }
         let Some(index) = self.current() else {
             return;
         };
@@ -2061,47 +2211,6 @@ impl State {
             );
             gtk_widget_show_all(dialog);
         }
-    }
-
-    fn clear_site(&mut self, cookies: bool, storage: bool, cache: bool) {
-        let Some(index) = self.current() else {
-            return;
-        };
-        let Ok(url) = url::Url::parse(&self.tabs[index].address) else {
-            return;
-        };
-        if !matches!(url.scheme(), "http" | "https") {
-            return;
-        }
-        let tab = &mut self.tabs[index];
-        let cookie_error = if cookies {
-            self.cookies
-                .clear_site(&url)
-                .err()
-                .map(|error| format!("Cookie を削除できませんでした: {error}"))
-        } else {
-            None
-        };
-        if storage || cache {
-            if tab
-                .commands
-                .send(Command::ClearSiteData {
-                    origin: url.origin().ascii_serialization(),
-                    cookies_cleared: cookies && cookie_error.is_none(),
-                    cookie_error: cookie_error.clone(),
-                    storage,
-                    cache,
-                })
-                .is_err()
-            {
-                tab.status =
-                    cookie_error.unwrap_or_else(|| "タブに消去要求を送れませんでした。".into());
-            }
-        } else if cookies {
-            tab.status = cookie_error.unwrap_or_else(|| "Cookie を削除しました。".into());
-        }
-        unsafe { gtk_popover_popdown(self.site_popover) };
-        self.update_chrome();
     }
 
     fn dismiss_outside_panels(&mut self, target: *mut Widget) {
@@ -2169,6 +2278,13 @@ impl State {
             .set_enabled(settings.ai_sidebar && !is_private(), &self.tabs);
         self.default_zoom = settings.zoom;
         self.tab_limit = usize::from(settings.tab_limit);
+        if self.prewarm_tabs != settings.prewarm_tabs {
+            self.prewarm_tabs = settings.prewarm_tabs;
+            self.next_spare = self.prewarm_tabs.then(Instant::now);
+            if !self.prewarm_tabs {
+                self.spare_engine.take();
+            }
+        }
         self.discard_after_minutes = settings.discard_after_minutes;
         self.bookmarks_bar = settings.bookmarks_bar;
         self.library_widgets
@@ -2356,23 +2472,14 @@ extern "C" fn show_site_panel(_: *mut Widget, data: *mut c_void) {
     });
 }
 
-extern "C" fn clear_site_cookies(_: *mut Widget, data: *mut c_void) {
+extern "C" fn show_site_data(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        state.clear_site(true, false, false);
-        0
-    });
-}
-
-extern "C" fn clear_site_storage(_: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.clear_site(true, true, false);
-        0
-    });
-}
-
-extern "C" fn clear_site_cache(_: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.clear_site(false, false, true);
+        if let Some(url) = state.current_site_data_url()
+            && state.site_data_target.as_ref() == Some(&url)
+        {
+            unsafe { gtk_popover_popdown(state.site_popover) };
+            state.show_data_dialog(Some(url));
+        }
         0
     });
 }
@@ -3205,6 +3312,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     unsafe {
         crate::fonts::initialize();
+        g_set_application_name(c"Hayate".as_ptr());
         if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == 0 {
             return Err("ディスプレイに接続できません。".to_string());
         }
@@ -3297,12 +3405,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         gtk_widget_set_name(site_data_heading, c"hayate-permissions-title".as_ptr());
         gtk_label_set_xalign(site_data_heading, 0.0);
         gtk_box_pack_start(site_box, site_data_heading, 0, 0, 2);
-        let clear_cookies = gtk_button_new_with_label(c"Cookie を削除".as_ptr());
-        let clear_storage = gtk_button_new_with_label(c"サイトデータを削除".as_ptr());
-        let clear_cache = gtk_button_new_with_label(c"キャッシュを削除".as_ptr());
-        for button in [clear_cookies, clear_storage, clear_cache] {
-            gtk_box_pack_start(site_box, button, 0, 0, 0);
-        }
+        let site_data_button = gtk_button_new_with_label(c"サイトデータを消去…".as_ptr());
+        gtk_box_pack_start(site_box, site_data_button, 0, 0, 0);
         gtk_container_add(site_popover, site_box);
         gtk_widget_show_all(site_box);
         gtk_container_add(omnibox, entry);
@@ -3357,7 +3461,10 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             private_storage: Arc::default(),
             data_dialog: None,
             spare_engine: None,
-            next_spare: Some(Instant::now() + Duration::from_secs(2)),
+            next_spare: settings
+                .prewarm_tabs
+                .then(|| Instant::now() + Duration::from_secs(2)),
+            prewarm_tabs: settings.prewarm_tabs,
             tab_limit: usize::from(settings.tab_limit),
             discard_after_minutes: settings.discard_after_minutes,
             window,
@@ -3367,6 +3474,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             site_title,
             site_detail,
             site_cert,
+            site_data_button,
+            site_data_target: None,
             site_permissions,
             notebook,
             tab_bar,
@@ -3423,6 +3532,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             state.tab_search.connect(data);
             state.find_widgets.connect(data);
             state.downloads.connect(data);
+            let state = &mut *state;
+            state.downloads.restore(&state.library, data);
             drag_ui::connect_tabs(state.tab_bar.strip, data);
             state
                 .library_widgets
@@ -3445,16 +3556,10 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                 show_site_panel as *const c_void,
             ),
             (
-                clear_cookies,
+                site_data_button,
                 c"clicked",
-                clear_site_cookies as *const c_void,
+                show_site_data as *const c_void,
             ),
-            (
-                clear_storage,
-                c"clicked",
-                clear_site_storage as *const c_void,
-            ),
-            (clear_cache, c"clicked", clear_site_cache as *const c_void),
             (reload_button, c"clicked", reload as *const c_void),
             (reload_button, c"clicked", dismiss as *const c_void),
             (add_button, c"clicked", new_tab as *const c_void),
@@ -3485,7 +3590,12 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             let mut state = state.borrow_mut();
             if !snapshot.tabs.is_empty() {
                 for tab in snapshot.tabs {
+                    let before = state.tabs.len();
                     state.create_tab(tab.address, tab.zoom, Some(tab.scroll));
+                    if state.tabs.len() > before {
+                        state.tabs[before].organization = tab.organization;
+                        state.tabs[before].update_tab_label();
+                    }
                 }
                 state.select_tab(snapshot.selected);
             } else if addresses.is_empty() {
@@ -3514,7 +3624,11 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         if state.borrow().alive {
             gtk_widget_destroy(window);
         }
-        state.borrow_mut().downloads.shutdown();
+        {
+            let mut state = state.borrow_mut();
+            let state = &mut *state;
+            state.downloads.shutdown(&state.library);
+        }
         drop(state);
     }
     Ok(())

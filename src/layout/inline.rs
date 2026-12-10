@@ -38,6 +38,7 @@ struct Line {
     used: f64,
     bottom: f64,
     width: f64,
+    alignment: TextAlign,
 }
 
 struct Piece {
@@ -244,7 +245,7 @@ impl Inline {
             && self.used + spacing.map_or(0.0, |metrics| metrics.advance) + metrics.advance
                 > self.current_width() + super::LAYOUT_EPSILON
         {
-            self.flush(false, measure);
+            self.flush(false, false, measure);
             self.search_space = pending.is_some();
             self.clear_for(metrics.advance);
         } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
@@ -277,7 +278,7 @@ impl Inline {
             if !self.line.is_empty()
                 && self.used + head.advance > self.current_width() + super::LAYOUT_EPSILON
             {
-                self.flush(false, measure);
+                self.flush(false, false, measure);
             }
             self.clear_for(head.advance);
             let available = (self.current_width() - self.used).max(0.0);
@@ -310,7 +311,7 @@ impl Inline {
             start = ends[last];
             first = last + 1;
             if first < ends.len() {
-                self.flush(false, measure);
+                self.flush(false, false, measure);
             }
         }
     }
@@ -391,7 +392,7 @@ impl Inline {
             && self.used + width + spacing.map_or(0.0, |metrics| metrics.advance)
                 > self.current_width() + super::LAYOUT_EPSILON
         {
-            self.flush(false, measure);
+            self.flush(false, false, measure);
             self.clear_for(width);
         } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
             self.glyph(owner, " ", &style, metrics, true);
@@ -435,11 +436,11 @@ impl Inline {
     }
 
     pub fn line_break(&mut self, measure: &mut impl TextMeasurer) {
-        self.flush(true, measure);
+        self.flush(true, true, measure);
         self.search_space = true;
     }
 
-    fn flush(&mut self, force: bool, measure: &mut impl TextMeasurer) {
+    fn flush(&mut self, force: bool, last: bool, measure: &mut impl TextMeasurer) {
         self.collapsed = None;
         self.can_break = false;
         self.trailing = None;
@@ -493,8 +494,41 @@ impl Inline {
         } else {
             0.0
         };
+        let mut alignment = if last {
+            self.parent.physical_last_text_alignment()
+        } else {
+            self.parent.physical_text_alignment()
+        };
+        // Expand collapsible inter-word spaces; the fragments on either side retain
+        // their own shaping and styling.
+        if alignment == TextAlign::Justify && available > 0.0 {
+            let spaces = self
+                .line
+                .iter()
+                .filter(|piece| {
+                    matches!(
+                        &piece.fragment.kind, FragmentKind::Text(text) if text.text == " "
+                    )
+                })
+                .count();
+            if spaces > 0 {
+                let extra = available / spaces as f64;
+                let mut shift = 0.0;
+                for piece in &mut self.line {
+                    piece.fragment.rect.x += shift;
+                    if matches!(&piece.fragment.kind, FragmentKind::Text(text) if text.text == " ")
+                    {
+                        piece.fragment.rect.width += extra;
+                        shift += extra;
+                    }
+                }
+                self.used += available;
+            } else if self.parent.right_to_left {
+                alignment = TextAlign::Right;
+            }
+        }
         let offset = left
-            + match self.parent.physical_text_alignment() {
+            + match alignment {
                 TextAlign::Center => available / 2.0,
                 TextAlign::End | TextAlign::Right => available,
                 _ => 0.0,
@@ -522,12 +556,13 @@ impl Inline {
             used: content,
             bottom: self.y,
             width: line_width,
+            alignment,
         });
         self.used = 0.0;
     }
 
     pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {
-        self.flush(false, measure);
+        self.flush(false, true, measure);
         self.search_space = false;
         let limit = self.parent.line_clamp.or_else(|| {
             (self.parent.legacy_box && self.parent.legacy_box_vertical)
@@ -562,13 +597,13 @@ impl Inline {
                 .unwrap_or(self.parent.font.size);
             let used = ellipsize(&mut visible, last.width, &self.parent, baseline, measure);
             let left = last.offset
-                - match self.parent.physical_text_alignment() {
+                - match last.alignment {
                     TextAlign::Center => (last.width - last.used) / 2.0,
                     TextAlign::End | TextAlign::Right => last.width - last.used,
                     _ => 0.0,
                 };
             let offset = left
-                + match self.parent.physical_text_alignment() {
+                + match last.alignment {
                     TextAlign::Center => (last.width - used) / 2.0,
                     TextAlign::End | TextAlign::Right => last.width - used,
                     _ => 0.0,

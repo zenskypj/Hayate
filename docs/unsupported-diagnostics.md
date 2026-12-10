@@ -42,3 +42,5 @@ python tools/unsupported_report.py --log /tmp/hayate-unsupported.jsonl
 ## 検証
 
 `diagnostics::tests` はオリジンへの丸め、認証情報・フラグメントの除去、親での入力検証、JSONL、Unix 権限を確認する。性能は同じ fixture・viewport・ビルド条件で、集計無効の基準バイナリと変更版の `--render-html` を比較して評価する。無効時の追加処理は enabled の検査のみであり、具体的な速度差は計測結果なしに保証しない。
+
+集計 JSON の `features` は機能ごとの検出回数と検出したオリジン数を持ちます。複数サイトに影響する機能から優先できるように、オリジン数、検出回数の順に並べます。従来のサイト別明細は `records` に含まれます。

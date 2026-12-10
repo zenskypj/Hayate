@@ -91,3 +91,5 @@ measurement. This local fixture does not establish a production speedup.
 ```sh
 cargo test --locked --offline --test http_cache   repeated_navigation_reduces_body_transfer_against_no_store -- --nocapture
 ```
+
+TLS 試験サーバーは ALPN で HTTP/1.1 を提示します。JSON の `tls_alpn` は実際に合意したプロトコルごとの接続数、`requests_per_connection` は接続ごとのリクエスト数、`duplicate_asset_requests` は同じ資源への再要求数です。

@@ -424,11 +424,28 @@ impl Realm {
                 self.query_permission(&name)
             }
             Method::StorageEstimate => {
-                let estimate = self.object(ObjectKind::Ordinary)?;
-                self.set_property(estimate, "quota".into(), Value::Number(1_073_741_824.0))?;
-                self.set_property(estimate, "usage".into(), Value::Number(0.0))?;
+                let usage = self.storage_wrappers.and_then(|[local, _]| {
+                    if let ObjectKind::Storage(area) = &self.objects[local.0].kind {
+                        area.usage().ok()
+                    } else {
+                        None
+                    }
+                });
                 let promise = self.host_promise()?;
-                self.resolve_host(promise, Value::Object(estimate))?;
+                if let Some(usage) = usage {
+                    let estimate = self.object(ObjectKind::Ordinary)?;
+                    self.set_property(
+                        estimate,
+                        "quota".into(),
+                        Value::Number(crate::browser::storage::QUOTA as f64),
+                    )?;
+                    self.set_property(estimate, "usage".into(), Value::Number(usage as f64))?;
+                    self.resolve_host(promise, Value::Object(estimate))?;
+                } else {
+                    let error =
+                        self.error_object("TypeError", "Storage is unavailable for this origin")?;
+                    self.settle(promise, error, true);
+                }
                 Ok(Value::Object(promise))
             }
             Method::StoragePersist | Method::StoragePersisted => {

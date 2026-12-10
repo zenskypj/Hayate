@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const NANOS_PER_DAY: i128 = 86_400 * NANOS_PER_SECOND;
+const DURATION_NANOS_LIMIT: i128 = (1 << 53) * NANOS_PER_SECOND;
 
 #[derive(Clone, Debug)]
 pub(super) enum TemporalValue {
@@ -51,21 +52,21 @@ pub(super) struct Duration {
     hours: i64,
     minutes: i64,
     seconds: i64,
-    milliseconds: i64,
-    microseconds: i64,
-    nanoseconds: i64,
+    milliseconds: i128,
+    microseconds: i128,
+    nanoseconds: i128,
 }
 
 impl Duration {
-    fn fields(&self) -> [i64; 10] {
+    fn fields(&self) -> [i128; 10] {
         [
-            self.years,
-            self.months,
-            self.weeks,
-            self.days,
-            self.hours,
-            self.minutes,
-            self.seconds,
+            i128::from(self.years),
+            i128::from(self.months),
+            i128::from(self.weeks),
+            i128::from(self.days),
+            i128::from(self.hours),
+            i128::from(self.minutes),
+            i128::from(self.seconds),
             self.milliseconds,
             self.microseconds,
             self.nanoseconds,
@@ -73,7 +74,7 @@ impl Duration {
     }
 
     fn sign(&self) -> i32 {
-        let non_zero: Vec<i64> = self
+        let non_zero: Vec<i128> = self
             .fields()
             .into_iter()
             .filter(|value| *value != 0)
@@ -105,15 +106,46 @@ impl Duration {
         }
     }
 
+    fn seconds_nanoseconds(&self) -> i128 {
+        i128::from(self.seconds) * NANOS_PER_SECOND
+            + self.milliseconds * 1_000_000
+            + self.microseconds * 1_000
+            + self.nanoseconds
+    }
+
+    fn time_nanoseconds(&self) -> i128 {
+        i128::from(self.hours) * 3_600 * NANOS_PER_SECOND
+            + i128::from(self.minutes) * 60 * NANOS_PER_SECOND
+            + self.seconds_nanoseconds()
+    }
+
     fn total_nanoseconds(&self) -> i128 {
         let day = i128::from(self.days) + i128::from(self.weeks) * 7;
-        (day * NANOS_PER_DAY)
-            + i128::from(self.hours) * 3_600 * NANOS_PER_SECOND
-            + i128::from(self.minutes) * 60 * NANOS_PER_SECOND
-            + i128::from(self.seconds) * NANOS_PER_SECOND
-            + i128::from(self.milliseconds) * 1_000_000
-            + i128::from(self.microseconds) * 1_000
-            + i128::from(self.nanoseconds)
+        day * NANOS_PER_DAY + self.time_nanoseconds()
+    }
+
+    fn is_valid(&self) -> bool {
+        let fields = self.fields();
+        let sign = fields
+            .iter()
+            .copied()
+            .find(|value| *value != 0)
+            .unwrap_or(0)
+            .signum();
+        if fields
+            .iter()
+            .any(|&value| value != 0 && value.signum() != sign)
+        {
+            return false;
+        }
+        if fields[..3]
+            .iter()
+            .any(|value| value.unsigned_abs() >= 1 << 32)
+        {
+            return false;
+        }
+        let nanos = i128::from(self.days) * NANOS_PER_DAY + self.time_nanoseconds();
+        nanos.abs() < DURATION_NANOS_LIMIT
     }
 }
 
@@ -1226,25 +1258,22 @@ impl Realm {
                 {
                     return Ok(duration.clone());
                 }
-                let mut values = [0i64; 10];
+                let mut values = [0i128; 10];
                 let mut present = false;
                 for (index, name) in [
-                    "years",
-                    "months",
-                    "weeks",
-                    "days",
-                    "hours",
-                    "minutes",
-                    "seconds",
-                    "milliseconds",
-                    "microseconds",
-                    "nanoseconds",
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                    (3, "days"),
+                    (4, "hours"),
+                    (7, "milliseconds"),
+                    (8, "microseconds"),
+                    (5, "minutes"),
+                    (1, "months"),
+                    (9, "nanoseconds"),
+                    (6, "seconds"),
+                    (2, "weeks"),
+                    (0, "years"),
+                ] {
                     let field = self.read_property(&value, &name.into())?;
-                    if field.nullish() {
+                    if field == Value::Undefined {
                         continue;
                     }
                     present = true;
@@ -1256,28 +1285,42 @@ impl Realm {
                         )
                         .into());
                     }
-                    values[index] = number as i64;
+                    // Bound each field before narrowing or scaling. is_valid checks
+                    // the exact combined duration below.
+                    let storage_limit = if index < 7 {
+                        i64::MAX as f64
+                    } else {
+                        DURATION_NANOS_LIMIT as f64
+                    };
+                    if number.abs() >= storage_limit {
+                        return Err(Error::new(
+                            ErrorKind::Range,
+                            "duration exceeds the supported range",
+                        )
+                        .into());
+                    }
+                    values[index] = number as i128;
                 }
                 if present {
-                    return Ok(Duration {
-                        years: values[0],
-                        months: values[1],
-                        weeks: values[2],
-                        days: values[3],
-                        hours: values[4],
-                        minutes: values[5],
-                        seconds: values[6],
+                    let duration = Duration {
+                        years: values[0] as i64,
+                        months: values[1] as i64,
+                        weeks: values[2] as i64,
+                        days: values[3] as i64,
+                        hours: values[4] as i64,
+                        minutes: values[5] as i64,
+                        seconds: values[6] as i64,
                         milliseconds: values[7],
                         microseconds: values[8],
                         nanoseconds: values[9],
-                    });
+                    };
+                    return if duration.is_valid() {
+                        Ok(duration)
+                    } else {
+                        Err(Error::new(ErrorKind::Range, "invalid duration").into())
+                    };
                 }
-                let primitive = self.normalized(value, true)?;
-                if let Value::String(text) = primitive {
-                    return parse_duration(&text.to_string_lossy()).ok_or_else(|| {
-                        Error::new(ErrorKind::Range, "invalid Temporal.Duration string").into()
-                    });
-                }
+                return Err(Error::new(ErrorKind::Type, "missing duration fields").into());
             }
             Value::String(text) => {
                 return parse_duration(&text.to_string_lossy()).ok_or_else(|| {
@@ -1470,22 +1513,16 @@ fn apply_time_duration(
     duration: &Duration,
     sign: i64,
 ) -> RuntimeResult<((u8, u8, u8, u16, u16, u16), i64)> {
-    let total = (i64::from(time.0) * 3_600_000_000_000
-        + i64::from(time.1) * 60_000_000_000
-        + i64::from(time.2) * 1_000_000_000
-        + i64::from(time.3) * 1_000_000
-        + i64::from(time.4) * 1_000
-        + i64::from(time.5))
-        + (duration.hours * 3_600_000_000_000
-            + duration.minutes * 60_000_000_000
-            + duration.seconds * 1_000_000_000
-            + duration.milliseconds * 1_000_000
-            + duration.microseconds * 1_000
-            + duration.nanoseconds)
-            * sign;
-    let days = total.div_euclid(86_400_000_000_000);
-    let wrapped = total.rem_euclid(86_400_000_000_000);
-    Ok((plain_time_from_nanos(i128::from(wrapped)), days))
+    let current = i128::from(time.0) * 3_600 * NANOS_PER_SECOND
+        + i128::from(time.1) * 60 * NANOS_PER_SECOND
+        + i128::from(time.2) * NANOS_PER_SECOND
+        + i128::from(time.3) * 1_000_000
+        + i128::from(time.4) * 1_000
+        + i128::from(time.5);
+    let total = current + duration.time_nanoseconds() * i128::from(sign);
+    let days = i64::try_from(total.div_euclid(NANOS_PER_DAY))
+        .map_err(|_| Error::new(ErrorKind::Range, "duration exceeds the supported range"))?;
+    Ok((plain_time_from_nanos(total.rem_euclid(NANOS_PER_DAY)), days))
 }
 
 fn plain_time_from_nanos(nanos: i128) -> (u8, u8, u8, u16, u16, u16) {
@@ -1632,25 +1669,17 @@ fn duration_to_string(duration: &Duration) -> String {
             text.push_str(&format!("{}{unit}", value.abs()));
         }
     }
-    let sub_second = (i64::from(duration.milliseconds) * 1_000_000
-        + i64::from(duration.microseconds) * 1_000
-        + i64::from(duration.nanoseconds))
-    .abs();
     let mut time = String::new();
-    for (value, unit) in [
-        (duration.hours, "H"),
-        (duration.minutes, "M"),
-        (duration.seconds, "S"),
-    ] {
+    for (value, unit) in [(duration.hours, "H"), (duration.minutes, "M")] {
         if value != 0 {
-            if unit == "S" && sub_second != 0 {
-                time.push_str(&format!("{}{}", value.abs(), trimmed_fraction(sub_second)));
-            } else {
-                time.push_str(&format!("{}{unit}", value.abs()));
-            }
-        } else if unit == "S" && sub_second != 0 {
-            time.push_str(&format!("0{}", trimmed_fraction(sub_second)));
+            time.push_str(&format!("{}{unit}", value.unsigned_abs()));
         }
+    }
+    let second_nanos = duration.seconds_nanoseconds().abs();
+    if second_nanos != 0 {
+        let seconds = second_nanos / NANOS_PER_SECOND;
+        let fraction = trimmed_fraction((second_nanos % NANOS_PER_SECOND) as i64);
+        time.push_str(&format!("{seconds}{fraction}S"));
     }
     if !time.is_empty() {
         text.push('T');
@@ -1828,5 +1857,5 @@ fn parse_duration(text: &str) -> Option<Duration> {
     if negative {
         duration = duration.negated();
     }
-    Some(duration)
+    duration.is_valid().then_some(duration)
 }

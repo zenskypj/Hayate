@@ -418,6 +418,14 @@ fn groups(settings: &Settings) -> Vec<Group> {
         "タブ数の上限",
         &choices([12, 32, 64, 128, 256].map(|limit| (limit, limit, settings.tab_limit == limit))),
     );
+    let prewarm = select(
+        "prewarm_tabs",
+        "新規タブ用プロセスの事前起動",
+        &choices([
+            ("0", "無効", !settings.prewarm_tabs),
+            ("1", "有効", settings.prewarm_tabs),
+        ]),
+    );
     let https = select(
         "https_only",
         "HTTPS のみモード",
@@ -487,7 +495,7 @@ fn groups(settings: &Settings) -> Vec<Group> {
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
         Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
         Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("<h4>表示する場所</h4>{bookmark_bar}<h4>表示密度</h4>{bookmark_density}<h4>タイトル幅</h4>{bookmark_width}") },
-        Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。フォーム編集中、音声再生中、通信中、POST で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 discard memory", body: form(Tabs, &format!("{discard}{limit}")) },
+        Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。フォーム編集中、音声再生中、通信中、POST で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 新規タブ 事前起動 discard memory prewarm", body: form(Tabs, &format!("{discard}{limit}{prewarm}")) },
         Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "HTTPS 接続を優先し、外部 SNS のコンテンツをページ内に表示するかを選びます。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: form(Privacy, &format!("{https}{embeds}")) },
         Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
         Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: form(Language, &format!("{language}{zone}{platform}")) },

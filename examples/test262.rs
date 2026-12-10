@@ -1,8 +1,11 @@
 //! Small process adapter for tools/check_js.py; one request creates one Realm.
-use std::io::{self, Read};
 use std::process::ExitCode;
+use std::{
+    io::{self, Read},
+    path::PathBuf,
+};
 
-use hayate::js::{Error, ErrorKind, Realm, check_script};
+use hayate::js::{Error, ErrorKind, LocalModulePhase, Realm, check_module, check_script};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,6 +28,17 @@ struct Request {
     harness: Vec<Script>,
     #[serde(default)]
     parse_only: bool,
+    #[serde(default)]
+    module_syntax: bool,
+    #[serde(default)]
+    module_path: Option<ModulePath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModulePath {
+    checkout: PathBuf,
+    entry: PathBuf,
 }
 
 fn exception_type(kind: ErrorKind) -> Option<&'static str> {
@@ -56,7 +70,12 @@ fn failure(phase: &str, error: Error, output: Vec<String>, harness: Option<&str>
 }
 
 fn execute(request: Request) -> Value {
-    if let Err(error) = check_script(&request.source) {
+    let check = if request.module_syntax || request.module_path.is_some() {
+        check_module
+    } else {
+        check_script
+    };
+    if let Err(error) = check(&request.source) {
         return failure("parse", error, Vec::new(), None);
     }
     if request.parse_only {
@@ -73,6 +92,29 @@ fn execute(request: Request) -> Value {
     }
     // evaluate() also drains Promise jobs. Seeing a synchronous $DONE marker
     // does not stop evaluation or hide a subsequent job failure.
+    if let Some(path) = request.module_path {
+        return match realm.evaluate_local_module(&path.checkout, &path.entry, &request.source) {
+            Ok(_) => json!({"protocol": 1, "phase": "complete", "output": realm.take_output()}),
+            Err((phase, error)) => failure(
+                match phase {
+                    LocalModulePhase::Host => "host",
+                    LocalModulePhase::Resolution => "resolution",
+                    LocalModulePhase::Runtime => "runtime",
+                },
+                error,
+                realm.take_output(),
+                None,
+            ),
+        };
+    }
+    if request.module_syntax {
+        let error = Error {
+            kind: ErrorKind::Type,
+            offset: None,
+            message: "module execution requires a module_path".into(),
+        };
+        return failure("host", error, realm.take_output(), None);
+    }
     match realm.evaluate(&request.source) {
         Ok(_) => json!({"protocol": 1, "phase": "complete", "output": realm.take_output()}),
         Err(error) => failure("runtime", error, realm.take_output(), None),
@@ -100,7 +142,8 @@ fn main() -> ExitCode {
                 "protocol": 1,
                 "name": "hayate-test262",
                 "script": true,
-                "module": false,
+                "module": true,
+                "module_syntax": true,
                 "host_bindings": ["print"],
                 "async": "promise-jobs",
                 "thrown_constructor": false,

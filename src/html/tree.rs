@@ -7,7 +7,11 @@ pub(crate) use custom_elements::CustomElementMutation;
 pub(crate) use mutations::{InsertPosition, TreeError};
 pub(crate) use observers::{Mutation, MutationRecord, ObserverKey, ObserverOptions};
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 
 use super::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer, forms};
 
@@ -112,6 +116,24 @@ struct SiblingPositions {
     parents: HashMap<NodeId, HashMap<NodeId, [usize; 4]>>,
 }
 
+type AttributeKey = (NodeId, Option<AttributeNamespace>, String);
+#[derive(Debug)]
+pub(crate) struct AttributeState {
+    pub owner: Option<NodeId>,
+    pub value: String,
+    pub script_wrapper: Option<usize>,
+}
+
+pub(crate) type AttributeHandle = Arc<Mutex<AttributeState>>;
+
+fn attribute_key(node: NodeId, attribute: &Attribute) -> AttributeKey {
+    (
+        node,
+        attribute.namespace.clone(),
+        attribute.local_name().to_owned(),
+    )
+}
+
 #[derive(Debug)]
 pub struct Document {
     nodes: Vec<Node>,
@@ -135,6 +157,7 @@ pub struct Document {
     /// `Namespace::Other` cannot carry on its own.
     node_namespaces: std::collections::HashMap<NodeId, String>,
     sibling_positions: RefCell<SiblingPositions>,
+    tracked_attributes: HashMap<AttributeKey, Weak<Mutex<AttributeState>>>,
 }
 
 impl Clone for Document {
@@ -157,6 +180,7 @@ impl Clone for Document {
             svg_epoch: self.svg_epoch,
             node_namespaces: self.node_namespaces.clone(),
             sibling_positions: RefCell::default(),
+            tracked_attributes: HashMap::new(),
         }
     }
 }
@@ -193,6 +217,7 @@ impl Document {
             svg_epoch: 0,
             node_namespaces: Default::default(),
             sibling_positions: RefCell::default(),
+            tracked_attributes: HashMap::new(),
         }
     }
 
@@ -424,6 +449,71 @@ impl Document {
         let _ = self.insert_dom(node, None, InsertPosition::ReplaceAll);
     }
 
+    pub(crate) fn track_attribute(
+        &mut self,
+        node: NodeId,
+        attribute: &Attribute,
+    ) -> AttributeHandle {
+        let entry = self
+            .tracked_attributes
+            .entry(attribute_key(node, attribute))
+            .or_default();
+        if let Some(value) = entry.upgrade() {
+            return value;
+        }
+        let value = Arc::new(Mutex::new(AttributeState {
+            owner: Some(node),
+            value: attribute.value.clone(),
+            script_wrapper: None,
+        }));
+        *entry = Arc::downgrade(&value);
+        value
+    }
+
+    pub(crate) fn attach_attribute(
+        &mut self,
+        node: NodeId,
+        attribute: Attribute,
+        handle: &AttributeHandle,
+        set: impl FnOnce(&mut Self, Attribute),
+    ) -> Option<(Attribute, AttributeHandle)> {
+        let key = attribute_key(node, &attribute);
+        let NodeKind::Element { attributes, .. } = &mut self.nodes[node.0].kind else {
+            return None;
+        };
+        let replaced = attributes
+            .iter_mut()
+            .find(|existing| {
+                existing.namespace == attribute.namespace
+                    && existing.local_name() == attribute.local_name()
+            })
+            .map(|existing| {
+                let previous = existing.clone();
+                existing.name.clone_from(&attribute.name);
+                let old = self
+                    .tracked_attributes
+                    .remove(&key)
+                    .and_then(|state| state.upgrade())
+                    .unwrap_or_else(|| {
+                        Arc::new(Mutex::new(AttributeState {
+                            owner: None,
+                            value: String::new(),
+                            script_wrapper: None,
+                        }))
+                    });
+                {
+                    let mut state = old.lock().expect("attribute state lock");
+                    state.owner = None;
+                    state.value.clone_from(&previous.value);
+                }
+                (previous, old)
+            });
+        set(self, attribute);
+        handle.lock().expect("attribute state lock").owner = Some(node);
+        self.tracked_attributes.insert(key, Arc::downgrade(handle));
+        replaced
+    }
+
     pub(crate) fn set_attribute(&mut self, node: NodeId, name: String, value: Option<String>) {
         let NodeKind::Element { attributes, .. } = &self.nodes[node.0].kind else {
             return;
@@ -499,6 +589,15 @@ impl Document {
             }
             (Some(index), None) => {
                 let mut removed = attributes.remove(index);
+                if let Some(state) = self
+                    .tracked_attributes
+                    .remove(&attribute_key(node, &removed))
+                    .and_then(|value| value.upgrade())
+                {
+                    let mut state = state.lock().expect("attribute state lock");
+                    state.owner = None;
+                    state.value.clone_from(&removed.value);
+                }
                 let old_value = std::mem::take(&mut removed.value);
                 new_attribute = removed;
                 (&new_attribute, Some(old_value))

@@ -283,7 +283,7 @@ cargo test --locked --offline --test live_sites -- --nocapture
 
 配布ページは、LAN 内の配布サーバーのホスト名と構成したポートで開きます。Linux AppImage は `/linux`、Windows インストーラーは `/windows` から取得できます。LAN サービスは TLS 証明書、秘密鍵、配布署名の公開鍵をそれぞれ `~/.config/kaze-lan/tls.crt`、`tls.key`、`signing.pub` から読み込みます。クライアントが信頼する証明書を用意し、証明書の SAN に使用する IP アドレスまたはホスト名を含めてください。署名の公開鍵は信頼済みの経路で受け渡します。
 
-`KAZE_SIGNING_KEY` に署名用の秘密鍵のパスを設定して `packaging/publish-development.sh` または `packaging/publish-pair.sh` を実行すると、配布ファイルに対応する `.sha256` と `.sha256.sig` が生成されます。サービスは署名とファイルのハッシュを検証してから配信します。受信側でも、実行前に次のように検証できます。
+`HAYATE_SIGNING_KEY` に署名用の秘密鍵のパスを設定して `packaging/publish-development.sh` または `packaging/publish-pair.sh` を実行すると、配布ファイルに対応する `.sha256` と `.sha256.sig` が生成されます。サービスは署名とファイルのハッシュを検証してから配信します。受信側でも、実行前に次のように検証できます。
 
 ```sh
 openssl dgst -sha256 -verify signing.pub -signature HayateBrowser-development.AppImage.sha256.sig HayateBrowser-development.AppImage.sha256
@@ -314,7 +314,7 @@ python3 packaging/build-windows.py \
 
 検証後に `dist/HayateBrowser-Windows-x64.exe` に配置すると、ポート 3322 の Windows 用 URL に反映されます。
 
-Linux と Windows を同じ開発段階で更新する場合は、検証済みの `HayateBrowser-development.AppImage` と `HayateBrowser-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `KAZE_SIGNING_KEY` に指定します。
+Linux と Windows を同じ開発段階で更新する場合は、検証済みの `HayateBrowser-development.AppImage` と `HayateBrowser-Windows-x64.exe` を同じディレクトリに置き、`packaging/publish-pair.sh <ディレクトリ>` を実行します。両ファイルをステージして SHA-256 を生成し、固定の配布パスを置き換えます。配布署名に使う秘密鍵のパスを `HAYATE_SIGNING_KEY` に指定します。
 
 ## Python 試作版
 
@@ -417,17 +417,17 @@ GitHub Actions が生成結果を検証し、GitHub Release の公開時に同�
 配布ビルドは x86-64 Linux 上で行います。Rust の Windows GNU ターゲット、MinGW-w64、NSIS、appimagetool、`dpkg-dev`、`glib-compile-schemas`、cargo-about 0.9.3、および Windows 向けの MSYS2 mingw64 GTK ランタイムが必要です。ランタイムには配布対象の DLL とライセンス文書を用意してください。
 
 ```sh
-export KAZE_MSYS_PREFIX=/path/to/mingw64
-export KAZE_MSYS_PACKAGE_MANIFEST=/path/to/msys2-packages.txt
+export HAYATE_MSYS_PREFIX=/path/to/mingw64
+export HAYATE_MSYS_PACKAGE_MANIFEST=/path/to/msys2-packages.txt
 ./packaging/release.sh
 ```
 
 `dist/releases/v<バージョン>/` に AppImage、deb、EXE、ライセンス一覧、ネイティブライブラリの通知、SHA-256、リリースノートが揃います。版番号は `Cargo.toml` から取得します。リリースノートに今回の変更事項を加える場合は `KAZE_RELEASE_CHANGES` に Markdown ファイルのパスを指定します。
 
-公開時は、監査済みのソースを GitHub の `main` に送り、そのコミットをクリーンな状態でチェックアウトします。GitHub CLI にログインして gitleaks を利用できる環境で実行します。配布するネイティブライブラリの対応ソースの取得先は `KAZE_NATIVE_SOURCE_URL` に指定します。取得先をまとめた Markdown をリリースに添付する場合は `KAZE_NATIVE_SOURCES_FILE` に指定できます。
+公開時は、監査済みのソースを GitHub の `main` に送り、そのコミットをクリーンな状態でチェックアウトします。GitHub CLI にログインして gitleaks を利用できる環境で実行します。配布するネイティブライブラリの対応ソースの取得先は `HAYATE_NATIVE_SOURCE_URL` に指定します。取得先をまとめた Markdown をリリースに添付する場合は `HAYATE_NATIVE_SOURCES_FILE` に指定できます。
 
 ```sh
-export KAZE_NATIVE_SOURCE_URL=https://your-host.example/hayate-native-sources/
+export HAYATE_NATIVE_SOURCE_URL=https://your-host.example/hayate-native-sources/
 ./packaging/release.sh --publish
 ```
 

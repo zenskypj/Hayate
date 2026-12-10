@@ -100,7 +100,8 @@ keywords!(Cursor: "auto" => Auto, "default" => Default, "pointer" => Pointer, "t
     "ne-resize" => NeResize, "nw-resize" => NwResize, "se-resize" => SeResize, "sw-resize" => SwResize,
     "alias" => Alias, "copy" => Copy, "cell" => Cell, "context-menu" => ContextMenu,
     "all-scroll" => AllScroll);
-keywords!(TextAlign: "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center);
+keywords!(TextAlignLast: "auto" => Auto, "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify, "match-parent" => MatchParent);
+keywords!(TextAlign: "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify);
 keywords!(FlexDirection: "row" => Row, "row-reverse" => RowReverse, "column" => Column, "column-reverse" => ColumnReverse);
 keywords!(FlexWrap: "nowrap" => NoWrap, "wrap" => Wrap, "wrap-reverse" => WrapReverse);
 keywords!(Alignment: "stretch" => Stretch, "normal" => Normal, "auto" => Auto, "start" => Start, "end" => End,
@@ -283,6 +284,7 @@ pub struct ComputedStyle {
     pub writing_mode: WritingMode,
     pub(crate) right_to_left: bool,
     pub text_align: TextAlign,
+    pub text_align_last: TextAlignLast,
     pub(crate) user_select: UserSelect,
     pub(crate) cursor: Cursor,
     pub underline: bool,
@@ -395,6 +397,7 @@ impl Default for ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             right_to_left: false,
             text_align: TextAlign::Start,
+            text_align_last: TextAlignLast::Auto,
             user_select: UserSelect::Auto,
             cursor: Cursor::Auto,
             underline: false,
@@ -783,6 +786,37 @@ impl Cascade {
 }
 
 impl ComputedStyle {
+    fn inherited_last_alignment(&self) -> TextAlignLast {
+        let value = self.text_align_last;
+        match value {
+            TextAlignLast::Start if self.right_to_left => TextAlignLast::Right,
+            TextAlignLast::End if self.right_to_left => TextAlignLast::Left,
+            TextAlignLast::Start => TextAlignLast::Left,
+            TextAlignLast::End => TextAlignLast::Right,
+            other => other,
+        }
+    }
+
+    pub(crate) fn physical_last_text_alignment(&self) -> TextAlign {
+        let value = self.text_align_last;
+        match value {
+            TextAlignLast::Auto if self.text_align == TextAlign::Justify => {
+                if self.right_to_left {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                }
+            }
+            TextAlignLast::Auto => self.physical_text_alignment(),
+            TextAlignLast::Start if self.right_to_left => TextAlign::Right,
+            TextAlignLast::End if self.right_to_left => TextAlign::Left,
+            TextAlignLast::End | TextAlignLast::Right => TextAlign::Right,
+            TextAlignLast::Center => TextAlign::Center,
+            TextAlignLast::Justify => TextAlign::Justify,
+            _ => TextAlign::Left,
+        }
+    }
+
     pub(crate) fn physical_text_alignment(&self) -> TextAlign {
         match self.text_align {
             TextAlign::Start if self.right_to_left => TextAlign::Right,
@@ -813,6 +847,7 @@ impl ComputedStyle {
             text_gradient: parent.text_gradient.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
+            text_align_last: parent.text_align_last,
             user_select: parent.user_select,
             cursor: parent.cursor,
             white_space: parent.white_space,
@@ -1372,6 +1407,23 @@ impl ComputedStyle {
                     _ => None,
                 }
             ),
+            "text-align-last" => {
+                if let Some(style) = wide(true) {
+                    self.text_align_last = style.text_align_last;
+                    return true;
+                }
+                if let Some(value) = first
+                    .filter(|_| values.len() == 1)
+                    .and_then(TextAlignLast::parse)
+                {
+                    self.text_align_last = if value == TextAlignLast::MatchParent {
+                        parent.inherited_last_alignment()
+                    } else {
+                        value
+                    };
+                    return true;
+                }
+            }
             "text-align" => field!(text_align, true, first.and_then(TextAlign::parse)),
             "user-select" | "-webkit-user-select" => {
                 field!(user_select, true, first.and_then(UserSelect::parse))

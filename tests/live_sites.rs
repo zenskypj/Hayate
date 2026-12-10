@@ -122,10 +122,13 @@ fn compact(text: &str) -> String {
 }
 
 fn external_block_reason(
+    status: Option<u16>,
     response_text: &str,
     has_google_verification_link: bool,
 ) -> Option<&'static str> {
-    if has_google_verification_link {
+    if status == Some(429) {
+        Some("HTTP 429 rate limiting")
+    } else if has_google_verification_link {
         Some("Google JavaScript verification response")
     } else if response_text
         .to_ascii_lowercase()
@@ -135,6 +138,28 @@ fn external_block_reason(
     } else {
         None
     }
+}
+
+fn page_external_block_reason(page: &Page) -> Option<&'static str> {
+    let verification_page = page
+        .document()
+        .walk(kaze::html::Document::ROOT)
+        .any(|(_, node)| {
+            node.attribute("href")
+                .is_some_and(|href| href.contains("/httpservice/retry/enablejs"))
+                || matches!(&node.kind, kaze::html::NodeKind::Text(text)
+                if text.contains("/httpservice/retry/enablejs"))
+        });
+    let response_text = page
+        .document()
+        .walk(kaze::html::Document::ROOT)
+        .filter_map(|(_, node)| match &node.kind {
+            kaze::html::NodeKind::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    external_block_reason(page.status(), &response_text, verification_page)
 }
 
 fn settle(page: &mut Page, network: &Network, cancel: &AtomicBool) {
@@ -200,6 +225,9 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
     } else {
         format!("{details}; first script errors: {first_errors:?}")
     };
+    if let Some(reason) = page_external_block_reason(&page) {
+        return Err(format!("[external response] {reason}; {details}"));
+    }
     if !status.is_some_and(|value| (200..300).contains(&value))
         || !compact(&title).contains(&compact(site.title))
     {
@@ -245,7 +273,7 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
             .map(|reason| format!("; external response classified as {reason}"))
             .unwrap_or_default();
         return Err(format!(
-            "{details}; missing rendered content {:?} near the top{response_hint}",
+            "{details}; missing rendered content {:?} near the top",
             site.content,
         ));
     }
@@ -256,15 +284,22 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
 #[test]
 fn challenge_responses_are_classified_separately_from_browser_failures() {
     assert_eq!(
-        external_block_reason("JavaScript required", true),
+        external_block_reason(Some(200), "JavaScript required", true),
         Some("Google JavaScript verification response")
     );
     assert_eq!(
-        external_block_reason("anomalyDetectionBlock", false),
+        external_block_reason(Some(403), "anomalyDetectionBlock", false),
         Some("DuckDuckGo anomalyDetectionBlock response")
     );
-    assert_eq!(external_block_reason("", false), None);
-    assert_eq!(external_block_reason("webassembly.org", false), None);
+    assert_eq!(
+        external_block_reason(Some(429), "", false),
+        Some("HTTP 429 rate limiting")
+    );
+    assert_eq!(external_block_reason(Some(200), "", false), None);
+    assert_eq!(
+        external_block_reason(Some(200), "webassembly.org", false),
+        None
+    );
 }
 
 fn assert_sites_render(sites: &[Site]) {
@@ -341,6 +376,51 @@ fn duckduckgo_search_renders_results() {
 #[test]
 fn wikipedia_search_renders_real_results() {
     assert_sites_render(&[WIKIPEDIA_SEARCH]);
+}
+
+#[test]
+fn japanese_wikipedia_search_form_reaches_the_requested_article() {
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network
+        .load(address(SITES[0].url).unwrap(), &cancel)
+        .unwrap_or_else(|error| panic!("[transport] Wikipedia search entry: {error}"));
+    if let Some(reason) = page_external_block_reason(&page) {
+        panic!("[external response] {reason}");
+    }
+    assert_eq!(page.status(), Some(200));
+    let form = page
+        .document()
+        .element_by_id("searchform")
+        .expect("Wikipedia search form");
+    page.scripts()
+        .evaluate(
+            "document.querySelector('#searchform input[name=search]').value = 'ウェブブラウザ';",
+        )
+        .unwrap();
+    let submission = page
+        .form_submission(form, None)
+        .unwrap()
+        .expect("search submission");
+    assert!(
+        submission
+            .url()
+            .query_pairs()
+            .any(|(key, value)| { key == "search" && value == "ウェブブラウザ" })
+    );
+    let result = network
+        .submit(submission, &cancel)
+        .unwrap_or_else(|error| panic!("[transport] Wikipedia search results: {error}"));
+    if let Some(reason) = page_external_block_reason(&result) {
+        panic!("[external response] {reason}");
+    }
+    assert_eq!(result.status(), Some(200));
+    assert_eq!(result.url().host_str(), Some("ja.wikipedia.org"));
+    assert!(
+        result.title().contains("ウェブブラウザ"),
+        "{}",
+        result.title()
+    );
 }
 
 #[test]

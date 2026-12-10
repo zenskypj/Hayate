@@ -28,8 +28,12 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 pub(super) enum Method {
     Blob,
     BlobArrayBuffer,
+    BlobBytes,
+    BlobSlice,
+    BlobText,
     File,
     Worker,
+    IllegalConstructor,
     CreateUrl,
     RevokeUrl,
     Post,
@@ -82,8 +86,11 @@ impl Drop for Endpoint {
 
 #[derive(Default)]
 pub(super) struct Workers {
+    pub(super) abort: Option<super::abort::Interfaces>,
+    pub(super) events: Option<super::events::Events>,
     urls: HashMap<String, (Arc<[u8]>, String)>,
     blob_bytes: usize,
+    blob_prototype: Option<ObjectId>,
     attached: HashMap<ObjectId, Endpoint>,
     parent: Option<SyncSender<Event>>,
     closed: bool,
@@ -97,6 +104,15 @@ pub(super) struct Workers {
 
 impl Workers {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(abort) = &self.abort {
+            abort.trace(mark);
+        }
+        if let Some(events) = &self.events {
+            events.trace_roots(mark);
+        }
+        if let Some(prototype) = self.blob_prototype {
+            mark.object(prototype);
+        }
         for &id in self.attached.keys() {
             mark.object(id);
         }
@@ -126,47 +142,97 @@ fn now_millis() -> f64 {
         .unwrap_or(0.0)
 }
 
+fn blob_type(value: &str) -> String {
+    if value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+        value.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+fn blob_slice_offset(number: f64, length: usize) -> usize {
+    // The cast clamps to the range of a Web IDL long long and maps NaN to zero.
+    let number = number.round_ties_even() as i64;
+    if number < 0 {
+        (length as i64 + number).max(0) as usize
+    } else {
+        number.min(length as i64) as usize
+    }
+}
+
 impl Realm {
     pub(super) fn install_worker_api(&mut self, target: ObjectId) {
-        for (name, method) in [("Blob", Method::Blob), ("Worker", Method::Worker)] {
-            let constructor = self.function_builtin(name, 1, Native::Worker(method));
-            let prototype = self.builtin(ObjectKind::Ordinary);
-            self.link_constructor(constructor, prototype);
-            if matches!(method, Method::Blob) {
-                self.install_worker_method(prototype, "arrayBuffer", 0, Method::BlobArrayBuffer);
-                self.symbol_property(
-                    prototype,
-                    self.symbol_key(WellKnown::ToStringTag),
-                    Value::String("Blob".into()),
-                    Attributes::data(false, false, true),
-                );
-            }
-            if matches!(method, Method::Worker) {
-                self.objects[prototype.0].prototype = Some(target);
-                self.install_worker_method(prototype, "postMessage", 1, Method::Post);
-                self.install_worker_method(prototype, "terminate", 0, Method::Terminate);
-            }
-            self.define_global(name, constructor);
-        }
-        if let Value::Object(blob) = self.property(&Value::Object(ObjectId(0)), &"Blob".into()) {
-            let blob_prototype = self.property(&Value::Object(blob), &"prototype".into());
-            let prototype = self.builtin(ObjectKind::Ordinary);
-            if let Value::Object(blob_prototype) = blob_prototype {
-                self.objects[prototype.0].prototype = Some(blob_prototype);
-            }
-            let constructor = self.function_builtin("File", 2, Native::Worker(Method::File));
-            self.link_constructor(constructor, prototype);
-            self.define_global("File", constructor);
-            self.symbol_property(
-                prototype,
-                self.symbol_key(WellKnown::ToStringTag),
-                Value::String("File".into()),
-                Attributes::data(false, false, true),
-            );
-        }
+        self.install_blob_api();
+
+        let constructor = self.function_builtin("Worker", 1, Native::Worker(Method::Worker));
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.link_constructor(constructor, prototype);
+        self.objects[prototype.0].prototype = Some(target);
+        self.install_worker_method(prototype, "postMessage", 1, Method::Post);
+        self.install_worker_method(prototype, "terminate", 0, Method::Terminate);
+        self.define_global("Worker", constructor);
         if let Value::Object(url) = self.property(&Value::Object(ObjectId(0)), &"URL".into()) {
             self.install_worker_method(url, "createObjectURL", 1, Method::CreateUrl);
             self.install_worker_method(url, "revokeObjectURL", 1, Method::RevokeUrl);
+        }
+    }
+
+    fn install_blob_api(&mut self) {
+        let blob = self.function_builtin("Blob", 1, Native::Worker(Method::Blob));
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.link_constructor(blob, prototype);
+        self.workers.blob_prototype = Some(prototype);
+        for (name, method) in [
+            ("arrayBuffer", Method::BlobArrayBuffer),
+            ("bytes", Method::BlobBytes),
+            ("slice", Method::BlobSlice),
+            ("text", Method::BlobText),
+        ] {
+            self.install_worker_method(prototype, name, 0, method);
+        }
+        self.symbol_property(
+            prototype,
+            self.symbol_key(WellKnown::ToStringTag),
+            Value::String("Blob".into()),
+            Attributes::data(false, false, true),
+        );
+        self.define_global("Blob", blob);
+
+        let file = self.function_builtin("File", 2, Native::Worker(Method::File));
+        let file_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[file_prototype.0].prototype = Some(prototype);
+        self.link_constructor(file, file_prototype);
+        self.symbol_property(
+            file_prototype,
+            self.symbol_key(WellKnown::ToStringTag),
+            Value::String("File".into()),
+            Attributes::data(false, false, true),
+        );
+        self.define_global("File", file);
+    }
+
+    fn install_worker_global_scope(&mut self) {
+        let mut parent = None;
+        for name in ["WorkerGlobalScope", "DedicatedWorkerGlobalScope"] {
+            let constructor =
+                self.function_builtin(name, 0, Native::Worker(Method::IllegalConstructor));
+            let prototype = self.builtin(ObjectKind::Ordinary);
+            self.link_constructor(constructor, prototype);
+            self.symbol_property(
+                prototype,
+                self.symbol_key(WellKnown::ToStringTag),
+                Value::String(name.into()),
+                Attributes::data(false, false, true),
+            );
+            if let Some((parent_constructor, parent_prototype)) = parent {
+                self.objects[constructor.0].prototype = Some(parent_constructor);
+                self.objects[prototype.0].prototype = Some(parent_prototype);
+            } else {
+                self.objects[prototype.0].prototype = self.objects[0].prototype;
+            }
+            self.define_global(name, constructor);
+            self.objects[ObjectId(0).0].prototype = Some(prototype);
+            parent = Some((constructor, prototype));
         }
     }
 
@@ -233,39 +299,43 @@ impl Realm {
         } else if parts != Value::Undefined {
             return Err(Error::new(ErrorKind::Type, "Blob requires a sequence of parts").into());
         }
-        if self.workers.blob_bytes.saturating_add(bytes.len()) > MAX_BYTES * 4 {
-            return Err(Error::new(ErrorKind::Range, "Blob storage is full").into());
-        }
-        self.workers.blob_bytes += bytes.len();
         let mime = if matches!(options, Value::Object(_)) {
             let mime = self.read_property(&options, &"type".into())?;
             if mime == Value::Undefined {
                 String::new()
             } else {
-                let mime = self.as_string(mime)?.to_string_lossy();
-                if mime.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
-                    mime.to_ascii_lowercase()
-                } else {
-                    String::new()
-                }
+                blob_type(&self.as_string(mime)?.to_string_lossy())
             }
         } else {
             String::new()
         };
-        let id = self.object(ObjectKind::Blob(Blob {
-            bytes: bytes.into(),
+        self.new_blob(bytes.into(), mime)
+    }
+
+    fn new_blob(&mut self, bytes: Arc<[u8]>, mime: String) -> RuntimeResult<ObjectId> {
+        let size = bytes.len();
+        if self.workers.blob_bytes.saturating_add(size) > MAX_BYTES * 4 {
+            return Err(Error::new(ErrorKind::Range, "Blob storage is full").into());
+        }
+        let kind = ObjectKind::Blob(Blob {
+            bytes,
             mime: mime.clone(),
-        }))?;
+        });
+        let id = self.object(kind)?;
+        self.objects[id.0].prototype = self.workers.blob_prototype;
         self.set_property(id, "type".into(), Value::String(mime.as_str().into()))?;
-        self.set_property(
-            id,
-            "size".into(),
-            Value::Number(match &self.objects[id.0].kind {
-                ObjectKind::Blob(blob) => blob.bytes.len() as f64,
-                _ => unreachable!(),
-            }),
-        )?;
+        self.set_property(id, "size".into(), Value::Number(size as f64))?;
+        self.workers.blob_bytes += size;
         Ok(id)
+    }
+
+    fn blob_data(&self, receiver: Value) -> RuntimeResult<Arc<[u8]>> {
+        if let Value::Object(id) = receiver
+            && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
+        {
+            return Ok(Arc::clone(&blob.bytes));
+        }
+        Err(Error::new(ErrorKind::Type, "Invalid Blob receiver").into())
     }
 
     pub(super) fn construct_worker_api(
@@ -395,29 +465,53 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
+            Method::IllegalConstructor => {
+                return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
+            }
             Method::Blob | Method::File | Method::Worker => {
                 return Err(Error::new(ErrorKind::Type, "Constructor requires new").into());
             }
-            Method::BlobArrayBuffer => {
-                let bytes = match receiver {
-                    Value::Object(id) => match &self.objects[id.0].kind {
-                        ObjectKind::Blob(blob) => Some(Arc::clone(&blob.bytes)),
-                        _ => None,
-                    },
-                    _ => None,
-                };
+            Method::BlobArrayBuffer | Method::BlobBytes | Method::BlobText => {
                 let promise = self.host_promise()?;
-                if let Some(bytes) = bytes {
-                    self.charge(1 + bytes.len() / 8)?;
-                    let buffer = self.array_buffer(bytes.to_vec())?;
-                    self.settle(promise, Value::Object(buffer), false);
-                } else {
-                    self.settle_host_promise(
-                        promise,
-                        Err(Error::new(ErrorKind::Type, "Invalid Blob receiver").into()),
-                    )?;
-                }
+                let result = match self.blob_data(receiver) {
+                    Ok(bytes) => {
+                        self.charge(1 + bytes.len() / 8)?;
+                        match method {
+                            Method::BlobArrayBuffer => {
+                                self.array_buffer(bytes.to_vec()).map(Value::Object)
+                            }
+                            Method::BlobBytes => self.byte_array(bytes.to_vec()),
+                            Method::BlobText => {
+                                let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                                Ok(Value::String(
+                                    String::from_utf8_lossy(bytes).as_ref().into(),
+                                ))
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                self.settle_host_promise(promise, result)?;
                 return Ok(Value::Object(promise));
+            }
+            Method::BlobSlice => {
+                let bytes = self.blob_data(receiver)?;
+                let length = bytes.len();
+                let start = blob_slice_offset(self.as_number(arg(0))?, length);
+                let end = if arg(1) == Value::Undefined {
+                    length
+                } else {
+                    blob_slice_offset(self.as_number(arg(1))?, length)
+                };
+                let mime = if arg(2) == Value::Undefined {
+                    String::new()
+                } else {
+                    blob_type(&self.as_string(arg(2))?.to_string_lossy())
+                };
+                let part = &bytes[start..end.max(start)];
+                self.charge(1 + part.len() / 8)?;
+                return self.new_blob(part.into(), mime).map(Value::Object);
             }
             Method::CreateUrl => {
                 let Value::Object(id) = arg(0) else {
@@ -507,7 +601,9 @@ impl Realm {
                     .and_then(|weak| weak.upgrade());
                 let ports = self.commit_transfers(prepared, target.as_ref())?;
                 if let Some(parent) = &self.workers.parent {
-                    let _ = parent.try_send(Event::Message(WorkerMessage { packet, ports }));
+                    // This runs on the worker thread. Let the receiver drain
+                    // its bounded queue rather than dropping a valid message.
+                    let _ = parent.send(Event::Message(WorkerMessage { packet, ports }));
                 }
             }
             Method::LocationString => return self.read_property(&receiver, &"href".into()),
@@ -817,6 +913,13 @@ fn run_worker(
     realm.install_navigator(user_agent, preferences);
     realm.workers.parent = Some(messages);
     realm.install_timers();
+    let events = realm.install_events(false);
+    realm.workers.abort = Some(realm.install_abort(events.target_prototype));
+    realm.install_file_reader(events.target_prototype);
+    realm.install_file_reader_sync();
+    realm.workers.events = Some(events);
+    realm.install_worker_global_scope();
+    realm.install_blob_api();
     realm
         .set_property(ObjectId(0), "self".into(), Value::Object(ObjectId(0)))
         .unwrap();

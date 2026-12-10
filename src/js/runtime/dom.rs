@@ -107,6 +107,7 @@ pub(super) enum DomMethod {
     Writeln,
     CreateElement,
     CreateElementNs,
+    CreateAttributeNs,
     CreateEvent,
     CreateTextNode,
     GetAttribute,
@@ -118,6 +119,7 @@ pub(super) enum DomMethod {
     SetAttributeNs,
     RemoveAttributeNs,
     RemoveAttributeNode,
+    SetAttributeNodeNs,
     GetAttributeNames,
     HasAttributes,
     GetClientRects,
@@ -208,6 +210,7 @@ impl DomMethod {
             Self::QuerySelector => "querySelector",
             Self::CreateElement => "createElement",
             Self::CreateElementNs => "createElementNS",
+            Self::CreateAttributeNs => "createAttributeNS",
             Self::CreateEvent => "createEvent",
             Self::CreateTextNode => "createTextNode",
             Self::GetAttribute => "getAttribute",
@@ -219,6 +222,7 @@ impl DomMethod {
             Self::SetAttributeNs => "setAttributeNS",
             Self::RemoveAttributeNs => "removeAttributeNS",
             Self::RemoveAttributeNode => "removeAttributeNode",
+            Self::SetAttributeNodeNs => "setAttributeNodeNS",
             Self::GetAttributeNames => "getAttributeNames",
             Self::HasAttributes => "hasAttributes",
             Self::GetClientRects => "getClientRects",
@@ -278,6 +282,7 @@ impl DomMethod {
                         self,
                         Self::CreateElement
                             | Self::CreateElementNs
+                            | Self::CreateAttributeNs
                             | Self::CreateTextNode
                             | Self::CreateComment
                             | Self::CreateDocumentFragment
@@ -334,6 +339,7 @@ impl DomMethod {
             Self::Write | Self::Writeln => active_document,
             Self::CreateElement
             | Self::CreateElementNs
+            | Self::CreateAttributeNs
             | Self::CreateTextNode
             | Self::CreateComment
             | Self::CreateDocumentFragment
@@ -379,6 +385,7 @@ impl DomMethod {
             | Self::SetAttributeNs
             | Self::RemoveAttributeNs
             | Self::RemoveAttributeNode
+            | Self::SetAttributeNodeNs
             | Self::GetAttributeNames
             | Self::HasAttributes
             | Self::GetClientRects
@@ -455,6 +462,7 @@ pub(super) enum Collection {
     Children(NodeId, bool),
     Static(Vec<NodeId>),
     Options(NodeId, bool),
+    FormControls(NodeId),
     Named(Vec<NodeId>),
 }
 
@@ -462,6 +470,32 @@ pub(super) type ContainerGeometry = (
     (u64, u64, Viewport),
     HashMap<NodeId, crate::css::QueryContainer>,
 );
+
+#[derive(Debug)]
+pub(super) struct AttributeNode {
+    attribute: Attribute,
+    state: crate::html::AttributeHandle,
+}
+
+impl AttributeNode {
+    fn owner(&self) -> Option<NodeId> {
+        self.state.lock().expect("attribute state lock").owner
+    }
+
+    fn value(&self, document: &Document) -> String {
+        let state = self.state.lock().expect("attribute state lock");
+        state
+            .owner
+            .and_then(|owner| {
+                document.node(owner).attribute_ns(
+                    self.attribute.namespace.as_ref(),
+                    self.attribute.local_name(),
+                )
+            })
+            .unwrap_or(&state.value)
+            .to_owned()
+    }
+}
 
 pub(super) struct DomState {
     pub(super) document: Document,
@@ -486,6 +520,7 @@ pub(super) struct DomState {
     wrappers: HashMap<NodeId, ObjectId>,
     methods: HashMap<&'static str, (DomMethod, ObjectId)>,
     node_prototype: ObjectId,
+    attr_prototype: ObjectId,
     document_prototype: ObjectId,
     implementation: ObjectId,
     fragment_prototype: ObjectId,
@@ -533,6 +568,7 @@ pub(super) struct DomState {
     collections: HashMap<(NodeId, bool), ObjectId>,
     image_collections: HashMap<NodeId, ObjectId>,
     option_collections: HashMap<(NodeId, bool), ObjectId>,
+    form_collections: HashMap<NodeId, ObjectId>,
     pub(super) file_lists: HashMap<NodeId, ObjectId>,
     pub(super) validity_states: HashMap<NodeId, ObjectId>,
     pub(super) validation_message: Option<(NodeId, String)>,
@@ -628,6 +664,7 @@ impl DomState {
         }
         for id in [
             self.node_prototype,
+            self.attr_prototype,
             self.document_prototype,
             self.implementation,
             self.fragment_prototype,
@@ -680,6 +717,7 @@ impl DomState {
             .image_collections
             .values()
             .chain(self.option_collections.values())
+            .chain(self.form_collections.values())
             .chain(self.file_lists.values())
             .chain(self.validity_states.values())
         {
@@ -2244,6 +2282,7 @@ impl Realm {
             DomMethod::Writeln,
             DomMethod::CreateElement,
             DomMethod::CreateElementNs,
+            DomMethod::CreateAttributeNs,
             DomMethod::CreateEvent,
             DomMethod::CreateTextNode,
             DomMethod::GetAttribute,
@@ -2255,6 +2294,7 @@ impl Realm {
             DomMethod::SetAttributeNs,
             DomMethod::RemoveAttributeNs,
             DomMethod::RemoveAttributeNode,
+            DomMethod::SetAttributeNodeNs,
             DomMethod::GetAttributeNames,
             DomMethod::HasAttributes,
             DomMethod::GetClientRects,
@@ -2302,14 +2342,16 @@ impl Realm {
                 | DomMethod::GetElementsByClassName => 1,
                 DomMethod::GetAttributeNs
                 | DomMethod::HasAttributeNs
-                | DomMethod::RemoveAttributeNs => 2,
+                | DomMethod::RemoveAttributeNs
+                | DomMethod::CreateAttributeNs => 2,
+                DomMethod::SetAttributeNodeNs => 1,
                 DomMethod::SetAttributeNs => 3,
                 _ => 0,
             };
             let id = self.function_builtin(method.name(), arity, Native::Dom(method));
             methods.insert(method.name(), (method, id));
         }
-        let events = self.install_events();
+        let events = self.install_events(true);
         self.install_screen();
         self.install_messaging();
         self.install_worker_api(events.target_prototype);
@@ -2421,6 +2463,7 @@ impl Realm {
             DomMethod::SetAttributeNs,
             DomMethod::RemoveAttributeNs,
             DomMethod::RemoveAttributeNode,
+            DomMethod::SetAttributeNodeNs,
             DomMethod::GetAttributeNames,
             DomMethod::ToggleAttribute,
             DomMethod::InsertAdjacentHtml,
@@ -2884,6 +2927,7 @@ impl Realm {
             wrappers: HashMap::from([(Document::ROOT, root)]),
             methods,
             node_prototype,
+            attr_prototype,
             document_prototype,
             implementation,
             fragment_prototype,
@@ -2930,6 +2974,7 @@ impl Realm {
             collections: HashMap::new(),
             image_collections: HashMap::new(),
             option_collections: HashMap::new(),
+            form_collections: HashMap::new(),
             file_lists: HashMap::new(),
             validity_states: HashMap::new(),
             validation_message: None,
@@ -3209,7 +3254,7 @@ impl Realm {
             .unwrap()
             .document
             .node(node)
-            .attribute(attribute);
+            .attribute_ns(None, attribute);
         Ok(Value::String(
             match field {
                 InputField::Type => forms::input_type(raw),
@@ -3484,6 +3529,20 @@ impl Realm {
                     .any(|tag| forms::is_html(entry, tag)) =>
             {
                 Value::String(entry.attribute("alt").unwrap_or("").into())
+            }
+            "elements" | "length" if forms::is_html(entry, "form") => {
+                let id = if let Some(&id) = dom.form_collections.get(&node) {
+                    id
+                } else {
+                    let id = self.new_dom_collection(Collection::FormControls(node))?;
+                    self.dom.as_mut().unwrap().form_collections.insert(node, id);
+                    id
+                };
+                if name == "length" {
+                    let (_, length) = self.dom_collection_lookup(id, None)?;
+                    return Ok(Value::Number(length as f64));
+                }
+                return Ok(Value::Object(id));
             }
             "action" | "method" | "enctype" | "target" if forms::is_html(entry, "form") => {
                 Value::String(entry.attribute(&name).unwrap_or("").into())
@@ -4012,10 +4071,37 @@ impl Realm {
         let Some(attribute) = attribute else {
             return self.read_property(&Value::Object(id), &key.clone().into());
         };
-        let name = attribute.name.clone();
-        let value = attribute.value.clone();
-        let attribute = self.object(ObjectKind::DomAttribute(Some(node), name, value))?;
-        Ok(Value::Object(attribute))
+        let attribute = attribute.clone();
+        let state = self
+            .dom
+            .as_mut()
+            .unwrap()
+            .document
+            .track_attribute(node, &attribute);
+        self.attribute_node(attribute, state)
+    }
+
+    fn attribute_node(
+        &mut self,
+        attribute: Attribute,
+        state: crate::html::AttributeHandle,
+    ) -> RuntimeResult<Value> {
+        let existing = state.lock().expect("attribute state lock").script_wrapper;
+        if let Some(existing) = existing
+            && let Some(object) = self.objects.get(existing)
+            && let ObjectKind::DomAttribute(node) = &object.kind
+            && std::sync::Arc::ptr_eq(&node.state, &state)
+        {
+            return Ok(Value::Object(ObjectId(existing)));
+        }
+        let node = AttributeNode {
+            attribute,
+            state: state.clone(),
+        };
+        let id = self.object(ObjectKind::DomAttribute(node))?;
+        self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().attr_prototype);
+        state.lock().expect("attribute state lock").script_wrapper = Some(id.0);
+        Ok(Value::Object(id))
     }
 
     pub(super) fn dom_attribute_get(
@@ -4023,33 +4109,72 @@ impl Realm {
         id: ObjectId,
         key: &JsString,
     ) -> RuntimeResult<Value> {
-        let ObjectKind::DomAttribute(node, name, initial) = &self.objects[id.0].kind else {
+        let ObjectKind::DomAttribute(node) = &self.objects[id.0].kind else {
             unreachable!()
         };
-        let value = node.and_then(|node| {
-            self.dom
-                .as_ref()
-                .unwrap()
-                .document
-                .node(node)
-                .attribute(name)
-        });
+        let dom = self.dom.as_ref().unwrap();
         match key.to_string_lossy().as_str() {
-            "compareDocumentPosition" => Ok(Value::Object(
-                self.dom.as_ref().unwrap().methods["compareDocumentPosition"].1,
-            )),
-            "isEqualNode" => Ok(Value::Object(
-                self.dom.as_ref().unwrap().methods["isEqualNode"].1,
-            )),
-            "name" | "nodeName" => Ok(Value::String(name.as_str().into())),
+            "compareDocumentPosition" => {
+                Ok(Value::Object(dom.methods["compareDocumentPosition"].1))
+            }
+            "isEqualNode" => Ok(Value::Object(dom.methods["isEqualNode"].1)),
+            "name" | "nodeName" => Ok(Value::String(node.attribute.name.as_str().into())),
+            "localName" => Ok(Value::String(node.attribute.local_name().into())),
+            "namespaceURI" => Ok(node
+                .attribute
+                .namespace
+                .as_ref()
+                .map_or(Value::Null, |namespace| {
+                    Value::String(namespace.uri().into())
+                })),
+            "prefix" => Ok(node
+                .attribute
+                .namespace
+                .as_ref()
+                .and_then(|_| node.attribute.name.split_once(':'))
+                .map_or(Value::Null, |(prefix, _)| Value::String(prefix.into()))),
             "value" | "nodeValue" | "textContent" => {
-                Ok(Value::String(value.unwrap_or(initial).into()))
+                Ok(Value::String(node.value(&dom.document).as_str().into()))
             }
             "specified" => Ok(Value::Boolean(true)),
             "nodeType" => Ok(Value::Number(2.0)),
-            "ownerElement" => self.dom_value(node.filter(|_| value.is_some())),
+            "ownerElement" => self.dom_value(node.owner()),
             _ => self.read_property(&Value::Object(id), &key.clone().into()),
         }
+    }
+
+    pub(super) fn dom_attribute_set(
+        &mut self,
+        id: ObjectId,
+        key: &JsString,
+        value: Value,
+    ) -> RuntimeResult<()> {
+        let text = if value == Value::Null && !super::is_ascii(key.units(), "value") {
+            String::new()
+        } else {
+            self.as_string(value)?.to_string_lossy()
+        };
+        self.allocate()?;
+        let ObjectKind::DomAttribute(node) = &self.objects[id.0].kind else {
+            unreachable!()
+        };
+        if let Some(owner) = node.owner() {
+            let mut attribute = node.attribute.clone();
+            attribute.value = text;
+            if attribute.namespace.is_none() && attribute.name == "type" {
+                self.set_dom_attribute(owner, attribute.name, Some(attribute.value));
+            } else {
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute_ns(owner, attribute);
+            }
+            self.run_custom_element_reactions()?;
+        } else {
+            node.state.lock().expect("attribute state lock").value = text;
+        }
+        Ok(())
     }
 
     pub(super) fn dom_collection_property(
@@ -4090,7 +4215,8 @@ impl Realm {
             | Collection::Images(_)
             | Collection::Class { .. }
             | Collection::Children(_, true)
-            | Collection::Options(..) => dom.html_collection_prototype,
+            | Collection::Options(..)
+            | Collection::FormControls(_) => dom.html_collection_prototype,
         };
         let id = self.object(ObjectKind::DomCollection(collection))?;
         self.objects[id.0].prototype = Some(prototype);
@@ -4281,7 +4407,8 @@ impl Realm {
             Collection::Tag(..)
             | Collection::TagNs { .. }
             | Collection::Images(_)
-            | Collection::Name(..) => document.node_count(),
+            | Collection::Name(..)
+            | Collection::FormControls(_) => document.node_count(),
             Collection::Static(_)
             | Collection::Named(_)
             | Collection::Class { .. }
@@ -4327,6 +4454,14 @@ impl Realm {
                             })
                     .then_some(id)
                 });
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
+            }
+            Collection::FormControls(form) => {
+                let mut nodes = forms::listed_controls(doc, *form);
                 if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
@@ -4788,7 +4923,7 @@ impl Realm {
                         | NodeKind::ProcessingInstruction { .. }
                 ) =>
             {
-                let text = if name == "nodeValue" && value == Value::Null {
+                let text = if value == Value::Null {
                     String::new()
                 } else {
                     self.as_string(value)?.to_string_lossy()
@@ -5353,9 +5488,13 @@ impl Realm {
                 let dom = self.dom.as_ref().unwrap();
                 let doc = &dom.document;
                 if matches!(method, DomMethod::GetElementById) {
-                    let matched = doc.walk(node).skip(1).find_map(|(id, entry)| {
-                        (entry.attribute("id") == Some(&value)).then_some(id)
-                    });
+                    let matched = if value.is_empty() {
+                        None
+                    } else {
+                        doc.walk(node).skip(1).find_map(|(id, entry)| {
+                            (entry.attribute_ns(None, "id") == Some(&value)).then_some(id)
+                        })
+                    };
                     return self.dom_value(matched);
                 }
                 let Some(selectors) = compile_selectors(&value) else {
@@ -5392,6 +5531,41 @@ impl Realm {
                         self.new_dom_collection(Collection::Static(nodes))?,
                     ))
                 }
+            }
+            DomMethod::CreateAttributeNs => {
+                if arguments.len() < 2 {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "createAttributeNS requires two arguments",
+                    )
+                    .into());
+                }
+                let namespace = if arg(0).nullish() {
+                    None
+                } else {
+                    let uri = self.as_string(arg(0))?.to_string_lossy();
+                    (!uri.is_empty()).then(|| AttributeNamespace::from_uri(&uri))
+                };
+                let name = self.as_string(arg(1))?.to_string_lossy();
+                if let Err(error) = validate_attribute_namespace(namespace.as_ref(), &name) {
+                    return Err(Fault::Throw(
+                        self.dom_exception(error.into(), name.as_str().into())?,
+                    ));
+                }
+                let state =
+                    std::sync::Arc::new(std::sync::Mutex::new(crate::html::AttributeState {
+                        owner: None,
+                        value: String::new(),
+                        script_wrapper: None,
+                    }));
+                self.attribute_node(
+                    Attribute {
+                        namespace,
+                        name,
+                        value: String::new(),
+                    },
+                    state,
+                )
             }
             DomMethod::CreateElement
             | DomMethod::CreateElementNs
@@ -5679,32 +5853,71 @@ impl Realm {
                 }
                 Ok(Value::Object(array))
             }
+            DomMethod::SetAttributeNodeNs => {
+                let Value::Object(id) = arg(0) else {
+                    return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
+                };
+                let ObjectKind::DomAttribute(handle) = &self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
+                };
+                if let Some(owner) = handle.owner() {
+                    if owner == node {
+                        return Ok(Value::Object(id));
+                    }
+                    return Err(Fault::Throw(self.dom_exception(
+                        "InUseAttributeError".into(),
+                        "the attribute already belongs to an element".into(),
+                    )?));
+                }
+                let mut attribute = handle.attribute.clone();
+                attribute.value = handle.value(&self.dom.as_ref().unwrap().document);
+                let state = handle.state.clone();
+                let dom = self.dom.as_mut().unwrap();
+                let replaced =
+                    dom.document
+                        .attach_attribute(node, attribute, &state, |doc, attribute| {
+                            if attribute.namespace.is_none()
+                                && attribute.name == "type"
+                                && forms::is_html(doc.node(node), "input")
+                            {
+                                dom.forms.set_input_type(doc, node, Some(attribute.value));
+                            } else {
+                                doc.set_attribute_ns(node, attribute);
+                            }
+                        });
+                self.run_custom_element_reactions()?;
+                match replaced {
+                    Some((attribute, state)) => self.attribute_node(attribute, state),
+                    None => Ok(Value::Null),
+                }
+            }
             DomMethod::RemoveAttributeNode => {
                 let attribute = arg(0);
                 let Value::Object(id) = attribute else {
                     return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
                 };
-                let ObjectKind::DomAttribute(owner, name, _) = &self.objects[id.0].kind else {
+                let ObjectKind::DomAttribute(handle) = &self.objects[id.0].kind else {
                     return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
                 };
-                let document = &self.dom.as_ref().unwrap().document;
-                let Some(value) = owner
-                    .filter(|&owner| owner == node)
-                    .and_then(|owner| document.node(owner).attribute(name))
-                else {
+                if handle.owner() != Some(node) {
                     return Err(Fault::Throw(self.dom_exception(
                         "NotFoundError".into(),
                         "the attribute is not present on the element".into(),
                     )?));
-                };
-                let name = name.clone();
-                let value = value.to_owned();
-                self.dom
-                    .as_mut()
-                    .unwrap()
-                    .document
-                    .set_attribute(node, name.clone(), None);
-                self.objects[id.0].kind = ObjectKind::DomAttribute(None, name, value);
+                }
+                let key = handle.attribute.clone();
+                if key.namespace.is_none()
+                    && key.name == "type"
+                    && forms::is_html(self.dom.as_ref().unwrap().document.node(node), "input")
+                {
+                    self.set_dom_attribute(node, key.name, None);
+                } else {
+                    self.dom.as_mut().unwrap().document.remove_attribute_ns(
+                        node,
+                        key.namespace.as_ref(),
+                        key.local_name(),
+                    );
+                }
                 Ok(attribute)
             }
             DomMethod::ToggleAttribute => {

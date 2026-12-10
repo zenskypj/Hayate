@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 9;
+const PROTOCOL: u32 = 11;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;

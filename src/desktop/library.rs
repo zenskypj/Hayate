@@ -68,6 +68,11 @@ impl Library {
                 zoom INTEGER NOT NULL,
                 scroll REAL NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                destination TEXT NOT NULL UNIQUE,
+                completed_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS site_zoom (
                 origin TEXT PRIMARY KEY NOT NULL,
                 zoom INTEGER NOT NULL
@@ -286,6 +291,49 @@ impl Library {
             }
         }
         tx.commit()
+    }
+
+    pub(super) fn remember_download(
+        &self,
+        destination: &str,
+        completed_at: i64,
+        limit: usize,
+    ) -> rusqlite::Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO downloads(destination, completed_at) VALUES(?1, ?2)",
+            params![destination, completed_at],
+        )?;
+        tx.execute(
+            "DELETE FROM downloads WHERE id IN (
+                SELECT id FROM downloads ORDER BY id DESC LIMIT -1 OFFSET ?1
+             )",
+            [limit as u32],
+        )?;
+        tx.commit()
+    }
+
+    pub(super) fn download_history(&self, limit: usize) -> rusqlite::Result<Vec<(String, i64)>> {
+        self.0
+            .prepare_cached(
+                "SELECT destination, completed_at FROM downloads ORDER BY id DESC LIMIT ?1",
+            )?
+            .query_map([limit as u32], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
+    pub(super) fn forget_download(&self, destination: &str) -> rusqlite::Result<()> {
+        self.0
+            .execute("DELETE FROM downloads WHERE destination=?1", [destination])?;
+        Ok(())
+    }
+
+    pub(super) fn clear_download_history_since(&self, cutoff: i64) -> rusqlite::Result<()> {
+        self.0.execute(
+            "DELETE FROM downloads WHERE ?1=0 OR completed_at>=?1",
+            [cutoff],
+        )?;
+        Ok(())
     }
 
     pub(super) fn entries(&self, bookmarks: bool) -> rusqlite::Result<Vec<Page>> {

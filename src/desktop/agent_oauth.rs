@@ -505,7 +505,7 @@ impl Attempt {
                 prior.as_deref().unwrap_or("dynamic_agent_client"),
             ),
             ("ext_agent_host_id", &store.host),
-            ("agent_name_hint", "Hayate Browser"),
+            ("agent_name_hint", "Hayate"),
             ("response_type", "code"),
             ("redirect_uri", &redirect),
             ("scope", SCOPE),
@@ -606,11 +606,11 @@ impl Attempt {
                     let (http, text) = match &decision {
                         Some(Ok(_)) => (
                             "200 OK",
-                            "認証情報を受け取りました。Hayate Browser に戻ってください。",
+                            "認証情報を受け取りました。Hayate に戻ってください。",
                         ),
                         Some(Err(_)) => (
                             "400 Bad Request",
-                            "サインインを完了できませんでした。Hayate Browser に戻ってください。",
+                            "サインインを完了できませんでした。Hayate に戻ってください。",
                         ),
                         None => ("400 Bad Request", "このサインイン要求は無効です。"),
                     };

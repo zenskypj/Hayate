@@ -6,7 +6,8 @@ if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
     printf 'Usage: %s <directory containing the AppImage and Windows installer>\n' "$0" >&2
     exit 2
 fi
-: "${KAZE_SIGNING_KEY:?Set KAZE_SIGNING_KEY to the path of the release signing key}"
+HAYATE_SIGNING_KEY=${HAYATE_SIGNING_KEY:-${KAZE_SIGNING_KEY:-}}
+: "${HAYATE_SIGNING_KEY:?Set HAYATE_SIGNING_KEY to the path of the release signing key}"
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 source=$(CDPATH='' cd -- "$1" && pwd)
@@ -22,7 +23,7 @@ trap 'rm -f -- "$pending/$linux" "$pending/$linux.sha256" "$pending/$linux.sha25
 for name in "$linux" "$windows"; do
     cp -p -- "$source/$name" "$pending/$name"
     (cd "$pending" && sha256sum "$name" > "$name.sha256")
-    openssl dgst -sha256 -sign "$KAZE_SIGNING_KEY" \
+    openssl dgst -sha256 -sign "$HAYATE_SIGNING_KEY" \
         -out "$pending/$name.sha256.sig" "$pending/$name.sha256"
 done
 (cd "$pending" && sha256sum -c "$linux.sha256" "$windows.sha256")

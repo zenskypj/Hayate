@@ -1,6 +1,8 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=HAYATE_LICENSES_HTML");
     println!("cargo:rerun-if-env-changed=KAZE_LICENSES_HTML");
-    let licenses = std::env::var_os("KAZE_LICENSES_HTML")
+    let licenses = std::env::var_os("HAYATE_LICENSES_HTML")
+        .or_else(|| std::env::var_os("KAZE_LICENSES_HTML"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "OPEN_SOURCE_LICENSES.html".into());
     println!("cargo:rerun-if-changed={}", licenses.display());

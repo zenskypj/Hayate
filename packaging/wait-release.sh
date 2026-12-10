@@ -20,7 +20,7 @@ tag=v$version
 deadline=$((SECONDS + limit))
 
 while ((SECONDS < deadline)); do
-    if gh release view "$tag" --repo zenskypj/Hayate --json assets >/dev/null 2>&1; then
+    if [[ $(gh release view "$tag" --repo zenskypj/Hayate --json isDraft --jq .isDraft 2>/dev/null) == false ]]; then
         assets="$root/dist/releases/$tag"
         if [[ -f "$assets/SHA256SUMS" ]]; then
             (cd "$assets" && sha256sum --quiet -c SHA256SUMS)

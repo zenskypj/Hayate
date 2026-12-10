@@ -11,11 +11,36 @@ pub(super) struct SavedTab {
     pub address: String,
     pub zoom: u16,
     pub scroll: f64,
+    pub organization: Organization,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Organization {
+    pub pinned: bool,
+    pub group: Option<String>,
+}
+
+impl Organization {
+    pub fn new(pinned: bool, group: &str) -> Self {
+        let group = group
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(40)
+            .collect::<String>();
+        Self {
+            pinned,
+            group: (!pinned && !group.is_empty()).then_some(group),
+        }
+    }
 }
 
 impl SavedTab {
     pub fn new(address: &str, zoom: u16, scroll: f64) -> Self {
         Self {
+            organization: Organization::default(),
             address: Page::new(address, "").map_or_else(String::new, |page| page.url),
             zoom: if ZOOM_LEVELS.contains(&zoom) {
                 zoom
@@ -80,6 +105,18 @@ impl Store {
              );",
         )?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let columns = {
+            let mut query = tx.prepare("PRAGMA table_info(tabs)")?;
+            query
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !columns.iter().any(|name| name == "pinned") {
+            tx.execute_batch("ALTER TABLE tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        if !columns.iter().any(|name| name == "group_name") {
+            tx.execute_batch("ALTER TABLE tabs ADD COLUMN group_name TEXT NOT NULL DEFAULT '';")?;
+        }
         let (generation, selected): (i64, i64) = tx.query_row(
             "UPDATE session SET generation = generation + 1 WHERE id = 1
              RETURNING generation, selected",
@@ -88,11 +125,14 @@ impl Store {
         )?;
         let tabs = {
             let mut stmt =
-                tx.prepare("SELECT address, zoom, scroll FROM tabs ORDER BY position LIMIT ?1")?;
+                tx.prepare("SELECT address, zoom, scroll, pinned, group_name FROM tabs ORDER BY position LIMIT ?1")?;
             stmt.query_map([MAX_TABS as u32], |row| {
                 let address: String = row.get(0)?;
                 let zoom = u16::try_from(row.get::<_, i64>(1)?).unwrap_or(100);
-                Ok(SavedTab::new(&address, zoom, row.get(2)?))
+                let mut tab = SavedTab::new(&address, zoom, row.get(2)?);
+                let group: String = row.get(4)?;
+                tab.organization = Organization::new(row.get(3)?, &group);
+                Ok(tab)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -123,9 +163,19 @@ impl Store {
         )? == 1;
         if owns_session {
             tx.execute("DELETE FROM tabs", [])?;
-            let mut insert = tx.prepare_cached("INSERT INTO tabs VALUES (?1, ?2, ?3, ?4)")?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO tabs (position, address, zoom, scroll, pinned, group_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
             for (position, tab) in snapshot.tabs.iter().enumerate() {
-                insert.execute(params![position as u32, tab.address, tab.zoom, tab.scroll])?;
+                insert.execute(params![
+                    position as u32,
+                    tab.address,
+                    tab.zoom,
+                    tab.scroll,
+                    tab.organization.pinned,
+                    tab.organization.group.as_deref().unwrap_or(""),
+                ])?;
             }
         }
         tx.commit()?;
@@ -148,18 +198,34 @@ mod tests {
             "hayate-tabs-{:x}.sqlite3",
             u64::from_ne_bytes(random)
         ));
-        let first = SavedTab::new("https://user:password@example.test/a", 125, 25.5);
-        let second = SavedTab::new("unsupported:private", 250, f64::NAN);
+        let mut first = SavedTab::new("https://user:password@example.test/a", 125, 25.5);
+        let mut second = SavedTab::new("unsupported:private", 250, f64::NAN);
         assert_eq!(first.address, "https://example.test/a");
         assert_eq!(second.address, "");
         assert_eq!(second.scroll, 0.0);
+        first.organization = Organization::new(true, "ignored");
+        second.organization = Organization::new(false, " 日本語  資料 ");
+        assert_eq!(second.organization.group.as_deref(), Some("日本語 資料"));
+        assert!(first.organization.group.is_none());
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE tabs (position INTEGER PRIMARY KEY, address TEXT NOT NULL,
+                     zoom INTEGER NOT NULL, scroll REAL NOT NULL);
+                 INSERT INTO tabs VALUES (0, 'https://example.test/legacy', 100, 12);",
+                )
+                .unwrap();
+        }
         {
             let snapshot = Snapshot {
                 tabs: vec![first.clone(), second.clone()],
                 selected: 1,
             };
             let (mut original, empty) = Store::open(&path).unwrap();
-            assert!(empty.tabs.is_empty());
+            assert_eq!(empty.tabs.len(), 1);
+            assert_eq!(empty.tabs[0].organization, Organization::default());
+            assert_eq!(empty.tabs[0].scroll, 12.0);
             assert!(original.save(snapshot).unwrap());
             let (mut reopened, restored) = Store::open(&path).unwrap();
             assert_eq!(restored.tabs, vec![first, second]);

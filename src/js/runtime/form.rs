@@ -27,11 +27,45 @@ pub(super) enum Method {
     Values,
     ForEach,
     FileReader,
-    ReadAsText,
-    ReadAsArrayBuffer,
-    ReadAsDataURL,
-    ReadAsBinaryString,
+    FileReaderSync,
+    Read(ReadMode, bool),
     Abort,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ReadMode {
+    Text,
+    ArrayBuffer,
+    DataUrl,
+    BinaryString,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ReadState {
+    #[default]
+    Empty,
+    Loading,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FileReader {
+    state: ReadState,
+    generation: u64,
+}
+
+pub(super) struct FileRead {
+    pub(super) reader: ObjectId,
+    generation: u64,
+    pub(super) result: Value,
+    size: usize,
+    stage: ReadStage,
+}
+
+enum ReadStage {
+    Start,
+    Progress,
+    Finish,
 }
 
 #[derive(Clone, Debug)]
@@ -99,10 +133,17 @@ impl Realm {
             Attributes::data(true, false, true),
         );
 
+        self.install_file_reader(target);
+    }
+
+    pub(super) fn install_file_reader(&mut self, target: ObjectId) {
         let reader_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[reader_prototype.0].prototype = Some(target);
         let reader = self.function_builtin("FileReader", 0, Native::Form(Method::FileReader));
         self.link_constructor(reader, reader_prototype);
+        self.objects[reader.0]
+            .descriptors
+            .insert("prototype".into(), Attributes::data(false, false, false));
         self.define_global("FileReader", reader);
         self.symbol_property(
             reader_prototype,
@@ -110,16 +151,9 @@ impl Realm {
             Value::String("FileReader".into()),
             Attributes::data(false, false, true),
         );
-        for (name, method) in [
-            ("readAsText", Method::ReadAsText),
-            ("readAsArrayBuffer", Method::ReadAsArrayBuffer),
-            ("readAsDataURL", Method::ReadAsDataURL),
-            ("readAsBinaryString", Method::ReadAsBinaryString),
-            ("abort", Method::Abort),
-        ] {
-            let function = self.function_builtin(name, 1, Native::Form(method));
-            self.install_builtin_method(reader_prototype, name, function);
-        }
+        self.install_file_reader_methods(reader_prototype, false);
+        let abort = self.function_builtin("abort", 0, Native::Form(Method::Abort));
+        self.install_builtin_method(reader_prototype, "abort", abort);
         for (name, value) in [("EMPTY", 0.0), ("LOADING", 1.0), ("DONE", 2.0)] {
             for owner in [reader, reader_prototype] {
                 self.objects[owner.0]
@@ -127,9 +161,79 @@ impl Realm {
                     .insert(name.into(), Value::Number(value));
                 self.objects[owner.0]
                     .descriptors
-                    .insert(name.into(), Attributes::data(false, false, true));
+                    .insert(name.into(), Attributes::data(false, true, false));
             }
         }
+    }
+
+    pub(super) fn install_file_reader_sync(&mut self) {
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        let constructor =
+            self.function_builtin("FileReaderSync", 0, Native::Form(Method::FileReaderSync));
+        self.link_constructor(constructor, prototype);
+        self.objects[constructor.0]
+            .descriptors
+            .insert("prototype".into(), Attributes::data(false, false, false));
+        self.define_global("FileReaderSync", constructor);
+        self.symbol_property(
+            prototype,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("FileReaderSync".into()),
+            Attributes::data(false, false, true),
+        );
+        self.install_file_reader_methods(prototype, true);
+    }
+
+    fn install_file_reader_methods(&mut self, prototype: ObjectId, synchronous: bool) {
+        for (name, mode) in [
+            ("readAsText", ReadMode::Text),
+            ("readAsArrayBuffer", ReadMode::ArrayBuffer),
+            ("readAsDataURL", ReadMode::DataUrl),
+            ("readAsBinaryString", ReadMode::BinaryString),
+        ] {
+            let native = Native::Form(Method::Read(mode, synchronous));
+            let function = self.function_builtin(name, 1, native);
+            self.install_builtin_method(prototype, name, function);
+        }
+    }
+
+    pub(super) fn construct_file_reader(
+        &mut self,
+        constructor: ObjectId,
+        synchronous: bool,
+    ) -> RuntimeResult<Value> {
+        let kind = if synchronous {
+            ObjectKind::FileReaderSync
+        } else {
+            ObjectKind::FileReader(FileReader::default())
+        };
+        let object = self.object(kind)?;
+        if let Value::Object(prototype) =
+            self.read_property(&Value::Object(constructor), &"prototype".into())?
+        {
+            self.objects[object.0].prototype = Some(prototype);
+        }
+        if !synchronous {
+            for (name, value) in [
+                ("readyState", Value::Number(0.0)),
+                ("result", Value::Null),
+                ("error", Value::Null),
+                ("onloadstart", Value::Null),
+                ("onload", Value::Null),
+                ("onerror", Value::Null),
+                ("onloadend", Value::Null),
+                ("onprogress", Value::Null),
+                ("onabort", Value::Null),
+            ] {
+                self.objects[object.0].properties.insert(name.into(), value);
+            }
+            for name in ["readyState", "result", "error"] {
+                self.objects[object.0]
+                    .descriptors
+                    .insert(name.into(), Attributes::data(false, true, false));
+            }
+        }
+        Ok(Value::Object(object))
     }
 
     pub(super) fn construct_form_data(
@@ -207,86 +311,63 @@ impl Realm {
                     dom.forms.validity(&dom.document, node).flags()[field as usize].1,
                 ))
             }
-            Method::FileReader => {
-                let object = self.object(ObjectKind::FileReader)?;
-                if let Value::Object(id) = &receiver
-                    && let Value::Object(prototype) =
-                        self.read_property(&Value::Object(*id), &"prototype".into())?
-                {
-                    self.objects[object.0].prototype = Some(prototype);
-                }
-                for (name, value) in [
-                    ("readyState", Value::Number(0.0)),
-                    ("result", Value::Null),
-                    ("error", Value::Null),
-                    ("onload", Value::Null),
-                    ("onerror", Value::Null),
-                    ("onloadend", Value::Null),
-                    ("onprogress", Value::Null),
-                    ("onabort", Value::Null),
-                ] {
-                    self.objects[object.0].properties.insert(name.into(), value);
-                }
-                Ok(Value::Object(object))
+            Method::FileReader | Method::FileReaderSync => {
+                Err(Error::new(ErrorKind::Type, "FileReader constructor requires new").into())
             }
-            Method::ReadAsText
-            | Method::ReadAsArrayBuffer
-            | Method::ReadAsDataURL
-            | Method::ReadAsBinaryString => {
+            Method::Read(mode, synchronous) => {
                 let Value::Object(id) = receiver else {
                     return Err(Error::new(ErrorKind::Type, "FileReader receiver required").into());
                 };
-                if !matches!(self.objects[id.0].kind, ObjectKind::FileReader) {
-                    return Err(Error::new(ErrorKind::Type, "FileReader receiver required").into());
-                }
-                let source = argument(0);
-                let bytes = self.blob_bytes(source.clone())?;
-                if bytes.len() > 256 * 1024 * 1024 {
-                    return Err(Fault::Throw(self.dom_exception(
-                        "NotReadableError".into(),
-                        "file is too large".into(),
-                    )?));
-                }
-                let result = match method {
-                    Method::ReadAsArrayBuffer => {
-                        let buffer = self.array_buffer(bytes.clone())?;
-                        Value::Object(buffer)
+                match self.objects[id.0].kind {
+                    ObjectKind::FileReaderSync if synchronous => {
+                        let (value, _) = self.read_blob(mode, argument(0), argument(1))?;
+                        Ok(value)
                     }
-                    Method::ReadAsDataURL => {
-                        use base64::Engine as _;
-                        let mime = self.blob_type(&source);
-                        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        Value::String(format!("data:{mime};base64,{encoded}").as_str().into())
+                    ObjectKind::FileReader(state) if !synchronous => {
+                        if state.state == ReadState::Loading {
+                            return Err(self.file_reader_loading()?);
+                        }
+                        let (result, size) = self.read_blob(mode, argument(0), argument(1))?;
+                        let ObjectKind::FileReader(state) = self.objects[id.0].kind else {
+                            unreachable!()
+                        };
+                        if state.state == ReadState::Loading {
+                            return Err(self.file_reader_loading()?);
+                        }
+                        let generation = state.generation.wrapping_add(1);
+                        self.schedule_file_read(FileRead {
+                            reader: id,
+                            generation,
+                            result,
+                            size,
+                            stage: ReadStage::Start,
+                        })?;
+                        self.objects[id.0].kind = ObjectKind::FileReader(FileReader {
+                            state: ReadState::Loading,
+                            generation,
+                        });
+                        self.update_file_reader(id, ReadState::Loading, Value::Null);
+                        Ok(Value::Undefined)
                     }
-                    Method::ReadAsBinaryString => Value::String(
-                        bytes
-                            .iter()
-                            .map(|byte| char::from(*byte))
-                            .collect::<String>()
-                            .as_str()
-                            .into(),
-                    ),
-                    _ => Value::String(String::from_utf8_lossy(&bytes).as_ref().into()),
-                };
-                self.charge(1 + bytes.len() / 64)?;
-                self.objects[id.0]
-                    .properties
-                    .insert("readyState".into(), Value::Number(1.0));
-                // Completion is a task, like the specification's queue-a-task.
-                let done =
-                    self.function_builtin("FileReader.onload", 1, Native::FileReaderDone(id));
-                self.host_promise_then(result, Value::Object(done))?;
-                Ok(Value::Undefined)
+                    _ => Err(Error::new(ErrorKind::Type, "FileReader receiver required").into()),
+                }
             }
             Method::Abort => {
-                if let Value::Object(id) = receiver
-                    && matches!(self.objects[id.0].kind, ObjectKind::FileReader)
-                {
-                    self.objects[id.0]
-                        .properties
-                        .insert("readyState".into(), Value::Number(2.0));
-                    self.fire_event(id, "abort", false, None, &[], true);
-                    self.fire_event(id, "loadend", false, None, &[], true);
+                let Value::Object(id) = receiver else {
+                    return Err(Error::new(ErrorKind::Type, "FileReader receiver required").into());
+                };
+                let ObjectKind::FileReader(state) = self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "FileReader receiver required").into());
+                };
+                if state.state != ReadState::Loading {
+                    self.update_file_reader(id, state.state, Value::Null);
+                    return Ok(Value::Undefined);
+                }
+                self.cancel_file_read(id);
+                self.update_file_reader(id, ReadState::Done, Value::Null);
+                self.fire_file_reader_progress(id, "abort", 0, 0, false)?;
+                if self.file_reader_is_current(id, state.generation, ReadState::Done) {
+                    self.fire_file_reader_progress(id, "loadend", 0, 0, false)?;
                 }
                 Ok(Value::Undefined)
             }
@@ -415,19 +496,127 @@ impl Realm {
         }
     }
 
-    /// Completes a FileReader read: stores the result and fires load/loadend.
-    pub(super) fn file_reader_done(&mut self, reader: ObjectId, result: Value) {
-        if !matches!(self.objects[reader.0].kind, ObjectKind::FileReader) {
-            return;
+    fn read_blob(
+        &mut self,
+        mode: ReadMode,
+        source: Value,
+        label: Value,
+    ) -> RuntimeResult<(Value, usize)> {
+        let Value::Object(source) = source else {
+            return Err(Error::new(ErrorKind::Type, "FileReader requires a Blob").into());
+        };
+        let ObjectKind::Blob(blob) = &self.objects[source.0].kind else {
+            return Err(Error::new(ErrorKind::Type, "FileReader requires a Blob").into());
+        };
+        let bytes = blob.bytes.clone();
+        let mime = blob.mime.clone();
+        if bytes.len() > 256 * 1024 * 1024 {
+            return Err(Fault::Throw(self.dom_exception(
+                "NotReadableError".into(),
+                "file is too large".into(),
+            )?));
         }
-        self.objects[reader.0]
+        let result = match mode {
+            ReadMode::ArrayBuffer => {
+                let buffer = self.array_buffer(bytes.to_vec())?;
+                Value::Object(buffer)
+            }
+            ReadMode::DataUrl => {
+                use base64::Engine as _;
+                let mime = if mime.is_empty() {
+                    "application/octet-stream"
+                } else {
+                    &mime
+                };
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                Value::String(format!("data:{mime};base64,{encoded}").as_str().into())
+            }
+            ReadMode::BinaryString => Value::String(
+                bytes
+                    .iter()
+                    .map(|byte| char::from(*byte))
+                    .collect::<String>()
+                    .as_str()
+                    .into(),
+            ),
+            ReadMode::Text => {
+                let encoding = if label == Value::Undefined {
+                    None
+                } else {
+                    encoding_rs::Encoding::for_label(
+                        self.as_string(label)?.to_string_lossy().as_bytes(),
+                    )
+                };
+                let text = match encoding {
+                    Some(encoding) => encoding.decode(&bytes).0,
+                    None => crate::browser::decode_mime_text(&bytes, &mime),
+                };
+                Value::String(text.as_ref().into())
+            }
+        };
+        self.charge(1 + bytes.len() / 64)?;
+        Ok((result, bytes.len()))
+    }
+
+    fn file_reader_loading(&mut self) -> RuntimeResult<Fault> {
+        Ok(Fault::Throw(self.dom_exception(
+            "InvalidStateError".into(),
+            "FileReader is already reading a Blob".into(),
+        )?))
+    }
+
+    fn update_file_reader(&mut self, reader: ObjectId, phase: ReadState, result: Value) {
+        let object = &mut self.objects[reader.0];
+        let ObjectKind::FileReader(state) = &mut object.kind else {
+            unreachable!()
+        };
+        state.state = phase;
+        object.properties.insert("result".into(), result);
+        object
             .properties
-            .insert("result".into(), result);
-        self.objects[reader.0]
-            .properties
-            .insert("readyState".into(), Value::Number(2.0));
-        self.fire_event(reader, "load", false, None, &[], true);
-        self.fire_event(reader, "loadend", false, None, &[], true);
+            .insert("readyState".into(), Value::Number(f64::from(phase as u8)));
+    }
+
+    fn file_reader_is_current(&self, reader: ObjectId, generation: u64, phase: ReadState) -> bool {
+        matches!(
+            self.objects[reader.0].kind,
+            ObjectKind::FileReader(state) if state.generation == generation && state.state == phase
+        )
+    }
+
+    pub(super) fn run_file_read(&mut self, mut read: FileRead) -> RuntimeResult<()> {
+        let reader = read.reader;
+        let generation = read.generation;
+        if !self.file_reader_is_current(reader, generation, ReadState::Loading) {
+            return Ok(());
+        }
+        let size = read.size;
+        match read.stage {
+            ReadStage::Start => {
+                self.fire_file_reader_progress(reader, "loadstart", 0, size, true)?;
+                read.stage = if size == 0 {
+                    ReadStage::Finish
+                } else {
+                    ReadStage::Progress
+                };
+            }
+            ReadStage::Progress => {
+                self.fire_file_reader_progress(reader, "progress", size, size, true)?;
+                read.stage = ReadStage::Finish;
+            }
+            ReadStage::Finish => {
+                self.update_file_reader(reader, ReadState::Done, read.result);
+                self.fire_file_reader_progress(reader, "load", size, size, true)?;
+                if self.file_reader_is_current(reader, generation, ReadState::Done) {
+                    self.fire_file_reader_progress(reader, "loadend", size, size, true)?;
+                }
+                return Ok(());
+            }
+        }
+        if self.file_reader_is_current(reader, generation, ReadState::Loading) {
+            self.reschedule_file_read(read);
+        }
+        Ok(())
     }
 
     fn form_entry(&mut self, value: Value, filename: Option<Value>) -> RuntimeResult<Entry> {
@@ -458,28 +647,6 @@ impl Realm {
             });
         }
         Ok(Entry::Text(self.as_string(value)?.to_string_lossy()))
-    }
-
-    fn blob_bytes(&mut self, value: Value) -> RuntimeResult<Vec<u8>> {
-        if let Value::Object(id) = &value {
-            if let ObjectKind::Blob(blob) = &self.objects[id.0].kind {
-                return Ok(blob.bytes.to_vec());
-            }
-            if let Some(bytes) = self.buffer_source(*id) {
-                return Ok(bytes.to_vec());
-            }
-        }
-        Ok(self.as_string(value)?.to_string_lossy().into_bytes())
-    }
-
-    fn blob_type(&mut self, value: &Value) -> String {
-        if let Value::Object(id) = value
-            && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
-            && !blob.mime.is_empty()
-        {
-            return blob.mime.clone();
-        }
-        "application/octet-stream".to_owned()
     }
 
     /// Serialises FormData as multipart/form-data, returning the body and the

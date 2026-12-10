@@ -27,6 +27,7 @@ mod messaging;
 mod misc;
 mod modern;
 mod modules;
+pub use modules::LocalModulePhase;
 mod navigator_ext;
 mod numbers;
 mod point;
@@ -291,7 +292,6 @@ enum Native {
     Misc(misc::Method),
     Capture(media_capture::Method),
     MiscDeliver(usize),
-    FileReaderDone(ObjectId),
     IdleTimeRemaining,
     Worker(worker::Method),
     Window(windows::Method),
@@ -385,7 +385,7 @@ enum ObjectKind {
     AbortSignal(Box<abort::Signal>),
     DomCollection(dom::Collection),
     DomAttributes(NodeId),
-    DomAttribute(Option<NodeId>, String, String),
+    DomAttribute(dom::AttributeNode),
     Ordinary,
     Proxy {
         target: ObjectId,
@@ -420,7 +420,8 @@ enum ObjectKind {
     WasmModule(wasmi::Module),
     WasmInstance(ObjectId),
     FormData(Vec<(String, form::Entry)>),
-    FileReader,
+    FileReader(form::FileReader),
+    FileReaderSync,
     PerformanceObserver(Value),
     Notification,
     Capture(Box<media_capture::Object>),
@@ -800,7 +801,7 @@ impl Realm {
         let array_to_string = realm.builtin(ObjectKind::Native(Native::ArrayToString));
         realm.install_builtin_method(array_prototype, "toString", array_to_string);
         let boxed_to_string = realm.builtin(ObjectKind::Native(Native::BoxedToString));
-        let error_to_string = realm.builtin(ObjectKind::Native(Native::ErrorToString));
+        let error_to_string = realm.function_builtin("toString", 0, Native::ErrorToString);
         for (name, value) in [
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
@@ -840,7 +841,25 @@ impl Realm {
                 realm.error_constructors.insert(name, object);
                 let prototype = realm.builtin(ObjectKind::Ordinary);
                 realm.link_constructor(object, prototype);
-                realm.install_builtin_method(prototype, "toString", error_to_string);
+                for (key, value) in [("name", name), ("message", "")] {
+                    realm.objects[prototype.0]
+                        .properties
+                        .insert(key.into(), Value::String(value.into()));
+                    realm.objects[prototype.0]
+                        .descriptors
+                        .insert(key.into(), properties::Attributes::data(true, false, true));
+                }
+                if name == "Error" {
+                    realm.install_builtin_method(prototype, "toString", error_to_string);
+                } else {
+                    let base = realm.error_constructors["Error"];
+                    realm.objects[object.0].prototype = Some(base);
+                    if let Some(Value::Object(base_prototype)) =
+                        realm.object_property(base, &"prototype".into())
+                    {
+                        realm.objects[prototype.0].prototype = Some(base_prototype);
+                    }
+                }
             }
             let value = match native {
                 Native::ToNumber => Some(Value::Number(0.0)),
@@ -2347,6 +2366,15 @@ impl Realm {
             }
             return Err(Error::new(ErrorKind::Type, "proxy set trap returned false").into());
         }
+        if matches!(self.objects[id.0].kind, ObjectKind::DomAttribute(_))
+            && let Some(key) = name.as_string()
+            && matches!(
+                key.to_string_lossy().as_str(),
+                "value" | "nodeValue" | "textContent"
+            )
+        {
+            return self.dom_attribute_set(id, key, value);
+        }
         if let ObjectKind::DomNode(node) = self.objects[id.0].kind
             && let Some(name) = name.as_string()
         {
@@ -3090,6 +3118,15 @@ impl Realm {
         }
     }
 
+    fn to_numeric_operand(&mut self, value: Value) -> RuntimeResult<Value> {
+        let primitive = self.to_primitive(value, "number")?;
+        if matches!(primitive, Value::BigInt(_)) {
+            Ok(primitive)
+        } else {
+            self.as_number(primitive).map(Value::Number)
+        }
+    }
+
     fn binary(&mut self, op: &str, left: Value, right: Value) -> RuntimeResult<Value> {
         match op {
             "===" => return Ok(Value::Boolean(left == right)),
@@ -3114,9 +3151,18 @@ impl Realm {
             "instanceof" => return self.instance_of(left, right).map(Value::Boolean),
             _ => {}
         }
-        let hint = if op == "+" { "default" } else { "number" };
-        let left = self.to_primitive(left, hint)?;
-        let right = self.to_primitive(right, hint)?;
+        let (left, right) = if op == "+" || matches!(op, "<" | "<=" | ">" | ">=") {
+            let hint = if op == "+" { "default" } else { "number" };
+            (
+                self.to_primitive(left, hint)?,
+                self.to_primitive(right, hint)?,
+            )
+        } else {
+            (
+                self.to_numeric_operand(left)?,
+                self.to_numeric_operand(right)?,
+            )
+        };
         if op == "+" && (matches!(left, Value::String(_)) || matches!(right, Value::String(_))) {
             let left = self.as_string(left)?;
             let right = self.as_string(right)?;
@@ -3787,7 +3833,10 @@ impl Realm {
                 return self.construct_form_data(id, arguments);
             }
             ObjectKind::Native(Native::Form(form::Method::FileReader)) => {
-                return self.form_native(form::Method::FileReader, Value::Object(id), arguments);
+                return self.construct_file_reader(id, false);
+            }
+            ObjectKind::Native(Native::Form(form::Method::FileReaderSync)) => {
+                return self.construct_file_reader(id, true);
             }
             ObjectKind::Native(Native::Collection(kind, collections::Method::Constructor)) => {
                 return self.construct_collection(
@@ -4302,11 +4351,6 @@ impl Realm {
                 }
                 Ok(Value::Undefined)
             }
-            Native::FileReaderDone(reader) => {
-                let result = arguments.first().cloned().unwrap_or(Value::Undefined);
-                self.file_reader_done(reader, result);
-                Ok(Value::Undefined)
-            }
             Native::IdleTimeRemaining => Ok(Value::Number(50.0)),
             Native::ResizeObserver(method) => {
                 self.resize_observer_native(method, receiver, arguments)
@@ -4616,15 +4660,7 @@ impl Realm {
                     Err(Error::new(ErrorKind::Type, "function receiver required").into())
                 }
             }
-            Native::ErrorToString => {
-                if let Value::Object(id) = receiver
-                    && matches!(self.objects[id.0].kind, ObjectKind::Error)
-                {
-                    self.primitive(Value::Object(id), &mut HashSet::new(), 0)
-                } else {
-                    Err(Error::new(ErrorKind::Type, "error receiver required").into())
-                }
-            }
+            Native::ErrorToString => self.error_to_string(receiver),
             Native::ArrayToString => {
                 let join = self.read_property(&receiver, &"join".into())?;
                 if self.callable(&join) {
@@ -4729,6 +4765,32 @@ impl Realm {
             units.extend_from_slice(text.units());
         }
         Ok(Value::String(JsString::from_units(units)))
+    }
+
+    fn error_to_string(&mut self, receiver: Value) -> RuntimeResult<Value> {
+        if !matches!(receiver, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "error receiver must be an object").into());
+        }
+        let name = self.read_property(&receiver, &"name".into())?;
+        let name = if name == Value::Undefined {
+            "Error".into()
+        } else {
+            self.as_string(name)?
+        };
+        let message = self.read_property(&receiver, &"message".into())?;
+        let message = if message == Value::Undefined {
+            "".into()
+        } else {
+            self.as_string(message)?
+        };
+        if name.units().is_empty() {
+            return Ok(Value::String(message));
+        }
+        if message.units().is_empty() {
+            return Ok(Value::String(name));
+        }
+        let prefix = self.binary("+", Value::String(name), Value::String(": ".into()))?;
+        self.binary("+", prefix, Value::String(message))
     }
 
     fn error_object(&mut self, name: &'static str, message: &str) -> RuntimeResult<Value> {

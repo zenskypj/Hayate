@@ -52,7 +52,8 @@ def package(binary, version, output):
         shutil.copy2(ROOT / "LICENSE", licenses / "Hayate-MPL-2.0.txt")
         shutil.copy2(ROOT / "packaging/fonts/OFL.txt", licenses / "fonts-OFL.txt")
         shutil.copy2(
-            Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+            Path(os.environ.get("HAYATE_LICENSES_HTML") or os.environ.get("KAZE_LICENSES_HTML")
+             or ROOT / "OPEN_SOURCE_LICENSES.html"),
             licenses / "OPEN_SOURCE_LICENSES.html",
         )
         control = root / "DEBIAN"

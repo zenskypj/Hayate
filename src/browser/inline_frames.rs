@@ -382,6 +382,16 @@ impl Page {
         changed
     }
 
+    /// Script errors from direct child frames for headless diagnostics.
+    #[doc(hidden)]
+    pub fn embedded_script_errors(&self) -> impl Iterator<Item = &crate::js::Error> {
+        self.inline_frames
+            .slots
+            .values()
+            .filter_map(|slot| slot.page.as_ref())
+            .flat_map(|page| page.document.errors())
+    }
+
     pub fn next_embedded_task_delay(&self) -> Option<Duration> {
         self.next_frame_delay(self.frame_count() < MAX_INLINE_FRAMES)
     }

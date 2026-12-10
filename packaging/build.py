@@ -119,7 +119,8 @@ def stage_licenses(destination, libraries, schemas):
     shutil.copytree(ROOT / "LICENSES", destination)
     shutil.copy2(ROOT / "LICENSE", destination / "Hayate-MPL-2.0.txt")
     shutil.copy2(
-        Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+        Path(os.environ.get("HAYATE_LICENSES_HTML") or os.environ.get("KAZE_LICENSES_HTML")
+             or ROOT / "OPEN_SOURCE_LICENSES.html"),
         destination / "OPEN_SOURCE_LICENSES.html",
     )
     native_files = {f"usr/lib/{name}": path for name, path in libraries.items()}

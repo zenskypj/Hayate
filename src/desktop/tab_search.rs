@@ -125,7 +125,10 @@ impl Widgets {
             } else {
                 &tab.address
             };
-            let text = format!("{title}  ·  {address}");
+            let text = match &tab.organization.group {
+                Some(group) => format!("{title}  ·  {group}  ·  {address}"),
+                None => format!("{title}  ·  {address}"),
+            };
             let haystack = text.to_lowercase();
             query
                 .split_whitespace()

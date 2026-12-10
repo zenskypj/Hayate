@@ -17,7 +17,7 @@ pub(crate) const DOCUMENT_FONT_LIMIT: usize = 64 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub(crate) struct FontFace {
     pub family: String,
-    pub weight: i32,
+    pub weight: (f64, f64),
     pub italic: bool,
     pub ranges: Vec<(u32, u32)>,
 }
@@ -124,7 +124,15 @@ unsafe extern "C" {
         value: *const c_char,
     ) -> c_int;
     fn FcPatternAddInteger(pattern: *mut c_void, object: *const c_char, value: c_int) -> c_int;
-    fn FcWeightFromOpenType(weight: c_int) -> c_int;
+    fn FcWeightFromOpenTypeDouble(weight: f64) -> f64;
+    fn FcPatternAddDouble(pattern: *mut c_void, object: *const c_char, value: f64) -> c_int;
+    fn FcRangeCreateDouble(begin: f64, end: f64) -> *mut c_void;
+    fn FcRangeDestroy(range: *mut c_void);
+    fn FcPatternAddRange(
+        pattern: *mut c_void,
+        object: *const c_char,
+        range: *const c_void,
+    ) -> c_int;
     fn FcPatternGetCharSet(
         pattern: *mut c_void,
         object: *const c_char,
@@ -213,12 +221,20 @@ impl WebFonts {
                     FcPatternDel(pattern, c"family".as_ptr());
                     FcPatternDel(pattern, c"familylang".as_ptr());
                     FcPatternAddString(pattern, c"family".as_ptr(), alias.as_ptr());
-                    FcPatternDel(pattern, c"weight".as_ptr());
-                    FcPatternAddInteger(
-                        pattern,
-                        c"weight".as_ptr(),
-                        FcWeightFromOpenType(file.face.weight),
-                    );
+                    let (first, last) = file.face.weight;
+                    let minimum = FcWeightFromOpenTypeDouble(first);
+                    if first == last {
+                        FcPatternDel(pattern, c"weight".as_ptr());
+                        FcPatternAddDouble(pattern, c"weight".as_ptr(), minimum);
+                    } else {
+                        let maximum = FcWeightFromOpenTypeDouble(last);
+                        let range = FcRangeCreateDouble(minimum, maximum);
+                        if !range.is_null() {
+                            FcPatternDel(pattern, c"weight".as_ptr());
+                            FcPatternAddRange(pattern, c"weight".as_ptr(), range);
+                            FcRangeDestroy(range);
+                        }
+                    }
                     FcPatternDel(pattern, c"slant".as_ptr());
                     FcPatternAddInteger(
                         pattern,
@@ -329,7 +345,7 @@ mod tests {
         let data = std::fs::read(path).unwrap();
         let face = FontFace {
             family: "Website Face".into(),
-            weight: 400,
+            weight: (400.0, 400.0),
             italic: false,
             ranges: vec![(0x20, 0x7f)],
         };

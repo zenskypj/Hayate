@@ -262,7 +262,29 @@ pub(super) struct Events {
 }
 
 impl Realm {
-    pub(super) fn install_events(&mut self) -> Events {
+    fn event_registry(&self) -> &Events {
+        match &self.dom {
+            Some(dom) => &dom.events,
+            None => self
+                .workers
+                .events
+                .as_ref()
+                .expect("worker events installed"),
+        }
+    }
+
+    fn event_registry_mut(&mut self) -> &mut Events {
+        match &mut self.dom {
+            Some(dom) => &mut dom.events,
+            None => self
+                .workers
+                .events
+                .as_mut()
+                .expect("worker events installed"),
+        }
+    }
+
+    pub(super) fn install_events(&mut self, window: bool) -> Events {
         let target_prototype = self.builtin(ObjectKind::Ordinary);
         let event_prototype = self.builtin(ObjectKind::Ordinary);
         let custom_prototype = self.builtin(ObjectKind::Ordinary);
@@ -412,6 +434,20 @@ impl Realm {
             ),
             ("TouchEvent", 1, Interface::TouchEvent, touch_prototype),
         ] {
+            if !window
+                && !matches!(
+                    kind,
+                    Interface::EventTarget
+                        | Interface::Event
+                        | Interface::CustomEvent
+                        | Interface::ErrorEvent
+                        | Interface::MessageEvent
+                        | Interface::CloseEvent
+                        | Interface::ProgressEvent
+                )
+            {
+                continue;
+            }
             let constructor = self.event_function(name, length, Method::Constructor(kind));
             self.link_constructor(constructor, prototype);
             self.objects[constructor.0]
@@ -597,13 +633,15 @@ impl Realm {
         let report = self.event_function("reportError", 1, Method::ReportError);
         self.define_global("reportError", report);
         self.objects[0].prototype = Some(target_prototype);
-        let get = self.event_function("get event", 0, Method::WindowEvent);
-        self.objects[0]
-            .properties
-            .insert("event".into(), Value::Undefined);
-        self.objects[0]
-            .descriptors
-            .insert("event".into(), Attributes::getter(Value::Object(get)));
+        if window {
+            let get = self.event_function("get event", 0, Method::WindowEvent);
+            self.objects[0]
+                .properties
+                .insert("event".into(), Value::Undefined);
+            self.objects[0]
+                .descriptors
+                .insert("event".into(), Attributes::getter(Value::Object(get)));
+        }
         Events {
             target_prototype,
             event_prototype,
@@ -671,7 +709,7 @@ impl Realm {
     }
 
     fn new_event(&mut self, interface: Interface, name: JsString) -> RuntimeResult<ObjectId> {
-        let events = &self.dom.as_ref().unwrap().events;
+        let events = self.event_registry();
         let prototype = match interface {
             Interface::Event => events.event_prototype,
             Interface::CustomEvent => events.custom_prototype,
@@ -806,7 +844,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         if matches!(interface, Interface::EventTarget) {
             let id = self.object(ObjectKind::EventTarget)?;
-            self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().events.target_prototype);
+            self.objects[id.0].prototype = Some(self.event_registry().target_prototype);
             return Ok(Value::Object(id));
         }
         let mut args = args.into_iter();
@@ -1074,10 +1112,7 @@ impl Realm {
         }
         if matches!(method, Method::WindowEvent) {
             return Ok(self
-                .dom
-                .as_ref()
-                .unwrap()
-                .events
+                .event_registry()
                 .current
                 .map_or(Value::Undefined, Value::Object));
         }
@@ -1263,6 +1298,7 @@ impl Realm {
                         | ObjectKind::MediaList(_)
                         | ObjectKind::EventTarget
                         | ObjectKind::Worker
+                        | ObjectKind::FileReader(_)
                         | ObjectKind::AudioContext(_)
                         | ObjectKind::AudioSource(_)
                         | ObjectKind::AudioDestination
@@ -1317,7 +1353,7 @@ impl Realm {
         add: bool,
     ) -> RuntimeResult<()> {
         let key = (callback, options.capture);
-        let events = &mut self.dom.as_mut().unwrap().events;
+        let events = self.event_registry_mut();
         if !add {
             self.remove_event_listener(target, &name, key);
             return Ok(());
@@ -1340,7 +1376,7 @@ impl Realm {
                 capture: options.capture,
             });
         }
-        let events = &mut self.dom.as_mut().unwrap().events;
+        let events = self.event_registry_mut();
         let id = events.next_listener;
         events.next_listener += 1;
         events
@@ -1363,12 +1399,7 @@ impl Realm {
 
     pub(super) fn has_event_subscription(&self, target: ObjectId, name: &str) -> bool {
         let name = name.into();
-        self.dom
-            .as_ref()
-            .unwrap()
-            .events
-            .at(&name, target)
-            .is_some()
+        self.event_registry().at(&name, target).is_some()
             || self.callable(&self.event_handler(target, &name))
     }
 
@@ -1416,10 +1447,7 @@ impl Realm {
 
     fn remove_event_listener(&mut self, target: ObjectId, name: &JsString, key: (ObjectId, bool)) {
         if let Some(signal) = self
-            .dom
-            .as_mut()
-            .unwrap()
-            .events
+            .event_registry_mut()
             .remove(name, target, key)
             .and_then(|listener| listener.signal)
         {
@@ -1471,6 +1499,30 @@ impl Realm {
         self.fire_event(target, name, bubbles, submitter, extra, true)
     }
 
+    pub(super) fn fire_file_reader_progress(
+        &mut self,
+        reader: ObjectId,
+        name: &str,
+        loaded: usize,
+        total: usize,
+        task: bool,
+    ) -> RuntimeResult<()> {
+        if !self.has_event_subscription(reader, name) {
+            return Ok(());
+        }
+        let event = self.new_event(Interface::ProgressEvent, name.into())?;
+        self.event_state_mut(event).trusted = true;
+        for (key, value) in [
+            ("lengthComputable", Value::Boolean(total != 0)),
+            ("loaded", Value::Number(loaded as f64)),
+            ("total", Value::Number(total as f64)),
+        ] {
+            self.set_event_field(event, key, value)?;
+        }
+        self.dispatch(reader, event, task)?;
+        Ok(())
+    }
+
     pub(super) fn fire_event(
         &mut self,
         target: ObjectId,
@@ -1483,8 +1535,7 @@ impl Realm {
         self.cap_task_budget(std::time::Duration::from_secs(2));
         let result = (|| {
             let event_type: JsString = name.into();
-            let dom = self.dom.as_ref().unwrap();
-            if !dom.events.listeners.contains_key(&event_type)
+            if !self.event_registry().listeners.contains_key(&event_type)
                 && !self.callable(&self.event_handler(target, &event_type))
             {
                 return Ok(true);
@@ -1664,14 +1715,11 @@ impl Realm {
         capture: bool,
         host: bool,
     ) -> RuntimeResult<()> {
-        let listeners = self.dom.as_ref().unwrap().events.at(name, current);
+        let listeners = self.event_registry().at(name, current);
         let count = listeners.map_or(0, IndexMap::len);
         self.charge(1 + count)?;
         let listeners = self
-            .dom
-            .as_ref()
-            .unwrap()
-            .events
+            .event_registry()
             .at(name, current)
             .map(|listeners| {
                 listeners
@@ -1682,7 +1730,7 @@ impl Realm {
             })
             .unwrap_or_default();
         for (key, listener) in listeners {
-            let events = &mut self.dom.as_mut().unwrap().events;
+            let events = self.event_registry_mut();
             if !events
                 .at(name, current)
                 .and_then(|items| items.get(&key))
@@ -1697,14 +1745,14 @@ impl Realm {
             }
             let callback = Value::Object(key.0);
             self.event_state_mut(event).passive = listener.passive;
-            let previous = self.dom.as_mut().unwrap().events.current.replace(event);
+            let previous = self.event_registry_mut().current.replace(event);
             let result = if self.callable(&callback) {
                 self.call(callback, Value::Object(current), vec![Value::Object(event)])
             } else {
                 self.read_property(&callback, &"handleEvent".into())
                     .and_then(|method| self.call(method, callback, vec![Value::Object(event)]))
             };
-            self.dom.as_mut().unwrap().events.current = previous;
+            self.event_registry_mut().current = previous;
             self.event_state_mut(event).passive = false;
             self.finish_event_callback(result, host)?;
             if self.event_state(event).immediate {
@@ -1714,14 +1762,14 @@ impl Realm {
         if !capture {
             let handler = self.event_handler(current, name);
             if self.callable(&handler) {
-                let previous = self.dom.as_mut().unwrap().events.current.replace(event);
+                let previous = self.event_registry_mut().current.replace(event);
                 let error = current == ObjectId(0) && super::is_ascii(name.units(), "error");
                 let error_fields = self.event_state(event).error.as_ref().filter(|_| error);
                 let legacy = error_fields.is_some();
                 let arguments = error_fields
                     .map_or_else(|| vec![Value::Object(event)], |fields| fields.to_vec());
                 let result = self.call(handler, Value::Object(current), arguments);
-                self.dom.as_mut().unwrap().events.current = previous;
+                self.event_registry_mut().current = previous;
                 if legacy && matches!(result, Ok(Value::Boolean(true))) {
                     self.event_state_mut(event).prevent();
                 }
@@ -1744,24 +1792,37 @@ impl Realm {
         }
         if host {
             let errors = self.microtask_checkpoint();
-            self.dom.as_mut().unwrap().errors.extend(errors);
+            self.report_event_errors(errors);
         }
         Ok(())
     }
 
     fn report_event_error(&mut self, fault: Fault) {
         let error = self.public_error(fault);
-        self.dom.as_mut().unwrap().errors.push(error);
+        self.report_event_errors(vec![error]);
+    }
+
+    fn report_event_errors(&mut self, errors: Vec<Error>) {
+        if let Some(dom) = &mut self.dom {
+            dom.errors.extend(errors);
+        } else {
+            self.workers.report_errors(errors);
+        }
     }
 
     fn report_script_exception(&mut self, value: Value) -> RuntimeResult<()> {
         let error = self.public_error(Fault::Throw(value.clone()));
-        let window = ObjectId(0);
-        let needs_event = !self.dom.as_ref().unwrap().events.reporting_error
-            && self.has_event_subscription(window, "error");
+        let global = ObjectId(0);
+        let needs_event =
+            !self.event_registry().reporting_error && self.has_event_subscription(global, "error");
         let allowed = if needs_event {
             let event = self.new_event(Interface::ErrorEvent, "error".into())?;
-            let url = Value::String(self.dom.as_ref().unwrap().location.as_str().into());
+            let location = self
+                .dom
+                .as_ref()
+                .map(|dom| dom.location.clone())
+                .or_else(|| self.worker_base_url());
+            let url = Value::String(location.as_ref().map_or("", |url| url.as_str()).into());
             let message = format!("Uncaught {}", error.message);
             let state = self.event_state_mut(event);
             state.cancelable = true;
@@ -1773,15 +1834,15 @@ impl Realm {
                 Value::Number(0.0),
                 value,
             ]));
-            self.dom.as_mut().unwrap().events.reporting_error = true;
-            let result = self.dispatch(window, event, false);
-            self.dom.as_mut().unwrap().events.reporting_error = false;
+            self.event_registry_mut().reporting_error = true;
+            let result = self.dispatch(global, event, false);
+            self.event_registry_mut().reporting_error = false;
             result?
         } else {
             true
         };
         if allowed {
-            self.dom.as_mut().unwrap().errors.push(error);
+            self.report_event_errors(vec![error]);
         }
         Ok(())
     }
@@ -1845,6 +1906,13 @@ impl Events {
     pub(super) fn has_listener(&self, name: &JsString, target: ObjectId) -> bool {
         self.at(name, target)
             .is_some_and(|listeners| !listeners.is_empty())
+    }
+
+    pub(super) fn sweep_listeners(&mut self, live: &[bool]) {
+        self.listeners.retain(|_, targets| {
+            targets.retain(|target, _| live[target.0]);
+            !targets.is_empty()
+        });
     }
 
     fn at(&self, name: &JsString, target: ObjectId) -> Option<&TargetListeners> {

@@ -13,7 +13,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-const QUOTA: usize = 5 * 1024 * 1024;
+pub(crate) const QUOTA: usize = 5 * 1024 * 1024;
+const ENTRY_COST: usize = 32;
 const EVENT_QUEUE_LIMIT: usize = 64;
 const EVENT_BYTES_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -110,6 +111,7 @@ impl From<rusqlite::Error> for Failure {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Operation {
     Len,
+    Usage,
     Key(u32),
     Keys,
     Get(Vec<u16>),
@@ -177,6 +179,7 @@ impl Store {
         let area = Area::new(Arc::clone(self), Arc::from(origin), Arc::from(origin), None);
         match operation {
             Operation::Len => area.len().map(Answer::Count),
+            Operation::Usage => area.usage().map(Answer::Count),
             Operation::Key(index) => area.key(index).map(Answer::Item),
             Operation::Keys => area.keys().map(Answer::Names),
             Operation::Get(name) => area.get(&name).map(Answer::Item),
@@ -296,6 +299,15 @@ pub(crate) fn open_profile(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn used_bytes(connection: &Connection, origin: &str) -> StorageResult<usize> {
+    let used: i64 = connection.query_row(
+        "SELECT coalesce(sum(length(name)+length(value)+?2),0) FROM web_storage WHERE origin=?1",
+        params![origin, ENTRY_COST as i64],
+        |row| row.get(0),
+    )?;
+    usize::try_from(used).map_err(|_| Failure::Unavailable)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Area {
     store: Arc<Store>,
@@ -387,6 +399,16 @@ impl Area {
         })
     }
 
+    pub(crate) fn usage(&self) -> StorageResult<usize> {
+        if let Some(remote) = &self.store.remote {
+            return match remote(&self.inbox.origin, Operation::Usage)? {
+                Answer::Count(value) => Ok(value),
+                _ => Err(Failure::Unavailable),
+            };
+        }
+        self.with_connection(|connection, origin| used_bytes(connection, origin))
+    }
+
     pub fn key(&self, index: u32) -> StorageResult<Option<Vec<u16>>> {
         if let Some(remote) = &self.store.remote {
             return match remote(&self.inbox.origin, Operation::Key(index))? {
@@ -433,7 +455,6 @@ impl Area {
             )
             .map(|_| ());
         }
-        const ENTRY_COST: usize = 32;
         let cost =
             ENTRY_COST.saturating_add(name.len().saturating_add(value.len()).saturating_mul(2));
         if cost > QUOTA {
@@ -450,11 +471,7 @@ impl Area {
             if existing.as_ref() == Some(&encoded_value) {
                 return Ok(());
             }
-            let used: i64 = transaction.query_row(
-                "SELECT coalesce(sum(length(name)+length(value)+?2),0) FROM web_storage WHERE origin=?1",
-                params![origin, ENTRY_COST as i64], |row| row.get(0),
-            )?;
-            let used = usize::try_from(used).map_err(|_| Failure::Unavailable)?;
+            let used = used_bytes(&transaction, origin)?;
             let old_cost = existing.as_ref().map_or(0, |old| ENTRY_COST + encoded_name.len() + old.len());
             if used.saturating_sub(old_cost).saturating_add(cost) > QUOTA {
                 return Err(Failure::Quota);

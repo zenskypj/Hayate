@@ -214,6 +214,7 @@ impl Realm {
                 || id == ObjectId(0) && named
                 || match self.objects[id.0].kind {
                     ObjectKind::CssRuleList(node) => self.css_rule_list_has_property(node, name)?,
+                    ObjectKind::ComputedStyle(_) => Self::computed_style_has_property(name),
                     _ => false,
                 }
                 || matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_))

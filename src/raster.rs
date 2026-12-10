@@ -2333,7 +2333,7 @@ mod viewport_tests {
         let file = crate::fonts::FontFile::new(
             crate::fonts::FontFace {
                 family: "Private Downloaded Face".into(),
-                weight: 400,
+                weight: (400.0, 400.0),
                 italic: false,
                 ranges: vec![],
             },

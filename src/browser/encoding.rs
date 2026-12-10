@@ -6,6 +6,10 @@ use encoding_rs::{
 
 use crate::html::{TextMode, Token, Tokenizer, XhtmlError};
 
+pub(crate) fn decode_mime_text<'a>(body: &'a [u8], mime: &str) -> Cow<'a, str> {
+    Media::parse(mime).text(body, UTF_8)
+}
+
 pub(super) struct Media {
     pub mime: String,
     charset: Option<String>,

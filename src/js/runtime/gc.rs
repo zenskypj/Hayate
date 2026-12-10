@@ -331,6 +331,8 @@ impl Realm {
         if let Some(dom) = &self.dom {
             dom.trace(mark);
             mark.listeners = dom.events.collect_listeners();
+        } else if let Some(events) = &self.workers.events {
+            mark.listeners = events.collect_listeners();
         }
     }
 
@@ -487,7 +489,7 @@ impl Realm {
             | ObjectKind::EventTarget
             | ObjectKind::DomCollection(_)
             | ObjectKind::DomAttributes(_)
-            | ObjectKind::DomAttribute(_, _, _)
+            | ObjectKind::DomAttribute(_)
             | ObjectKind::Ordinary
             | ObjectKind::RawJson(_)
             | ObjectKind::RegExp(_)
@@ -504,7 +506,8 @@ impl Realm {
             | ObjectKind::DetachedArrayBuffer
             | ObjectKind::WasmModule(_)
             | ObjectKind::FormData(_)
-            | ObjectKind::FileReader
+            | ObjectKind::FileReader(_)
+            | ObjectKind::FileReaderSync
             | ObjectKind::Notification
             | ObjectKind::BroadcastChannel { .. } => {}
         }
@@ -599,6 +602,11 @@ impl Realm {
     fn sweep(&mut self, mark: Mark) {
         // Clear weak targets before any arena index can become reusable.
         self.weak_refs.sweep(&mark);
+        if let Some(dom) = &mut self.dom {
+            dom.events.sweep_listeners(&mark.objects);
+        } else if let Some(events) = &mut self.workers.events {
+            events.sweep_listeners(&mark.objects);
+        }
         for (index, object) in self.objects.iter_mut().enumerate() {
             if mark.objects[index]
                 && let ObjectKind::Collection(collection) = &mut object.kind
@@ -690,7 +698,7 @@ impl Native {
             Self::Promise(method) => method.trace(mark),
             Self::Resumable(super::resumable::Method::Resume(id, _)) => mark.object(*id),
             Self::Resumable(_) => {}
-            Self::DialogCloseEvent(id) | Self::FileReaderDone(id) => mark.object(*id),
+            Self::DialogCloseEvent(id) => mark.object(*id),
             _ => {}
         }
     }

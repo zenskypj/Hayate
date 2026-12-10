@@ -86,7 +86,8 @@ def stage(binary, prefix, payload, objdump, package_manifest):
     shutil.copytree(ROOT / "LICENSES", docs / "hayate")
     shutil.copy2(ROOT / "LICENSE", docs / "hayate/Hayate-MPL-2.0.txt")
     shutil.copy2(
-        Path(os.environ.get("KAZE_LICENSES_HTML", ROOT / "OPEN_SOURCE_LICENSES.html")),
+        Path(os.environ.get("HAYATE_LICENSES_HTML") or os.environ.get("KAZE_LICENSES_HTML")
+             or ROOT / "OPEN_SOURCE_LICENSES.html"),
         docs / "hayate/OPEN_SOURCE_LICENSES.html",
     )
     shutil.copy2(ROOT / "packaging" / "fonts" / "OFL.txt", docs / "hayate/fonts-OFL.txt")
@@ -294,7 +295,8 @@ SectionEnd
 def resolve_makensis(argument):
     if argument:
         return str(argument), {}
-    bundled = Path(os.environ.get("KAZE_NSIS_ROOT", ROOT / ".build-tools" / "nsis" / "usr"))
+    bundled = Path(os.environ.get("HAYATE_NSIS_ROOT") or os.environ.get("KAZE_NSIS_ROOT")
+                   or ROOT / ".build-tools" / "nsis" / "usr")
     if (bundled / "bin" / "makensis").is_file():
         return str(bundled / "bin" / "makensis"), {
             "NSISDIR": str(bundled / "share" / "nsis"),

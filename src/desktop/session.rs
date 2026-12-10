@@ -110,13 +110,7 @@ pub(super) enum Command {
     ClearData {
         request: u64,
         since: i64,
-        storage: bool,
-        cache: bool,
-    },
-    ClearSiteData {
-        origin: String,
-        cookies_cleared: bool,
-        cookie_error: Option<String>,
+        origin: Option<String>,
         storage: bool,
         cache: bool,
     },
@@ -941,56 +935,27 @@ impl Session {
             Command::ClearData {
                 request,
                 since,
+                origin,
                 storage,
                 cache,
             } => {
                 let error = if storage {
-                    session
-                        .network
-                        .clear_web_storage(since)
-                        .err()
-                        .map(|_| "Web Storage を消去できません。".to_owned())
+                    match &origin {
+                        Some(origin) => session.network.clear_site_storage(origin),
+                        None => session.network.clear_web_storage(since),
+                    }
+                    .err()
+                    .map(|_| "Web Storage を消去できません。".to_owned())
                 } else {
                     None
                 };
                 if cache {
-                    session.network.clear_http_cache();
-                }
-                session.data_cleared = Some((request, error));
-                session.emit(None, None, false);
-            }
-            Command::ClearSiteData {
-                origin,
-                cookies_cleared,
-                cookie_error,
-                storage,
-                cache,
-            } => {
-                let mut labels = Vec::new();
-                let mut errors = cookie_error.into_iter().collect::<Vec<_>>();
-                if cookies_cleared {
-                    labels.push("Cookie");
-                }
-                if storage {
-                    if session.network.clear_site_storage(&origin).is_ok() {
-                        labels.push("サイトデータ");
-                    } else {
-                        errors.push("サイトデータを削除できませんでした。".into());
+                    match &origin {
+                        Some(origin) => session.network.clear_site_cache(origin),
+                        None => session.network.clear_http_cache(),
                     }
                 }
-                if cache {
-                    session.network.clear_site_cache(&origin);
-                    labels.push("キャッシュ");
-                }
-                session.status = match (labels.is_empty(), errors.is_empty()) {
-                    (_, true) => format!("{} を削除しました。", labels.join("と")),
-                    (true, false) => errors.join(" "),
-                    (false, false) => format!(
-                        "{} を削除しました。 {}",
-                        labels.join("と"),
-                        errors.join(" ")
-                    ),
-                };
+                session.data_cleared = Some((request, error));
                 session.emit(None, None, false);
             }
             Command::ViewportOffset { scroll, version } => {
@@ -2654,7 +2619,7 @@ impl Session {
             title: self
                 .page
                 .as_ref()
-                .map_or_else(|| "Hayate Browser".to_owned(), Page::title),
+                .map_or_else(|| "Hayate".to_owned(), Page::title),
             status: self.status.clone(),
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),
@@ -3287,6 +3252,129 @@ mod history_tests {
         assert_eq!(body, b"message=");
         session.poll_scripts();
         assert!(received.try_recv().is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn clearing_site_data_preserves_other_origins_and_acknowledges_completion() {
+        use crate::browser::storage::{Area, Store};
+
+        let requested = "https://example.test";
+        let other = "https://other.example.test";
+        let store = Arc::new(Store::default());
+        let local = Area::new(Arc::clone(&store), requested.into(), "a".into(), None);
+        let unrelated = Area::new(Arc::clone(&store), other.into(), "b".into(), None);
+        let key = [u16::from(b'k')];
+        local.set(&key, &[1]).unwrap();
+        unrelated.set(&key, &[2]).unwrap();
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default().with_local_storage(store), 100);
+        session.handle(Command::ClearData {
+            request: 12,
+            since: 0,
+            origin: Some(requested.into()),
+            storage: true,
+            cache: true,
+        });
+        assert_eq!(local.get(&key).unwrap(), None);
+        assert_eq!(unrelated.get(&key).unwrap(), Some(vec![2]));
+        assert_eq!(
+            views.try_iter().find_map(|view| view.data_cleared),
+            Some((12, None))
+        );
+    }
+
+    #[test]
+    fn japanese_search_submit_result_click_and_back_at_both_viewport_widths() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(8) {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let target = line.split_whitespace().nth(1).unwrap().to_owned();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let url = Url::parse(&format!("http://fixture.test{target}")).unwrap();
+                let html = match url.path() {
+                    "/" => {
+                        r#"<form action="/search"><label for="q">検索</label>
+                        <input id="q" name="q" required>
+                        <button id="submit" name="from" value="search" style="display:inline-block">検索</button></form>"#
+                    }
+                    "/search" => {
+                        assert_eq!(
+                            url.query_pairs().collect::<Vec<_>>(),
+                            [
+                                ("q".into(), "日本語 ブラウザ".into()),
+                                ("from".into(), "search".into())
+                            ]
+                        );
+                        r#"<h1>検索結果</h1><a id="result" href="/article" style="display:inline-block">ブラウザの詳細</a>"#
+                    }
+                    "/article" => "<h1>ブラウザの詳細</h1>",
+                    path => panic!("unexpected HTTP request: {path}"),
+                };
+                write!(stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()).unwrap();
+            }
+        });
+
+        crate::fonts::initialize();
+        let cancel = AtomicBool::new(false);
+        for width in [390.0, 1280.0] {
+            let (sender, _views) = mpsc::channel();
+            let mut session = Session::new(sender, Network::default(), 100);
+            session.viewport.width = width;
+            session.navigate(Action::Address(origin.clone(), None), 0.0, &cancel);
+            let click = |session: &mut Session, element| {
+                let node = session
+                    .page
+                    .as_ref()
+                    .unwrap()
+                    .document()
+                    .element_by_id(element)
+                    .unwrap();
+                let rect = session
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .box_rect(node)
+                    .unwrap_or_else(|| panic!("{width}px: {element} has no layout box"));
+                session.click(
+                    rect.x + rect.width / 2.0,
+                    rect.y + rect.height / 2.0,
+                    PointerClick::default(),
+                    0.0,
+                    &cancel,
+                );
+                node
+            };
+            let input = click(&mut session, "q");
+            session.edit(input, "日本語 ブラウザ".into());
+            click(&mut session, "submit");
+            assert_eq!(session.page.as_ref().unwrap().url().path(), "/search");
+            click(&mut session, "result");
+            assert_eq!(session.page.as_ref().unwrap().url().path(), "/article");
+            session.navigate(Action::Back, 0.0, &cancel);
+            assert_eq!(session.page.as_ref().unwrap().url().path(), "/search");
+            assert!(
+                session
+                    .page
+                    .as_ref()
+                    .unwrap()
+                    .document()
+                    .element_by_id("result")
+                    .is_some()
+            );
+        }
         server.join().unwrap();
     }
 
