@@ -101,16 +101,29 @@ fn runs_html_and_extension_background_in_the_isolated_worker() {
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn network_image_is_decoded_in_the_cli_worker() {
-    check_network_image("image/png", include_bytes!("../packaging/hayate-icon.png"));
+    use image::ImageEncoder as _;
+
+    let fixture = image::RgbImage::from_fn(24, 24, |x, y| {
+        if (2..22).contains(&x) && (2..22).contains(&y) {
+            image::Rgb([0, 200, 255])
+        } else {
+            image::Rgb([255, 255, 255])
+        }
+    });
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(fixture.as_raw(), 24, 24, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    check_network_image("image/png", png);
     check_network_image(
         "image/svg+xml",
         br##"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path fill="#00c8ff" d="M2 2h20v20H2z"/></svg>"##,
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path fill="#00c8ff" d="M2 2h20v20H2z"/></svg>"##.to_vec(),
     );
 }
 
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-fn check_network_image(content_type: &'static str, payload: &'static [u8]) {
+fn check_network_image(content_type: &'static str, payload: Vec<u8>) {
     use std::{io::Read, net::TcpListener};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -123,7 +136,7 @@ fn check_network_image(content_type: &'static str, payload: &'static [u8]) {
         let mut buffer = [0; 2048];
         let _ = connection.read(&mut buffer).unwrap();
         write!(connection, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len()).unwrap();
-        connection.write_all(payload).unwrap();
+        connection.write_all(&payload).unwrap();
     });
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("render.png");
