@@ -45,6 +45,11 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 ("再読み込み", reload as Handler, true),
                 ("タブを複製", duplicate as Handler, true),
                 (
+                    "新しいウィンドウへ移動（再読み込み）",
+                    detach as Handler,
+                    state.can_detach_tab(index),
+                ),
+                (
                     "背景タブを休止",
                     discard as Handler,
                     state.can_request_discard(index),
@@ -162,6 +167,10 @@ extern "C" fn set_group(_: *mut Widget, data: *mut c_void) {
 
 extern "C" fn discard(_: *mut Widget, data: *mut c_void) {
     with_tab(data, |state, index| state.request_discard(index, true));
+}
+
+extern "C" fn detach(_: *mut Widget, data: *mut c_void) {
+    with_tab(data, |state, index| state.request_detach_tab(index));
 }
 
 extern "C" fn reload(_: *mut Widget, data: *mut c_void) {

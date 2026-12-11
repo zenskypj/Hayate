@@ -25,6 +25,7 @@ pub enum AppearanceStyle {
 pub struct Settings {
     pub theme: Theme,
     pub appearance_style: AppearanceStyle,
+    pub show_full_url: bool,
     pub tab_bar_position: TabBarPosition,
     pub zoom: u16,
     pub language: Option<String>,
@@ -342,6 +343,7 @@ impl Default for Settings {
         Self {
             theme: Theme::Light,
             appearance_style: AppearanceStyle::Modern,
+            show_full_url: false,
             tab_bar_position: TabBarPosition::Top,
             zoom: 100,
             language: None,
@@ -411,6 +413,13 @@ impl Settings {
                     self.appearance_style = match value.as_ref() {
                         "modern" => AppearanceStyle::Modern,
                         "classic" => AppearanceStyle::Classic,
+                        _ => continue,
+                    };
+                }
+                "show_full_url" => {
+                    self.show_full_url = match value.as_ref() {
+                        "0" => false,
+                        "1" => true,
                         _ => continue,
                     };
                 }

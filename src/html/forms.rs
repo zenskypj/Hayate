@@ -366,6 +366,7 @@ pub(crate) struct FormState {
     pub(crate) user_edited: HashSet<NodeId>,
     pub(crate) focus: Option<NodeId>,
     pub(crate) active: Option<NodeId>,
+    pub(crate) hovered: Option<NodeId>,
     pub(crate) modal_dialogs: Vec<(NodeId, Option<NodeId>)>,
     pub(crate) revision: u64,
 }

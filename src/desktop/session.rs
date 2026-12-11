@@ -181,6 +181,7 @@ pub(super) enum Command {
     SelectAll(u64),
     CopySelection(u64),
     PrintPage(u64),
+    DeveloperConsole(u64),
     PageSource {
         version: u64,
         save: bool,
@@ -279,6 +280,7 @@ pub(super) struct View {
     pub selection: Option<find::TextSelection>,
     pub clipboard: Option<String>,
     pub page_source: Option<String>,
+    pub developer_console: Option<String>,
     pub clipboard_image: Option<Vec<u8>>,
     pub context_menu: Option<ContextMenu>,
     pub drag_target: Option<DragTarget>,
@@ -483,6 +485,9 @@ impl Session {
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
             page.animation_frame_delay(),
+            self.last_image_frame
+                .and_then(|painted| page.next_image_frame(painted))
+                .map(|next| next.saturating_duration_since(Instant::now())),
             self.script_redraw
                 .is_none()
                 .then(|| page.intersection_sample_delay())
@@ -502,6 +507,10 @@ impl Session {
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
         let Some(page) = &mut self.page else { return };
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO);
+        let image_due = self
+            .last_image_frame
+            .and_then(|painted| page.next_image_frame(painted))
+            .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
         changed |= page.poll_embedded_tasks(&AtomicBool::new(false));
@@ -534,6 +543,12 @@ impl Session {
             }
         } else if animation_due && !images_changed && !images_finished {
             self.render(None, false);
+        } else if image_due
+            && !images_changed
+            && !images_finished
+            && let Some(layout) = &self.layout
+        {
+            self.emit(Some(Frame::new(Arc::clone(layout))), None, false);
         }
         self.poll_navigation(0.0, &AtomicBool::new(false));
         if let Some(page) = &mut self.page {
@@ -1006,6 +1021,17 @@ impl Session {
                     session.print_pdf();
                 }
             }
+            Command::DeveloperConsole(version) => {
+                if version == session.version {
+                    session.developer_console = Some(
+                        session
+                            .page
+                            .as_mut()
+                            .map_or_else(String::new, |page| page.scripts().console_snapshot()),
+                    );
+                    session.emit(None, None, false);
+                }
+            }
             Command::PageSource { version, save } => {
                 if version == session.version {
                     if save {
@@ -1147,6 +1173,7 @@ struct Session {
     script_redraw: Option<Instant>,
     initial_script_navigation: bool,
     last_frame: Option<Instant>,
+    last_image_frame: Option<Instant>,
     hovered_link: Option<String>,
     cursor: Option<String>,
     selection_start: Option<find::TextPosition>,
@@ -1154,6 +1181,7 @@ struct Session {
     selected_text: String,
     clipboard: Option<String>,
     page_source: Option<String>,
+    developer_console: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     selected_image: Option<NodeId>,
     selection_rects: Vec<Rect>,
@@ -1251,6 +1279,7 @@ impl Session {
             script_redraw: None,
             initial_script_navigation: false,
             last_frame: None,
+            last_image_frame: None,
             hovered_link: None,
             cursor: None,
             selection_start: None,
@@ -1258,6 +1287,7 @@ impl Session {
             selected_text: String::new(),
             clipboard: None,
             page_source: None,
+            developer_console: None,
             clipboard_image: None,
             selected_image: None,
             selection_rects: Vec::new(),
@@ -2125,9 +2155,19 @@ impl Session {
             .map_or((None, None), |(point, (page, layout))| {
                 pointer_at(page, layout, point)
             });
-        if link != self.hovered_link || cursor != self.cursor {
-            self.hovered_link = link;
-            self.cursor = cursor;
+        let hovered = point
+            .zip(self.layout.as_deref())
+            .and_then(|((x, y), layout)| layout.node_at(x, y));
+        let restyle = self
+            .page
+            .as_mut()
+            .is_some_and(|page| page.scripts().hover_element(hovered));
+        let chrome_changed = link != self.hovered_link || cursor != self.cursor;
+        self.hovered_link = link;
+        self.cursor = cursor;
+        if restyle {
+            self.render(None, false);
+        } else if chrome_changed {
             self.emit(None, None, false);
         }
     }
@@ -2596,6 +2636,9 @@ impl Session {
                 Some((rect, message))
             });
         self.loading &= !done;
+        if let Some(frame) = &frame {
+            self.last_image_frame = Some(frame.time());
+        }
         let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
         let _ = self.sender.send(View {
             diagnostics: crate::diagnostics::drain(),
@@ -2720,6 +2763,7 @@ impl Session {
             selection: self.selection_update.take(),
             clipboard: self.clipboard.take(),
             page_source: self.page_source.take(),
+            developer_console: self.developer_console.take(),
             clipboard_image: self.clipboard_image.take(),
             context_menu: self.context_menu.take(),
             drag_target: self.drag_target.take(),
@@ -3079,6 +3123,49 @@ mod history_tests {
             .evaluate("document.body.setAttribute('contenteditable','true')")
             .unwrap();
         assert!(!session.can_discard());
+    }
+
+    #[test]
+    fn hovering_an_inline_link_keeps_the_other_link_selectors_valid() {
+        crate::fonts::initialize();
+        let network = Network::default();
+        let (sender, _) = mpsc::channel();
+        let mut session = Session::new(sender, network.clone(), 100);
+        let mut page = network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts()
+            .evaluate(r##"document.body.innerHTML = '<style>.links a:link, .links a:visited, .links a:active {background:#dcdfe6;color:black} .links a:hover {background:black;color:#dcdfe6}</style><div class="links"><a id="link" href="https://example.test/">Manual link</a></div>'"##)
+            .unwrap();
+        network.refresh_assets(&mut page, &AtomicBool::new(false));
+        session.page = Some(page);
+        session.render(None, true);
+        let paint = |session: &Session| {
+            session
+                .layout
+                .as_ref()
+                .unwrap()
+                .fragments()
+                .find_map(|(rect, fragment)| {
+                    let crate::layout::FragmentKind::Text(text) = &fragment.kind else {
+                        return None;
+                    };
+                    text.text
+                        .starts_with("Manual")
+                        .then_some((rect, text.background))
+                })
+                .unwrap()
+        };
+        let (rect, background) = paint(&session);
+        assert_eq!(background, crate::css::Color(220, 223, 230, 255));
+        session.hover(Some((rect.x + 2.0, rect.y + 2.0)));
+        assert_eq!(
+            session.hovered_link.as_deref(),
+            Some("https://example.test/")
+        );
+        assert_eq!(paint(&session).1, crate::css::Color::BLACK);
+        session.hover(None);
+        assert_eq!(paint(&session).1, background);
     }
 
     #[test]

@@ -63,6 +63,8 @@ enum Simple {
     /// elements share the same markup, so this matches them as well.
     Defined,
     Link,
+    Visited,
+    Hover,
     Empty,
     Checked,
     Modal,
@@ -304,6 +306,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "host" if !strict => Some(Simple::Host),
             "defined" => Some(Simple::Defined),
             "link" | "any-link" => Some(Simple::Link),
+            "visited" => Some(Simple::Visited),
+            "hover" => Some(Simple::Hover),
             "empty" => Some(Simple::Empty),
             "checked" => Some(Simple::Checked),
             "modal" => Some(Simple::Modal),
@@ -903,6 +907,13 @@ impl Simple {
                         focused == id || ancestors(document, focused).any(|parent| parent == id)
                     })
             }
+            // Expose no browsing history to page styling.
+            Self::Visited => false,
+            Self::Hover => forms
+                .and_then(|state| state.hovered)
+                .is_some_and(|hovered| {
+                    hovered == id || ancestors(document, hovered).any(|parent| parent == id)
+                }),
             Self::Active => forms.and_then(|state| state.active).is_some_and(|active| {
                 active == id || ancestors(document, active).any(|parent| parent == id)
             }),

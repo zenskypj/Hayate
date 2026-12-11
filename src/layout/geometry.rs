@@ -358,6 +358,7 @@ pub struct TextPaint {
     pub font: Font,
     pub color: Color,
     pub(crate) gradient: Option<Arc<LinearGradient>>,
+    pub(crate) background: Color,
     pub baseline: f64,
     pub underline: bool,
     pub(crate) searchable: bool,

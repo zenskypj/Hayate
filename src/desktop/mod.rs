@@ -142,6 +142,7 @@ struct Tab {
 struct DiscardRequest {
     version: u64,
     manual: bool,
+    detach: bool,
 }
 
 struct PrimaryPress {
@@ -790,7 +791,8 @@ struct State {
     next_tab: u64,
     shown_tab: Option<u64>,
     loading: bool,
-    shown_address: Option<(u64, String)>,
+    shown_address: Option<(u64, String, bool, bool)>,
+    show_full_url: bool,
     callbacks: *mut c_void,
     alive: bool,
     fullscreen: bool,
@@ -840,15 +842,19 @@ impl State {
         self.create_tab(address, zoom, None);
     }
 
+    fn spawn_window(private: bool, address: Option<&str>) -> std::io::Result<()> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        if private {
+            command.arg("--private");
+        }
+        command.arg("--browse").env_remove("KAZE_PRIVATE");
+        command.args(address);
+        command.spawn()?;
+        Ok(())
+    }
+
     fn new_window(&mut self, private: bool) {
-        let result = std::env::current_exe().and_then(|exe| {
-            let mut command = std::process::Command::new(exe);
-            if private {
-                command.arg("--private");
-            }
-            command.arg("--browse").env_remove("KAZE_PRIVATE").spawn()
-        });
-        if let Err(error) = result {
+        if let Err(error) = Self::spawn_window(private, None) {
             unsafe {
                 gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr());
             }
@@ -910,6 +916,49 @@ impl State {
         self.update_chrome();
     }
 
+    fn drop_reordered_tab(&mut self, index: usize, target: usize, after: bool) -> bool {
+        let current = &self.tabs[index].organization;
+        let adjacent = &self.tabs[target].organization;
+        if current.pinned != adjacent.pinned {
+            return false;
+        }
+        let (source, boundary) = if current == adjacent {
+            (index..index + 1, target + usize::from(after))
+        } else {
+            let source = self.tab_block(index);
+            let destination = self.tab_block(target);
+            (
+                source,
+                if after {
+                    destination.end
+                } else {
+                    destination.start
+                },
+            )
+        };
+        let affected = if boundary < source.start {
+            let affected = boundary..source.end;
+            self.tabs[affected.clone()].rotate_right(source.len());
+            affected
+        } else if boundary > source.end {
+            let affected = source.start..boundary;
+            self.tabs[affected.clone()].rotate_left(source.len());
+            affected
+        } else {
+            return true;
+        };
+        for position in affected {
+            let tab = &self.tabs[position];
+            unsafe {
+                gtk_notebook_reorder_child(self.notebook, tab.surface, position as c_int);
+                gtk_box_reorder_child(self.tab_bar.strip, tab.header, position as c_int);
+            }
+        }
+        self.update_chrome();
+        self.save_session();
+        true
+    }
+
     fn organize_tab(&mut self, index: usize, organization: restore::Organization) {
         if self.tabs[index].organization == organization {
             return;
@@ -942,9 +991,9 @@ impl State {
     }
 
     fn focus_search(&mut self) {
+        self.focus_address();
         unsafe {
             gtk_entry_set_text(self.address, c"? ".as_ptr());
-            gtk_widget_grab_focus(self.address);
             gtk_editable_set_position(self.address, -1);
         }
     }
@@ -1024,6 +1073,7 @@ impl State {
             gtk_label_set_max_width_chars(label, 18);
             gtk_widget_set_size_request(selector, 124, -1);
             gtk_container_add(selector, label);
+            drag_ui::connect_tab(selector, self.callbacks);
             gtk_box_pack_start(header, selector, 1, 1, 0);
             gtk_box_pack_start(header, closer, 0, 0, 0);
             gtk_box_pack_start(self.tab_bar.strip, header, 0, 0, 0);
@@ -1414,7 +1464,58 @@ impl State {
             tab.discard_pending = Some(DiscardRequest {
                 version: tab.version,
                 manual,
+                detach: false,
             });
+        }
+    }
+
+    fn can_detach_tab(&self, index: usize) -> bool {
+        let tab = &self.tabs[index];
+        !self.downloads.active()
+            && !tab.loading
+            && tab.discard_pending.is_none()
+            && (tab.discarded || tab.engine_online)
+    }
+
+    fn request_detach_tab(&mut self, index: usize) {
+        if !self.can_detach_tab(index) {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        if tab.discarded {
+            self.detach_tab(index);
+        } else if tab
+            .commands
+            .send(Command::PrepareDiscard {
+                version: tab.version,
+            })
+            .is_ok()
+        {
+            tab.discard_pending = Some(DiscardRequest {
+                version: tab.version,
+                manual: true,
+                detach: true,
+            });
+        }
+    }
+
+    fn detach_tab(&mut self, index: usize) {
+        let tab = &self.tabs[index];
+        let address = if tab.committed.is_empty() {
+            tab.address.as_str()
+        } else {
+            tab.committed.as_str()
+        };
+        if self.downloads.active() {
+            let _ = tab.commands.send(Command::Resume);
+            return;
+        }
+        match Self::spawn_window(is_private(), (!address.is_empty()).then_some(address)) {
+            Ok(()) => self.close_at(index),
+            Err(error) => {
+                let _ = tab.commands.send(Command::Resume);
+                self.tabs[index].status = error.to_string();
+            }
         }
     }
 
@@ -1537,7 +1638,12 @@ impl State {
                     self.show_library(command == "@history", query.trim());
                 }
                 "@tabs" => self.search_tabs(query.trim()),
-                _ => self.navigate(Action::Address(value, None)),
+                _ => {
+                    if let Some(index) = self.current() {
+                        unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
+                    }
+                    self.navigate(Action::Address(value, None));
+                }
             }
         }
     }
@@ -1636,11 +1742,13 @@ impl State {
         let mut context = None;
         let mut tab_labels_changed = false;
         let mut page_source = None;
+        let mut developer_console = None;
         let mut open_clear_data = false;
         let mut site_requests = Vec::new();
         let mut rtc_batch = Vec::new();
         let mut permission_refresh = std::collections::HashSet::new();
         let mut discard_tabs = Vec::new();
+        let mut detached_tabs = Vec::new();
         let mut discard_denied = false;
         let current = self.current();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
@@ -1676,7 +1784,12 @@ impl State {
                     let request = tab.discard_pending.take().filter(|request| {
                         request.version == view.version && view.version == tab.version
                     });
-                    if ready && current != Some(index) && !tab.loading && request.is_some() {
+                    if ready
+                        && !tab.loading
+                        && request.as_ref().is_some_and(|request| request.detach)
+                    {
+                        detached_tabs.push(tab.id);
+                    } else if ready && current != Some(index) && !tab.loading && request.is_some() {
                         discard_tabs.push(index);
                     } else {
                         let _ = tab.commands.send(Command::Resume);
@@ -1721,6 +1834,12 @@ impl State {
                     && let Some(text) = view.page_source.take()
                 {
                     page_source = Some(text);
+                }
+                if view.version == tab.version
+                    && current == Some(index)
+                    && let Some(text) = view.developer_console.take()
+                {
+                    developer_console = Some(text);
                 }
                 if let Some(signal) = view.agent.take() {
                     self.agent.page_reply(tab.id, signal);
@@ -1948,14 +2067,27 @@ impl State {
             self.run_site_permission(target, request, true);
         }
         if let Some(source) = page_source {
-            self.show_page_source(&source);
+            self.show_text_dialog(c"ページのソース", &source);
+        }
+        if let Some(console) = developer_console {
+            let text = if console.is_empty() {
+                "このページのコンソール出力はありません。"
+            } else {
+                &console
+            };
+            self.show_text_dialog(c"開発者コンソール", text);
         }
         for index in discard_tabs {
             self.discard_tab(index);
         }
+        for id in detached_tabs {
+            if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                self.detach_tab(index);
+            }
+        }
         if discard_denied && let Some(index) = self.current() {
             self.tabs[index].status =
-                "入力中の内容や通信を保護するため、タブを休止できません。".into();
+                "入力中の内容や通信を保護するため、タブを休止・移動できません。".into();
         }
         if self.discard_after_minutes != 0 && !self.downloads.active() {
             let idle = Duration::from_secs(u64::from(self.discard_after_minutes) * 60);
@@ -2034,7 +2166,31 @@ impl State {
         }
     }
 
+    fn update_address(&mut self) {
+        let Some(index) = self.current() else { return };
+        let tab = &self.tabs[index];
+        let editing = unsafe { gtk_window_get_focus(self.window) } == self.address;
+        let address = (tab.id, tab.address.clone(), editing, self.show_full_url);
+        if self.shown_address.as_ref() == Some(&address) {
+            return;
+        }
+        let display = if editing || self.show_full_url {
+            address.1.clone()
+        } else {
+            compact_address(&address.1)
+        };
+        unsafe { gtk_entry_set_text(self.address, ctext(&display).as_ptr()) };
+        self.shown_address = Some(address);
+    }
+
+    fn focus_address(&mut self) {
+        unsafe { gtk_widget_grab_focus(self.address) };
+        self.update_address();
+        unsafe { gtk_editable_select_region(self.address, 0, -1) };
+    }
+
     fn update_chrome(&mut self) {
+        self.update_address();
         password_ui::update_button(self);
         if is_private() {
             unsafe {
@@ -2059,14 +2215,9 @@ impl State {
         }
         self.find_widgets
             .update((self.find_open && tab.find.query == self.find_query).then_some(&tab.find));
-        let address = (tab.id, tab.address.clone());
         let page = self.current_library_page();
         self.library_widgets.update_star(page.as_ref());
         unsafe {
-            if self.shown_address.as_ref() != Some(&address) {
-                gtk_entry_set_text(self.address, ctext(&address.1).as_ptr());
-                self.shown_address = Some(address);
-            }
             if self.shown_connection != tab.connection_security {
                 let (icon, description, _) = connection_indicator(tab.connection_security);
                 icon.set_button(self.connection_button, description);
@@ -2189,10 +2340,17 @@ impl State {
         }
     }
 
-    fn show_page_source(&self, source: &str) {
+    fn open_developer_console(&mut self) {
+        self.dismiss_popovers();
+        if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
+            let _ = tab.commands.send(Command::DeveloperConsole(tab.version));
+        }
+    }
+
+    fn show_text_dialog(&self, title: &CStr, source: &str) {
         unsafe {
             let dialog = gtk_dialog_new();
-            gtk_window_set_title(dialog, c"ページのソース".as_ptr());
+            gtk_window_set_title(dialog, title.as_ptr());
             gtk_window_set_transient_for(dialog, self.window);
             gtk_window_set_default_size(dialog, 900, 640);
             gtk_dialog_add_button(dialog, c"閉じる".as_ptr(), -6);
@@ -2206,7 +2364,7 @@ impl State {
             connect(
                 dialog,
                 c"response",
-                close_page_source as *const c_void,
+                close_text_dialog as *const c_void,
                 ptr::null_mut(),
             );
             gtk_widget_show_all(dialog);
@@ -2276,6 +2434,7 @@ impl State {
         }
         self.agent
             .set_enabled(settings.ai_sidebar && !is_private(), &self.tabs);
+        self.show_full_url = settings.show_full_url;
         self.default_zoom = settings.zoom;
         self.tab_limit = usize::from(settings.tab_limit);
         if self.prewarm_tabs != settings.prewarm_tabs {
@@ -2527,6 +2686,38 @@ extern "C" fn capture_press(
         state.dismiss_outside_panels(target);
         0
     });
+}
+
+fn compact_address(value: &str) -> String {
+    url::Url::parse(value)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| value.to_owned())
+}
+
+extern "C" fn address_press(
+    entry: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    let (mut button, mut modifiers) = (0, 0);
+    unsafe {
+        if gdk_event_get_button(event, &mut button) == 0 || button != 1 {
+            return 0;
+        }
+        gdk_event_get_state(event, &mut modifiers);
+    }
+    if modifiers & (SHIFT_MASK | CONTROL_MASK | MOD1_MASK | META_MASK) != 0 {
+        return 0;
+    }
+    callback(data, |state| {
+        if unsafe { gtk_window_get_focus(state.window) } == entry {
+            return 0;
+        }
+        state.focus_address();
+        1
+    })
 }
 
 extern "C" fn window_press(
@@ -2880,7 +3071,7 @@ extern "C" fn editor_activate(widget: *mut Widget, data: *mut c_void) {
     });
 }
 
-extern "C" fn close_page_source(dialog: *mut Widget, _: c_int, _: *mut c_void) {
+extern "C" fn close_text_dialog(dialog: *mut Widget, _: c_int, _: *mut c_void) {
     unsafe { gtk_widget_destroy(dialog) };
 }
 
@@ -2982,6 +3173,8 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
         ) {
             (0x66 | 0x46, false, true) if !shift => state.open_browser_menu(),
             (0x66 | 0x46, true, false) => state.open_find(),
+            (0xffc9, false, false) => state.open_developer_console(),
+            (0x6a | 0x4a, true, false) if shift => state.open_developer_console(),
             (0x6a | 0x4a, true, false) => state.toggle_downloads(),
             (0xffff, true, false) if shift => state.show_clear_data(),
             (0xffc0, _, false) | (0x67 | 0x47, true, false) => {
@@ -3012,10 +3205,7 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0x6e | 0x4e, true, false) => state.new_window(shift),
             (0xff55, true, false) if shift => state.move_tab(false),
             (0xff56, true, false) if shift => state.move_tab(true),
-            (0x6c | 0x4c, true, _) | (0x64 | 0x44, false, true) => unsafe {
-                gtk_widget_grab_focus(state.address);
-                gtk_editable_select_region(state.address, 0, -1);
-            },
+            (0x6c | 0x4c, true, _) | (0x64 | 0x44, false, true) => state.focus_address(),
             (0xff0d | 0xff8d, false, true)
                 if unsafe { gtk_widget_has_focus(state.address) } != 0 =>
             {
@@ -3492,6 +3682,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             shown_tab: None,
             loading: false,
             shown_address: None,
+            show_full_url: settings.show_full_url,
             callbacks: ptr::null_mut(),
             alive: true,
             fullscreen: false,
@@ -3546,6 +3737,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             (window, c"key-press-event", key_press as *const c_void),
             (window, c"button-press-event", window_press as *const c_void),
             (entry, c"activate", go as *const c_void),
+            (entry, c"button-press-event", address_press as *const c_void),
             (back_button, c"clicked", back as *const c_void),
             (back_button, c"clicked", dismiss as *const c_void),
             (forward_button, c"clicked", forward as *const c_void),
@@ -3605,8 +3797,13 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                     state.create(address);
                 }
             }
+            if let Some(index) = state.current()
+                && (!state.tabs[index].address.is_empty()
+                    || !state.tabs[index].committed.is_empty())
+            {
+                gtk_widget_grab_focus(state.tabs[index].canvas);
+            }
         }
-        gtk_widget_grab_focus(entry);
         let timer_id = g_timeout_add(35, timer, data);
         let playout_timer = crate::browser::rtc_document::configured_origin()
             .map(|_| g_timeout_add(10, rtc_playout_timer, data));

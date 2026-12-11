@@ -7,6 +7,8 @@ use std::{
 
 use crate::{css::Stylesheet, html::NodeId};
 
+pub(crate) mod gif;
+
 const IMAGE_PIXELS: usize = 8_000_000;
 const IMAGE_HEADER: usize = 16;
 /// Upper bound for the encoded bytes handed to the isolated image worker.
@@ -32,7 +34,11 @@ pub fn run_image_worker(mut input: impl Read, mut output: impl Write) -> io::Res
     output.write_all(&image.height.to_le_bytes())?;
     output.write_all(&image.pixel_width.to_le_bytes())?;
     output.write_all(&image.pixel_height.to_le_bytes())?;
-    output.write_all(&image.pixels)
+    output.write_all(&image.pixels)?;
+    if let Some(animation) = &image.animation {
+        animation.write(output)?;
+    }
+    Ok(())
 }
 
 fn read_worker_input(input: &mut impl Read, limit: u64) -> io::Result<Vec<u8>> {
@@ -52,9 +58,20 @@ pub struct RasterImage {
     pub(crate) pixel_height: u32,
     pub(crate) pixels: Box<[u8]>,
     pub(crate) webgl_rgba: Option<Box<[u8]>>,
+    pub(crate) animation: Option<Arc<gif::Animation>>,
 }
 
 impl RasterImage {
+    pub(crate) fn frame_pixels(&self, time: Option<Instant>) -> &[u8] {
+        time.zip(self.animation.as_ref())
+            .and_then(|(time, animation)| animation.pixels(animation.frame(time).0))
+            .unwrap_or(&self.pixels)
+    }
+
+    pub(crate) fn next_frame_after(&self, time: Instant) -> Option<Instant> {
+        self.animation.as_ref()?.frame(time).1
+    }
+
     pub(crate) fn clipboard_png(&self) -> Option<Vec<u8>> {
         let mut rgba = Vec::with_capacity(self.pixels.len());
         for source in self.pixels.chunks_exact(4) {
@@ -85,6 +102,7 @@ impl RasterImage {
             pixel_width: width,
             pixel_height: height,
             webgl_rgba: None,
+            animation: None,
             pixels: vec![0; pixel_bytes(width, height)?].into_boxed_slice(),
         })
     }
@@ -106,6 +124,9 @@ impl RasterImage {
         if format.is_none() {
             return Self::decode_svg(input);
         }
+        if format == Some(image::ImageFormat::Gif) {
+            return gif::decode(input);
+        }
         let (width, height) = dimensions.into_dimensions().ok()?;
         if pixel_bytes(width, height).is_none() {
             return if format == Some(image::ImageFormat::Png) && valid_dimensions(width, height) {
@@ -124,6 +145,7 @@ impl RasterImage {
             pixel_width: width,
             pixel_height: height,
             webgl_rgba: None,
+            animation: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
@@ -176,12 +198,17 @@ impl RasterImage {
             pixel_width,
             pixel_height,
             webgl_rgba: None,
+            animation: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
 
     pub(crate) fn pixel_count(&self) -> u64 {
-        u64::from(self.pixel_width) * u64::from(self.pixel_height)
+        let frames = self
+            .animation
+            .as_ref()
+            .map_or(1, |animation| animation.frame_count());
+        u64::from(self.pixel_width) * u64::from(self.pixel_height) * frames as u64
     }
 
     fn decode_svg(input: &[u8]) -> Option<Self> {
@@ -239,6 +266,7 @@ impl RasterImage {
             pixel_width: width,
             pixel_height: height,
             webgl_rgba: None,
+            animation: None,
             pixels: pixels.into_boxed_slice(),
         })
     }
@@ -247,28 +275,32 @@ impl RasterImage {
         let mut frame = crate::sandbox::capture(
             &["--decode-image".into(), "-".into()],
             input,
-            IMAGE_HEADER + IMAGE_PIXELS * 4,
+            IMAGE_HEADER + IMAGE_PIXELS * 4 + gif::PACKET_OVERHEAD,
         )
         .ok()?;
         let width = u32::from_le_bytes(frame.get(..4)?.try_into().ok()?);
         let height = u32::from_le_bytes(frame.get(4..8)?.try_into().ok()?);
         let pixel_width = u32::from_le_bytes(frame.get(8..12)?.try_into().ok()?);
         let pixel_height = u32::from_le_bytes(frame.get(12..IMAGE_HEADER)?.try_into().ok()?);
-        if !valid_dimensions(width, height)
-            || pixel_width > width
-            || pixel_height > height
-            || frame.len() != IMAGE_HEADER + pixel_bytes(pixel_width, pixel_height)?
-        {
+        if !valid_dimensions(width, height) || pixel_width > width || pixel_height > height {
             return None;
         }
-        frame.copy_within(IMAGE_HEADER.., 0);
-        frame.truncate(frame.len() - IMAGE_HEADER);
+        let length = pixel_bytes(pixel_width, pixel_height)?;
+        let trailer = frame.get(IMAGE_HEADER + length..)?;
+        let animation = if trailer.is_empty() {
+            None
+        } else {
+            Some(gif::Animation::unpack(trailer, length)?)
+        };
+        frame.copy_within(IMAGE_HEADER..IMAGE_HEADER + length, 0);
+        frame.truncate(length);
         Some(Self {
             width,
             height,
             pixel_width,
             pixel_height,
             webgl_rgba: None,
+            animation,
             pixels: frame.into_boxed_slice(),
         })
     }

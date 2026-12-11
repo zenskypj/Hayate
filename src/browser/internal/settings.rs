@@ -352,6 +352,14 @@ fn groups(settings: &Settings) -> Vec<Group> {
             ),
         ],
     );
+    let address = options(
+        Appearance,
+        "show_full_url",
+        [
+            ("0", "ホスト名のみ", !settings.show_full_url),
+            ("1", "常に URL 全体", settings.show_full_url),
+        ],
+    );
     let mut zoom = String::from(r#"<div class="options">"#);
     for step in ZOOM_STEPS {
         let (state, check) = if step == settings.zoom {
@@ -492,6 +500,7 @@ fn groups(settings: &Settings) -> Vec<Group> {
 
     vec![
         Group { section: Appearance, id: "theme", title: "カラーテーマ", description: "ツールバー、タブ、設定ページの配色を切り替えます。", keywords: "ライト ダーク 従来 旧テーマ classic 明るい 暗い コントラスト theme dark light", body: format!("<h4>配色モード</h4>{theme}<h4>外観スタイル</h4>{style}") },
+        Group { section: Appearance, id: "address", title: "アドレスバーの表示", description: "通常時の URL 欄に表示する範囲を選びます。入力時は URL 全体が表示されます。", keywords: "URL ホスト名 アドレスバー フル表示", body: address },
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
         Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
         Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("<h4>表示する場所</h4>{bookmark_bar}<h4>表示密度</h4>{bookmark_density}<h4>タイトル幅</h4>{bookmark_width}") },

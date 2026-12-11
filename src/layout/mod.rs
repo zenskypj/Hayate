@@ -1879,6 +1879,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         height,
                     },
                     kind: FragmentKind::Text(TextPaint {
+                        background: Color::TRANSPARENT,
                         text: line.clone(),
                         font: style.font.clone(),
                         color: style.color,
@@ -2022,6 +2023,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height,
             },
             kind: FragmentKind::Text(TextPaint {
+                background: Color::TRANSPARENT,
                 text,
                 font: style.font.clone(),
                 color: style.color,

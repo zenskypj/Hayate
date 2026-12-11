@@ -349,6 +349,14 @@ impl Inline {
                     } else {
                         None
                     },
+                    background: if style.visible
+                        && style.display == crate::css::Display::Inline
+                        && !style.background_clip_text
+                    {
+                        style.background
+                    } else {
+                        Color::TRANSPARENT
+                    },
                     baseline,
                     underline: style.underline,
                     searchable: searchable && style.visible,
@@ -700,6 +708,7 @@ fn ellipsize(
             font: style.font.clone(),
             color: style.color,
             gradient: style.text_gradient.clone(),
+            background: Color::TRANSPARENT,
             baseline: metrics.ascent,
             underline: style.underline,
             searchable: false,

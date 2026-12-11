@@ -405,13 +405,13 @@ impl Drop for Surface {
     }
 }
 
-struct Context(NonNull<CairoContext>);
+struct Context(NonNull<CairoContext>, Option<std::time::Instant>);
 
 impl Context {
     fn new(surface: &Surface) -> Result<Self, RasterError> {
         // cairo_create owns a reference to its target surface.
         let context = unsafe { cairo_create(surface.0.as_ptr()) };
-        let context = Self(NonNull::new(context).ok_or_else(allocation)?);
+        let context = Self(NonNull::new(context).ok_or_else(allocation)?, None);
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
         Ok(context)
     }
@@ -1455,11 +1455,19 @@ pub fn write_png(page: &LayoutPage, path: &Path) -> Result<(i32, i32), RasterErr
 /// A viewport draws from the same immutable layout as hit-testing and search.
 pub(crate) struct Frame {
     layout: Arc<LayoutPage>,
+    time: std::time::Instant,
 }
 
 impl Frame {
     pub(crate) fn new(layout: Arc<LayoutPage>) -> Self {
-        Self { layout }
+        Self {
+            layout,
+            time: std::time::Instant::now(),
+        }
+    }
+
+    pub(crate) fn time(&self) -> std::time::Instant {
+        self.time
     }
 
     pub(crate) fn height(&self) -> f64 {
@@ -1475,7 +1483,7 @@ impl Frame {
         let Some(context) = NonNull::new(unsafe { cairo_reference(cairo.cast()) }) else {
             return;
         };
-        let context = Context(context);
+        let context = Context(context, Some(self.time));
         let cairo = context.0.as_ptr();
         unsafe { cairo_save(cairo) };
         context.rectangle(viewport);
@@ -1640,7 +1648,7 @@ pub(crate) unsafe fn draw_canvas_background(cairo: *mut c_void, viewport: Rect, 
     let Some(context) = NonNull::new(unsafe { cairo_reference(cairo.cast()) }) else {
         return;
     };
-    let context = Context(context);
+    let context = Context(context, None);
     let cairo = context.0.as_ptr();
     unsafe { cairo_save(cairo) };
     context.rectangle(viewport);
@@ -1821,7 +1829,9 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                         cairo_save(cairo);
                         context.rectangle(rect);
                         cairo_clip(cairo);
-                        with_image_pattern(mask, rect, |pattern| cairo_mask(cairo, pattern));
+                        with_image_pattern(mask, rect, context.1, |pattern| {
+                            cairo_mask(cairo, pattern)
+                        });
                         cairo_restore(cairo);
                     }
                     if style.opacity < 1.0 {
@@ -1870,7 +1880,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                     }
                     blit_source(
                         cairo,
-                        image.pixels.as_ptr().cast_mut(),
+                        image.frame_pixels(context.1).as_ptr().cast_mut(),
                         image.pixel_width as i32,
                         image.pixel_height as i32,
                         image.pixel_width as i32 * 4,
@@ -1886,7 +1896,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             if rect.width > 0.0 && rect.height > 0.0 && !outside_clip(cairo, rect) {
                 unsafe {
                     let surface = cairo_image_surface_create_for_data(
-                        image.pixels.as_ptr().cast_mut(),
+                        image.frame_pixels(context.1).as_ptr().cast_mut(),
                         0,
                         image.pixel_width as i32,
                         image.pixel_height as i32,
@@ -1906,9 +1916,13 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                 }
             }
         }
-        FragmentKind::Text(text)
-            if (text.color.3 > 0 || text.gradient.is_some()) && text.font.size > 0.0 =>
-        {
+        FragmentKind::Text(text) if text.font.size > 0.0 => {
+            if text.background.3 != 0 {
+                context.fill(rect, text.background);
+            }
+            if text.color.3 == 0 && text.gradient.is_none() {
+                return;
+            }
             // Ink can extend outside the advance and the line box.
             let margin = text.font.size * 2.0;
             if outside_clip(
@@ -1953,6 +1967,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
 fn with_image_pattern(
     layer: &crate::layout::CssImagePaint,
     area: Rect,
+    time: Option<std::time::Instant>,
     draw: impl FnOnce(*mut c_void),
 ) {
     let Some(image) = &layer.bitmap else { return };
@@ -1973,7 +1988,7 @@ fn with_image_pattern(
     };
     unsafe {
         let surface = cairo_image_surface_create_for_data(
-            image.pixels.as_ptr().cast_mut(),
+            image.frame_pixels(time).as_ptr().cast_mut(),
             ARGB32,
             image.pixel_width as c_int,
             image.pixel_height as c_int,
@@ -2057,7 +2072,7 @@ fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
             width: (rect.width - left - right).max(0.0),
             height: (rect.height - top - bottom).max(0.0),
         };
-        with_image_pattern(bitmap, area, |pattern| unsafe {
+        with_image_pattern(bitmap, area, context.1, |pattern| unsafe {
             cairo_save(cairo);
             cairo_set_source(cairo, pattern);
             rounded_path(cairo, rect, radii);

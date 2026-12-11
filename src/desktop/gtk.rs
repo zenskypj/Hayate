@@ -272,6 +272,14 @@ unsafe extern "C" {
         time: c_uint,
     );
     pub(super) fn gtk_drag_get_source_widget(context: *mut c_void) -> *mut Widget;
+    pub(super) fn gtk_selection_data_get_target(selection: *const c_void) -> *mut c_void;
+    pub(super) fn gtk_selection_data_set(
+        selection: *mut c_void,
+        target: *mut c_void,
+        format: c_int,
+        bytes: *const u8,
+        length: c_int,
+    );
     pub(super) fn gtk_selection_data_get_uris(selection: *mut c_void) -> *mut *mut c_char;
     pub(super) fn gtk_selection_data_set_uris(
         selection: *mut c_void,

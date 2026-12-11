@@ -1492,6 +1492,20 @@ impl ScriptPage {
         layout
     }
 
+    pub(crate) fn console_snapshot(&self) -> String {
+        use std::fmt::Write;
+        let mut output = String::new();
+        for (level, message) in &self.realm.console {
+            let _ = writeln!(output, "[{level}] {message}");
+        }
+        let errors = &self.realm.dom.as_ref().unwrap().errors;
+        for error in &errors[errors.len().saturating_sub(64)..] {
+            let message: String = error.to_string().chars().take(1024).collect();
+            let _ = writeln!(output, "[exception] {message}");
+        }
+        output
+    }
+
     pub fn errors(&self) -> &[Error] {
         if std::env::var_os("KAZE_PROFILE_ALLOCATIONS").is_some() {
             eprintln!(
@@ -1598,6 +1612,16 @@ impl ScriptPage {
 
     pub(crate) fn forms(&self) -> &FormState {
         &self.realm.dom.as_ref().unwrap().forms
+    }
+
+    pub(crate) fn hover_element(&mut self, hovered: Option<NodeId>) -> bool {
+        let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+        if forms.hovered == hovered {
+            return false;
+        }
+        forms.hovered = hovered;
+        forms.revision = forms.revision.wrapping_add(1);
+        true
     }
 
     pub(crate) fn focus_element(&mut self, focused: Option<NodeId>) -> Result<(), Error> {

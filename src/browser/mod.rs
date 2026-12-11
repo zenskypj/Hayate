@@ -522,6 +522,20 @@ impl Page {
         self.document.enable_css_animations();
     }
 
+    pub(crate) fn next_image_frame(&self, painted: Instant) -> Option<Instant> {
+        self.resources
+            .images
+            .values()
+            .chain(self.resources.backgrounds.values())
+            .filter_map(|image| image.next_frame_after(painted))
+            .chain(
+                self.paint_resources
+                    .as_ref()
+                    .and_then(|resources| resources.next_frame(painted)),
+            )
+            .min()
+    }
+
     pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
         self.document
             .animation_frame_delay()

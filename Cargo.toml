@@ -20,6 +20,7 @@ cookie_store = { version = "=0.22.1", default-features = false }
 data-url = "=0.3.2"
 encoding_rs = "=0.8.44"
 getrandom = "=0.2.17"
+gif = "=0.14.2"
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_locale = "=2.4.0"
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

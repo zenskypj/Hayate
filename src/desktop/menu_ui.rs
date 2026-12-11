@@ -202,6 +202,13 @@ impl Widgets {
                 "",
                 menu_apps as Handler,
             );
+            add_action(
+                tools_panel,
+                Icon::Settings,
+                "開発者コンソール",
+                "F12",
+                menu_developer_console as Handler,
+            );
             let (bookmarks_bar_row, bookmarks_bar_label) = menu_row(
                 Icon::Bookmark,
                 "ブックマークバーを表示",
@@ -539,6 +546,13 @@ extern "C" fn menu_apps(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
         state.navigate(Action::Address("hayate:apps".into(), None));
+        0
+    });
+}
+
+extern "C" fn menu_developer_console(_item: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.open_developer_console();
         0
     });
 }

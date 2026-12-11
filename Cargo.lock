@@ -1645,6 +1645,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "getrandom 0.2.17",
+ "gif",
  "hayro",
  "icu_collator",
  "icu_locale",

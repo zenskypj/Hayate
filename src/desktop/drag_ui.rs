@@ -1,7 +1,7 @@
 //! Native URI drag sources and drop targets for browser chrome.
 
 use std::{
-    ffi::{c_int, c_uint, c_void},
+    ffi::{c_char, c_int, c_uint, c_void},
     ptr,
 };
 
@@ -12,6 +12,20 @@ use super::{MAX_TABS, callback, connect, ctext, gtk::*, library::Page, read_c_st
 const COPY: c_uint = 1 << 1;
 const BUTTON1: c_uint = 1 << 8;
 const DEST_DEFAULT_ALL: c_uint = 7;
+const TAB_TARGET_INFO: c_uint = 1;
+
+#[repr(C)]
+struct TabTarget {
+    name: *const c_char,
+    flags: c_uint,
+    info: c_uint,
+}
+
+const TAB_TARGET: TabTarget = TabTarget {
+    name: c"application/x-hayate-tab".as_ptr(),
+    flags: 1, // GTK_TARGET_SAME_APP
+    info: TAB_TARGET_INFO,
+};
 
 pub(super) unsafe fn connect_page(canvas: *mut Widget, data: *mut c_void) {
     unsafe {
@@ -61,7 +75,57 @@ pub(super) unsafe fn connect_bar(widget: *mut Widget, data: *mut c_void) {
 }
 
 pub(super) unsafe fn connect_tabs(widget: *mut Widget, data: *mut c_void) {
-    unsafe { connect_destination(widget, drop_tabs as *const c_void, data) }
+    unsafe {
+        let target = TAB_TARGET;
+        gtk_drag_dest_set(
+            widget,
+            DEST_DEFAULT_ALL,
+            (&raw const target).cast(),
+            1,
+            COPY,
+        );
+        gtk_drag_dest_add_uri_targets(widget);
+        connect(
+            widget,
+            c"drag-data-received",
+            drop_tabs as *const c_void,
+            data,
+        );
+    }
+}
+
+pub(super) unsafe fn connect_tab(widget: *mut Widget, data: *mut c_void) {
+    unsafe {
+        let target = TAB_TARGET;
+        gtk_drag_source_set(widget, BUTTON1, (&raw const target).cast(), 1, COPY);
+        connect(
+            widget,
+            c"drag-data-get",
+            tab_drag_data as *const c_void,
+            data,
+        );
+    }
+}
+
+extern "C" fn tab_drag_data(
+    _: *mut Widget,
+    _: *mut c_void,
+    selection: *mut c_void,
+    _: c_uint,
+    _: c_uint,
+    _: *mut c_void,
+) {
+    // The receiver identifies the source widget itself. No address or tab ID
+    // has to be shared through the desktop drag payload.
+    unsafe {
+        gtk_selection_data_set(
+            selection,
+            gtk_selection_data_get_target(selection),
+            8,
+            b"t".as_ptr(),
+            1,
+        )
+    }
 }
 
 unsafe fn connect_destination(widget: *mut Widget, handler: *const c_void, data: *mut c_void) {
@@ -148,16 +212,46 @@ extern "C" fn bookmark_uri(
 }
 
 extern "C" fn drop_tabs(
-    _: *mut Widget,
+    widget: *mut Widget,
     context: *mut c_void,
-    _: c_int,
-    _: c_int,
+    x: c_int,
+    y: c_int,
     selection: *mut c_void,
-    _: c_uint,
+    info: c_uint,
     time: c_uint,
     data: *mut c_void,
 ) {
     let accepted = callback(data, |state| {
+        if info == TAB_TARGET_INFO {
+            let source = unsafe { gtk_drag_get_source_widget(context) };
+            let Some(index) = state.tabs.iter().position(|tab| tab.selector == source) else {
+                return 0;
+            };
+            let vertical =
+                state.tab_bar.position() != crate::browser::settings::TabBarPosition::Top;
+            let point = if vertical { y } else { x };
+            let target = state
+                .tabs
+                .iter()
+                .enumerate()
+                .find_map(|(index, tab)| unsafe {
+                    let (mut left, mut top) = (0, 0);
+                    if gtk_widget_translate_coordinates(
+                        tab.header, widget, 0, 0, &mut left, &mut top,
+                    ) == 0
+                    {
+                        return None;
+                    }
+                    let (start, length) = if vertical {
+                        (top, gtk_widget_get_allocated_height(tab.header))
+                    } else {
+                        (left, gtk_widget_get_allocated_width(tab.header))
+                    };
+                    (point < start + length).then_some((index, point >= start + length / 2))
+                })
+                .unwrap_or((state.tabs.len() - 1, true));
+            return state.drop_reordered_tab(index, target.0, target.1).into();
+        }
         let urls = unsafe { dropped_uris(selection) };
         let before = state.tabs.len();
         for url in urls.into_iter().take(MAX_TABS.saturating_sub(before)) {

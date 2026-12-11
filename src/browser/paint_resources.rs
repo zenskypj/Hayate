@@ -24,6 +24,15 @@ impl PaintResources {
         }
     }
 
+    pub(super) fn next_frame(&self, painted: Instant) -> Option<Instant> {
+        self.cache
+            .borrow()
+            .values()
+            .flatten()
+            .filter_map(|image| image.next_frame_after(painted))
+            .min()
+    }
+
     pub(super) fn resolve(&self, document: &Document, url: &Url, layout: &mut LayoutPage) {
         let base = document_base(document, url);
         let secure = url.scheme() == "https";
