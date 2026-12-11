@@ -1706,9 +1706,7 @@ fn paint_page(page: &LayoutPage, context: &Context) -> Result<(), RasterError> {
     let mut shaper = Shaper::new(context)?;
     context.color(page.background);
     unsafe { cairo_paint(context.0.as_ptr()) };
-    for fragment in &page.fragments {
-        paint(fragment, 0.0, 0.0, context, &mut shaper);
-    }
+    paint_fragments(&page.fragments, 0.0, 0.0, context, &mut shaper);
     cairo_result(unsafe { cairo_status(context.0.as_ptr()) })
 }
 
@@ -1716,6 +1714,23 @@ fn outside_clip(cairo: *mut CairoContext, rect: Rect) -> bool {
     let (mut left, mut top, mut right, mut bottom) = (0.0, 0.0, 0.0, 0.0);
     unsafe { cairo_clip_extents(cairo, &mut left, &mut top, &mut right, &mut bottom) };
     rect.right() <= left || rect.x >= right || rect.bottom() <= top || rect.y >= bottom
+}
+
+fn paint_fragments(fragments: &[Fragment], x: f64, y: f64, context: &Context, shaper: &mut Shaper) {
+    let is_text = |fragment: &Fragment| matches!(fragment.kind, FragmentKind::Text(_));
+    for group in fragments.chunk_by(|a, b| is_text(a) && is_text(b)) {
+        // A later text background must not cover ink overhanging an earlier run.
+        for fragment in group {
+            if let FragmentKind::Text(text) = &fragment.kind
+                && text.background.3 != 0
+            {
+                context.fill(fragment.rect.offset(x, y), text.background);
+            }
+        }
+        for fragment in group {
+            paint(fragment, x, y, context, shaper);
+        }
+    }
 }
 
 fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Shaper) {
@@ -1800,9 +1815,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                     unsafe { cairo_clip(cairo) };
                 }
             }
-            for child in &fragment.children {
-                paint(child, rect.x, rect.y, context, shaper);
-            }
+            paint_fragments(&fragment.children, rect.x, rect.y, context, shaper);
             if style.clip {
                 unsafe { cairo_restore(cairo) };
             }
@@ -1917,9 +1930,6 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             }
         }
         FragmentKind::Text(text) if text.font.size > 0.0 => {
-            if text.background.3 != 0 {
-                context.fill(rect, text.background);
-            }
             if text.color.3 == 0 && text.gradient.is_none() {
                 return;
             }
