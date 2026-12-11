@@ -75,7 +75,8 @@ impl Widgets {
                 let style = gtk_widget_get_style_context(self.bar);
                 if vertical {
                     gtk_style_context_add_class(style, c"vertical-tabs".as_ptr());
-                    move_to(self.add_button, self.bar, 0, 0);
+                    // Keep the button below the scrolling tabs and above tab search.
+                    move_to(self.add_button, self.bar, 0, 1);
                     move_to(self.bar, self.content, 0, 0);
                 } else {
                     gtk_style_context_remove_class(style, c"vertical-tabs".as_ptr());
