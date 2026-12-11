@@ -143,18 +143,18 @@ fn external_block_reason(
 fn page_external_block_reason(page: &Page) -> Option<&'static str> {
     let verification_page = page
         .document()
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .any(|(_, node)| {
             node.attribute("href")
                 .is_some_and(|href| href.contains("/httpservice/retry/enablejs"))
-                || matches!(&node.kind, kaze::html::NodeKind::Text(text)
+                || matches!(&node.kind, hayate::html::NodeKind::Text(text)
                 if text.contains("/httpservice/retry/enablejs"))
         });
     let response_text = page
         .document()
-        .walk(kaze::html::Document::ROOT)
+        .walk(hayate::html::Document::ROOT)
         .filter_map(|(_, node)| match &node.kind {
-            kaze::html::NodeKind::Text(text) => Some(text.as_str()),
+            hayate::html::NodeKind::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect::<String>()
@@ -251,27 +251,6 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
         })
         .collect::<String>();
     if !compact(&first_viewports).contains(&compact(site.content)) {
-        let verification_page =
-            page.document()
-                .walk(hayate::html::Document::ROOT)
-                .any(|(_, node)| {
-                    node.attribute("href")
-                        .is_some_and(|href| href.contains("/httpservice/retry/enablejs"))
-                        || matches!(&node.kind, hayate::html::NodeKind::Text(text)
-                    if text.contains("/httpservice/retry/enablejs"))
-                });
-        let response_text = page
-            .document()
-            .walk(hayate::html::Document::ROOT)
-            .filter_map(|(_, node)| match &node.kind {
-                hayate::html::NodeKind::Text(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let response_hint = external_block_reason(&response_text, verification_page)
-            .map(|reason| format!("; external response classified as {reason}"))
-            .unwrap_or_default();
         return Err(format!(
             "{details}; missing rendered content {:?} near the top",
             site.content,
