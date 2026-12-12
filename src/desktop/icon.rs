@@ -45,6 +45,7 @@ pub(super) enum Icon {
     Remove,
     Search,
     SendUp,
+    Stop,
     Compose,
     Settings,
     Tab,
@@ -82,6 +83,9 @@ impl Icon {
             Self::Remove => include_str!("../assets/material-symbols/remove.svg"),
             Self::Compose => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6M18 3a2.12 2.12 0 0 1 3 3l-10 10-4 1 1-4Z" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>"#
+            }
+            Self::Stop => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="black"/></svg>"#
             }
             Self::SendUp => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7" fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#

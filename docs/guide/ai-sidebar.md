@@ -9,10 +9,16 @@
 3. Choose **Save connection settings** (接続設定を保存), then try **Refresh models** (モデル更新). If your service doesn't offer a model list, enter the model identifier it documents in **Enter model ID manually** (モデル ID を手入力（任意）).
 4. Uncheck both **Share the target page's text, elements and images** (対象ページの本文・要素・画像を共有) and **Allow AI to operate the browser** (AI にブラウザ操作を許可). Send a short message without private data. A response confirms that path works, not that the provider is private, free, or allowed to see another page.
 
+## Stop a reply in progress
+
+A spinner appears where the reply will go. If your provider streams text, Hayate displays each part as it arrives and formats Markdown headings, lists and code. For a single response, the spinner stays until the answer arrives.
+
+Click **■ Stop response** (応答を停止) in place of Send to ask another question immediately. The partial answer stays visible and is excluded from the conversation history sent with your next question. Stopping cannot recall sent data or undo completed actions.
+
 ## Share deliberately, not by habit
 
 Your message goes to the provider or CLI you chose. If you turn on page sharing, check which tab is the target and what could be in the text, fields, or images, including names or account data. A service on your computer can still forward data to a remote backend. For a quick question about a sensitive page, keep sharing off and describe just the part the provider needs, with personal details removed.
 
-Browser operation is a separate switch. Review the target and exact change before using **Run** (実行); choose **Cancel** (取り消し) if it's wrong, surprising, or involves something you didn't mean to send. Use **Stop** (停止) to interrupt processing. Stopping does not unsend a message or undo something already done.
+Browser operation is a separate switch. Review the target and exact change before using **Run** (実行); choose **Cancel** (取り消し) if it's wrong, surprising, or involves something you didn't mean to send.
 
 If the sidebar shows no models or can't sign in, recheck the provider selection, endpoint, credential type, and model ID. Use **Sign out** (サインアウト) where offered if you signed into the wrong account. Never paste keys, tokens, or authorization URLs into a help ticket or prompt.

@@ -1,4 +1,7 @@
+mod stream;
 use std::time::Duration;
+pub(super) use stream::Stream;
+pub(super) const MAX_ANSWER: usize = 12_000;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -260,8 +263,19 @@ impl Connection {
     }
 
     fn post(&self, path: &str, body: &Value, timeout: u64) -> Result<Value, String> {
-        let endpoint = self.endpoint(path)?;
-        let request = agent(timeout)
+        decode(
+            self.provider.name(),
+            self.send_post(&agent(timeout), self.endpoint(path)?, body),
+        )
+    }
+
+    fn send_post(
+        &self,
+        http: &ureq::Agent,
+        endpoint: Url,
+        body: &Value,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let request = http
             .post(endpoint.as_str())
             .header("Content-Type", "application/json");
         let request = if self.provider == Provider::Anthropic {
@@ -276,9 +290,59 @@ impl Connection {
         } else {
             request.header("Authorization", format!("Bearer {}", *self.options.key))
         };
-        decode(
-            self.provider.name(),
-            request.send(body.to_string().as_bytes()),
+        request.send(body.to_string().as_bytes())
+    }
+
+    fn completion(
+        &self,
+        path: &str,
+        mut body: Value,
+        stream: &Stream,
+    ) -> Result<ModelMessage, String> {
+        let name = self.provider.name();
+        body["stream"] = json!(true);
+        let mut response = self
+            .send_post(&stream.http, self.endpoint(path)?, &body)
+            .map_err(|_| format!("{name} に接続できませんでした。"))?;
+        // Retry only an explicit rejection of the stream parameter, never a
+        // network failure or a partially delivered answer.
+        if matches!(response.status().as_u16(), 400 | 422) {
+            let reason = response
+                .body_mut()
+                .with_config()
+                .limit(16384)
+                .read_to_string()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if reason.contains("stream")
+                && [
+                    "unsupported",
+                    "not support",
+                    "not allowed",
+                    "unknown",
+                    "unrecognized",
+                    "false",
+                ]
+                .iter()
+                .any(|word| reason.contains(word))
+            {
+                stream.check()?;
+                body.as_object_mut().unwrap().remove("stream");
+                response = self
+                    .send_post(&stream.http, self.endpoint(path)?, &body)
+                    .map_err(|_| format!("{name} に接続できませんでした。"))?;
+            }
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "{name} が HTTP {} を返しました。",
+                response.status().as_u16()
+            ));
+        }
+        stream::read(
+            response.body_mut().as_reader(),
+            self.provider == Provider::Anthropic,
+            stream,
         )
     }
 
@@ -333,16 +397,9 @@ impl Connection {
         messages: &[Value],
         access: Access,
         vision: bool,
+        stream: &Stream,
     ) -> Result<Reply, String> {
-        #[derive(Deserialize)]
-        struct Completion {
-            choices: Vec<Choice>,
-        }
-        #[derive(Deserialize)]
-        struct Choice {
-            message: ModelMessage,
-        }
-
+        stream.check()?;
         let mut tools = Vec::new();
         if access.tabs {
             tools = vec![
@@ -378,12 +435,12 @@ impl Connection {
         }
         agent_browser::tools(access, &mut tools);
         let message = if self.provider.executable().is_some() {
-            super::agent_cli::chat(self, model, messages, &tools)?
+            super::agent_cli::chat(self, model, messages, &tools, stream)?
         } else if self.provider == Provider::ChatGpt {
             self.session
                 .as_ref()
                 .ok_or("先に ChatGPT にサインインしてください。")?
-                .chat(model, messages, &tools)?
+                .chat(model, messages, &tools, stream)?
         } else if self.provider == Provider::OpenAiResponses {
             super::agent_oauth::responses(
                 "OpenAI",
@@ -392,12 +449,13 @@ impl Connection {
                 model,
                 messages,
                 &tools,
+                stream,
             )?
         } else if self.provider == Provider::Anthropic {
             let body = anthropic_request(model, messages, &tools);
-            anthropic_message(self.post("messages", &body, 90)?)?
+            self.completion("messages", body, stream)?
         } else {
-            let mut body = json!({ "model": model, "messages": messages, "stream": false });
+            let mut body = json!({ "model": model, "messages": messages });
             if !tools.is_empty() {
                 body["tools"] = json!(tools);
             }
@@ -406,14 +464,7 @@ impl Connection {
             } else {
                 "chat/completions"
             };
-            let response: Completion = serde_json::from_value(self.post(path, &body, 90)?)
-                .map_err(|_| "モデルの応答形式を読み取れませんでした。")?;
-            response
-                .choices
-                .into_iter()
-                .next()
-                .ok_or("モデルの応答が空です。")?
-                .message
+            self.completion(path, body, stream)?
         };
         let tool = if tools.is_empty() {
             None
@@ -434,7 +485,7 @@ impl Connection {
             .unwrap_or_default()
             .trim()
             .chars()
-            .take(12_000)
+            .take(MAX_ANSWER)
             .collect::<String>();
         if text.is_empty() && call.is_none() {
             return Err("モデルが表示できる応答を返しませんでした。".into());

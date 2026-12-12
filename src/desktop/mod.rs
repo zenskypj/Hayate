@@ -4229,7 +4229,7 @@ unsafe fn style_class(widget: *mut Widget, class: &CStr) {
 
 #[cfg(windows)]
 fn configure_bundled_gtk() -> Option<std::path::PathBuf> {
-    // Fractional scaling belongs to the renderer, including at 200% and above.
+    // Scale chrome explicitly and keep GTK from enlarging the page canvas.
     unsafe { std::env::set_var("GDK_SCALE", "1") };
     let exe = std::env::current_exe().ok()?;
     let share = exe.parent()?.parent()?.join("share");

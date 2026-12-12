@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::agent_client::{Connection, ModelMessage, Provider};
+use super::agent_client::{Connection, ModelMessage, Provider, Stream};
 use serde_json::{Value, json};
 
 struct Cli {
@@ -181,6 +181,18 @@ impl Cli {
             })
     }
 
+    fn next_event(&self, stream: &Stream) -> Result<Value, String> {
+        while Instant::now() < self.deadline {
+            stream.check()?;
+            match self.output.recv_timeout(Duration::from_millis(50)) {
+                Ok(event) => return Ok(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break,
+            }
+        }
+        Err("CLI の応答が終了または時間切れになりました。".into())
+    }
+
     fn until(&self, filter: impl Fn(&Value) -> bool) -> Result<Value, String> {
         loop {
             let value = self.receive()?;
@@ -251,6 +263,7 @@ pub(super) fn chat(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    stream: &Stream,
 ) -> Result<ModelMessage, String> {
     if !model
         .as_bytes()
@@ -292,7 +305,15 @@ pub(super) fn chat(
     } else {
         Cli::start(
             connection,
-            &["--print", "--output-format", "json", "--model", model],
+            &[
+                "--print",
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--model",
+                model,
+            ],
             100,
         )?
     };
@@ -306,10 +327,17 @@ pub(super) fn chat(
     let text = if connection.provider == Provider::Codex {
         let mut text = String::new();
         loop {
-            let event = cli.receive()?;
+            let event = cli.next_event(stream)?;
             match event["type"].as_str() {
-                Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                Some("item.updated" | "item.completed")
+                    if event["item"]["type"] == "agent_message" =>
+                {
                     if let Some(message) = event["item"]["text"].as_str() {
+                        if tools.is_empty()
+                            && let Some(delta) = message.strip_prefix(&text)
+                        {
+                            stream.push(delta);
+                        }
                         text = message.to_owned();
                     }
                 }
@@ -323,7 +351,19 @@ pub(super) fn chat(
             }
         }
     } else {
-        let event = cli.until(|message| message["type"] == "result")?;
+        let event = loop {
+            let event = cli.next_event(stream)?;
+            if event["type"] == "result" {
+                break event;
+            }
+            if tools.is_empty()
+                && event["type"] == "stream_event"
+                && event["event"]["type"] == "content_block_delta"
+                && let Some(text) = event["event"]["delta"]["text"].as_str()
+            {
+                stream.push(text);
+            }
+        };
         if event["is_error"] == true {
             return Err(
                 "Claude Code の応答が失敗しました。認証と接続先を確認してください。".into(),

@@ -433,6 +433,8 @@ unsafe extern "C" {
     ) -> c_int;
     pub(super) fn gtk_overlay_new() -> *mut Widget;
     pub(super) fn gtk_overlay_add_overlay(overlay: *mut Widget, widget: *mut Widget);
+    pub(super) fn gtk_spinner_new() -> *mut Widget;
+    pub(super) fn gtk_spinner_start(spinner: *mut Widget);
     pub(super) fn gtk_label_new(text: *const c_char) -> *mut Widget;
     pub(super) fn gtk_label_set_text(label: *mut Widget, text: *const c_char);
     pub(super) fn gtk_label_set_ellipsize(label: *mut Widget, mode: c_int);

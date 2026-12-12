@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::Zeroize;
 
-use super::agent_client::{ModelMessage, ToolCall, agent, decode, supports_vision};
+use super::agent_client::{ModelMessage, Stream, ToolCall, agent, decode, supports_vision};
 
 const AUTH: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
@@ -378,6 +378,7 @@ impl Session {
         model: &str,
         messages: &[Value],
         tools: &[Value],
+        stream: &Stream,
     ) -> Result<ModelMessage, String> {
         let access = self.access()?;
         responses(
@@ -387,6 +388,7 @@ impl Session {
             model,
             messages,
             tools,
+            stream,
         )
     }
 }
@@ -398,9 +400,12 @@ pub(super) fn responses(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    stream: &Stream,
 ) -> Result<ModelMessage, String> {
     let body = response_body(model, messages, tools);
-    let request = agent(100)
+    stream.check()?;
+    let request = stream
+        .http
         .post(endpoint)
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
@@ -418,8 +423,8 @@ pub(super) fn responses(
             reply.status().as_u16()
         ));
     }
-    let stream = BufReader::new(reply.body_mut().as_reader().take(4 * 1024 * 1024));
-    parse_stream(stream)
+    let reader = BufReader::new(reply.body_mut().as_reader().take(4 * 1024 * 1024));
+    parse_stream(reader, stream)
 }
 
 impl Account {
@@ -847,7 +852,7 @@ fn response_body(model: &str, messages: &[Value], tools: &[Value]) -> Value {
     body
 }
 
-fn parse_stream(stream: impl BufRead) -> Result<ModelMessage, String> {
+fn parse_stream(stream: impl BufRead, output: &Stream) -> Result<ModelMessage, String> {
     for line in stream.lines() {
         let line = line.map_err(|_| "ChatGPT の応答が中断されました。")?;
         let Some(data) = line.strip_prefix("data:") else {
@@ -859,6 +864,11 @@ fn parse_stream(stream: impl BufRead) -> Result<ModelMessage, String> {
         let event: Value =
             serde_json::from_str(data.trim()).map_err(|_| "ChatGPT の応答形式が無効です。")?;
         match event["type"].as_str() {
+            Some("response.output_text.delta" | "response.refusal.delta") => {
+                if let Some(delta) = event["delta"].as_str() {
+                    output.push(delta);
+                }
+            }
             Some("response.completed") => {
                 let mut text = Vec::new();
                 let mut calls = Vec::new();
@@ -938,16 +948,19 @@ mod tests {
 
     #[test]
     fn response_requires_completion_and_preserves_tool_id() {
+        let output = Stream::new();
         assert!(
             parse_stream(
-                &b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n"[..]
+                &b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n"[..],
+                &output
             )
             .is_err()
         );
+        assert_eq!(output.take(), "partial");
         let completed = json!({"type":"response.completed","response":{"output":[
             {"type":"function_call","namespace":NAMESPACE,"name":"read_page","call_id":"call_1","arguments":"{}"}
         ]}});
-        let message = parse_stream(format!("data: {completed}\n\n").as_bytes()).unwrap();
+        let message = parse_stream(format!("data: {completed}\n\n").as_bytes(), &output).unwrap();
         assert_eq!(message.tool_calls.unwrap()[0].id, "call_1");
     }
 }
