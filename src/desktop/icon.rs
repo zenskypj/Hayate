@@ -134,6 +134,7 @@ impl Icon {
         unsafe {
             let image = gtk_drawing_area_new();
             gtk_widget_set_has_window(image, 0);
+            let size = super::dpi::px(size);
             gtk_widget_set_size_request(image, size, size);
             gtk_widget_set_halign(image, ALIGN_CENTER);
             gtk_widget_set_valign(image, ALIGN_CENTER);

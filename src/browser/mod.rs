@@ -1254,10 +1254,15 @@ impl Network {
                     internal::SettingsView::for_privacy().html(&self.preferences()),
                 )));
             }
-            return Ok(BrowseResult::Page(Page::settings(
-                url,
-                initiator.as_ref().is_some_and(is_settings),
-            )));
+            let mut page = Page::settings(url, initiator.as_ref().is_some_and(is_settings));
+            // Internal documents skip the normal HTML asset pass. The setup
+            // portraits must be available even before the first input event.
+            if page.document().element_by_id("companions").is_some()
+                || page.document().element_by_id("setup-finished").is_some()
+            {
+                self.refresh_assets(&mut page, cancel);
+            }
+            return Ok(BrowseResult::Page(page));
         }
         if is_licenses(&url) {
             return Ok(BrowseResult::Page(Page::internal(
@@ -2710,7 +2715,7 @@ impl<'a> Load<'a> {
         if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
             *pending_images = None;
             if let Some(batch) = self.image_assets(pending, assets, secure) {
-                if self.network.progressive_images {
+                if self.network.progressive_images && !is_settings(url) {
                     *pending_images = Some(batch);
                 } else {
                     batch.wait(assets, self.cancel);

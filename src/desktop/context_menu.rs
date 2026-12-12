@@ -88,7 +88,7 @@ impl State {
                 },
             );
             let rows = gtk_box_new(BOX_VERTICAL, 2);
-            gtk_widget_set_size_request(rows, 218, -1);
+            gtk_widget_set_size_request(rows, crate::desktop::dpi::px(218), -1);
             gtk_container_add(widget, rows);
             for (index, group) in groups.into_iter().enumerate() {
                 if index != 0 {

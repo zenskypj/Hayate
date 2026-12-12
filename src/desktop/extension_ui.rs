@@ -27,7 +27,11 @@ unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
     unsafe {
         let shell = super::modal::Dialog::new(parent, c"拡張機能の権限");
         let dialog = shell.widget;
-        gtk_window_set_default_size(dialog, 520, -1);
+        gtk_window_set_default_size(
+            dialog,
+            crate::desktop::dpi::px(520),
+            crate::desktop::dpi::px(-1),
+        );
         let content = shell.content;
         gtk_widget_set_margin_start(content, 16);
         gtk_widget_set_margin_end(content, 16);
@@ -48,10 +52,12 @@ unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
         }
         let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
         gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-        let width = (gtk_widget_get_allocated_width(parent) - 48).clamp(220, 480);
-        let height = (gtk_widget_get_allocated_height(parent) - 160).clamp(100, 330);
+        let width = (gtk_widget_get_allocated_width(parent) - super::dpi::px(48))
+            .clamp(super::dpi::px(220), super::dpi::px(480));
+        let height = (gtk_widget_get_allocated_height(parent) - super::dpi::px(160))
+            .clamp(super::dpi::px(100), super::dpi::px(330));
         gtk_window_set_default_size(dialog, width, height);
-        gtk_scrolled_window_set_min_content_height(scroll, 90);
+        gtk_scrolled_window_set_min_content_height(scroll, crate::desktop::dpi::px(90));
         gtk_container_add(scroll, label);
         gtk_box_pack_start(content, scroll, 1, 1, 8);
         shell.button(c"キャンセル", -6);
@@ -135,8 +141,10 @@ impl Widgets {
             connect(manage, c"clicked", manage_extensions as *const c_void, data);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(220, 390);
-            let height = (gtk_widget_get_allocated_height(window) - 180).clamp(90, 230);
+            let width = (gtk_widget_get_allocated_width(window) - super::dpi::px(48))
+                .clamp(super::dpi::px(220), super::dpi::px(390));
+            let height = (gtk_widget_get_allocated_height(window) - super::dpi::px(180))
+                .clamp(super::dpi::px(90), super::dpi::px(230));
             gtk_widget_set_size_request(scroll, width, height);
             let list = gtk_box_new(BOX_VERTICAL, 4);
             if let Some(error) = error {

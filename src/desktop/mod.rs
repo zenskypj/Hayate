@@ -11,6 +11,7 @@ mod console;
 mod context_menu;
 mod data_ui;
 mod download_ui;
+pub(crate) mod dpi;
 mod drag_ui;
 mod engine;
 mod extension_ui;
@@ -370,7 +371,7 @@ impl Tab {
     }
 
     fn scale(&self) -> f64 {
-        f64::from(self.rendered_zoom) / 100.0
+        crate::desktop::dpi::page(self.rendered_zoom)
     }
 
     fn widget_rect(&self) -> Rect {
@@ -529,7 +530,7 @@ impl Tab {
     }
 
     fn resize(&mut self, zoom: u16) {
-        let scale = f64::from(zoom) / 100.0;
+        let scale = crate::desktop::dpi::page(zoom);
         let mut viewport = unsafe {
             Viewport {
                 width: f64::from(gtk_widget_get_allocated_width(self.canvas)) / scale,
@@ -1326,7 +1327,7 @@ impl State {
             let fallback_icon = Icon::Tab.image(16);
             for icon in [favicon, fallback_icon] {
                 gtk_widget_set_no_show_all(icon, 1);
-                gtk_widget_set_size_request(icon, 16, 16);
+                gtk_widget_set_size_request(icon, dpi::px(16), dpi::px(16));
                 gtk_box_pack_start(details, icon, 0, 0, 0);
             }
             gtk_widget_set_visible(fallback_icon, 1);
@@ -1414,7 +1415,7 @@ impl State {
             );
             let index = gtk_notebook_append_page(self.notebook, surface, ptr::null_mut());
             self.next_tab += 1;
-            let scale = f64::from(zoom) / 100.0;
+            let scale = crate::desktop::dpi::page(zoom);
             self.tabs.push(Tab {
                 callback_target,
                 id: self.next_tab,
@@ -2186,12 +2187,8 @@ impl State {
     }
 
     fn agent_width_limit(&self) -> u16 {
-        let window_width = unsafe { gtk_widget_get_allocated_width(self.window) };
-        agent_ui::Sidebar::width_limit(
-            window_width,
-            window_width < 850,
-            self.tab_bar.vertical_width(),
-        )
+        let window_width = dpi::logical(unsafe { gtk_widget_get_allocated_width(self.window) });
+        (window_width - 48).clamp(290, 520) as u16
     }
 
     fn fit_tab_titles(&mut self) {
@@ -2215,7 +2212,7 @@ impl State {
                 unsafe {
                     gtk_label_set_width_chars(tab.label, chars.min(4));
                     gtk_label_set_max_width_chars(tab.label, chars);
-                    gtk_widget_set_size_request(tab.header, width, -1);
+                    gtk_widget_set_size_request(tab.header, dpi::px(width), -1);
                 }
                 tab.title_width = (chars, width);
             }
@@ -2903,7 +2900,11 @@ impl State {
             let shell = modal::Dialog::new(self.window, title);
             let dialog = shell.widget;
             gtk_window_set_modal(dialog, 0);
-            gtk_window_set_default_size(dialog, 900, 640);
+            gtk_window_set_default_size(
+                dialog,
+                crate::desktop::dpi::px(900),
+                crate::desktop::dpi::px(640),
+            );
             shell.button(c"閉じる", -6);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             let view = gtk_text_view_new();
@@ -3348,7 +3349,7 @@ extern "C" fn window_press(
 extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, data: *mut c_void) {
     callback(data, |state| {
         unsafe {
-            let width = gtk_widget_get_allocated_width(window);
+            let width = dpi::logical(gtk_widget_get_allocated_width(window));
             let compact = width < 620;
             let extensions = &state.extension_widgets;
             if (gtk_widget_get_visible(extensions.button) != 0) == compact {
@@ -3365,7 +3366,11 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
             }
 
             let sidebar = state.agent.root;
-            let overlay = width < 850;
+            let overlay = width < 850
+                || width
+                    < 252
+                        + state.tab_bar.vertical_width()
+                        + i32::from(state.agent.preferred_width());
             if (gtk_widget_get_parent(sidebar) == state.page_overlay) != overlay {
                 let reference = g_object_ref(sidebar.cast());
                 gtk_container_remove(gtk_widget_get_parent(sidebar), sidebar);
@@ -3381,7 +3386,6 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
                 }
                 g_object_unref(reference);
             }
-            state.agent.resize(state.agent_width_limit());
         }
         0
     });
@@ -3389,6 +3393,7 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
 
 extern "C" fn destroy(_window: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
+        state.agent.flush_model();
         state.alive = false;
         state.site_permissions.close();
         state.downloads.shutdown(&state.library);
@@ -3481,7 +3486,9 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                     }
                 }
                 if layout_fits && let Some((x, y)) = agent_cursor {
-                    unsafe { crate::raster::draw_agent_cursor(cairo, x * scale, y * scale - scroll) };
+                    unsafe {
+                        crate::raster::draw_agent_cursor(cairo, x * scale, y * scale - scroll)
+                    };
                 }
                 if tab.engine_online
                     && layout_fits
@@ -3847,6 +3854,9 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
         unsafe {
             gdk_event_get_state(event, &mut modifiers);
         }
+        if key == 0xff1b && state.agent.close_picker() {
+            return 1;
+        }
         if modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
             && let Some(index) = state.current()
             && select_ui::key(&mut state.tabs[index], key)
@@ -4165,8 +4175,7 @@ unsafe fn load_chrome_style(provider: *mut Widget, settings: &Settings) {
         (AppearanceStyle::Classic, true) => include_str!("chrome-classic-dark.css"),
         _ => "",
     };
-    let css = [base, dark_css, classic]
-        .join("\n")
+    let css = dpi::stylesheet([base, dark_css, classic].join("\n"), dpi::factor())
         .replace("/*UI_FONT*/", &settings.ui_font.css(true));
     unsafe {
         gtk_css_provider_load_from_data(
@@ -4220,6 +4229,8 @@ unsafe fn style_class(widget: *mut Widget, class: &CStr) {
 
 #[cfg(windows)]
 fn configure_bundled_gtk() -> Option<std::path::PathBuf> {
+    // Fractional scaling belongs to the renderer, including at 200% and above.
+    unsafe { std::env::set_var("GDK_SCALE", "1") };
     let exe = std::env::current_exe().ok()?;
     let share = exe.parent()?.parent()?.join("share");
     let schemas = share.join("glib-2.0/schemas");
@@ -4325,7 +4336,7 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             library,
             restore,
             style_provider,
-            (1200, 820),
+            (dpi::px(1200), dpi::px(820)),
         );
         show_window(&window.state);
         {
@@ -4485,6 +4496,7 @@ unsafe fn make_window(
         style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(tools, password_button, 0, 0, 0);
         let mut agent = agent_ui::Sidebar::new(tools);
+        agent.set_preferred_width(settings.assistant_width);
         agent.personalize(&settings, &[]);
         agent.set_enabled(settings.ai_sidebar && !is_private(), &[]);
         let menu_widgets = menu_ui::Widgets::new(toolbar);

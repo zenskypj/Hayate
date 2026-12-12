@@ -114,6 +114,10 @@ impl Provider {
 pub(super) struct ConnectionOptions {
     pub base: String,
     pub executable: String,
+    #[serde(default)]
+    pub manual_model: String,
+    #[serde(default)]
+    pub selected_model: String,
     #[serde(skip)]
     pub key: zeroize::Zeroizing<String>,
 }

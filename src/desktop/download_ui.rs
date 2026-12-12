@@ -98,8 +98,10 @@ impl Downloads {
     pub fn show(&self) {
         unsafe {
             let window = gtk_widget_get_toplevel(self.button);
-            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(210, 380);
-            let height = (gtk_widget_get_allocated_height(window) - 165).clamp(84, 225);
+            let width = (gtk_widget_get_allocated_width(window) - super::dpi::px(48))
+                .clamp(super::dpi::px(210), super::dpi::px(380));
+            let height = (gtk_widget_get_allocated_height(window) - super::dpi::px(165))
+                .clamp(super::dpi::px(84), super::dpi::px(225));
             gtk_widget_set_size_request(self.scroll, width, height);
             gtk_widget_show_all(self.panel);
             for item in &self.items {

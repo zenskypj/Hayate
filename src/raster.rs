@@ -1708,7 +1708,7 @@ impl Frame {
         if width <= 0
             || height <= 0
             || (width as usize).saturating_mul(height as usize) > MAX_TILE_PIXELS
-            || !(0.5..=3.0).contains(&scale)
+            || !(crate::desktop::dpi::page(50)..=crate::desktop::dpi::page(300)).contains(&scale)
             || !top.is_finite()
             || top < 0.0
         {

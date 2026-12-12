@@ -352,7 +352,7 @@ impl SettingsView {
             let face = guide_image(settings.assistant_avatar, 128);
             let name = escape_markup(&settings.assistant_name);
             cards = format!(
-                r#"<div class="welcome">{face}<h2>準備完了！</h2><p>{name}です。よろしくね！</p>{cards}</div>"#
+                r#"<div id="setup-finished" class="welcome">{face}<h2>準備完了！</h2><p>{name}です。よろしくね！</p>{cards}</div>"#
             );
         }
         let setup_class = if self.setup || self.setup_finished {
@@ -853,10 +853,16 @@ mod tests {
             return;
         }
 
-        let network = Network::default();
+        let network = Network::default().with_interactive_loading();
         let cancel = AtomicBool::new(false);
         let url = Url::parse("hayate:settings?setup=1").unwrap();
         let mut page = network.load(url, &cancel).unwrap();
+        assert_eq!(
+            page.resources().images.len(),
+            3,
+            "all portraits before input"
+        );
+        assert!(!page.has_pending_images());
         let result = page
             .scripts()
             .evaluate(
@@ -947,6 +953,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let finished = network.submit(submission, &cancel).unwrap();
+        assert_eq!(finished.resources().images.len(), 1);
         assert!(
             finished
                 .document()

@@ -324,7 +324,13 @@ fn manager(
     context: Option<&Context>,
 ) -> Result<Outcome> {
     let dialog = Dialog::new(parent, c"パスワードマネージャー");
-    unsafe { gtk_window_set_default_size(dialog.widget, 700, 425) };
+    unsafe {
+        gtk_window_set_default_size(
+            dialog.widget,
+            crate::desktop::dpi::px(700),
+            crate::desktop::dpi::px(425),
+        )
+    };
     let search = dialog.entry(c"サイト・ID・表示名で検索", "", false);
     let scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
     unsafe {

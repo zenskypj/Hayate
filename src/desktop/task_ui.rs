@@ -21,7 +21,11 @@ impl State {
         self.dismiss_popovers();
         let dialog = Dialog::new(self.window, c"タスクマネージャー");
         unsafe {
-            gtk_window_set_default_size(dialog.widget, 640, 410);
+            gtk_window_set_default_size(
+                dialog.widget,
+                crate::desktop::dpi::px(640),
+                crate::desktop::dpi::px(410),
+            );
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             let rows = gtk_box_new(BOX_VERTICAL, 6);

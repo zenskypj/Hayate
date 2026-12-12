@@ -29,7 +29,7 @@ impl Widgets {
         unsafe {
             let title_slot = gtk_box_new(BOX_HORIZONTAL, 0);
             let drag_space = gtk_label_new(c"".as_ptr());
-            gtk_widget_set_size_request(drag_space, 42, -1);
+            gtk_widget_set_size_request(drag_space, super::dpi::px(42), -1);
             gtk_widget_set_hexpand(title_slot, 1);
             gtk_header_bar_set_custom_title(titlebar, title_slot);
 
@@ -85,7 +85,7 @@ impl Widgets {
         if available <= 1 {
             return;
         }
-        let limit = (available - 252).clamp(
+        let limit = (super::dpi::logical(available) - 252).clamp(
             i32::from(*VERTICAL_TAB_WIDTHS.start()),
             i32::from(*VERTICAL_TAB_WIDTHS.end()),
         );
@@ -109,7 +109,7 @@ impl Widgets {
         } else {
             self.column_width.min(self.column_limit)
         };
-        unsafe { gtk_widget_set_size_request(self.bar, width, -1) };
+        unsafe { gtk_widget_set_size_request(self.bar, super::dpi::px(width), -1) };
     }
 
     pub(super) fn set_position(&mut self, position: TabBarPosition) {
@@ -183,7 +183,7 @@ pub(super) unsafe fn resize_handle() -> *mut Widget {
         let handle = gtk_event_box_new();
         style_class(handle, c"hayate-tab-resize");
         gtk_widget_set_no_show_all(handle, 1);
-        gtk_widget_set_size_request(handle, 7, -1);
+        gtk_widget_set_size_request(handle, super::dpi::px(7), -1);
         gtk_widget_set_tooltip_text(handle, c"ドラッグしてタブの幅を変更".as_ptr());
         handle
     }
@@ -259,7 +259,7 @@ extern "C" fn sidebar_resize_begin(
             handle,
             root_x: x,
             width,
-            displayed_width: width.min(state.agent_width_limit()),
+            displayed_width: width,
         });
         1
     })
@@ -286,6 +286,7 @@ pub(super) fn poll_sidebar_resize(state: &mut State) {
         }
     }
     state.tab_bar.resize = None;
+    state.agent.save_width();
 }
 
 extern "C" fn resize_cursor(handle: *mut Widget, _: *mut c_void) {
@@ -339,7 +340,6 @@ fn apply_resize(state: &mut State, handle: *mut Widget, width: u16) {
     if handle == state.agent.resize_handle {
         if state.agent.preferred_width() != width {
             state.agent.set_preferred_width(width);
-            state.agent.resize(state.agent_width_limit());
         }
         return;
     }
@@ -380,7 +380,7 @@ fn resize_to_pointer(state: &mut State, handle: *mut Widget, root_x: f64) -> Opt
         }
     };
     let original = start.width;
-    let change = ((root_x - start.root_x) * direction).round();
+    let change = ((root_x - start.root_x) * direction / super::dpi::factor()).round();
     let width = if change == 0.0 {
         original
     } else {

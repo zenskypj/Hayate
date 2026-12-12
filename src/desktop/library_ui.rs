@@ -410,7 +410,11 @@ impl LibraryWidgets {
             let width = gtk_widget_get_allocated_width(window);
             let height = gtk_widget_get_allocated_height(window);
             if !expanded {
-                gtk_widget_set_size_request(stack, (width - 100).clamp(215, 420), -1);
+                gtk_widget_set_size_request(
+                    stack,
+                    (width - super::dpi::px(100)).clamp(super::dpi::px(215), super::dpi::px(420)),
+                    -1,
+                );
             }
             for (is_history, entries, title, empty) in [
                 (
@@ -429,7 +433,8 @@ impl LibraryWidgets {
                     if expanded {
                         180
                     } else {
-                        (height - 280).clamp(75, 250)
+                        (height - super::dpi::px(280))
+                            .clamp(super::dpi::px(75), super::dpi::px(250))
                     },
                 );
                 let list = gtk_box_new(BOX_VERTICAL, 2);
@@ -820,7 +825,8 @@ impl State {
             gtk_window_set_modal(dialog, 0);
             gtk_widget_set_name(dialog, c"hayate-library".as_ptr());
             gtk_window_set_destroy_with_parent(dialog, 1);
-            let width = (gtk_widget_get_allocated_width(self.window) + 60).clamp(295, 710);
+            let width = (gtk_widget_get_allocated_width(self.window) + super::dpi::px(60))
+                .clamp(super::dpi::px(295), super::dpi::px(710));
             let height = gtk_widget_get_allocated_height(self.window).clamp(285, 550);
             gtk_window_set_default_size(dialog, width, height);
             shell.button(c"閉じる", -6);

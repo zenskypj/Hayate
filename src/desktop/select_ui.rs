@@ -83,13 +83,18 @@ impl Picker {
             let height = gtk_widget_get_allocated_height(window);
             let below = height - y - gtk_widget_get_allocated_height(anchor);
             let above = y;
-            let available = above.max(below) - 32;
+            let available = above.max(below) - super::dpi::px(32);
             gtk_popover_set_position(self.popover, if below >= above { 3 } else { 2 });
-            gtk_scrolled_window_set_max_content_height(self.scroll, available.clamp(38, 520));
-            let max_width = (gtk_widget_get_allocated_width(window) - 32).max(1);
+            gtk_scrolled_window_set_max_content_height(
+                self.scroll,
+                available.clamp(super::dpi::px(38), super::dpi::px(520)),
+            );
+            let max_width = (gtk_widget_get_allocated_width(window) - super::dpi::px(32)).max(1);
             gtk_widget_set_size_request(
                 self.scroll,
-                (width.round() as c_int).max(232).min(max_width),
+                (width.round() as c_int)
+                    .max(super::dpi::px(232))
+                    .min(max_width),
                 -1,
             );
             gtk_widget_show_all(self.scroll);

@@ -224,6 +224,7 @@ pub(super) struct Sidebar {
     session_grants: std::collections::HashSet<(String, Grant)>,
     reject: *mut Widget,
     provider: Provider,
+    model_dirty: bool,
     connections: HashMap<Provider, ConnectionOptions>,
     session: Option<Session>,
     signing_in: Option<(Receiver<Result<Session, String>>, Arc<AtomicBool>)>,
@@ -270,10 +271,11 @@ unsafe fn assistant_mark() -> *mut Widget {
         &usvg::Options::default(),
     )
     .expect("bundled assistant mark");
-    let mut pixels = tiny_skia::Pixmap::new(52, 52).unwrap();
+    let size = super::dpi::px(52);
+    let mut pixels = tiny_skia::Pixmap::new(size as u32, size as u32).unwrap();
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(52. / 64., 52. / 64.),
+        tiny_skia::Transform::from_scale(size as f32 / 64., size as f32 / 64.),
         &mut pixels.as_mut(),
     );
     let rgba: Vec<u8> = pixels
@@ -286,7 +288,7 @@ unsafe fn assistant_mark() -> *mut Widget {
         .collect();
     unsafe {
         let image = gtk_image_new();
-        super::set_rgba_image(image, &rgba, 52, 52);
+        super::set_rgba_image(image, &rgba, size, size);
         image
     }
 }
@@ -309,7 +311,7 @@ impl Sidebar {
             gtk_widget_set_hexpand(container, 0);
             let resize_handle = super::tab_bar::resize_handle();
             style_class(resize_handle, c"hayate-agent-resize");
-            gtk_widget_set_size_request(resize_handle, 9, -1);
+            gtk_widget_set_size_request(resize_handle, super::dpi::px(9), -1);
             gtk_widget_set_visible(resize_handle, 1);
             gtk_widget_set_can_focus(resize_handle, 1);
             gtk_widget_add_events(
@@ -327,7 +329,12 @@ impl Sidebar {
             let root = gtk_box_new(BOX_VERTICAL, 8);
             gtk_widget_set_name(root, c"hayate-agent-sidebar".as_ptr());
             gtk_box_pack_start(container, resize_handle, 0, 0, 0);
-            gtk_box_pack_start(container, root, 1, 1, 0);
+            // A child's minimum width must never move the divider. Let the
+            // active page wrap first, then scroll only exceptional overflow.
+            let frame = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            gtk_scrolled_window_set_policy(frame, POLICY_AUTOMATIC, POLICY_NEVER);
+            gtk_container_add(frame, root);
+            gtk_box_pack_start(container, frame, 1, 1, 0);
             let title_bar = gtk_box_new(BOX_HORIZONTAL, 2);
             let title = gtk_label_new(c"Hayate".as_ptr());
             style_class(title, c"hayate-agent-title");
@@ -360,7 +367,7 @@ impl Sidebar {
 
             gtk_box_pack_start(title_bar, close, 0, 0, 0);
             gtk_box_pack_start(root, title_bar, 0, 0, 0);
-            gtk_widget_set_size_request(container, 380, -1);
+            gtk_widget_set_size_request(container, super::dpi::px(380), -1);
             let stack = gtk_stack_new();
             gtk_stack_set_homogeneous(stack, 0);
             gtk_box_pack_start(root, stack, 1, 1, 0);
@@ -370,7 +377,7 @@ impl Sidebar {
             let settings = panels::page(stack, c"models", c"モデル設定");
             let connection_panel = panels::card(settings);
             panels::label(connection_panel, c"接続先", c"ai-caption");
-            let provider_control = Picker::new();
+            let provider_control = Picker::new(stack, c"providers", c"接続先");
             let refresh = gtk_button_new_with_label(c"モデル更新".as_ptr());
             gtk_box_pack_start(connection_panel, provider_control.root, 0, 0, 0);
             let endpoint = gtk_entry_new();
@@ -384,7 +391,7 @@ impl Sidebar {
             for entry in [endpoint, executable, key] {
                 gtk_box_pack_start(connection_panel, entry, 0, 0, 0);
             }
-            let account_picker = Picker::new();
+            let account_picker = Picker::new(stack, c"accounts", c"アカウント");
             gtk_widget_set_tooltip_text(
                 account_picker.button,
                 c"登録済み ChatGPT アカウント".as_ptr(),
@@ -404,7 +411,7 @@ impl Sidebar {
             gtk_box_pack_start(connection_panel, authentication, 0, 0, 0);
             let apply_connection = gtk_button_new_with_label(c"接続設定を保存".as_ptr());
 
-            let model_control = Picker::new();
+            let model_control = Picker::new(stack, c"model-list", c"モデル");
             let model_card = panels::card(settings);
             let model_bar = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_box_pack_start(model_card, model_bar, 0, 0, 0);
@@ -495,7 +502,7 @@ impl Sidebar {
             gtk_label_set_line_wrap_mode(review, 2);
             let review_scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(review_scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-            gtk_scrolled_window_set_max_content_height(review_scroll, 180);
+            gtk_scrolled_window_set_max_content_height(review_scroll, crate::desktop::dpi::px(180));
             gtk_scrolled_window_set_propagate_natural_height(review_scroll, 1);
             gtk_container_add(review_scroll, review);
             gtk_box_pack_start(approval, review_scroll, 0, 0, 0);
@@ -541,8 +548,8 @@ impl Sidebar {
             gtk_text_view_set_wrap_mode(prompt, 3);
             let input_scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(input_scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-            gtk_scrolled_window_set_min_content_height(input_scroll, 46);
-            gtk_scrolled_window_set_max_content_height(input_scroll, 130);
+            gtk_scrolled_window_set_min_content_height(input_scroll, crate::desktop::dpi::px(46));
+            gtk_scrolled_window_set_max_content_height(input_scroll, crate::desktop::dpi::px(130));
             gtk_scrolled_window_set_propagate_natural_height(input_scroll, 1);
             gtk_widget_set_valign(input_scroll, ALIGN_CENTER);
             gtk_container_add(input_scroll, prompt);
@@ -659,6 +666,7 @@ impl Sidebar {
                 session_grants: Default::default(),
                 reject,
                 provider,
+                model_dirty: false,
                 connections,
                 session: Session::load().ok().flatten(),
                 signing_in: None,
@@ -684,6 +692,18 @@ impl Sidebar {
     pub unsafe fn connect(&self, data: *mut c_void) {
         for picker in self.pickers() {
             unsafe {
+                connect(
+                    picker.search,
+                    c"changed",
+                    panels::filter as *const c_void,
+                    data,
+                );
+                connect(
+                    picker.search,
+                    c"activate",
+                    panels::accept_filter as *const c_void,
+                    data,
+                );
                 connect(
                     picker.button,
                     c"clicked",
@@ -794,22 +814,21 @@ impl Sidebar {
         }
     }
 
-    pub(super) fn width_limit(window_width: c_int, overlay: bool, tab_width: c_int) -> u16 {
-        let reserved = if overlay { 48 } else { 252 + tab_width };
-        (window_width - reserved).clamp(290, 520) as u16
-    }
-
     pub(super) fn preferred_width(&self) -> u16 {
         self.preferred_width as u16
     }
 
     pub(super) fn set_preferred_width(&mut self, width: u16) {
-        self.preferred_width = c_int::from(width);
+        self.preferred_width = c_int::from(width.clamp(290, 520));
+        unsafe { gtk_widget_set_size_request(self.root, super::dpi::px(self.preferred_width), -1) };
     }
 
-    pub(super) fn resize(&self, limit: u16) {
-        let width = self.preferred_width.min(c_int::from(limit));
-        unsafe { gtk_widget_set_size_request(self.root, width, -1) };
+    pub(super) fn save_width(&self) {
+        let mut settings = crate::browser::settings::Settings::load();
+        if settings.assistant_width != self.preferred_width() {
+            settings.assistant_width = self.preferred_width();
+            settings.save();
+        }
     }
 
     pub(super) fn personalize(
@@ -859,14 +878,18 @@ impl Sidebar {
             if let Ok(image) = image::load_from_memory(crate::browser::settings::Settings::avatar(
                 settings.assistant_avatar,
             )) {
-                let rgba = image
-                    .resize_exact(98, 98, image::imageops::FilterType::Lanczos3)
-                    .into_rgba8();
-                super::set_rgba_image(self.avatar, rgba.as_raw(), 98, 98);
-                let icon = image
-                    .resize_exact(42, 42, image::imageops::FilterType::Lanczos3)
-                    .into_rgba8();
-                super::set_rgba_image(self.review_avatar, icon.as_raw(), 42, 42);
+                for (widget, logical) in [(self.avatar, 98), (self.review_avatar, 42)] {
+                    let size = super::dpi::px(logical);
+                    let rgba = image
+                        .resize_exact(
+                            size as u32,
+                            size as u32,
+                            image::imageops::FilterType::Lanczos3,
+                        )
+                        .into_rgba8();
+                    super::set_rgba_image(widget, rgba.as_raw(), size, size);
+                    gtk_widget_queue_draw(widget);
+                }
             }
         }
     }
@@ -1738,12 +1761,40 @@ impl Sidebar {
         unsafe { gtk_widget_set_visible(self.approval, 0) };
     }
 
+    pub(super) fn flush_model(&mut self) {
+        if !self.model_dirty {
+            return;
+        }
+        // Only the model choice is implicit. Endpoint and secret edits need Apply.
+        let result = load_connection_settings().and_then(|(_, mut saved)| {
+            let current = self.connections.entry(self.provider).or_default();
+            let entry = saved.entry(self.provider).or_default();
+            if current.base != entry.base || current.executable != entry.executable {
+                return Err("接続設定が別のウィンドウで変更されました。".into());
+            }
+            entry.manual_model.clone_from(&current.manual_model);
+            entry.selected_model.clone_from(&current.selected_model);
+            save_connection_settings(self.provider, &saved)
+        });
+        match result {
+            Ok(()) => self.model_dirty = false,
+            Err(error) => self.set_status(&error),
+        }
+    }
+
     fn set_models(&mut self, models: Vec<String>) {
         let old_index = self.model_control.index();
         let previous = usize::try_from(old_index)
             .ok()
             .and_then(|index| self.models.get(index));
-        let selected = previous.and_then(|id| models.iter().position(|model| model == id));
+        let saved = self
+            .connections
+            .get(&self.provider)
+            .map(|o| &o.selected_model)
+            .filter(|s| !s.is_empty());
+        let selected = saved
+            .or(previous)
+            .and_then(|id| models.iter().position(|model| model == id));
         if selected.is_none() {
             self.session_grants.clear();
             self.history.clear();
@@ -1889,6 +1940,7 @@ impl Sidebar {
         let oauth = self.provider == Provider::ChatGpt;
         let cli = self.provider.executable();
         unsafe {
+            gtk_entry_set_text(self.manual_model, ctext(&options.manual_model).as_ptr());
             gtk_entry_set_text(self.endpoint, ctext(&options.base).as_ptr());
             gtk_entry_set_text(self.executable, ctext(&options.executable).as_ptr());
             gtk_entry_set_text(self.key, ctext(&options.key).as_ptr());
@@ -1936,6 +1988,14 @@ impl Sidebar {
 
     fn apply(&mut self) -> Result<(), String> {
         let mut options = ConnectionOptions {
+            manual_model: unsafe { read_c_string(gtk_entry_get_text(self.manual_model)) }
+                .trim()
+                .to_owned(),
+            selected_model: self
+                .connections
+                .get(&self.provider)
+                .map(|o| o.selected_model.clone())
+                .unwrap_or_default(),
             base: unsafe { read_c_string(gtk_entry_get_text(self.endpoint)) }
                 .trim()
                 .to_owned(),
@@ -1974,8 +2034,12 @@ impl Sidebar {
         let changed = old.base != options.base
             || old.executable != options.executable
             || old.key != options.key;
+        if old.base != options.base || old.executable != options.executable {
+            options.selected_model.clear();
+        }
         connections.insert(self.provider, options);
         save_connection_settings(self.provider, &connections)?;
+        self.model_dirty = false;
         self.connections = connections;
         self.catalog = None;
         if changed {
@@ -2090,7 +2154,7 @@ extern "C" fn resize_key(_: *mut Widget, event: *const GdkEvent, data: *mut c_vo
         state
             .agent
             .set_preferred_width((width + change).clamp(290, i32::from(limit)) as u16);
-        state.agent.resize(limit);
+        state.agent.save_width();
         1
     })
 }
@@ -2224,8 +2288,16 @@ fn save_connection_settings(
     agent_oauth::save_protected(&path, &bytes)
 }
 
-extern "C" fn manual_model_changed(_: *mut Widget, data: *mut c_void) {
+extern "C" fn manual_model_changed(entry: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
+        let model = unsafe { read_c_string(gtk_entry_get_text(entry)) };
+        state
+            .agent
+            .connections
+            .entry(state.agent.provider)
+            .or_default()
+            .manual_model = model.trim().to_owned();
+        state.agent.model_dirty = true;
         state.agent.session_grants.clear();
         state.agent.history.clear();
         state.agent.sync_buttons();
@@ -2330,6 +2402,9 @@ extern "C" fn open_shortcuts(_: *mut Widget, data: *mut c_void) {
 extern "C" fn back(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         let sidebar = &mut state.agent;
+        if sidebar.close_picker() {
+            return 0;
+        }
         let target = sidebar.panels.return_to;
         sidebar.navigate(target);
         0

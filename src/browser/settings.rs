@@ -30,6 +30,7 @@ pub struct Settings {
     pub tab_bar_position: TabBarPosition,
     pub horizontal_tab_width: u16,
     pub vertical_tab_width: u16,
+    pub assistant_width: u16,
     pub zoom: u16,
     pub language: Option<String>,
     pub time_zone: Option<String>,
@@ -361,6 +362,7 @@ impl Default for Settings {
             tab_bar_position: TabBarPosition::Top,
             horizontal_tab_width: 180,
             vertical_tab_width: 240,
+            assistant_width: 380,
             zoom: 100,
             language: None,
             time_zone: None,
@@ -630,6 +632,7 @@ impl Settings {
         if !HORIZONTAL_TAB_WIDTHS.contains(&self.horizontal_tab_width) {
             self.horizontal_tab_width = 180;
         }
+        self.assistant_width = self.assistant_width.clamp(290, 520);
         if !VERTICAL_TAB_WIDTHS.contains(&self.vertical_tab_width) {
             self.vertical_tab_width = 240;
         }

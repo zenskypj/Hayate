@@ -21,7 +21,7 @@ impl Widgets {
             gtk_entry_set_placeholder_text(entry, c"ページ内を検索".as_ptr());
             gtk_entry_set_max_length(entry, 160);
             let count = gtk_label_new(c"".as_ptr());
-            gtk_widget_set_size_request(count, 86, -1);
+            gtk_widget_set_size_request(count, crate::desktop::dpi::px(86), -1);
             let previous = Icon::Previous.button(c"前の一致 (Shift+F3)");
             let next = Icon::Next.button(c"次の一致 (F3)");
             let close = Icon::Close.button(c"検索を閉じる (Esc)");

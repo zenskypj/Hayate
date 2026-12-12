@@ -82,7 +82,11 @@ impl State {
             };
             let shell = super::modal::Dialog::new(self.window, title);
             let widget = shell.widget;
-            gtk_window_set_default_size(widget, 440, -1);
+            gtk_window_set_default_size(
+                widget,
+                crate::desktop::dpi::px(440),
+                crate::desktop::dpi::px(-1),
+            );
             shell.button(c"閉じる", -6);
             let clear = shell.destructive(c"消去", -5);
             shell.default(-6);

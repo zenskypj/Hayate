@@ -69,7 +69,8 @@ impl Dialog {
             gtk_window_set_position(widget, 4); // GTK_WIN_POS_CENTER_ON_PARENT
             gtk_window_set_default_size(
                 widget,
-                (gtk_widget_get_allocated_width(parent) - 32).clamp(320, 460),
+                (gtk_widget_get_allocated_width(parent) - super::dpi::px(32))
+                    .clamp(super::dpi::px(320), super::dpi::px(460)),
                 -1,
             );
             style_class(widget, c"hayate-modal");

@@ -95,7 +95,11 @@ impl Panel {
             let shell = modal::Dialog::new(parent, c"開発者コンソール");
             let dialog = shell.widget;
             gtk_window_set_modal(dialog, 0);
-            gtk_window_set_default_size(dialog, 940, 620);
+            gtk_window_set_default_size(
+                dialog,
+                crate::desktop::dpi::px(940),
+                crate::desktop::dpi::px(620),
+            );
             let warning = c"共有前に URL やサイトの出力に個人情報がないか確認してください。";
             let note = gtk_label_new(warning.as_ptr());
             gtk_box_pack_start(shell.content, note, 0, 0, 4);

@@ -6,12 +6,15 @@ pub(super) struct Picker {
     pub button: *mut Widget,
     pub list: *mut Widget,
     scroll: *mut Widget,
+    pub search: *mut Widget,
+    empty: *mut Widget,
+    name: &'static CStr,
     label: *mut Widget,
     selected: std::cell::Cell<i32>,
 }
 
 impl Picker {
-    pub fn new() -> Self {
+    pub fn new(stack: *mut Widget, name: &'static CStr, title: &CStr) -> Self {
         unsafe {
             let root = gtk_box_new(BOX_VERTICAL, 4);
             let button = gtk_button_new();
@@ -24,18 +27,27 @@ impl Picker {
             gtk_box_pack_start(row, Icon::Next.image(18), 0, 0, 0);
             gtk_container_add(button, row);
             gtk_box_pack_start(root, button, 0, 0, 0);
+            let layer = gtk_box_new(BOX_VERTICAL, super::super::dpi::px(10));
+            style_class(layer, c"ai-sheet");
+            gtk_stack_add_named(stack, layer, name.as_ptr());
+            self::label(layer, title, c"ai-heading");
+            let search = gtk_entry_new();
+            gtk_entry_set_placeholder_text(search, c"候補を検索".as_ptr());
+            gtk_entry_set_max_length(search, 128);
+            gtk_box_pack_start(layer, search, 0, 0, 0);
+            let empty = self::label(layer, c"候補がありません", c"ai-subtitle");
+            gtk_widget_set_no_show_all(empty, 1);
             let list = gtk_list_box_new();
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-            gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
-            gtk_scrolled_window_set_max_content_height(scroll, 190);
+
             gtk_container_add(scroll, list);
             gtk_list_box_set_adjustment(list, gtk_scrolled_window_get_vadjustment(scroll));
-            gtk_box_pack_start(root, scroll, 0, 0, 0);
-            gtk_widget_show_all(scroll);
-            gtk_widget_set_no_show_all(scroll, 1);
-            gtk_widget_set_visible(scroll, 0);
+            gtk_box_pack_start(layer, scroll, 1, 1, 0);
             Self {
+                search,
+                empty,
+                name,
                 selected: std::cell::Cell::new(-1),
                 root,
                 button,
@@ -48,7 +60,6 @@ impl Picker {
 
     pub fn fill<'a>(&self, items: impl IntoIterator<Item = &'a str>, selected: usize) {
         unsafe {
-            self.collapse();
             self.selected.set(-1);
             loop {
                 let row = gtk_list_box_get_row_at_index(self.list, 0);
@@ -63,7 +74,7 @@ impl Picker {
                 gtk_label_set_xalign(label, 0.);
                 gtk_label_set_line_wrap(label, 1);
                 gtk_label_set_line_wrap_mode(label, 2);
-                gtk_label_set_max_width_chars(label, 22);
+                gtk_label_set_max_width_chars(label, 48);
                 gtk_list_box_insert(self.list, label, -1);
                 if index == selected {
                     self.selected.set(index as i32);
@@ -77,8 +88,23 @@ impl Picker {
             gtk_widget_show_all(self.list);
         }
     }
-    pub fn collapse(&self) {
-        unsafe { gtk_widget_set_visible(self.scroll, 0) }
+    fn filter(&self) {
+        unsafe {
+            let query = read_c_string(gtk_entry_get_text(self.search)).to_lowercase();
+            let mut found = false;
+            for index in 0.. {
+                let row = gtk_list_box_get_row_at_index(self.list, index);
+                if row.is_null() {
+                    break;
+                }
+                let name = read_c_string(gtk_label_get_text(gtk_bin_get_child(row))).to_lowercase();
+                let visible = query.split_whitespace().all(|word| name.contains(word));
+                gtk_widget_set_visible(row, visible.into());
+                found |= visible;
+            }
+            gtk_widget_set_visible(self.empty, (!found).into());
+            gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(self.scroll), 0.);
+        }
     }
     pub fn index(&self) -> i32 {
         self.selected.get()
@@ -156,7 +182,7 @@ impl Panels {
             let source = label(translation, c"このページを翻訳", c"ai-subtitle");
             let choices = card(translation);
             label(choices, c"翻訳先", c"ai-caption");
-            let language = Picker::new();
+            let language = Picker::new(stack, c"languages", c"翻訳先");
             language.fill(LANGUAGES.iter().copied(), 0);
             gtk_box_pack_start(choices, language.root, 0, 0, 0);
             label(choices, c"自由入力（優先）", c"ai-caption");
@@ -238,9 +264,23 @@ impl Sidebar {
             &self.panels.language,
         ]
     }
+    pub(in crate::desktop) fn close_picker(&self) -> bool {
+        unsafe {
+            if let Some(picker) = self
+                .pickers()
+                .into_iter()
+                .find(|p| gtk_widget_get_mapped(p.search) != 0)
+            {
+                gtk_stack_set_visible_child_name(self.panels.stack, self.panels.current.as_ptr());
+                gtk_widget_grab_focus(picker.button);
+                return true;
+            }
+        }
+        false
+    }
     pub(super) fn navigate(&mut self, id: &'static CStr) {
-        for picker in self.pickers() {
-            picker.collapse();
+        if self.panels.current == c"models" && id != c"models" {
+            self.flush_model();
         }
         self.panels.return_to = if id == c"warning" {
             c"access"
@@ -268,19 +308,58 @@ impl Sidebar {
 }
 pub(super) extern "C" fn expand(widget: *mut Widget, data: *mut c_void) {
     callback(data, |state| unsafe {
-        for picker in state.agent.pickers() {
-            let open = picker.button == widget && gtk_widget_get_visible(picker.scroll) == 0;
-            gtk_widget_set_visible(picker.scroll, open.into());
-            if open {
-                let row = gtk_list_box_get_row_at_index(picker.list, picker.index());
-                if !row.is_null() {
-                    gtk_list_box_select_row(picker.list, row);
-                    gtk_widget_grab_focus(row);
+        if let Some(picker) = state
+            .agent
+            .pickers()
+            .into_iter()
+            .find(|p| p.button == widget)
+        {
+            gtk_entry_set_text(picker.search, c"".as_ptr());
+            picker.filter();
+            gtk_stack_set_visible_child_name(state.agent.panels.stack, picker.name.as_ptr());
+            gtk_widget_grab_focus(picker.search);
+        }
+        0
+    });
+}
+pub(super) extern "C" fn filter(entry: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        if let Some(picker) = state
+            .agent
+            .pickers()
+            .into_iter()
+            .find(|p| p.search == entry)
+        {
+            picker.filter();
+        }
+        0
+    });
+}
+pub(super) extern "C" fn accept_filter(entry: *mut Widget, data: *mut c_void) {
+    let mut choice = None;
+    callback(data, |state| unsafe {
+        if let Some(picker) = state
+            .agent
+            .pickers()
+            .into_iter()
+            .find(|p| p.search == entry)
+        {
+            for index in 0.. {
+                let row = gtk_list_box_get_row_at_index(picker.list, index);
+                if row.is_null() {
+                    break;
+                }
+                if gtk_widget_get_visible(row) != 0 {
+                    choice = Some((picker.list, row));
+                    break;
                 }
             }
         }
         0
     });
+    if let Some((list, row)) = choice {
+        choose(list, row, data)
+    }
 }
 pub(super) extern "C" fn choose(list: *mut Widget, row: *mut Widget, data: *mut c_void) {
     callback(data, |state| unsafe {
@@ -297,21 +376,30 @@ pub(super) extern "C" fn choose(list: *mut Widget, row: *mut Widget, data: *mut 
         picker.selected.set(index as i32);
         let label = gtk_bin_get_child(row);
         gtk_label_set_text(picker.label, gtk_label_get_text(label));
-        picker.collapse();
+        sidebar.close_picker();
         gtk_widget_grab_focus(picker.button);
         if list == sidebar.provider_control.list {
             if let Some(&provider) = Provider::ALL.get(index)
                 && provider != sidebar.provider
             {
+                sidebar.flush_model();
                 sidebar.provider = provider;
+                sidebar.model_dirty = true;
                 sidebar.catalog = None;
-                gtk_entry_set_text(sidebar.manual_model, c"".as_ptr());
+
                 sidebar.set_models(Vec::new());
                 sidebar.show_connection();
                 sidebar.load_models();
             }
         } else if list == sidebar.model_control.list {
             gtk_entry_set_text(sidebar.manual_model, c"".as_ptr());
+            if let Some(id) = sidebar.models.get(index) {
+                let options = sidebar.connections.entry(sidebar.provider).or_default();
+                options.manual_model.clear();
+                options.selected_model.clone_from(id);
+                sidebar.model_dirty = true;
+                sidebar.flush_model();
+            }
             sidebar.session_grants.clear();
             sidebar.history.clear();
             sidebar.update_model_name();

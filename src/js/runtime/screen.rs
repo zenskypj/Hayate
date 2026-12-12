@@ -153,7 +153,7 @@ impl Realm {
                 Value::Number(0.0)
             }
             Method::ColorDepth => Value::Number(24.0),
-            Method::DevicePixelRatio => Value::Number(1.0),
+            Method::DevicePixelRatio => Value::Number(crate::desktop::dpi::factor()),
             Method::OuterWidth => Value::Number(width),
             Method::OuterHeight => Value::Number(height),
             Method::Orientation => Value::Object(

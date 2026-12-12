@@ -118,7 +118,7 @@ impl Widgets {
             gtk_box_pack_start(zoom, zoom_label, 1, 1, 0);
             let zoom_out = Icon::Remove.button(c"ページを縮小 (Ctrl+-)");
             let zoom_reset = gtk_button_new_with_label(c"100%".as_ptr());
-            gtk_widget_set_size_request(zoom_reset, 54, -1);
+            gtk_widget_set_size_request(zoom_reset, crate::desktop::dpi::px(54), -1);
             gtk_widget_set_tooltip_text(
                 zoom_reset,
                 c"サイトの倍率を既定値に戻す (Ctrl+0)".as_ptr(),
@@ -322,9 +322,11 @@ impl Widgets {
                 gtk_widget_get_accessible(self.bookmarks_bar_row),
                 label.as_ptr(),
             );
-            let width = (gtk_widget_get_allocated_width(window) - 44).clamp(215, 312);
+            let width = (gtk_widget_get_allocated_width(window) - super::dpi::px(44))
+                .clamp(super::dpi::px(215), super::dpi::px(312));
             gtk_widget_set_size_request(self.scroll, width, -1);
-            let height = (gtk_widget_get_allocated_height(window) - 100).clamp(100, 580);
+            let height = (gtk_widget_get_allocated_height(window) - super::dpi::px(100))
+                .clamp(super::dpi::px(100), super::dpi::px(580));
             gtk_scrolled_window_set_max_content_height(self.scroll, height);
             self.panel.set(Panel::Main);
             gtk_stack_set_visible_child_name(self.stack, Panel::Main.name().as_ptr());

@@ -65,7 +65,11 @@ impl Widgets {
                     }
                     let content = gtk_box_new(BOX_HORIZONTAL, 8);
                     let favicon = gtk_image_new();
-                    gtk_widget_set_size_request(favicon, 16, 16);
+                    gtk_widget_set_size_request(
+                        favicon,
+                        crate::desktop::dpi::px(16),
+                        crate::desktop::dpi::px(16),
+                    );
                     gtk_box_pack_start(content, favicon, 0, 0, 0);
                     gtk_box_pack_start(content, details, 1, 1, 0);
                     gtk_container_add(widget, content);
@@ -121,8 +125,10 @@ impl Widgets {
     ) {
         self.active = active;
         unsafe {
-            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(180, 460);
-            let height = (gtk_widget_get_allocated_height(window) - 180).clamp(72, 460);
+            let width = (gtk_widget_get_allocated_width(window) - super::dpi::px(48))
+                .clamp(super::dpi::px(180), super::dpi::px(460));
+            let height = (gtk_widget_get_allocated_height(window) - super::dpi::px(180))
+                .clamp(super::dpi::px(72), super::dpi::px(460));
             gtk_scrolled_window_set_max_content_height(self.scroll, height);
             gtk_widget_set_size_request(self.scroll, width, -1);
         }

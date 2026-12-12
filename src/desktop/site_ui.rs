@@ -684,7 +684,11 @@ impl State {
             gtk_popover_popdown(self.site_popover);
             let shell = super::modal::Dialog::new(self.window, c"サイトの権限");
             let dialog = shell.widget;
-            gtk_window_set_default_size(dialog, 420, -1);
+            gtk_window_set_default_size(
+                dialog,
+                crate::desktop::dpi::px(420),
+                crate::desktop::dpi::px(-1),
+            );
             let content = shell.content;
             for set in [
                 gtk_widget_set_margin_start,

@@ -121,7 +121,7 @@ enum Reply {
 // Logical viewport sizes pass through JSON twice. Compare the original
 // integer canvas dimensions so a one-ULP difference cannot suppress a paint.
 pub(super) fn canvas_size(viewport: crate::css::Viewport, zoom: u16) -> (i32, i32) {
-    let scale = f64::from(zoom) / 100.0;
+    let scale = crate::desktop::dpi::page(zoom);
     (
         (viewport.width * scale).round() as i32,
         (viewport.height * scale).round() as i32,
@@ -1080,7 +1080,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                         .tile(
                                             request.width,
                                             request.height,
-                                            f64::from(request.zoom) / 100.0,
+                                            crate::desktop::dpi::page(request.zoom),
                                             request.top,
                                         )
                                         .map_err(|error| error.to_string())
@@ -1241,7 +1241,7 @@ mod tests {
     #[test]
     fn canvas_dimensions_survive_zoom_and_worker_transport() {
         for zoom in super::super::ZOOM_LEVELS {
-            let scale = f64::from(zoom) / 100.0;
+            let scale = crate::desktop::dpi::page(zoom);
             for width in [252, 257, 271, 316, 811, 1366, 1920, 3840] {
                 let viewport = crate::css::Viewport {
                     width: f64::from(width) / scale,

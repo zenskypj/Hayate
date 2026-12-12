@@ -1360,7 +1360,7 @@ impl Session {
     }
 
     fn new(sender: mpsc::Sender<View>, network: Network, zoom: u16) -> Self {
-        let scale = f64::from(zoom) / 100.0;
+        let scale = crate::desktop::dpi::page(zoom);
         Self {
             network,
             sender,
@@ -2510,7 +2510,9 @@ impl Session {
                     Err(error) => Outcome::Error(error.to_string()),
                 }
             }
-            Operation::Point { element } | Operation::Click { element, .. } | Operation::Fill { element, .. } => {
+            Operation::Point { element }
+            | Operation::Click { element, .. }
+            | Operation::Fill { element, .. } => {
                 let Some((node, label, point)) =
                     self.agent_snapshot.as_ref().and_then(|(read, snapshot)| {
                         (Some(*read) == observation)
@@ -2532,7 +2534,10 @@ impl Session {
                     );
                 };
                 if matches!(action, Operation::Point { .. }) {
-                    return Outcome::Pointer { point, label: label.to_owned() };
+                    return Outcome::Pointer {
+                        point,
+                        label: label.to_owned(),
+                    };
                 }
                 if let Operation::Click { approved, .. } = action {
                     match agent_page::click(page, node, label, approved) {
@@ -2552,7 +2557,10 @@ impl Session {
                             );
                         }
                     }
-                } else if let Operation::Fill { value, approved, .. } = action {
+                } else if let Operation::Fill {
+                    value, approved, ..
+                } = action
+                {
                     if !approved {
                         return Outcome::Error("入力には確認が必要です。".into());
                     }
@@ -2773,8 +2781,11 @@ impl Session {
                 self.measurer = Some(RasterMeasurer::new()?);
             }
             let measure = self.measurer.as_mut().unwrap();
-            let (mut layout, retry) =
-                page.layout_for_render(self.viewport, measure, f64::from(self.zoom) / 100.0);
+            let (mut layout, retry) = page.layout_for_render(
+                self.viewport,
+                measure,
+                crate::desktop::dpi::page(self.zoom),
+            );
             if retry {
                 self.script_redraw = Some(Instant::now() + Duration::from_millis(17));
             }
