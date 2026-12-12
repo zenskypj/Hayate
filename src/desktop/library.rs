@@ -40,6 +40,24 @@ impl Page {
             url,
         })
     }
+
+    pub(super) fn agent_metadata(&self) -> (String, String) {
+        let address = Url::parse(&self.url)
+            .ok()
+            .map(|mut address| {
+                address.set_query(None);
+                address.set_fragment(None);
+                address.to_string()
+            })
+            .unwrap_or_default();
+        // A page without a title uses its URL as its title in the library.
+        let title = if self.title.chars().eq(self.url.chars().take(256)) {
+            address.clone()
+        } else {
+            self.title.clone()
+        };
+        (title, address)
+    }
 }
 
 pub(super) struct Library(Connection);
@@ -417,6 +435,36 @@ impl Library {
             .collect())
     }
 
+    pub(super) fn search_agent_entries(
+        &self,
+        bookmarks: bool,
+        query: &str,
+    ) -> rusqlite::Result<Vec<(Page, Option<i64>)>> {
+        let sql = if bookmarks {
+            "SELECT url, title, NULL FROM bookmarks ORDER BY COALESCE(position, id) DESC, id DESC"
+        } else {
+            "SELECT url, title, visited_at FROM history ORDER BY position DESC"
+        };
+        let mut statement = self.0.prepare_cached(sql)?;
+        let mut rows = statement.query([])?;
+        let query = query.to_lowercase();
+        let mut results = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (url, title): (String, String) = (row.get(0)?, row.get(1)?);
+            let Some(page) = Page::new(&url, &title) else {
+                continue;
+            };
+            let (title, address) = page.agent_metadata();
+            if address.to_lowercase().contains(&query) || title.to_lowercase().contains(&query) {
+                results.push((page, row.get(2)?));
+                if results.len() == 12 {
+                    break;
+                }
+            }
+        }
+        Ok(results)
+    }
+
     pub(super) fn entries(&self, bookmarks: bool) -> rusqlite::Result<Vec<Page>> {
         let sql = if bookmarks {
             "SELECT url, title FROM bookmarks ORDER BY COALESCE(position, id) DESC, id DESC"
@@ -441,6 +489,60 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_search_keeps_collections_separate_and_does_not_match_hidden_url_data() {
+        let mut library = Library::open(None).unwrap();
+        let history = Page::new(
+            "https://example.test/history?hidden=history-secret#private-fragment",
+            "History item",
+        )
+        .unwrap();
+        let bookmark = Page::new(
+            "https://example.test/bookmark?secret=bookmark-only",
+            "Bookmark item",
+        )
+        .unwrap();
+        library.visit(&history).unwrap();
+        library.bookmark_pages(&[bookmark.clone()]).unwrap();
+        let visits = library.search_agent_entries(false, "").unwrap();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].0, history);
+        assert!(visits[0].1.is_some());
+        assert_eq!(
+            library.search_agent_entries(true, "BOOKMARK").unwrap(),
+            vec![(bookmark, None)]
+        );
+        assert!(
+            library
+                .search_agent_entries(false, "history-secret")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            library
+                .search_agent_entries(false, "private-fragment")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            library
+                .search_agent_entries(true, "bookmark-only")
+                .unwrap()
+                .is_empty()
+        );
+        let untitled =
+            Page::new("https://example.test/untitled?hidden=untitled-secret", "").unwrap();
+        library.visit(&untitled).unwrap();
+        let expected = "https://example.test/untitled".to_owned();
+        assert_eq!(untitled.agent_metadata(), (expected.clone(), expected));
+        assert!(
+            library
+                .search_agent_entries(false, "untitled-secret")
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn address_candidates_use_frequency_recency_and_saved_titles() {

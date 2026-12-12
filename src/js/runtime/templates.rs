@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{
     Error, ErrorKind, Expr, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, ScopeId,
@@ -7,7 +7,7 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct Sites {
-    entries: std::collections::HashMap<*const Template, (Rc<Template>, ObjectId)>,
+    entries: std::collections::HashMap<*const Template, (Arc<Template>, ObjectId)>,
 }
 
 impl Sites {
@@ -83,7 +83,7 @@ impl Realm {
         &mut self,
         scope: ScopeId,
         tag: &Expr,
-        template: &Rc<Template>,
+        template: &Arc<Template>,
     ) -> RuntimeResult<Value> {
         let operand = self.operand(scope, tag)?;
         let function = operand.value(self)?;
@@ -95,8 +95,8 @@ impl Realm {
         self.call(function, operand.receiver(), arguments)
     }
 
-    fn template_object(&mut self, template: &Rc<Template>) -> RuntimeResult<ObjectId> {
-        let site = Rc::as_ptr(template);
+    fn template_object(&mut self, template: &Arc<Template>) -> RuntimeResult<ObjectId> {
+        let site = Arc::as_ptr(template);
         if let Some((_, object)) = self.template_sites.entries.get(&site) {
             return Ok(*object);
         }
@@ -127,7 +127,7 @@ impl Realm {
         // Keep the syntax node alive so a later script cannot reuse its address.
         self.template_sites
             .entries
-            .insert(site, (Rc::clone(template), cooked));
+            .insert(site, (Arc::clone(template), cooked));
         Ok(cooked)
     }
 

@@ -1,3 +1,5 @@
+pub(super) mod navigation_benchmark;
+
 use super::{agent_page, find};
 
 use std::collections::HashMap;
@@ -60,6 +62,7 @@ pub(super) enum Command {
         scroll: f64,
     },
     ViewportOffset {
+        document: u64,
         scroll: f64,
         version: u64,
     },
@@ -160,6 +163,7 @@ pub(super) enum Command {
         cancel: Arc<AtomicBool>,
     },
     Click {
+        document: u64,
         x: f64,
         y: f64,
         input: PointerClick,
@@ -171,6 +175,11 @@ pub(super) enum Command {
     Hover(Option<(f64, f64)>),
     BeginSelection {
         point: (f64, f64),
+        version: u64,
+    },
+    SelectText {
+        point: (f64, f64),
+        unit: find::SelectionUnit,
         version: u64,
     },
     ExtendSelection {
@@ -202,6 +211,7 @@ pub(super) enum Command {
 
     ReleaseScrollbar,
     Scroll {
+        document: u64,
         x: f64,
         y: f64,
         delta: [f64; 2],
@@ -446,14 +456,24 @@ pub(super) fn start(
                 };
                 match command {
                     Ok(command) => {
-                        session.handle(command);
+                        let mut pending = command;
                         // Finish a short burst of queued input before background page work.
                         for _ in 1..8 {
                             let Ok(command) = commands.try_recv() else {
                                 break;
                             };
-                            session.handle(command);
+                            // Absolute offsets supersede one another. Keep relative
+                            // wheel deltas and all other commands in their original order.
+                            if !matches!((&pending, &command),
+                                (Command::ViewportOffset { version: a, document: x, .. },
+                                 Command::ViewportOffset { version: b, document: y, .. })
+                                if a == b && x == y)
+                            {
+                                session.handle(pending);
+                            }
+                            pending = command;
                         }
+                        session.handle(pending);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => (),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -507,7 +527,8 @@ impl Session {
     }
 
     fn poll_scripts(&mut self) {
-        if self.frozen {
+        let cancel = self.background_cancel.clone();
+        if self.frozen || cancel.load(Ordering::Relaxed) {
             return;
         }
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
@@ -519,7 +540,7 @@ impl Session {
             .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
-        changed |= page.poll_embedded_tasks(&AtomicBool::new(false));
+        changed |= page.poll_embedded_tasks(&cancel);
         if page.intersection_sample_delay() == Some(Duration::ZERO) {
             changed = true;
         }
@@ -536,27 +557,20 @@ impl Session {
             self.script_redraw.get_or_insert(earliest);
         }
         self.poll_history();
-        if images_changed || images_finished {
-            self.render(None, images_finished);
-        }
         if self
             .script_redraw
             .is_some_and(|deadline| deadline <= Instant::now())
         {
             if let Some(page) = &mut self.page {
-                self.network.refresh_assets(page, &AtomicBool::new(false));
-                self.render(None, false);
+                self.network.refresh_assets(page, &cancel);
+                self.render(None, images_finished);
             }
-        } else if animation_due && !images_changed && !images_finished {
-            self.render(None, false);
-        } else if image_due
-            && !images_changed
-            && !images_finished
-            && let Some(layout) = &self.layout
-        {
+        } else if images_changed || images_finished || animation_due {
+            self.render(None, images_finished);
+        } else if image_due && let Some(layout) = &self.layout {
             self.emit(Some(Frame::new(Arc::clone(layout))), None, false);
         }
-        self.poll_navigation(0.0, &AtomicBool::new(false));
+        self.poll_navigation(self.viewport_offset, &cancel);
         if let Some(page) = &mut self.page {
             page.scripts().poll_site_permissions();
             if page.has_site_permission_requests() {
@@ -698,7 +712,7 @@ impl Session {
         }
         for delta in traversals {
             let scroll = self.history[self.current].scroll;
-            let cancel = AtomicBool::new(false);
+            let cancel = self.background_cancel.clone();
             if delta == 0 {
                 self.navigate(Action::Reload, scroll, &cancel);
             } else if let Some(index) = self.current.checked_add_signed(delta as isize)
@@ -717,6 +731,17 @@ impl Session {
 
     fn handle(&mut self, command: Command) {
         let session = self;
+        // WorkerTab cancels the last action even after its first paint. Share
+        // that signal with subsequent script redirects and subframe loads.
+        match &command {
+            Command::Navigate { cancel, .. }
+            | Command::Click { cancel, .. }
+            | Command::Choose { cancel, .. }
+            | Command::Commit { cancel, .. }
+            | Command::ActivateFocus { cancel, .. } => session.background_cancel = cancel.clone(),
+            Command::Stop(_) => session.background_cancel = Arc::default(),
+            _ => {}
+        }
         match command {
             Command::AgentPage { request, cancel } => {
                 let id = request.id;
@@ -733,7 +758,7 @@ impl Session {
                 {
                     session
                         .network
-                        .refresh_assets(page, &AtomicBool::new(false));
+                        .refresh_assets(page, &session.background_cancel);
                     session.render(None, false);
                 }
             }
@@ -750,7 +775,7 @@ impl Session {
                     page.scripts().resolve_site_permission(id, outcome);
                     session
                         .network
-                        .refresh_assets(page, &AtomicBool::new(false));
+                        .refresh_assets(page, &session.background_cancel);
                     session.render(None, false);
                 }
             }
@@ -940,7 +965,7 @@ impl Session {
                     page.set_viewport(viewport);
                     session
                         .network
-                        .refresh_assets(page, &AtomicBool::new(false));
+                        .refresh_assets(page, &session.background_cancel);
                 }
                 session.render(jump, false);
             }
@@ -979,11 +1004,19 @@ impl Session {
                 session.data_cleared = Some((request, error));
                 session.emit(None, None, false);
             }
-            Command::ViewportOffset { scroll, version } => {
-                if version == session.version && session.viewport_offset != scroll {
+            Command::ViewportOffset {
+                scroll,
+                version,
+                document,
+            } => {
+                if version == session.version
+                    && document == session.document
+                    && session.viewport_offset != scroll
+                {
                     session.viewport_offset = scroll;
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
+                        page.prioritize_images(None, session.viewport, scroll);
                         page.scripts()
                             .sample_intersections(layout, session.viewport, scroll);
                     }
@@ -1001,6 +1034,7 @@ impl Session {
                 }
             }
             Command::Click {
+                document,
                 x,
                 y,
                 input,
@@ -1009,7 +1043,14 @@ impl Session {
                 cancel,
             } => {
                 session.version = version;
-                if session.scrollbar_drag.take().is_some() && !input.middle {
+                if document != session.document {
+                    // A commit raced the click. Re-send the current document for the
+                    // new command version without activating anything at stale coordinates.
+                    session.committed = true;
+                    session.render(Some(Jump::Offset(session.viewport_offset)), true);
+                } else if cancel.load(Ordering::Relaxed)
+                    || session.scrollbar_drag.take().is_some() && !input.middle
+                {
                     session.emit(None, None, true);
                 } else {
                     session.click(x, y, input, scroll, &cancel);
@@ -1018,6 +1059,13 @@ impl Session {
             Command::Hover(point) => session.hover(point),
             Command::BeginSelection { point, version } if version == session.version => {
                 session.begin_selection(point);
+            }
+            Command::SelectText {
+                point,
+                unit,
+                version,
+            } if version == session.version => {
+                session.select_text(point, unit);
             }
             Command::ExtendSelection { point, version } if version == session.version => {
                 session.extend_selection(point);
@@ -1089,6 +1137,7 @@ impl Session {
                 }
             }
             Command::BeginSelection { .. }
+            | Command::SelectText { .. }
             | Command::ExtendSelection { .. }
             | Command::SelectAll(_)
             | Command::CopySelection(_)
@@ -1098,12 +1147,13 @@ impl Session {
 
             Command::ReleaseScrollbar => session.scrollbar_drag = None,
             Command::Scroll {
+                document,
                 x,
                 y,
                 delta,
                 version,
             } => {
-                if version == session.version {
+                if version == session.version && document == session.document {
                     session.scroll(x, y, delta);
                 }
             }
@@ -1186,6 +1236,7 @@ struct Session {
     address: String,
     status: String,
     loading: bool,
+    background_cancel: Arc<AtomicBool>,
     pending_jump: Option<Jump>,
     editing: Option<(NodeId, bool)>,
     credential_editor_changed: bool,
@@ -1293,6 +1344,7 @@ impl Session {
             address: String::new(),
             status: String::new(),
             loading: false,
+            background_cancel: Arc::default(),
             pending_jump: None,
             editing: None,
             credential_editor_changed: false,
@@ -1571,6 +1623,11 @@ impl Session {
                 }
                 Navigation::Direct => network.browse(Browse::Address(url), initial, cancel),
             };
+            if cancel.load(Ordering::Relaxed) {
+                self.restore_displayed_address();
+                self.emit(None, None, true);
+                return;
+            }
             match loaded {
                 Ok(BrowseResult::Page(mut page)) => {
                     self.document = self
@@ -1782,6 +1839,19 @@ impl Session {
                 &AtomicBool::new(false),
             );
         } else {
+            self.emit(None, None, false);
+        }
+    }
+
+    fn select_text(&mut self, point: (f64, f64), unit: find::SelectionUnit) {
+        if let Some((start, selection)) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| find::TextSelection::unit_at(layout, point, unit))
+        {
+            self.drag_target = None;
+            self.selection_start = Some(start);
+            self.update_selection(selection);
             self.emit(None, None, false);
         }
     }
@@ -2264,6 +2334,7 @@ impl Session {
         let frame = Frame::new(Arc::clone(layout));
         if let Some(page) = &mut self.page {
             page.prioritize_visible_frames(layout, self.viewport, self.viewport_offset);
+            page.prioritize_images(Some(layout), self.viewport, self.viewport_offset);
             page.scripts()
                 .sample_intersections(layout, self.viewport, self.viewport_offset);
         }
@@ -2315,6 +2386,10 @@ impl Session {
                 self.agent_snapshot = Some((id, snapshot));
                 Outcome::Page(result)
             }
+            Operation::Find(text) => {
+                Outcome::ReadOnly(agent_page::find_text(layout, self.viewport, top, text))
+            }
+            Operation::Outline => Outcome::ReadOnly(agent_page::outline(page, layout, top)),
             Operation::Capture => {
                 if page
                     .document()
@@ -2594,6 +2669,7 @@ impl Session {
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
+            page.prioritize_images(Some(&layout), self.viewport, self.viewport_offset);
             page.scripts()
                 .sample_intersections(&layout, self.viewport, self.viewport_offset);
             self.find_clip = layout.container;
@@ -3019,6 +3095,156 @@ mod history_tests {
     };
 
     #[test]
+    fn replacing_a_stalled_navigation_does_not_wait_for_the_server() {
+        crate::fonts::initialize();
+        for headers in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let (actions, views) =
+                start(Network::default().with_interactive_loading(), 100).unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            actions
+                .send(Command::Navigate {
+                    action: Action::Address(origin, None),
+                    version: 1,
+                    scroll: 0.0,
+                    cancel: cancel.clone(),
+                })
+                .unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            if headers {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\n\r\n<p>"
+                )
+                .unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let start = Instant::now();
+            cancel.store(true, Ordering::Relaxed);
+            actions
+                .send(Command::Navigate {
+                    action: Action::Address("hayate:home".into(), None),
+                    version: 2,
+                    scroll: 0.0,
+                    cancel: Arc::default(),
+                })
+                .unwrap();
+            loop {
+                let view = views.recv_timeout(Duration::from_secs(2)).unwrap();
+                if view.committed {
+                    assert_eq!(view.version, 2);
+                    assert!(view.home);
+                    eprintln!("new page committed in {:?}", start.elapsed());
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_link_on_the_visible_page_can_replace_a_pending_navigation() {
+        crate::fonts::initialize();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (actions, views) = start(Network::default().with_interactive_loading(), 100).unwrap();
+        actions
+            .send(Command::Navigate {
+                action: Action::Address(origin.clone(), None),
+                version: 1,
+                scroll: 0.0,
+                cancel: Arc::default(),
+            })
+            .unwrap();
+        let (mut page, _) = listener.accept().unwrap();
+        page.read(&mut [0; 4096]).unwrap();
+        let html = r##"<!doctype html><style>body{margin:0}a{display:block;height:40px}</style><a href="/slow">slow</a><a href="#target">jump</a><div style="height:900px"></div><p id="target">target</p>"##;
+        write!(page,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",html.len()).unwrap();
+        let next_view = || views.recv_timeout(Duration::from_secs(3)).unwrap();
+        let document = loop {
+            let view = next_view();
+            if view.committed {
+                break view.document_id;
+            }
+        };
+        let click = |version, y, cancel| {
+            actions
+                .send(Command::Click {
+                    document,
+                    version,
+                    x: 4.0,
+                    y,
+                    input: PointerClick::default(),
+                    scroll: 0.0,
+                    cancel,
+                })
+                .unwrap()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        click(2, 8.0, cancel.clone());
+        loop {
+            let view = next_view();
+            if view.version == 2 {
+                assert!(view.loading && view.url.ends_with("/slow"));
+                break;
+            }
+        }
+        cancel.store(true, Ordering::Relaxed);
+        click(3, 48.0, Arc::default());
+        loop {
+            let view = next_view();
+            if view.version == 3 && view.done {
+                assert_eq!(view.document_id, document);
+                assert_eq!(view.url, format!("{origin}/#target"));
+                assert!(view.jump.unwrap() >= 900.0);
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn stale_scroll_and_click_do_not_reach_the_next_document() {
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        session.navigate(
+            Action::Address("hayate:home".into(), None),
+            0.0,
+            &AtomicBool::new(false),
+        );
+        views.try_iter().for_each(drop);
+        let document = session.document - 1;
+        let version = session.version;
+        session.handle(Command::ViewportOffset {
+            scroll: 500.0,
+            document,
+            version,
+        });
+        session.handle(Command::Scroll {
+            x: 0.0,
+            y: 0.0,
+            delta: [0.0, 40.0],
+            document,
+            version,
+        });
+        assert_eq!(session.viewport_offset, 0.0);
+        assert!(views.try_recv().is_err());
+        session.handle(Command::Click {
+            document,
+            version: version + 1,
+            x: 4.0,
+            y: 8.0,
+            input: PointerClick::default(),
+            scroll: 500.0,
+            cancel: Arc::default(),
+        });
+        let view = views.recv().unwrap();
+        assert!(view.committed && view.done);
+        assert_eq!(view.jump, Some(0.0));
+        assert_eq!(view.version, version + 1);
+    }
+
+    #[test]
     fn rtc_events_follow_live_document_across_click_version_not_navigation() {
         let net = Network::default();
         let (tx, _rx) = mpsc::channel();
@@ -3032,6 +3258,7 @@ mod history_tests {
         p.enable_rtc_data_bridge().unwrap();
         p.evaluate("document.body.innerHTML='<div>stay</div>';const pc=new RTCPeerConnection();let trackCount=0;pc.ontrack=()=>{trackCount++;};").unwrap();
         session.handle(Command::Click {
+            document: doc,
             x: 0.0,
             y: 0.0,
             input: PointerClick::default(),

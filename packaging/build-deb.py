@@ -39,6 +39,7 @@ def package(binary, version, output):
         (bin_dir / "KazeBrowser").symlink_to("HayateBrowser")
         share = root / "usr/share"
         shutil.copytree(ROOT / "packaging/fonts", share / "hayate/fonts")
+        (share / "hayate/distribution").write_text("deb\n", encoding="ascii")
         apps = share / "applications"
         apps.mkdir()
         shutil.copy2(ROOT / "packaging/org.kazebrowser.Kaze.desktop", apps)

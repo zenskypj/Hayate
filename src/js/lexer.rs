@@ -218,9 +218,24 @@ impl<'a> Lexer<'a> {
     }
 
     fn word(&mut self) -> Result<Kind, Error> {
-        let mut value = String::new();
+        // The caller checked the first character. Copy ordinary ASCII names
+        // once and enter the Unicode/escape path only for mixed identifiers.
+        let start = self.offset;
+        let bytes = self.source.as_bytes();
+        while let Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$') =
+            bytes.get(self.offset)
+        {
+            self.offset += 1;
+        }
+        let mut value = self.source[start..self.offset].to_owned();
         let mut escaped = false;
-        let mut first = true;
+        let mut first = self.offset == start;
+        if bytes
+            .get(self.offset)
+            .is_none_or(|&ch| ch.is_ascii() && ch != b'\\')
+        {
+            return Ok(Kind::Word { value, escaped });
+        }
         while let Some(ch) = self.peek() {
             let valid = if first {
                 identifier_start
@@ -402,7 +417,7 @@ impl<'a> Lexer<'a> {
             if self.digits(radix)? == 0 {
                 return Err(Error::syntax(digits, "expected numeric literal digits"));
             }
-            let text = self.source[digits..self.offset].replace('_', "");
+            let text = number_text(&self.source[digits..self.offset]);
             if self.eat("n") {
                 let parsed = super::BigInt::parse_digits(&text, radix)
                     .ok_or_else(|| Error::syntax(start, "invalid BigInt literal"))?;
@@ -435,7 +450,7 @@ impl<'a> Lexer<'a> {
                     return Err(Error::syntax(self.offset, "missing exponent"));
                 }
             }
-            let text = self.source[start..self.offset].replace('_', "");
+            let text = number_text(&self.source[start..self.offset]);
             if !fractional && self.eat("n") {
                 let parsed = super::BigInt::parse_digits(&text, 10)
                     .ok_or_else(|| Error::syntax(start, "invalid BigInt literal"))?;
@@ -463,13 +478,36 @@ impl<'a> Lexer<'a> {
     }
 
     fn punctuator(&mut self) -> Result<Kind, Error> {
-        const PUNCTUATORS: &[&str] = &[
-            ">>>=", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "...", "=>",
-            "==", "!=", "<=", ">=", "++", "--", "<<", ">>", "&&", "||", "??", "**", "+=", "-=",
-            "*=", "/=", "%=", "&=", "|=", "^=", "?.", "{", "}", "(", ")", "[", "]", ".", ";", ",",
-            "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=",
-        ];
-        for &punctuator in PUNCTUATORS {
+        // Longest match within the first-byte group, including the decimal
+        // lookahead exception for optional chaining.
+        let candidates: &[&'static str] = match self.source.as_bytes()[self.offset] {
+            b'!' => &["!==", "!=", "!"],
+            b'%' => &["%=", "%"],
+            b'&' => &["&&=", "&&", "&=", "&"],
+            b'(' => &["("],
+            b')' => &[")"],
+            b'*' => &["**=", "**", "*=", "*"],
+            b'+' => &["++", "+=", "+"],
+            b',' => &[","],
+            b'-' => &["--", "-=", "-"],
+            b'.' => &["...", "."],
+            b'/' => &["/=", "/"],
+            b':' => &[":"],
+            b';' => &[";"],
+            b'<' => &["<<=", "<=", "<<", "<"],
+            b'=' => &["===", "=>", "==", "="],
+            b'>' => &[">>>=", ">>=", ">>>", ">=", ">>", ">"],
+            b'?' => &["??=", "??", "?.", "?"],
+            b'[' => &["["],
+            b']' => &["]"],
+            b'^' => &["^=", "^"],
+            b'{' => &["{"],
+            b'|' => &["||=", "||", "|=", "|"],
+            b'}' => &["}"],
+            b'~' => &["~"],
+            _ => &[],
+        };
+        for &punctuator in candidates {
             if punctuator == "?."
                 && self
                     .rest()
@@ -484,6 +522,14 @@ impl<'a> Lexer<'a> {
             }
         }
         Err(Error::syntax(self.offset, "unrecognized JavaScript token"))
+    }
+}
+
+fn number_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('_') {
+        text.replace('_', "").into()
+    } else {
+        text.into()
     }
 }
 
@@ -516,9 +562,61 @@ fn in_ranges(ch: char, ranges: &[(u32, u32)]) -> bool {
 }
 
 fn identifier_start(ch: char) -> bool {
-    matches!(ch, '$' | '_') || in_ranges(ch, ID_START)
+    if ch.is_ascii() {
+        ch.is_ascii_alphabetic() || matches!(ch, '$' | '_')
+    } else {
+        in_ranges(ch, ID_START)
+    }
 }
 
 fn identifier_continue(ch: char) -> bool {
-    matches!(ch, '$' | '_' | '\u{200c}' | '\u{200d}') || in_ranges(ch, ID_CONTINUE)
+    if ch.is_ascii() {
+        ch.is_ascii_alphanumeric() || matches!(ch, '$' | '_')
+    } else {
+        matches!(ch, '\u{200c}' | '\u{200d}') || in_ranges(ch, ID_CONTINUE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_identifiers_continue_through_unicode_and_escapes() {
+        let mut lexer = Lexer::new(r"abc123_$日本語 a\u0062c \u0061z z\u{200c}9");
+        for (expected, escaped) in [
+            ("abc123_$日本語", false),
+            ("abc", true),
+            ("az", true),
+            ("z\u{200c}9", true),
+        ] {
+            assert_eq!(
+                lexer.token().kind,
+                Kind::Word {
+                    value: expected.into(),
+                    escaped
+                }
+            );
+        }
+        assert_eq!(lexer.token().kind, Kind::Eof);
+        for text in [r"\u0031abc", r"a\u0020", r"a\x61"] {
+            assert!(matches!(Lexer::new(text).token().kind, Kind::Invalid(_)));
+        }
+    }
+
+    #[test]
+    fn longest_punctuator_respects_decimal_lookahead() {
+        let mut lexer =
+            Lexer::new(">>>= >>> >>= >> >= > === => == = ?. ?.5 ??= ?? ? ... . **= ** *=");
+        for op in [
+            ">>>=", ">>>", ">>=", ">>", ">=", ">", "===", "=>", "==", "=", "?.", "?",
+        ] {
+            assert_eq!(lexer.token().kind, Kind::Punct(op));
+        }
+        assert_eq!(lexer.token().kind, Kind::Number(0.5));
+        for op in ["??=", "??", "?", "...", ".", "**=", "**", "*="] {
+            assert_eq!(lexer.token().kind, Kind::Punct(op));
+        }
+        assert_eq!(lexer.token().kind, Kind::Eof);
+    }
 }

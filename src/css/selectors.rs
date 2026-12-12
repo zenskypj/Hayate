@@ -32,6 +32,7 @@ pub(crate) enum PseudoElement {
     Before,
     After,
     Placeholder,
+    Marker,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +171,11 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         pseudo = match name.to_ascii_lowercase().as_str() {
             "before" => Some(PseudoElement::Before),
             "after" => Some(PseudoElement::After),
+            "marker" | "-webkit-details-marker"
+                if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
+            {
+                Some(PseudoElement::Marker)
+            }
             "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
                 Some(PseudoElement::Placeholder)
             }

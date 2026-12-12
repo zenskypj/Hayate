@@ -1004,7 +1004,7 @@ fn run_worker(
     if let Some(context) = transport {
         let base = context.document_url().clone();
         realm.install_fetch(context);
-        if let Err(error) = realm.evaluate(include_str!("worker_xhr.js")) {
+        if let Err(error) = realm.evaluate_builtin(&crate::js::runtime::scripts::WORKER_XHR) {
             // A worker without a working XHR cannot fetch challenge payloads;
             // report it rather than leaving the page waiting forever.
             if std::env::var_os("KAZE_TRACE").is_some() {

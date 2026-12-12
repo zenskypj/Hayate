@@ -3,6 +3,7 @@ function (local, google) {
   const input = document.getElementById("ui_font_family");
   const results = document.getElementById("font-options");
   const preview = document.getElementById("font-preview");
+  const windowPreview = document.getElementById("setup-preview-window");
   const presets = {noto: "Noto Sans JP", biz: "BIZ UDPGothic", line: "LINE Seed JP"};
   function update() {
     const remote = source.value === "google";
@@ -27,9 +28,12 @@ function (local, google) {
       });
     }
     const name = custom ? exact : presets[source.value];
-    preview.style.fontFamily = name ? '"' + name + '", "Noto Sans JP", sans-serif' : "system-ui";
-    preview.textContent = remote && exact && exact !== initial
-      ? "保存後にサンプルを表示します。"
+    const waitingForFont = remote && exact && exact !== initial;
+    const family = name && !waitingForFont ? '"' + name + '", "Noto Sans JP", sans-serif' : "system-ui";
+    preview.style.fontFamily = family;
+    if (windowPreview) windowPreview.style.fontFamily = family;
+    preview.textContent = waitingForFont
+      ? exact + "（完了時に取得）"
       : "表示サンプル　あいうえお 漢字 Aa 123";
   }
   const initial = source.value === "google" ? input.value : "";

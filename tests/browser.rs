@@ -273,6 +273,39 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 </main>{script}
             "#).into_bytes())
         }
+        "/sibling-modules" => (
+            "200 OK", "text/html", br#"
+                <script>var order = [];</script>
+                <script type=module src=/siblings-entry.js></script>
+                <script type=module>
+                    import "/sibling-bad.js";
+                    import "/sibling-missing.js";
+                </script>
+            "#.to_vec(),
+        ),
+        "/siblings-entry.js" => (
+            "200 OK", "text/javascript", br#"
+                import {a} from "./sibling-a.js";
+                import {b} from "./sibling-b.js";
+                export function label() { return "entry"; }
+                order.push(a + b + label());
+            "#.to_vec(),
+        ),
+        "/sibling-a.js" | "/sibling-b.js" | "/sibling-bad.js" => {
+            let body = match path {
+                "/sibling-a.js" => r#"
+                    import {label} from "./siblings-entry.js";
+                    import {b} from "./sibling-b.js";
+                    export const a = "a";
+                    order.push(label(), b, a);
+                "#,
+                "/sibling-b.js" => r#"export const b = "b"; order.push(b);"#,
+                _ => "export const broken = ;",
+            };
+            let mut source = vec![b' '; 64 * 1024];
+            source.extend_from_slice(body.as_bytes());
+            ("200 OK", "text/javascript", source)
+        }
         "/module-page" => (
             "200 OK", "text/html",
             format!(r#"<!doctype html><body>
@@ -1654,6 +1687,26 @@ fn scripts_obey_document_csp_and_external_integrity() {
             .unwrap(),
         hayate::js::Value::Boolean(true),
     );
+}
+
+#[test]
+fn large_sibling_modules_preserve_cycles_side_effect_order_and_error_precedence() {
+    use hayate::js::{ErrorKind, Value};
+
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/sibling-modules"), &AtomicBool::new(false))
+        .unwrap();
+    let scripts = page.scripts();
+    assert_eq!(
+        scripts.evaluate("order.join('/')").unwrap(),
+        Value::String("b/entry/b/a/abentry".into())
+    );
+    assert_eq!(scripts.errors().len(), 1, "{:?}", scripts.errors());
+    let error = &scripts.errors()[0];
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert!(error.message.contains("/sibling-bad.js"), "{error:?}");
+    assert!(error.offset.unwrap() >= 64 * 1024);
 }
 
 #[test]

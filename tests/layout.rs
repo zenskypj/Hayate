@@ -1441,6 +1441,84 @@ fn list_style_controls_markers_without_removing_list_items() {
 }
 
 #[test]
+fn mixed_percentage_math_resolves_on_physical_and_logical_padding() {
+    let document = parse(
+        r#"
+        <style>
+        body { margin: 0; }
+        #shell { padding-inline: clamp(14px, 3.5%, 32px); }
+        #section { padding: max(5px, 2%) 0 0; }
+        #content { padding-left: min(100px, 10% + 4px); height: 20px; }
+        </style>
+        <div id=shell><div id=section><div id=content><div id=text>Title</div></div></div></div>
+    "#,
+    );
+    for (viewport, inset) in [(300.0, 14.0), (800.0, 28.0), (1000.0, 32.0)] {
+        let page = calculate(&document, viewport);
+        let width = viewport - 2.0 * inset;
+        let content_y = bounds(&page, &document, "content").y;
+        let text_x = bounds(&page, &document, "text").x;
+        assert!((bounds(&page, &document, "section").x - inset).abs() < 0.001);
+        assert!((content_y - width * 0.02).abs() < 0.001);
+        assert!((text_x - inset - (width * 0.10 + 4.0).min(100.0)).abs() < 0.001);
+    }
+}
+
+#[test]
+fn responsive_grid_auto_fit_resolves_calculated_track_minimum() {
+    let document = parse(
+        r#"
+        <style>
+        body { margin: 0; }
+        main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+        main div { height: 24px; }
+        </style>
+        <main><div id=one></div><div id=two></div><div></div></main>
+    "#,
+    );
+    let wide = calculate(&document, 872.0);
+    assert_eq!(bounds(&wide, &document, "one").width, 430.0);
+    assert_eq!(bounds(&wide, &document, "two").x, 442.0);
+    let narrow = calculate(&document, 240.0);
+    assert_eq!(bounds(&narrow, &document, "one").width, 240.0);
+    assert_eq!(bounds(&narrow, &document, "two").y, 36.0);
+}
+
+#[test]
+fn disclosure_marker_respects_author_styles() {
+    let document = parse(
+        r#"
+        <style>
+        .flex summary { display: flex; list-style: none; }
+        .flex summary::after { content: "＋"; }
+        .hidden summary::marker { display: none; }
+        .webkit summary::-webkit-details-marker { display: none; }
+        .empty summary::marker { content: none; }
+        .custom summary::marker { content: "◆"; }
+        </style>
+        <details><summary>Closed</summary><p>Hidden text</p></details>
+        <details open><summary>Open</summary><p>Visible text</p></details>
+        <details class=flex><summary>Settings</summary></details>
+        <details class=hidden><summary>Hidden</summary></details>
+        <details class=webkit><summary>Legacy</summary></details>
+        <details class=empty><summary>Empty</summary></details>
+        <details class=custom><summary>Custom</summary></details>
+    "#,
+    );
+    let page = calculate(&document, 400.0);
+    let markers: Vec<_> = page
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(paint) if matches!(paint.text.trim(), "▸" | "▾" | "＋" | "◆") => {
+                Some(paint.text.trim())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(markers, ["▸", "▾", "＋", "◆"]);
+}
+
+#[test]
 fn supports_rules_follow_cascade_order_and_match_the_javascript_api() {
     let mut page = ScriptPage::parse(
         r##"
@@ -1605,7 +1683,7 @@ fn rolling_back_layers_restores_longhands_variables_and_inline_fallbacks() {
     assert_eq!(width.resolve(500.0), 20.0);
     assert_eq!(
         style("box").padding.map(|part| part.resolve(500.0)),
-        [7.0, 5.0, 7.0, 7.0]
+        [Some(7.0), Some(5.0), Some(7.0), Some(7.0)]
     );
     let page = calculate(&document, 500.0);
     for (id, width) in [
@@ -2163,7 +2241,7 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
     assert_eq!(style("zero").color, Color(0, 128, 0, 255));
     assert_eq!(
         style("env").padding.map(|length| length.resolve(500.0)),
-        [0.0, 12.0, 0.0, 12.0]
+        [Some(0.0), Some(12.0), Some(0.0), Some(12.0)]
     );
     assert_eq!(style("env").width.resolve(500.0), Some(88.0));
 }

@@ -85,7 +85,7 @@ impl Realm {
         // not consume a page's configured evaluation or allocation budget.
         let limits = self.limits;
         self.limits = super::Limits::default();
-        self.evaluate(include_str!("streams_extras.js"))
+        self.evaluate_builtin(&crate::js::runtime::scripts::STREAMS)
             .expect("the streams standard library installs cleanly");
         self.limits = limits;
         self.reset_budget();

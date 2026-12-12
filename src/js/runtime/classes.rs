@@ -1,4 +1,4 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use super::{
     BindingKind, Closure, Error, ErrorKind, Expr, Function, ObjectId, ObjectKind, PropertyKey,
@@ -31,8 +31,8 @@ impl Constructor {
 }
 
 enum Initialization {
-    Field(ClassKey, Option<Rc<Expr>>),
-    Block(Rc<[super::Stmt]>),
+    Field(ClassKey, Option<Arc<Expr>>),
+    Block(Arc<[super::Stmt]>),
 }
 
 enum ClassKey {
@@ -149,12 +149,12 @@ impl Realm {
         };
         self.declare_private_names(scope, class)?;
         let function = class.constructor.clone().unwrap_or_else(|| {
-            Rc::new(Function {
+            Arc::new(Function {
                 offset: 0,
                 name: None,
                 parameters: Vec::new(),
                 rest: None,
-                body: Rc::from([]),
+                body: Arc::from([]),
                 arrow: false,
                 constructible: true,
                 needs_arguments: false,
@@ -183,7 +183,7 @@ impl Realm {
         for element in &class.elements {
             let owner = if element.is_static { id } else { prototype };
             if let ClassElementValue::StaticBlock(body) = &element.value {
-                static_fields.push(Initialization::Block(Rc::clone(body)));
+                static_fields.push(Initialization::Block(Arc::clone(body)));
                 continue;
             }
             let (key, name) = match &element.key {
@@ -224,12 +224,12 @@ impl Realm {
                 Some(false) => format!("set {name}"),
                 None => name,
             };
-            let function = Rc::new(Function {
+            let function = Arc::new(Function {
                 offset: 0,
                 name: Some(name),
                 parameters: method.parameters.clone(),
                 rest: method.rest.clone(),
-                body: Rc::clone(&method.body),
+                body: Arc::clone(&method.body),
                 arrow: false,
                 constructible: false,
                 needs_arguments: method.needs_arguments,

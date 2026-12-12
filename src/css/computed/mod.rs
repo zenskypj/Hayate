@@ -110,6 +110,7 @@ keywords!(Alignment: "stretch" => Stretch, "normal" => Normal, "auto" => Auto, "
 keywords!(Position: "static" => Static, "relative" => Relative, "absolute" => Absolute, "fixed" => Fixed, "sticky" => Sticky);
 keywords!(Overflow: "visible" => Visible, "hidden" => Hidden, "clip" => Clip, "auto" => Auto, "scroll" => Scroll);
 keywords!(ListStyleType: "none" => None, "disc" => Disc, "circle" => Circle, "square" => Square,
+    "disclosure-open" => DisclosureOpen, "disclosure-closed" => DisclosureClosed,
     "decimal" => Decimal, "decimal-leading-zero" => DecimalLeadingZero,
     "lower-alpha" => LowerAlpha, "lower-latin" => LowerLatin,
     "upper-alpha" => UpperAlpha, "upper-latin" => UpperLatin,
@@ -295,7 +296,7 @@ pub struct ComputedStyle {
     pub max_width: Size,
     pub max_height: Size,
     pub margin: [Size; 4],
-    pub padding: [Length; 4],
+    pub padding: [Size; 4],
     pub border: [Border; 4],
     pub box_sizing: BoxSizing,
     pub flex_direction: FlexDirection,
@@ -408,7 +409,7 @@ impl Default for ComputedStyle {
             max_width: Size::Auto,
             max_height: Size::Auto,
             margin: [Size::Length(Length::ZERO); 4],
-            padding: [Length::ZERO; 4],
+            padding: [Size::Length(Length::ZERO); 4],
             border: [Border::default(); 4],
             box_sizing: BoxSizing::Content,
             flex_direction: FlexDirection::Row,
@@ -494,7 +495,7 @@ impl Cascade {
                 node,
                 Rc::new(
                     self.compute_entries(
-                        entries, document, node, parent, root_font, viewport, false,
+                        entries, document, node, parent, root_font, viewport, None,
                     ),
                 ),
             );
@@ -505,7 +506,7 @@ impl Cascade {
             return self.sample_transitions(node, Rc::clone(shared));
         }
         let computed = Rc::new(
-            self.compute_entries(entries, document, node, parent, root_font, viewport, false),
+            self.compute_entries(entries, document, node, parent, root_font, viewport, None),
         );
         let mut cache = self.style_cache.borrow_mut();
         if cache.len() < 8192 {
@@ -542,7 +543,7 @@ impl Cascade {
     ) -> ComputedStyle {
         let entries = self.ordered(document, node, forms);
         let style =
-            self.compute_entries(entries, document, node, parent, root_font, viewport, false);
+            self.compute_entries(entries, document, node, parent, root_font, viewport, None);
         if self.transitions.is_none() {
             return style;
         }
@@ -561,17 +562,26 @@ impl Cascade {
     ) -> Option<ComputedStyle> {
         let entries = self.ordered_for(document, node, Some(forms), Some(pseudo));
         let placeholder = pseudo == super::PseudoElement::Placeholder;
+        let marker = pseudo == super::PseudoElement::Marker;
         if entries.is_empty()
             || !placeholder
+                && !marker
                 && !entries
                     .iter()
                     .any(|entry| entry.declaration.name == "content")
         {
             return None;
         }
-        let result =
-            self.compute_entries(entries, document, node, parent, root_font, viewport, true);
-        (placeholder || result.display != Display::None && result.content.is_some())
+        let result = self.compute_entries(
+            entries,
+            document,
+            node,
+            parent,
+            root_font,
+            viewport,
+            Some(pseudo),
+        );
+        (placeholder || marker || result.display != Display::None && result.content.is_some())
             .then_some(result)
     }
 
@@ -583,7 +593,7 @@ impl Cascade {
         parent: &ComputedStyle,
         root_font: f64,
         viewport: Viewport,
-        pseudo: bool,
+        pseudo: Option<super::PseudoElement>,
     ) -> ComputedStyle {
         let mut result = ComputedStyle::anonymous(parent);
         result.custom = self.custom_properties(&entries, parent);
@@ -611,7 +621,20 @@ impl Cascade {
                 } else {
                     std::borrow::Cow::Borrowed(declaration.as_slice())
                 };
-                if pseudo && entry.declaration.name == "content" {
+                if let Some(pseudo) = pseudo
+                    && entry.declaration.name == "content"
+                {
+                    if pseudo == super::PseudoElement::Marker
+                        && non_space(&value)
+                            .as_slice()
+                            .first()
+                            .and_then(|token| ident(token))
+                            .is_some_and(|keyword| keyword.eq_ignore_ascii_case("none"))
+                    {
+                        value = std::borrow::Cow::Owned(vec![Component::Token(Token::String(
+                            String::new(),
+                        ))]);
+                    }
                     for part in value.to_mut() {
                         if let Component::Function { name, arguments } = part
                             && name.eq_ignore_ascii_case("attr")
@@ -638,12 +661,12 @@ impl Cascade {
                 }
             })
             .collect::<Vec<_>>();
-        let is_root = !pseudo && document.node(node).parent == Some(Document::ROOT);
+        let is_root = pseudo.is_none() && document.node(node).parent == Some(Document::ROOT);
         let container = self.container_units(
             document,
             node,
             viewport,
-            pseudo,
+            pseudo.is_some(),
             parent.writing_mode != WritingMode::HorizontalTb,
         );
         rollback::apply(
@@ -1521,7 +1544,7 @@ impl ComputedStyle {
                 if padding {
                     if let Some(value) = wide(false)
                         .map(|style| style.padding[edge])
-                        .or_else(|| first.and_then(|value| non_negative_length(value, units)))
+                        .or_else(|| first.and_then(|value| padding_size(value, units)))
                     {
                         self.padding[edge] = value;
                         return true;
@@ -1557,10 +1580,9 @@ impl ComputedStyle {
                     _ => return false,
                 };
                 if padding {
-                    if let (Some(start), Some(end)) = (
-                        non_negative_length(start, units),
-                        non_negative_length(end, units),
-                    ) {
+                    if let (Some(start), Some(end)) =
+                        (padding_size(start, units), padding_size(end, units))
+                    {
                         self.padding[indices[0]] = start;
                         self.padding[indices[1]] = end;
                         return true;
@@ -1574,7 +1596,7 @@ impl ComputedStyle {
             "padding" => field!(
                 padding,
                 false,
-                sides(&values, |value| non_negative_length(value, units))
+                sides(&values, |value| padding_size(value, units))
             ),
             // Logical borders: `border-inline-start`, the `border-inline`
             // shorthand, and their `-width`/`-style`/`-color` longhands.
@@ -2178,10 +2200,9 @@ impl ComputedStyle {
                                 }
                             }
                             ("padding", "") => {
-                                if let Some(value) =
-                                    wide(false).map(|style| style.padding[index]).or_else(|| {
-                                        first.and_then(|value| non_negative_length(value, units))
-                                    })
+                                if let Some(value) = wide(false)
+                                    .map(|style| style.padding[index])
+                                    .or_else(|| first.and_then(|value| padding_size(value, units)))
                                 {
                                     self.padding[index] = value;
                                     return true;
@@ -2578,6 +2599,12 @@ fn non_negative_length(value: &Component, units: Units) -> Option<Length> {
     // A mixed calculation may be non-negative after its percentage is resolved.
     (measure.pixels >= 0.0 && measure.percent >= 0.0 || matches!(value, Component::Function { .. }))
         .then_some(measure)
+}
+
+fn padding_size(value: &Component, units: Units) -> Option<Size> {
+    non_negative_length(value, units)
+        .map(Size::Length)
+        .or_else(|| deferred_size(value, units))
 }
 
 fn non_negative_size(value: &Component, units: Units) -> Option<Size> {

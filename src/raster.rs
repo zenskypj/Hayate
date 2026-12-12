@@ -4,6 +4,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
     fs::File,
     io::Write,
+    ops::Range,
     path::Path,
     ptr::NonNull,
     sync::Arc,
@@ -1149,6 +1150,21 @@ impl RasterMeasurer {
     }
 
     pub(crate) fn text_offset(&mut self, font: &Font, text: &str, x: f64) -> usize {
+        let (index, trailing) = self.text_index(font, text, x);
+        text.get(index..)
+            .and_then(|rest| {
+                rest.char_indices()
+                    .nth(trailing)
+                    .map(|(offset, _)| index + offset)
+            })
+            .unwrap_or(text.len())
+    }
+
+    pub(crate) fn text_character(&mut self, font: &Font, text: &str, x: f64) -> usize {
+        self.text_index(font, text, x).0
+    }
+
+    fn text_index(&mut self, font: &Font, text: &str, x: f64) -> (usize, usize) {
         self.shaper.configure(font, text);
         let (mut byte, mut trailing) = (0, 0);
         unsafe {
@@ -1176,14 +1192,7 @@ impl RasterMeasurer {
                 })
                 .unwrap_or(text.len());
         }
-        let index = index.min(text.len());
-        text.get(index..)
-            .and_then(|rest| {
-                rest.char_indices()
-                    .nth(trailing.max(0) as usize)
-                    .map(|(offset, _)| index + offset)
-            })
-            .unwrap_or(text.len())
+        (index.min(text.len()), trailing.max(0) as usize)
     }
 }
 
@@ -1471,9 +1480,50 @@ pub(crate) fn grapheme_ends(text: &str) -> Vec<usize> {
             .filter(|&end| text.as_bytes().get(end - 1..end + 1) != Some(b"\r\n"))
             .collect();
     }
-    let Ok(length) = c_int::try_from(text.len()) else {
+    let Some(attrs) = log_attributes(text) else {
         return vec![text.len()];
     };
+    text.char_indices()
+        .zip(attrs)
+        .skip(1)
+        .filter_map(|((offset, _), attr)| log_flag(attr, 4).then_some(offset))
+        .chain(std::iter::once(text.len()))
+        .collect()
+}
+
+pub(crate) fn word_at(text: &str, byte: usize) -> Option<Range<usize>> {
+    let attrs = log_attributes(text)?;
+    let mut word_start = None;
+    let mut cursor = 0;
+    let mut grapheme = None;
+    for (offset, attr) in text.char_indices().map(|(i, _)| i).chain([text.len()]).zip(attrs) {
+        if log_flag(attr, 6)
+            && let Some(start) = word_start.take()
+            && (start..offset).contains(&byte)
+        {
+            return Some(start..offset);
+        }
+        if log_flag(attr, 5) {
+            word_start = Some(offset);
+        }
+        if log_flag(attr, 4) {
+            if offset > byte {
+                grapheme.get_or_insert(cursor..offset);
+            }
+            cursor = offset;
+        }
+    }
+    grapheme
+}
+
+fn log_flag(bits: c_uint, index: u32) -> bool {
+    // PangoLogAttr uses an unsigned C bitfield.
+    let shift = if cfg!(target_endian = "little") { index } else { 31 - index };
+    bits & (1 << shift) != 0
+}
+
+fn log_attributes(text: &str) -> Option<Vec<c_uint>> {
+    let length = c_int::try_from(text.len()).ok()?;
     let mut attrs = vec![0; text.chars().count() + 1];
     // Embedded NULs terminate Pango's character scan. A one-byte space keeps all byte offsets.
     let source = text.replace('\0', " ");
@@ -1488,18 +1538,7 @@ pub(crate) fn grapheme_ends(text: &str) -> Vec<usize> {
             attrs.len() as c_int,
         );
     }
-    // PangoLogAttr is an unsigned C bitfield. These are the little-endian x86/ARM ABI bits.
-    const CURSOR_POSITION: c_uint = if cfg!(target_endian = "little") {
-        1 << 4
-    } else {
-        1 << 27
-    };
-    text.char_indices()
-        .zip(attrs)
-        .skip(1)
-        .filter_map(|((offset, _), attr)| (attr & CURSOR_POSITION != 0).then_some(offset))
-        .chain(std::iter::once(text.len()))
-        .collect()
+    Some(attrs)
 }
 
 /// Produces an A4 PDF of the laid-out page using the existing Cairo painter.

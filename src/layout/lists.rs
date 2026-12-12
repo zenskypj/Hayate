@@ -10,12 +10,22 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if style.display != Display::ListItem || !style.visible {
             return None;
         }
+        if let Some(marker) = self.marker_styles.get(&id) {
+            if marker.display == Display::None || !marker.visible {
+                return None;
+            }
+            if let Some(content) = marker.content.as_ref() {
+                return (!content.is_empty()).then(|| content.clone());
+            }
+        }
         let kind = style.list_style_type;
         match kind {
             ListStyleType::None => None,
             ListStyleType::Disc => Some("•".into()),
             ListStyleType::Circle => Some("◦".into()),
             ListStyleType::Square => Some("▪".into()),
+            ListStyleType::DisclosureOpen => Some("▾".into()),
+            ListStyleType::DisclosureClosed => Some("▸".into()),
             _ => Some(ordinal(kind, self.list_number(id))),
         }
     }

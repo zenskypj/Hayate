@@ -191,6 +191,7 @@ def stage_rust(appdir, binary):
     schema_sources = stage_schemas(schemas)
     fonts = runtime / "share" / "hayate" / "fonts"
     fonts.mkdir(parents=True)
+    (fonts.parent / "distribution").write_text("appimage\n", encoding="ascii")
     for file in (ROOT / "packaging" / "fonts").iterdir():
         shutil.copy2(file, fonts / file.name)
     stage_desktop(appdir, "AppRun-rust")

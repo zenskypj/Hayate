@@ -1,5 +1,5 @@
 //! Resumable function bodies share ordinary scopes and support generators and async functions.
-use std::{collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, sync::Arc};
 
 use super::{
     Completion, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Operand, Realm, Reference,
@@ -36,7 +36,7 @@ enum Resume {
     ForOf {
         outer: ScopeId,
         target: IterationTarget,
-        body: Rc<[Stmt]>,
+        body: Arc<[Stmt]>,
         labels: Vec<u32>,
         awaiting: bool,
     },
@@ -54,7 +54,7 @@ enum Phase {
 #[derive(Debug)]
 struct List {
     scope: ScopeId,
-    body: Rc<[Stmt]>,
+    body: Arc<[Stmt]>,
     statement: usize,
     binding: usize,
 }
@@ -78,7 +78,7 @@ struct LoopState {
     scope: ScopeId,
     condition: Option<Expr>,
     update: Option<Expr>,
-    body: Rc<[Stmt]>,
+    body: Arc<[Stmt]>,
     bindings: Vec<String>,
     passed_body: bool,
     skip_first_test: bool,
@@ -131,8 +131,8 @@ enum ExpressionProgress {
 struct Handler {
     depth: usize,
     scope: ScopeId,
-    catch: Option<(Option<String>, Rc<[Stmt]>)>,
-    finally: Option<Rc<[Stmt]>>,
+    catch: Option<(Option<String>, Arc<[Stmt]>)>,
+    finally: Option<Arc<[Stmt]>>,
     pending: Option<RuntimeResult<Option<Value>>>,
 }
 
@@ -313,7 +313,7 @@ impl Realm {
         let task = Task {
             stack: vec![List {
                 scope,
-                body: Rc::clone(&function.body),
+                body: Arc::clone(&function.body),
                 statement: 0,
                 binding: 0,
             }],
@@ -690,7 +690,7 @@ impl Realm {
                 if let Some(statement) = if value.truthy() { Some(yes) } else { no } {
                     task.stack.push(List {
                         scope,
-                        body: Rc::from([*statement]),
+                        body: Arc::from([*statement]),
                         statement: 0,
                         binding: 0,
                     });
@@ -701,7 +701,7 @@ impl Realm {
                     let entry = task.loops.last().unwrap();
                     task.stack.push(List {
                         scope: entry.scope,
-                        body: Rc::clone(&entry.body),
+                        body: Arc::clone(&entry.body),
                         statement: 0,
                         binding: 0,
                     });
@@ -835,7 +835,7 @@ impl Realm {
         &mut self,
         task: &mut Task,
         outer: ScopeId,
-        body: Rc<[Stmt]>,
+        body: Arc<[Stmt]>,
     ) -> RuntimeResult<()> {
         let scope = self.scope(outer, None)?;
         self.scopes[scope].captured = true;
@@ -862,7 +862,7 @@ impl Realm {
                 continue;
             }
             let list = task.stack.last_mut().unwrap();
-            let body = Rc::clone(&list.body);
+            let body = Arc::clone(&list.body);
             let Some(statement) = body.get(list.statement) else {
                 task.stack.pop();
                 return Ok(Step::EndList);
@@ -941,7 +941,7 @@ impl Realm {
                     continue;
                 }
                 Stmt::Block(body) => {
-                    let body = Rc::clone(body);
+                    let body = Arc::clone(body);
                     list.statement += 1;
                     self.push_resumable_block(task, scope, body)?;
                     continue;
@@ -951,7 +951,7 @@ impl Realm {
                     catch,
                     finally,
                 } => {
-                    let body = Rc::clone(body);
+                    let body = Arc::clone(body);
                     let catch = catch.clone();
                     let finally = finally.clone();
                     list.statement += 1;
@@ -1002,7 +1002,7 @@ impl Realm {
             Resume::ForOf {
                 outer,
                 target: target.clone(),
-                body: Rc::from([body.as_ref().clone()]),
+                body: Arc::from([body.as_ref().clone()]),
                 labels: labels.to_vec(),
                 awaiting: *awaiting,
             },
@@ -1062,7 +1062,7 @@ impl Realm {
             scope,
             condition,
             update,
-            body: Rc::from([body.as_ref().clone()]),
+            body: Arc::from([body.as_ref().clone()]),
             bindings,
             passed_body: false,
             skip_first_test,
@@ -1076,7 +1076,7 @@ impl Realm {
         if let Some(initializer) = initializer {
             task.stack.push(List {
                 scope,
-                body: Rc::from([initializer.clone()]),
+                body: Arc::from([initializer.clone()]),
                 statement: 0,
                 binding: 0,
             });
@@ -1142,7 +1142,7 @@ impl Realm {
             self.scopes[scope].captured = true;
             task.stack.push(List {
                 scope,
-                body: Rc::clone(&entry.body),
+                body: Arc::clone(&entry.body),
                 statement: 0,
                 binding: 0,
             });
@@ -1211,7 +1211,7 @@ impl Realm {
             self.scopes[scope].captured = true;
             task.stack.push(List {
                 scope,
-                body: Rc::clone(&entry.body),
+                body: Arc::clone(&entry.body),
                 statement: 0,
                 binding: 0,
             });
@@ -1240,7 +1240,7 @@ impl Realm {
                 entry.resuming_update = true;
                 task.stack.push(List {
                     scope,
-                    body: Rc::from([Stmt::Expression(update)]),
+                    body: Arc::from([Stmt::Expression(update)]),
                     statement: 0,
                     binding: 0,
                 });

@@ -79,6 +79,7 @@ def stage(binary, prefix, payload, objdump, package_manifest):
 
     fonts = payload / "share/hayate/fonts"
     fonts.mkdir(parents=True)
+    (fonts.parent / "distribution").write_text("windows-installer\n", encoding="ascii")
     for file in (ROOT / "packaging" / "fonts").iterdir():
         shutil.copy2(file, fonts / file.name)
 

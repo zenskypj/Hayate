@@ -1,12 +1,8 @@
 use std::ffi::{CStr, c_int, c_uint, c_void};
 
 use super::{
-    State, callback, connect,
-    context_menu::copy_text,
-    gtk::*,
-    menu_ui::menu_item,
-    restore::{Organization, SavedTab},
-    session::Action,
+    State, callback, connect, context_menu::copy_text, gtk::*, menu_ui::menu_item,
+    restore::Organization, session::Action,
 };
 
 pub(super) struct Popup {
@@ -45,7 +41,7 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 ("再読み込み", reload as Handler, true),
                 ("タブを複製", duplicate as Handler, true),
                 (
-                    "新しいウィンドウへ移動（再読み込み）",
+                    "新しいウィンドウへ移動",
                     detach as Handler,
                     state.can_detach_tab(index),
                 ),
@@ -181,21 +177,7 @@ extern "C" fn reload(_: *mut Widget, data: *mut c_void) {
 }
 
 extern "C" fn duplicate(_: *mut Widget, data: *mut c_void) {
-    with_tab(data, |state, index| {
-        let source = &state.tabs[index];
-        let tab = SavedTab::closed(&source.committed, source.zoom, source.target_scroll());
-        let before = state.tabs.len();
-        state.create_tab(tab.address, tab.zoom, Some(tab.scroll));
-        if state.tabs.len() > before {
-            let organization = state.tabs[index].organization.clone();
-            if organization.group.is_some() {
-                state.organize_tab(before, organization);
-            } else if !organization.pinned {
-                state.reorder_tab(before, index + 1);
-            }
-            state.save_session();
-        }
-    });
+    with_tab(data, State::duplicate_tab);
 }
 
 extern "C" fn copy(_: *mut Widget, data: *mut c_void) {

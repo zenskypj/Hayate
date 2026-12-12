@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 12;
+const PROTOCOL: u32 = 13;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -948,7 +948,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
         _ => return Err(invalid("invalid page engine arguments")),
     }
     .with_isolated_processing()
-    .with_progressive_images()
+    .with_interactive_loading()
     .with_cookies(Arc::new(cookies));
     network.site_permissions = true;
     crate::fonts::initialize();

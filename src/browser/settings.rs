@@ -28,6 +28,8 @@ pub struct Settings {
     pub appearance_style: AppearanceStyle,
     pub show_full_url: bool,
     pub tab_bar_position: TabBarPosition,
+    pub horizontal_tab_width: u16,
+    pub vertical_tab_width: u16,
     pub zoom: u16,
     pub language: Option<String>,
     pub time_zone: Option<String>,
@@ -352,6 +354,8 @@ impl Default for Settings {
             appearance_style: AppearanceStyle::Modern,
             show_full_url: false,
             tab_bar_position: TabBarPosition::Top,
+            horizontal_tab_width: 180,
+            vertical_tab_width: 240,
             zoom: 100,
             language: None,
             time_zone: None,
@@ -374,6 +378,8 @@ impl Default for Settings {
 }
 
 pub const ZOOM_STEPS: [u16; 6] = [80, 90, 100, 110, 125, 150];
+pub(crate) const HORIZONTAL_TAB_WIDTHS: std::ops::RangeInclusive<u16> = 120..=420;
+pub(crate) const VERTICAL_TAB_WIDTHS: std::ops::RangeInclusive<u16> = 160..=480;
 
 impl Settings {
     pub fn load() -> Self {
@@ -458,6 +464,20 @@ impl Settings {
                         .find(|(_, key, _)| *key == value)
                     {
                         self.tab_bar_position = *position;
+                    }
+                }
+                "horizontal_tab_width" => {
+                    if let Ok(width) = value.parse()
+                        && HORIZONTAL_TAB_WIDTHS.contains(&width)
+                    {
+                        self.horizontal_tab_width = width;
+                    }
+                }
+                "vertical_tab_width" => {
+                    if let Ok(width) = value.parse()
+                        && VERTICAL_TAB_WIDTHS.contains(&width)
+                    {
+                        self.vertical_tab_width = width;
                     }
                 }
                 "zoom" => {
@@ -564,6 +584,12 @@ impl Settings {
             self.ui_font.family.clear();
         }
         self.tab_limit = self.tab_limit.clamp(12, 256);
+        if !HORIZONTAL_TAB_WIDTHS.contains(&self.horizontal_tab_width) {
+            self.horizontal_tab_width = 180;
+        }
+        if !VERTICAL_TAB_WIDTHS.contains(&self.vertical_tab_width) {
+            self.vertical_tab_width = 240;
+        }
         if !matches!(self.discard_after_minutes, 0 | 5 | 15 | 30 | 60) {
             self.discard_after_minutes = 0;
         }
@@ -631,6 +657,24 @@ fn environment_language(read: impl Fn(&str) -> Option<String>) -> Option<String>
                 language(&tag)
             })
         })
+}
+
+#[cfg(test)]
+#[test]
+fn horizontal_and_vertical_tab_widths_are_saved_independently() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(
+        (settings.horizontal_tab_width, settings.vertical_tab_width),
+        (180, 240)
+    );
+    assert!(settings.apply_query("horizontal_tab_width=280&vertical_tab_width=180"));
+    assert!(!settings.apply_query("horizontal_tab_width=0&vertical_tab_width=900"));
+    let saved = serde_json::to_vec(&settings).unwrap();
+    let restored: Settings = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        (restored.horizontal_tab_width, restored.vertical_tab_width),
+        (280, 180)
+    );
 }
 
 #[cfg(not(windows))]

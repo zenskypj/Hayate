@@ -396,12 +396,12 @@ impl GridTracks {
 }
 
 fn definite(breadth: TrackBreadth, available: Option<f64>) -> Option<f64> {
-    match breadth {
-        TrackBreadth::Length(length) => Size::Length(length)
-            .definite(available)
-            .map(|length| length.max(0.0)),
-        _ => None,
-    }
+    let size = match breadth {
+        TrackBreadth::Length(length) => Size::Length(length),
+        TrackBreadth::Math(size) => size,
+        _ => return None,
+    };
+    size.definite(available).map(|length| length.max(0.0))
 }
 
 fn expand_repeat(

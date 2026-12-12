@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::Url;
 
+use super::agent_browser::{self, Access, BrowserTool};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Provider {
@@ -325,8 +327,7 @@ impl Connection {
         &self,
         model: &str,
         messages: &[Value],
-        allow_tools: bool,
-        share: bool,
+        access: Access,
         vision: bool,
     ) -> Result<Reply, String> {
         #[derive(Deserialize)]
@@ -339,35 +340,38 @@ impl Connection {
         }
 
         let mut tools = Vec::new();
-        if allow_tools {
+        if access.tabs {
             tools = vec![
                 tool(
                     "open_tab",
-                    "Propose opening an HTTPS URL in a new tab. Wait for user approval.",
+                    "Open an HTTPS URL in a new tab immediately.",
                     &[("url", "string")],
                 ),
-                tool(
-                    "close_tab",
-                    "Propose closing the current task tab. Wait for user approval.",
-                    &[],
-                ),
+                tool("close_tab", "Close the current task tab immediately.", &[]),
             ];
-            if share {
+            if access.page {
                 tools.extend([
-                    tool("read_page", "Read rendered visible text and interactive element IDs in the current task tab. Read again after changes.", &[]),
                     tool("click_element", "Click an element identified by the most recent page observation.", &[("element", "integer")]),
                     tool("fill_element", "Fill an ordinary editable field from the latest observation. Never ask for, enter, or infer passwords or payment data.", &[("element", "integer"), ("value", "string")]),
                     tool("scroll_page", "Scroll the task tab vertically, in CSS pixels. Positive is down.", &[("delta", "integer")]),
                 ]);
-                if vision {
-                    tools.push(tool(
-                        "capture_page",
-                        "Capture the current visible viewport when rendered text is insufficient.",
-                        &[],
-                    ));
-                }
             }
         }
+        if access.page {
+            tools.extend([
+                tool("read_page", "Read rendered visible text and interactive element IDs in the current task tab. Read again after changes.", &[]),
+                tool("find_page_text", "Count occurrences of a phrase in the current viewport, without scrolling or editing.", &[("text", "string")]),
+                tool("page_outline", "Read the visible heading hierarchy of the shared document.", &[]),
+            ]);
+            if vision {
+                tools.push(tool(
+                    "capture_page",
+                    "Capture the current visible viewport when rendered text is insufficient.",
+                    &[],
+                ));
+            }
+        }
+        agent_browser::tools(access, &mut tools);
         let message = if self.provider.executable().is_some() {
             super::agent_cli::chat(self, model, messages, &tools)?
         } else if self.provider == Provider::ChatGpt {
@@ -406,16 +410,16 @@ impl Connection {
                 .ok_or("モデルの応答が空です。")?
                 .message
         };
-        let tool = if allow_tools {
-            message.single_call()?
-        } else {
+        let tool = if tools.is_empty() {
             None
+        } else {
+            message.single_call()?
         };
         let call = tool
             .map(|call| {
                 let action = call.function.proposal()?;
-                if (!share && action.is_page()) || (!vision && matches!(action, Action::Capture)) {
-                    return Err("この実行にはページ共有または画像入力の権限がありません。".into());
+                if !action.permitted(access, vision) {
+                    return Err("この操作に必要な共有・操作設定が有効になっていません。".into());
                 }
                 Ok::<_, String>((call, action))
             })
@@ -567,7 +571,7 @@ fn anthropic_message(response: Value) -> Result<ModelMessage, String> {
     })
 }
 
-fn tool(name: &str, description: &str, params: &[(&str, &str)]) -> Value {
+pub(super) fn tool(name: &str, description: &str, params: &[(&str, &str)]) -> Value {
     let properties: serde_json::Map<String, Value> = params
         .iter()
         .map(|(name, kind)| ((*name).into(), json!({ "type": kind })))
@@ -590,15 +594,24 @@ pub(super) enum Action {
     Open(Url),
     Close,
     Read,
+    Find(String),
+    Outline,
     Click(u32),
     Fill(u32, String),
     Scroll(i32),
     Capture,
+    Browser(BrowserTool),
 }
 
 impl Action {
-    fn is_page(&self) -> bool {
-        !matches!(self, Self::Open(_) | Self::Close)
+    fn permitted(&self, access: Access, vision: bool) -> bool {
+        match self {
+            Self::Open(_) | Self::Close => access.tabs,
+            Self::Read | Self::Find(_) | Self::Outline => access.page,
+            Self::Capture => access.page && vision,
+            Self::Click(_) | Self::Fill(_, _) | Self::Scroll(_) => access.page && access.tabs,
+            Self::Browser(tool) => tool.permitted(access),
+        }
     }
 }
 
@@ -667,6 +680,11 @@ impl Function {
         struct Empty {}
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
+        struct FindText {
+            text: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Click {
             element: u32,
         }
@@ -695,14 +713,24 @@ impl Function {
                         return Ok(Action::Open(url));
                     }
                 }
-                "close_tab" | "read_page" | "capture_page"
+                "close_tab" | "read_page" | "capture_page" | "page_outline"
                     if serde_json::from_str::<Empty>(&self.arguments).is_ok() =>
                 {
                     return Ok(match self.name.as_str() {
                         "close_tab" => Action::Close,
                         "read_page" => Action::Read,
+                        "page_outline" => Action::Outline,
                         _ => Action::Capture,
                     });
+                }
+                "find_page_text" => {
+                    if let Ok(args) = serde_json::from_str::<FindText>(&self.arguments)
+                        && !args.text.trim().is_empty()
+                        && args.text.chars().count() <= 160
+                        && !args.text.chars().any(char::is_control)
+                    {
+                        return Ok(Action::Find(args.text.trim().to_owned()));
+                    }
                 }
                 "click_element" => {
                     if let Ok(args) = serde_json::from_str::<Click>(&self.arguments)
@@ -729,6 +757,11 @@ impl Function {
                 }
                 _ => {}
             }
+        }
+        if self.arguments.len() <= 4096
+            && let Some(tool) = BrowserTool::parse(&self.name, &self.arguments)
+        {
+            return Ok(Action::Browser(tool));
         }
         Err("モデルが無効なタブ操作を提案しました。".into())
     }
@@ -801,4 +834,32 @@ mod tests {
             assert_eq!(function.proposal().is_ok(), valid);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reading_shared_pages_does_not_grant_control_or_allow_unshared_reads() {
+    let find = Function {
+        name: "find_page_text".into(),
+        arguments: r#"{"text":"  example  "}"#.into(),
+    }
+    .proposal()
+    .unwrap();
+    assert!(matches!(&find, Action::Find(query) if query == "example"));
+    let shared = Access {
+        page: true,
+        ..Default::default()
+    };
+    let control = Access {
+        tabs: true,
+        ..Default::default()
+    };
+    for action in [Action::Read, Action::Outline, find] {
+        assert!(action.permitted(shared, false));
+        assert!(!action.permitted(control, true));
+    }
+    assert!(!Action::Click(1).permitted(shared, true));
+    assert!(!Action::Capture.permitted(shared, false));
+    assert!(Action::Capture.permitted(shared, true));
+    assert!(!Action::Close.permitted(shared, true));
 }

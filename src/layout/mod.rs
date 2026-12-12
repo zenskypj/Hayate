@@ -119,6 +119,7 @@ struct Engine<'a, M> {
     viewport: Viewport,
     styles: HashMap<NodeId, Rc<ComputedStyle>>,
     placeholders: HashMap<NodeId, ComputedStyle>,
+    marker_styles: HashMap<NodeId, Rc<ComputedStyle>>,
     intrinsic: HashMap<NodeId, Intrinsic>,
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
     grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
@@ -337,7 +338,7 @@ fn layout_pass(
     script_failed: bool,
     transparent_canvas: bool,
 ) -> (LayoutPage, HashMap<NodeId, crate::css::QueryContainer>) {
-    let (generated_document, mut styles, generated_owners, placeholders) =
+    let (generated_document, mut styles, generated_owners, placeholders, marker_styles) =
         layout_styles(document, &cascade, forms, viewport);
     if script_failed {
         reveal_document_heading(document, &mut styles);
@@ -349,6 +350,7 @@ fn layout_pass(
         viewport,
         styles,
         placeholders,
+        marker_styles,
         intrinsic: HashMap::new(),
         subgrids: HashMap::new(),
         grid_tracks: HashMap::new(),
@@ -517,6 +519,7 @@ type LayoutStyles = (
     HashMap<NodeId, Rc<ComputedStyle>>,
     HashMap<NodeId, NodeId>,
     HashMap<NodeId, ComputedStyle>,
+    HashMap<NodeId, Rc<ComputedStyle>>,
 );
 
 fn layout_styles(
@@ -531,6 +534,7 @@ fn layout_styles(
     let mut layout_document = None;
     let mut generated_owners = HashMap::new();
     let mut placeholders = HashMap::new();
+    let mut marker_styles = HashMap::new();
     for (id, node) in document.walk(Document::ROOT).skip(1) {
         let Some(parent) = node.parent.and_then(|id| styles.get(&id)) else {
             continue;
@@ -564,6 +568,21 @@ fn layout_styles(
         {
             style.color.3 = (f64::from(style.color.3) * style.opacity).round() as u8;
             placeholders.insert(id, style);
+        }
+        if cascade.has_marker_rules
+            && computed.display == Display::ListItem
+            && node.name().is_some()
+            && let Some(style) = cascade.computed_pseudo(
+                document,
+                id,
+                &computed,
+                root_size,
+                viewport,
+                forms,
+                PseudoElement::Marker,
+            )
+        {
+            marker_styles.insert(id, Rc::new(style));
         }
         if cascade.has_generated_rules
             && computed.display != Display::None
@@ -605,7 +624,13 @@ fn layout_styles(
         }
         styles.insert(id, computed);
     }
-    (layout_document, styles, generated_owners, placeholders)
+    (
+        layout_document,
+        styles,
+        generated_owners,
+        placeholders,
+        marker_styles,
+    )
 }
 
 fn clip_path_rect(path: ClipPath, width: f64, height: f64) -> Rect {
@@ -730,7 +755,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     0.0
                 }
             }),
-            padding: style.padding.map(|length| length.resolve(width).max(0.0)),
+            padding: style
+                .padding
+                .map(|size| size.resolve(width).unwrap_or_default().max(0.0)),
         }
     }
 
@@ -1611,7 +1638,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if style.list_style_position == ListStylePosition::Outside
             && let Some(text) = self.marker_text(id, &style)
         {
-            let marker = self.list_marker(id, &style, edges, text);
+            let marker_style = self
+                .marker_styles
+                .get(&id)
+                .cloned()
+                .unwrap_or(style.clone());
+            let marker = self.list_marker(id, &marker_style, edges, text);
             output.fragments.insert(0, marker);
         }
         let background = if !style.visible
@@ -2193,7 +2225,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if parent.list_style_position == ListStylePosition::Inside
             && let Some(text) = self.marker_text(id, parent)
         {
-            line.marker(id, &text, self.measure);
+            let marker_style = self.marker_styles.get(&id).unwrap_or(parent);
+            line.marker(id, &text, marker_style, self.measure);
         }
         let mut fragments = Vec::new();
         let mut floated = Vec::new();

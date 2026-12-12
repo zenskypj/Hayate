@@ -1,21 +1,21 @@
 use std::{
     fmt,
     hash::{Hash, Hasher},
-    rc::Rc,
+    sync::Arc,
 };
 
 use super::lexer::{line_terminator, whitespace};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct JsString(Rc<[u16]>);
+pub struct JsString(Arc<[u16]>);
 
 impl JsString {
     pub fn from_units(units: Vec<u16>) -> Self {
         Self(units.into())
     }
 
-    pub(crate) fn weak_units(&self) -> std::rc::Weak<[u16]> {
-        Rc::downgrade(&self.0)
+    pub(crate) fn weak_units(&self) -> std::sync::Weak<[u16]> {
+        Arc::downgrade(&self.0)
     }
 
     pub fn units(&self) -> &[u16] {

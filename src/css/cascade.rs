@@ -52,6 +52,7 @@ pub struct Cascade {
     layers: [Layers; 2],
     pub(crate) has_generated_rules: bool,
     pub(crate) has_placeholder_rules: bool,
+    pub(crate) has_marker_rules: bool,
     pub(super) keyframes: HashMap<String, Vec<(f64, Declaration)>>,
     pub(crate) animation_time: Option<f64>,
     pub(crate) transitions: Option<Rc<RefCell<super::TransitionState>>>,
@@ -522,6 +523,7 @@ impl Cascade {
                                 Some(super::PseudoElement::Placeholder) => {
                                     self.has_placeholder_rules = true
                                 }
+                                Some(super::PseudoElement::Marker) => self.has_marker_rules = true,
                                 Some(_) => self.has_generated_rules = true,
                                 None => {}
                             }

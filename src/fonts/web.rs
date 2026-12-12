@@ -32,8 +32,16 @@ impl FontFile {
         if !supported_data(data) {
             return None;
         }
+        // Pango/HarfBuzz uses the extension to recognize compressed web fonts.
+        let suffix = match &data[..4] {
+            b"wOFF" => ".woff",
+            b"wOF2" => ".woff2",
+            b"OTTO" => ".otf",
+            _ => ".ttf",
+        };
         let mut file = tempfile::Builder::new()
             .prefix("hayate-webfont-")
+            .suffix(suffix)
             .tempfile()
             .ok()?;
         file.write_all(data).ok()?;

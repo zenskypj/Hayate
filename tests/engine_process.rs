@@ -10,8 +10,6 @@ use std::{
 };
 
 #[cfg(not(windows))]
-use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(not(windows))]
 use serde_json::{Value, json};
 
 #[cfg(not(windows))]
@@ -47,6 +45,23 @@ fn messages(child: &mut Worker) -> mpsc::Receiver<Value> {
                 break;
             }
             let size = u32::from_le_bytes(header) as usize;
+            if size == 0 {
+                // Binary viewport packets have a fixed header followed by raw pixels.
+                let mut header = [0; 32];
+                output.read_exact(&mut header).unwrap();
+                let tab = u64::from_le_bytes(header[..8].try_into().unwrap());
+                let sequence = u64::from_le_bytes(header[8..16].try_into().unwrap());
+                let width = i32::from_le_bytes(header[16..20].try_into().unwrap());
+                let height = i32::from_le_bytes(header[20..24].try_into().unwrap());
+                let top = f64::from_le_bytes(header[24..].try_into().unwrap());
+                assert_eq!((tab, width, height, top), (1, 600, 420, 0.0));
+                let mut pixels = vec![0; 600 * 420 * 4];
+                output.read_exact(&mut pixels).unwrap();
+                let first = &pixels[..4];
+                assert!(pixels.chunks_exact(4).any(|pixel| pixel != first));
+                sender.send(json!({"Paint":{"sequence":sequence}})).unwrap();
+                continue;
+            }
             assert!((1..=8 * 1024 * 1024).contains(&size));
             let mut bytes = vec![0; size];
             output.read_exact(&mut bytes).unwrap();
@@ -106,16 +121,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
     child.send(json!({"Paint": {"tab": 1, "request": {
         "sequence": 1, "width": 600, "height": 420, "zoom": 100, "top": 0.0
     }}}));
-    let reply = observe(&replies, |message| message["Paint"]["sequence"] == 1);
-    let tile = &reply["Paint"]["tile"]["Ok"];
-    assert_eq!(tile["width"], 600);
-    assert_eq!(tile["height"], 420);
-    let pixels = STANDARD
-        .decode(tile["pixels"].as_str().expect("viewport pixels"))
-        .unwrap();
-    assert_eq!(pixels.len(), 600 * 420 * 4);
-    let first = &pixels[..4];
-    assert!(pixels.chunks_exact(4).any(|pixel| pixel != first));
+    observe(&replies, |message| message["Paint"]["sequence"] == 1);
 
     child.0.stdin.take();
     assert!(child.0.wait().unwrap().success());

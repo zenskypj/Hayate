@@ -120,6 +120,10 @@ unsafe extern "C" {
         provider: *mut Widget,
         priority: c_uint,
     );
+    pub(super) fn gtk_style_context_remove_provider_for_screen(
+        screen: *mut Widget,
+        provider: *mut Widget,
+    );
     pub(super) fn gtk_widget_get_style_context(widget: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_style_context_get_color(
         context: *mut Widget,
@@ -136,6 +140,7 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_set_no_show_all(widget: *mut Widget, no_show_all: c_int);
     pub(super) fn gtk_button_new() -> *mut Widget;
     pub(super) fn gtk_check_button_new_with_label(label: *const c_char) -> *mut Widget;
+    pub(super) fn gtk_toggle_button_set_active(button: *mut Widget, active: c_int);
     pub(super) fn gtk_toggle_button_get_active(button: *mut Widget) -> c_int;
     pub(super) fn gtk_flow_box_new() -> *mut Widget;
     pub(super) fn gtk_flow_box_set_selection_mode(widget: *mut Widget, mode: c_int);
@@ -153,6 +158,7 @@ unsafe extern "C" {
     pub(super) fn gtk_entry_set_activates_default(entry: *mut Widget, setting: c_int);
     pub(super) fn gtk_entry_set_input_purpose(entry: *mut Widget, purpose: c_int);
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
+    pub(super) fn gtk_label_set_selectable(label: *mut Widget, selectable: c_int);
     pub(super) fn gtk_label_set_line_wrap_mode(label: *mut Widget, mode: c_int);
     pub(super) fn gtk_button_set_label(widget: *mut Widget, text: *const c_char);
     pub(super) fn gtk_box_reorder_child(parent: *mut Widget, child: *mut Widget, position: c_int);
@@ -194,6 +200,9 @@ unsafe extern "C" {
     pub(super) fn gtk_list_store_set(store: *mut Widget, iter: *mut TreeIter, ...);
     pub(super) fn gtk_tree_model_get(model: *mut Widget, iter: *const TreeIter, ...);
     pub(super) fn gtk_popover_get_relative_to(popover: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_gesture_drag_new(widget: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_gesture_set_state(gesture: *mut Widget, state: c_int) -> c_int;
+    pub(super) fn gtk_event_controller_get_widget(controller: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_gesture_multi_press_new(widget: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_gesture_single_set_button(gesture: *mut Widget, button: c_uint);
     pub(super) fn gtk_gesture_single_get_current_sequence(gesture: *mut Widget) -> *mut c_void;
@@ -342,6 +351,8 @@ unsafe extern "C" {
     pub(super) fn gtk_main();
     pub(super) fn gtk_main_quit();
     pub(super) fn gtk_window_new(kind: c_int) -> *mut Widget;
+    pub(super) fn gtk_window_close(window: *mut Widget);
+    pub(super) fn gtk_window_get_size(window: *mut Widget, width: *mut c_int, height: *mut c_int);
     pub(super) fn gtk_window_present(window: *mut Widget);
     pub(super) fn gtk_window_set_titlebar(window: *mut Widget, titlebar: *mut Widget);
     pub(super) fn gtk_header_bar_new() -> *mut Widget;
@@ -463,6 +474,7 @@ unsafe extern "C" {
     pub(super) fn gtk_image_set_from_pixbuf(image: *mut Widget, pixbuf: *mut c_void);
     pub(super) fn gtk_widget_set_tooltip_text(widget: *mut Widget, text: *const c_char);
     pub(super) fn gtk_widget_add_events(widget: *mut Widget, mask: c_int);
+    pub(super) fn gtk_event_box_new() -> *mut Widget;
     pub(super) fn gtk_widget_get_window(widget: *mut Widget) -> *mut GdkWindow;
     pub(super) fn gtk_widget_get_display(widget: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_widget_set_size_request(widget: *mut Widget, width: c_int, height: c_int);
@@ -495,6 +507,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub(super) fn gdk_screen_get_default() -> *mut Widget;
     pub(super) fn gdk_event_get_button(event: *const GdkEvent, button: *mut c_uint) -> c_int;
+    pub(super) fn gdk_event_get_click_count(event: *const GdkEvent, count: *mut c_uint) -> c_int;
     #[cfg(windows)]
     pub(super) fn gdk_win32_window_get_handle(
         window: *mut GdkWindow,
@@ -508,6 +521,11 @@ unsafe extern "C" {
         event: *const GdkEvent,
         dx: *mut c_double,
         dy: *mut c_double,
+    ) -> c_int;
+    pub(super) fn gdk_event_get_root_coords(
+        event: *const GdkEvent,
+        x: *mut c_double,
+        y: *mut c_double,
     ) -> c_int;
     pub(super) fn gdk_event_get_coords(
         event: *const GdkEvent,
@@ -570,6 +588,10 @@ unsafe extern "C" {
     pub(super) fn g_list_free(list: *mut GList);
     pub(super) fn g_strfreev(strings: *mut *mut c_char);
     pub(super) fn g_get_user_special_dir(directory: c_int) -> *const c_char;
+    pub(super) fn g_idle_add(
+        callback: extern "C" fn(*mut c_void) -> c_int,
+        data: *mut c_void,
+    ) -> c_uint;
     pub(super) fn g_timeout_add(
         milliseconds: c_uint,
         callback: extern "C" fn(*mut c_void) -> c_int,

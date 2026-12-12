@@ -308,7 +308,8 @@ impl RasterImage {
         let mut frame = crate::sandbox::capture(
             &["--decode-image".into(), "-".into()],
             input,
-            IMAGE_HEADER + IMAGE_PIXELS * 4 + gif::PACKET_OVERHEAD,
+            // Each GIF image descriptor takes more bytes than its packet timestamp.
+            IMAGE_HEADER + IMAGE_PIXELS * 4 + gif::PACKET_HEADER + input.len(),
         )
         .ok()?;
         let width = u32::from_le_bytes(frame.get(..4)?.try_into().ok()?);

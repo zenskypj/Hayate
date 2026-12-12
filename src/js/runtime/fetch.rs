@@ -53,7 +53,7 @@ pub(super) struct BodyBytes {
 #[derive(Default)]
 pub(super) struct RetainedBodies {
     pub objects: std::collections::HashMap<ObjectId, BodyLease>,
-    strings: Vec<(std::rc::Weak<[u16]>, BodyLease)>,
+    strings: Vec<(std::sync::Weak<[u16]>, BodyLease)>,
 }
 
 impl RetainedBodies {

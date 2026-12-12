@@ -65,7 +65,7 @@ impl super::Realm {
         if self.rtc_peer.handle.is_some() {
             return Ok(());
         }
-        let factory = self.evaluate(include_str!("rtc_data_bridge.js"))?;
+        let factory = self.evaluate_builtin(&crate::js::runtime::scripts::RTC)?;
         let native = self.function_builtin("rtcTrackKind", 1, super::Native::RtcCaptureKind);
         let v = self
             .call(factory, Value::Undefined, vec![Value::Object(native)])

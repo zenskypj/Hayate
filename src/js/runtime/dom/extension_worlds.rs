@@ -34,6 +34,10 @@ pub(crate) enum RequestDecision {
 }
 
 impl ExtensionRequestFilter {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().0.is_empty()
+    }
+
     pub(crate) fn decide(
         &self,
         url: &url::Url,
@@ -163,7 +167,7 @@ impl Worlds {
         if let Some(fetch) = web {
             realm.install_fetch(fetch.fork());
             realm
-                .evaluate(include_str!("../xml_http_request.js"))
+                .evaluate_builtin(&crate::js::runtime::scripts::XHR)
                 .expect("built-in XMLHttpRequest definition");
         }
         if let Some(dom) = realm.dom.as_mut() {

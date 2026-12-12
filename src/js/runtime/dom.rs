@@ -1,3 +1,4 @@
+use super::scripts::ParseTask;
 use crate::browser::script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
 
 use super::{
@@ -794,6 +795,9 @@ pub(crate) trait ParserResources {
     fn module_base(&self, _: &Document) -> url::Url {
         url::Url::parse("about:blank").unwrap()
     }
+    fn can_prefetch_modules(&self) -> bool {
+        false
+    }
     fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
         true
     }
@@ -824,8 +828,15 @@ impl ParserResources for () {
 }
 
 enum DeferredPageScript {
-    Classic { source: String, label: String },
-    Module { base: url::Url, input: ModuleInput },
+    Classic {
+        source: Arc<String>,
+        label: String,
+        task: Option<ParseTask>,
+    },
+    Module {
+        base: url::Url,
+        input: ModuleInput,
+    },
 }
 
 enum ModuleInput {
@@ -1004,7 +1015,7 @@ impl ScriptPage {
             .map_or_else(Default::default, |(fetch, _)| fetch.preferences());
         realm.install_dom(user_agent, preferences.clone());
         realm
-            .evaluate(include_str!("rtc_signaling.js"))
+            .evaluate_builtin(&crate::js::runtime::scripts::SIGNALING)
             .expect("built-in WebRTC signaling types");
         realm.dom.as_mut().unwrap().character_set = loader.character_set();
         realm.site_permissions.enabled = loader.site_permissions();
@@ -1044,7 +1055,7 @@ impl ScriptPage {
         if let Some((fetch, storage)) = web {
             realm.install_fetch(fetch);
             realm
-                .evaluate(include_str!("xml_http_request.js"))
+                .evaluate_builtin(&crate::js::runtime::scripts::XHR)
                 .expect("built-in XMLHttpRequest definition");
             realm.install_storage(Some(storage));
         } else {
@@ -1077,46 +1088,52 @@ impl ScriptPage {
                 apply_meta_script_policies(document, &mut applied_meta, &mut realm.script_policy);
                 let node = document.node(script);
                 let script_type = node.attribute("type").unwrap_or_default().trim();
-                if node.attribute("src").is_none()
-                    && !realm.script_policy.allows_inline(
-                        &document.text_content(script),
-                        node.attribute("nonce"),
-                        false,
-                    )
+                let src = node.attribute("src");
+                let import_map = script_type.eq_ignore_ascii_case("importmap") && src.is_none();
+                let module = script_type.eq_ignore_ascii_case("module");
+                // Ignore data blocks and legacy fallbacks without copying their contents.
+                if !import_map
+                    && (node.attribute("nomodule").is_some()
+                        || (!module && !classic_javascript(node.attribute("type"))))
                 {
                     return None;
+                }
+                // Check and parse the exact same source, including large inline bundles.
+                let inline = src.is_none().then(|| document.text_content(script));
+                if let Some(source) = inline.as_deref() {
+                    if !realm
+                        .script_policy
+                        .allows_inline(source, node.attribute("nonce"), false)
+                    {
+                        return None;
+                    }
+                    if import_map {
+                        let base = loader.module_base(document);
+                        if let Err(fault) = realm.register_import_map(&base, source) {
+                            let error = realm.public_error(fault);
+                            realm.dom.as_mut().unwrap().errors.push(error);
+                        }
+                        return None;
+                    }
                 }
                 let attributes = ScriptAttributes::from_node(node, false);
-                if script_type.eq_ignore_ascii_case("importmap") && node.attribute("src").is_none()
-                {
-                    let source = document.text_content(script);
+                if module {
                     let base = loader.module_base(document);
-                    if let Err(fault) = realm.register_import_map(&base, &source) {
-                        let error = realm.public_error(fault);
-                        realm.dom.as_mut().unwrap().errors.push(error);
-                    }
-                    return None;
-                }
-                // `nomodule` marks the legacy fallback bundle; it must not run
-                // in a browser that supports module scripts.
-                if node.attribute("nomodule").is_some() {
-                    return None;
-                }
-                if script_type.eq_ignore_ascii_case("module") {
-                    let base = loader.module_base(document);
-                    let input = node.attribute("src").map_or_else(
-                        || ModuleInput::Inline(document.text_content(script)),
-                        |src| ModuleInput::External(src.to_owned(), attributes),
-                    );
+                    let input = match src {
+                        Some(url) => ModuleInput::External(url.to_owned(), attributes),
+                        None => ModuleInput::Inline(inline?),
+                    };
                     deferred.push((script, DeferredPageScript::Module { base, input }));
                     return None;
                 }
-                if !classic_javascript(node.attribute("type")) {
-                    return None;
-                }
                 script_number += 1;
-                let (source, label) = if let Some(url) = node.attribute("src") {
-                    let source = loader.script(document, url, &realm.script_policy, &attributes)?;
+                let (source, label) = if let Some(url) = src {
+                    let source = Arc::new(loader.script(
+                        document,
+                        url,
+                        &realm.script_policy,
+                        &attributes,
+                    )?);
                     let basename = url
                         .split(['?', '#'])
                         .next()
@@ -1129,19 +1146,25 @@ impl ScriptPage {
                         .collect::<String>();
                     let label = format!("script #{script_number}, {basename:?}");
                     if node.attribute("defer").is_some() && node.attribute("async").is_none() {
-                        deferred.push((script, DeferredPageScript::Classic { source, label }));
+                        let task = ParseTask::start(&source, limits.source_bytes);
+                        deferred.push((
+                            script,
+                            DeferredPageScript::Classic {
+                                source,
+                                label,
+                                task,
+                            },
+                        ));
                         return None;
                     }
                     (source, label)
                 } else {
-                    (
-                        document.text_content(script),
-                        format!("inline script #{script_number}"),
-                    )
+                    (Arc::new(inline?), format!("inline script #{script_number}"))
                 };
                 std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
                 let remaining = realm.dom.as_ref().unwrap().script_steps;
                 if remaining > 0 {
+                    let task = ParseTask::start(&source, limits.source_bytes);
                     let styles = loader.styles(&realm.dom.as_ref().unwrap().document);
                     let state = realm.dom.as_mut().unwrap();
                     state.css_resources = styles;
@@ -1151,7 +1174,7 @@ impl ScriptPage {
                     realm.steps = remaining;
                     let errors = realm.microtask_checkpoint();
                     realm.dom.as_mut().unwrap().errors.extend(errors);
-                    realm.evaluate_page_script(script, &source, &label);
+                    realm.evaluate_page_script(script, &source, &label, task);
                     realm.dom.as_mut().unwrap().script_steps = realm.steps;
                 }
                 std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
@@ -1186,13 +1209,25 @@ impl ScriptPage {
             &mut applied_meta,
             &mut realm.script_policy,
         );
-        for (script, pending) in deferred {
+        let mut deferred = deferred.into_iter().peekable();
+        while let Some((script, pending)) = deferred.next() {
             if realm.steps == 0 {
                 break;
             }
+            // Refill a slot when a long list of deferred scripts exceeded the
+            // initial parse window. Only the current script can execute.
+            if let Some((_, DeferredPageScript::Classic { source, task, .. })) = deferred.peek_mut()
+                && task.is_none()
+            {
+                *task = ParseTask::start(source, limits.source_bytes);
+            }
             match pending {
-                DeferredPageScript::Classic { source, label } => {
-                    realm.evaluate_page_script(script, &source, &label);
+                DeferredPageScript::Classic {
+                    source,
+                    label,
+                    task,
+                } => {
+                    realm.evaluate_page_script(script, &source, &label, task);
                 }
                 DeferredPageScript::Module { base, input } => {
                     realm.evaluate_module_element(script, base, input, &mut loader);
@@ -1237,7 +1272,7 @@ impl ScriptPage {
             && realm.script_policy.allows_inline(&source, None, true)
         {
             let handler = format!("window.onload = function(event) {{\n{source}\n}};");
-            realm.evaluate_page_script(body, &handler, "body onload");
+            realm.evaluate_page_script(body, &handler, "body onload", None);
         }
         realm.navigation_milestone("loadEventStart", std::time::Instant::now());
         realm.dispatch_listeners(ObjectId(0), "load", false);
@@ -1836,7 +1871,13 @@ impl Realm {
         self.update_storage_source(Arc::from(url.as_str()));
     }
 
-    fn evaluate_page_script(&mut self, script: NodeId, source: &str, label: &str) {
+    fn evaluate_page_script(
+        &mut self,
+        script: NodeId,
+        source: &str,
+        label: &str,
+        task: Option<ParseTask>,
+    ) {
         if self.allocation_profile.is_some() {
             eprintln!("{label}, allocated {}", self.allocations);
         }
@@ -1848,7 +1889,10 @@ impl Realm {
         let previous = self.dom.as_mut().unwrap().current_script.replace(script);
         self.reset_budget();
         let started = std::time::Instant::now();
-        let result = self.evaluate_script_body(source);
+        let result = self.evaluate_parsed(source, || {
+            task.and_then(ParseTask::finish)
+                .unwrap_or_else(|| super::parser::parse(source))
+        });
         if self.trace_enabled {
             eprintln!(
                 "KAZE_SCRIPT_TIME {:.1}ms {}",
@@ -2006,7 +2050,7 @@ impl Realm {
                     || "dynamically inserted script".to_owned(),
                     |name| format!("dynamically inserted script {name:?}"),
                 );
-                self.evaluate_page_script(id, source, &label);
+                self.evaluate_page_script(id, source, &label, None);
             } else if self.charge(1).is_err() {
                 break;
             }
@@ -2686,7 +2730,7 @@ impl Realm {
         );
         self.install_builtin_method(serializer_prototype, "serializeToString", serialize);
         self.xml_serializer_prototype = Some(serializer_prototype);
-        let _ = self.evaluate(include_str!("dom_character_data.js"));
+        let _ = self.evaluate_builtin(&crate::js::runtime::scripts::CHARACTER_DATA);
         let split_text = self.function_builtin("splitText", 1, Native::Dom(DomMethod::SplitText));
         self.install_builtin_method(text_prototype, "splitText", split_text);
         // Event handler content properties, so `"onclick" in element` mirrors a
@@ -3035,7 +3079,7 @@ impl Realm {
         // Install on Document.prototype only after the native DOM interfaces
         // and backing tree exist. Keep the cursor helper private to this closure.
         let cursor = self.function_builtin("DOM cursor", 3, Native::Dom(DomMethod::LiveCursor));
-        if let Ok(install) = self.evaluate(include_str!("dom_extras.js")) {
+        if let Ok(install) = self.evaluate_builtin(&crate::js::runtime::scripts::DOM) {
             let _ = self.call(install, Value::Undefined, vec![Value::Object(cursor)]);
         }
         self.install_stream_extras();
@@ -7329,6 +7373,50 @@ pub(super) fn dataset_attribute(name: &str) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn large_deferred_scripts_keep_execution_order_and_report_the_right_source() {
+        struct Loader;
+        impl ParserResources for Loader {
+            fn styles(&mut self, _: &Document) -> Resources {
+                Resources::default()
+            }
+            fn script(
+                &mut self,
+                _: &Document,
+                src: &str,
+                _: &ScriptPolicy,
+                _: &ScriptAttributes,
+            ) -> Option<String> {
+                let body = match src {
+                    "first.js" => {
+                        "order.push(document.currentScript.id); Promise.resolve().then(()=>order.push('job'));"
+                    }
+                    "broken.js" => "let = ;",
+                    "last.js" => "order.push(document.currentScript.id);",
+                    _ => return None,
+                };
+                Some(format!("{}{}", " ".repeat(40 * 1024), body))
+            }
+        }
+        let mut page = ScriptPage::parse_with_loader(
+            "<script defer id=first src=first.js></script><script defer src=broken.js></script><script>var order=['inline']</script><script defer id=last src=last.js></script>",
+            Limits::default(),
+            None,
+            None,
+            Viewport::default(),
+            Loader,
+        );
+        assert_eq!(page.errors().len(), 1, "{:?}", page.errors());
+        let error = &page.errors()[0];
+        assert_eq!(error.kind, ErrorKind::Syntax);
+        assert!(error.message.contains("broken.js"));
+        assert!(error.offset.unwrap() >= 40 * 1024);
+        assert_eq!(
+            page.evaluate("order.join(',')").unwrap(),
+            Value::String("inline,first,job,last".into())
+        );
+    }
 
     #[test]
     fn forms_validity_is_live_and_invalid_events_block_native_submission() {

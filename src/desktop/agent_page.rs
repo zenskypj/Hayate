@@ -18,6 +18,8 @@ use crate::{
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Operation {
     Read,
+    Find(String),
+    Outline,
     Click { element: u32, approved: bool },
     Fill { element: u32, value: String },
     Capture,
@@ -42,6 +44,7 @@ pub(super) struct Signal {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Outcome {
     Page(Observation),
+    ReadOnly(String),
     Image(String),
     Done,
     Busy,
@@ -225,6 +228,60 @@ fn viewport(size: Viewport, top: f64) -> Rect {
         width: size.width,
         height: size.height,
     }
+}
+
+pub(super) fn find_text(layout: &LayoutPage, size: Viewport, top: f64, query: String) -> String {
+    let mut matches = super::find::Result {
+        query,
+        ..Default::default()
+    };
+    matches.refresh(layout, viewport(size, top), true);
+    serde_json::json!({"matches_in_viewport": matches.hits.len(), "limited": matches.limited})
+        .to_string()
+}
+
+pub(super) fn outline(page: &Page, layout: &LayoutPage, top: f64) -> String {
+    let document = page.document();
+    let mut headings = Vec::<(NodeId, u8, String)>::new();
+    for (_, fragment) in layout.fragments() {
+        let FragmentKind::Text(paint) = &fragment.kind else {
+            continue;
+        };
+        let Some(node) = fragment.node else { continue };
+        if !paint.searchable || paint.color.3 == 0 || paint.text.trim().is_empty() {
+            continue;
+        }
+        let Some((heading, level)) = std::iter::once(node)
+            .chain(forms::ancestors(document, node))
+            .find_map(|id| {
+                let level = document
+                    .node(id)
+                    .name()?
+                    .strip_prefix('h')?
+                    .parse::<u8>()
+                    .ok()?;
+                (1..=6).contains(&level).then_some((id, level))
+            })
+        else {
+            continue;
+        };
+        if let Some((_, _, text)) = headings.iter_mut().find(|(id, _, _)| *id == heading) {
+            if text.len() < 300 {
+                text.push(' ');
+                text.push_str(&bounded(paint.text.trim(), 100));
+            }
+        } else if headings.len() < 32 {
+            headings.push((heading, level, bounded(paint.text.trim(), 100)));
+        }
+    }
+    serde_json::json!({
+        "headings": headings.into_iter().map(|(id,level,text)| serde_json::json!({
+            "level": level,
+            "text": text,
+            "above_viewport": layout.box_rect(id).is_some_and(|rect| rect.y < top)
+        })).collect::<Vec<_>>()
+    })
+    .to_string()
 }
 
 pub(super) fn observe(

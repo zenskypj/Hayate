@@ -1,6 +1,7 @@
 //! Cookie policy shared by navigations, subresources, and the document's script API.
 
 mod persistence;
+pub(crate) mod service;
 
 use std::{
     cmp::Reverse,
@@ -98,6 +99,7 @@ pub(crate) struct CookieJar {
     contents: Mutex<Contents>,
     persistence: Option<Mutex<persistence::Database>>,
     remote: Option<Arc<dyn Fn(Operation) -> String + Send + Sync>>,
+    shared: Option<service::Client>,
 }
 
 /// Cookie messages cross the renderer boundary; only the desktop owns the jar
@@ -175,35 +177,39 @@ impl CookieJar {
 
     pub(crate) fn remote(callback: impl Fn(Operation) -> String + Send + Sync + 'static) -> Self {
         Self {
-            remote: Some(Arc::new(callback)),
             contents: Mutex::default(),
             persistence: None,
+            remote: Some(Arc::new(callback)),
+            shared: None,
         }
+    }
+
+    pub(crate) fn shared_profile(profile: &std::path::Path) -> std::io::Result<Arc<Self>> {
+        let mut jar = Self::default();
+        jar.shared = Some(service::Client::open(profile)?);
+        Ok(Arc::new(jar))
     }
 
     pub(crate) fn persistent(path: &std::path::Path) -> std::io::Result<Arc<Self>> {
         let (database, contents) = persistence::Database::open(path)?;
-        let jar = Arc::new(Self {
+        Ok(Arc::new(Self {
             contents: Mutex::new(contents),
             persistence: Some(Mutex::new(database)),
             remote: None,
-        });
-        let weak = Arc::downgrade(&jar);
-        std::thread::Builder::new()
-            .name("hayate-cookie-save".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    let Some(jar) = weak.upgrade() else { break };
-                    if let Err(error) = jar.flush() {
-                        eprintln!("Hayate Cookie save: {error}");
-                    }
-                }
-            })?;
-        Ok(jar)
+            shared: None,
+        }))
     }
 
     pub(crate) fn execute(&self, operation: Operation) -> String {
+        if let Some(shared) = &self.shared {
+            return match shared.request(service::Request::Cookie(operation)) {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("Hayate Cookie service: {error}");
+                    String::new()
+                }
+            };
+        }
         if let Some(remote) = &self.remote {
             return remote(operation);
         }
@@ -231,6 +237,11 @@ impl CookieJar {
 
     /// Removes every cookie of the registrable domain the URL belongs to.
     pub(crate) fn clear_site(&self, url: &Url) -> std::io::Result<()> {
+        if let Some(shared) = &self.shared {
+            return shared
+                .request(service::Request::ClearSite(url.clone()))
+                .map(drop);
+        }
         let site = match Site::of(url) {
             Site::Http { domain, .. } => domain,
             Site::Opaque => return Ok(()),
@@ -247,6 +258,9 @@ impl CookieJar {
     }
 
     pub(crate) fn clear_since(&self, since: i64) -> std::io::Result<()> {
+        if let Some(shared) = &self.shared {
+            return shared.request(service::Request::ClearSince(since)).map(drop);
+        }
         // The jar lock serializes clear with network and document.cookie writes.
         let mut contents = self.contents();
         contents.cookies.retain(|entry| entry.created_at < since);
@@ -260,6 +274,9 @@ impl CookieJar {
     }
 
     pub(crate) fn flush(&self) -> std::io::Result<()> {
+        if let Some(shared) = &self.shared {
+            return shared.request(service::Request::Flush).map(drop);
+        }
         if let Some(database) = &self.persistence {
             let contents = self.contents();
             database
@@ -273,7 +290,7 @@ impl CookieJar {
 
 impl Drop for CookieJar {
     fn drop(&mut self) {
-        if let Err(error) = self.flush() {
+        if self.persistence.is_some() && let Err(error) = self.flush() {
             eprintln!("Hayate Cookie save: {error}");
         }
     }

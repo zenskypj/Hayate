@@ -1,7 +1,6 @@
 //! Hayate dialogs keep the decrypted vault scoped to one visit to the manager.
 
 use std::{
-    cell::RefCell,
     ffi::{CStr, c_int, c_void},
     ptr,
     time::{Duration, Instant},
@@ -133,7 +132,9 @@ enum Outcome {
 }
 
 pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
-    let state = unsafe { &*data.cast::<RefCell<State>>() };
+    let Some(state) = super::CallbackTarget::state(data) else {
+        return;
+    };
     let Ok(mut browser) = state.try_borrow_mut() else {
         return;
     };

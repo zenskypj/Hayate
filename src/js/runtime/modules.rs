@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
 };
 
 use crate::browser::script_policy::{ScriptAttributes, ScriptDigests};
@@ -14,9 +14,10 @@ use super::{
     dom::ParserResources,
     parser::{
         Stmt,
-        modules::{self, Export, ImportName},
+        modules::{self, Export, ImportName, Module, ModuleRequest},
     },
     properties::Attributes,
+    scripts::ParseTask,
     symbols::WellKnown,
 };
 
@@ -35,6 +36,10 @@ struct LocalModules<'a> {
 }
 
 impl ParserResources for LocalModules<'_> {
+    fn can_prefetch_modules(&self) -> bool {
+        true
+    }
+
     fn styles(&mut self, _: &crate::html::Document) -> crate::resources::Resources {
         crate::resources::Resources::default()
     }
@@ -72,6 +77,40 @@ impl ParserResources for LocalModules<'_> {
 }
 
 type ModuleId = usize;
+const MAX_MODULE_DEPTH: usize = 128;
+
+type ModuleResponse = (Url, String, ScriptDigests);
+
+struct PrefetchedModule {
+    url: Url,
+    source: Arc<String>,
+    digests: ScriptDigests,
+    parse: Option<ParseTask<Module>>,
+}
+
+impl From<ModuleResponse> for PrefetchedModule {
+    fn from((url, source, digests): ModuleResponse) -> Self {
+        Self {
+            url,
+            source: Arc::new(source),
+            digests,
+            parse: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ModuleGraph {
+    loaded: Vec<ModuleId>,
+    prefetched: HashMap<Url, Result<PrefetchedModule, String>>,
+}
+
+fn dependency_attributes() -> ScriptAttributes {
+    ScriptAttributes {
+        runtime_created: true,
+        ..Default::default()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Binding {
@@ -82,7 +121,7 @@ enum Binding {
 struct Unit {
     scope: ScopeId,
     resource: Option<(Url, ScriptDigests)>,
-    body: Rc<[Stmt]>,
+    body: Arc<[Stmt]>,
     dependencies: Vec<ModuleId>,
     imports: Vec<(ModuleId, ImportName, String)>,
     exports: HashMap<String, Binding>,
@@ -369,17 +408,18 @@ impl Realm {
         attributes: Option<&ScriptAttributes>,
         loader: &mut impl ParserResources,
     ) -> RuntimeResult<ModuleId> {
-        let mut loaded = Vec::new();
+        let mut graph = ModuleGraph::default();
         let entry = if let Some(url) = url {
-            self.load_script_module(url, loader, &mut loaded, 0, attributes)
+            self.load_script_module(url, loader, &mut graph, 0, attributes)
         } else {
             self.prepare_script_module(
                 base,
                 None,
                 source.unwrap_or_default(),
                 None,
+                None,
                 loader,
-                &mut loaded,
+                &mut graph,
                 0,
             )
         };
@@ -389,13 +429,13 @@ impl Realm {
                 // A sibling that loaded successfully can still be used by another entry.
                 self.modules.urls.retain(|_, &mut id| {
                     matches!(self.modules.units[id].state, State::Failed(_))
-                        || !loaded.contains(&id)
+                        || !graph.loaded.contains(&id)
                 });
                 return Err(fault);
             }
         };
-        if let Err(fault) = self.link_modules(&loaded) {
-            for id in loaded {
+        if let Err(fault) = self.link_modules(&graph.loaded) {
+            for id in graph.loaded {
                 self.modules.units[id].state = State::Failed(fault.clone());
             }
             return Err(fault);
@@ -407,14 +447,12 @@ impl Realm {
         &mut self,
         url: Url,
         loader: &mut impl ParserResources,
-        loaded: &mut Vec<ModuleId>,
+        graph: &mut ModuleGraph,
         depth: usize,
         attributes: Option<&ScriptAttributes>,
     ) -> RuntimeResult<ModuleId> {
-        let defaults = ScriptAttributes {
-            runtime_created: true,
-            ..Default::default()
-        };
+        let prefetched = graph.prefetched.remove(&url);
+        let defaults = dependency_attributes();
         let attributes = attributes.unwrap_or(&defaults);
         if !loader.module_allowed(&url, &self.script_policy, attributes) {
             return Err(
@@ -440,11 +478,20 @@ impl Realm {
             }
             return Ok(id);
         }
-        if depth >= 128 {
+        if depth >= MAX_MODULE_DEPTH {
             return Err(Error::new(ErrorKind::Limit, "module dependency depth exceeded").into());
         }
-        let (final_url, source, digests) = loader
-            .module(&url, &self.script_policy, attributes)
+        let fetched = prefetched.unwrap_or_else(|| {
+            loader
+                .module(&url, &self.script_policy, attributes)
+                .map(PrefetchedModule::from)
+        });
+        let PrefetchedModule {
+            url: final_url,
+            source,
+            digests,
+            parse,
+        } = fetched
             .map_err(|error| Error::new(ErrorKind::Type, format!("module {url}: {error}")))?;
         let digests = if let Some(&id) = self.modules.urls.get(&final_url) {
             let (_, cached) = self.modules.units[id].resource.as_ref().unwrap();
@@ -475,8 +522,9 @@ impl Realm {
             Some(url),
             &source,
             Some(digests),
+            parse,
             loader,
-            loaded,
+            graph,
             depth,
         )
     }
@@ -487,8 +535,9 @@ impl Realm {
         requested: Option<Url>,
         source: &str,
         digests: Option<ScriptDigests>,
+        parse: Option<ParseTask<Module>>,
         loader: &mut impl ParserResources,
-        loaded: &mut Vec<ModuleId>,
+        graph: &mut ModuleGraph,
         depth: usize,
     ) -> RuntimeResult<ModuleId> {
         self.charge(1 + source.len() / 16)?;
@@ -503,10 +552,13 @@ impl Realm {
                 Error::new(ErrorKind::Limit, "module source exceeds the byte limit").into(),
             );
         }
-        let module = modules::parse(source).map_err(|mut error| {
-            error.message.push_str(&format!(" ({base})"));
-            error
-        })?;
+        let module = parse
+            .and_then(ParseTask::finish)
+            .unwrap_or_else(|| modules::parse(source))
+            .map_err(|mut error| {
+                error.message.push_str(&format!(" ({base})"));
+                error
+            })?;
         let scope = self.scope(0, Some(Value::Undefined))?;
         self.scopes[scope].captured = true;
         self.scopes[scope].variable_scope = scope;
@@ -518,7 +570,7 @@ impl Realm {
         }
         self.instantiate(scope, &module.body, true)?;
         let id = self.modules.units.len();
-        loaded.push(id);
+        graph.loaded.push(id);
         self.modules.units.push(Unit {
             scope,
             resource: digests.map(|digests| (base.clone(), digests)),
@@ -537,7 +589,7 @@ impl Realm {
             self.modules.urls.insert(base.clone(), id);
         }
         let result: RuntimeResult<()> = (|| {
-            for request in module.requests {
+            for (index, request) in module.requests.iter().enumerate() {
                 if let Some((key, _)) = request.attributes.first() {
                     return Err(Error::new(
                         ErrorKind::Syntax,
@@ -548,7 +600,10 @@ impl Realm {
                     )
                     .into());
                 }
-                self.module_dependency(id, &base, &request.specifier, loader, loaded, depth)?;
+                if depth + 1 < MAX_MODULE_DEPTH {
+                    self.prefetch_sibling_modules(&base, &module.requests[index..], loader, graph);
+                }
+                self.module_dependency(id, &base, &request.specifier, loader, graph, depth)?;
             }
             for request in module.imports {
                 let dependency = self.module_dependency(
@@ -556,7 +611,7 @@ impl Realm {
                     &base,
                     &request.request.specifier,
                     loader,
-                    loaded,
+                    graph,
                     depth,
                 )?;
                 self.modules.units[id].imports.extend(
@@ -588,7 +643,7 @@ impl Realm {
                     } => {
                         self.duplicate_export(id, &name)?;
                         let dependency =
-                            self.module_dependency(id, &base, &source, loader, loaded, depth)?;
+                            self.module_dependency(id, &base, &source, loader, graph, depth)?;
                         match import {
                             ImportName::Named(imported) => {
                                 self.modules.units[id]
@@ -604,7 +659,7 @@ impl Realm {
                     }
                     Export::Star(source) => {
                         let dependency =
-                            self.module_dependency(id, &base, &source, loader, loaded, depth)?;
+                            self.module_dependency(id, &base, &source, loader, graph, depth)?;
                         self.modules.units[id].stars.push(dependency);
                     }
                 }
@@ -617,13 +672,86 @@ impl Realm {
         result.map(|()| id)
     }
 
+    fn prefetch_sibling_modules(
+        &self,
+        base: &Url,
+        requests: &[ModuleRequest],
+        loader: &mut impl ParserResources,
+        graph: &mut ModuleGraph,
+    ) {
+        if requests.len() < 2
+            || !graph.prefetched.is_empty()
+            || !loader.can_prefetch_modules()
+            || crate::diagnostics::enabled()
+        {
+            return;
+        }
+        let attributes = dependency_attributes();
+        let resolve = |request: &ModuleRequest| {
+            if !request.attributes.is_empty() {
+                return None;
+            }
+            resolve_specifier(&self.modules.maps, base, &request.specifier)
+                .filter(|url| loader.module_allowed(url, &self.script_policy, &attributes))
+        };
+        let Some(first) = resolve(&requests[0]) else {
+            return;
+        };
+        if self.modules.urls.contains_key(&first) {
+            return;
+        }
+        let Some(second) = requests[1..]
+            .iter()
+            .map_while(resolve)
+            .find(|url| *url != first && !self.modules.urls.contains_key(url))
+        else {
+            return;
+        };
+
+        // Stage only two siblings. Consume their results through the ordinary
+        // depth-first traversal so fetch and parse failures surface in graph order.
+        for url in [first, second] {
+            if graph
+                .prefetched
+                .values()
+                .any(|entry| entry.as_ref().is_ok_and(|resource| resource.url == url))
+            {
+                break;
+            }
+            let resource = loader
+                .module(&url, &self.script_policy, &attributes)
+                .map(|response| {
+                    let mut resource = PrefetchedModule::from(response);
+                    let staged = graph
+                        .prefetched
+                        .values()
+                        .any(|entry| entry.as_ref().is_ok_and(|other| other.url == resource.url));
+                    if !staged && !self.modules.urls.contains_key(&resource.url) {
+                        resource.parse = ParseTask::with_parser(
+                            Arc::clone(&resource.source),
+                            self.limits.source_bytes,
+                            modules::parse,
+                        );
+                    }
+                    resource
+                });
+            let parsing = resource
+                .as_ref()
+                .is_ok_and(|resource| resource.parse.is_some());
+            graph.prefetched.insert(url, resource);
+            if !parsing {
+                break;
+            }
+        }
+    }
+
     fn module_dependency(
         &mut self,
         owner: ModuleId,
         base: &Url,
         specifier: &str,
         loader: &mut impl ParserResources,
-        loaded: &mut Vec<ModuleId>,
+        graph: &mut ModuleGraph,
         depth: usize,
     ) -> RuntimeResult<ModuleId> {
         let url = resolve_specifier(&self.modules.maps, base, specifier).ok_or_else(|| {
@@ -632,7 +760,7 @@ impl Realm {
                 format!("cannot resolve module specifier {specifier:?}"),
             )
         })?;
-        let id = self.load_script_module(url, loader, loaded, depth + 1, None)?;
+        let id = self.load_script_module(url, loader, graph, depth + 1, None)?;
         if !self.modules.units[owner].dependencies.contains(&id) {
             self.modules.units[owner].dependencies.push(id);
         }
@@ -704,7 +832,7 @@ impl Realm {
                 self.evaluate_module(dependency)?;
             }
             let unit = &self.modules.units[id];
-            let body = Rc::clone(&unit.body);
+            let body = Arc::clone(&unit.body);
             match self.execute_list(unit.scope, &body)? {
                 Completion::Normal(_) => Ok(()),
                 _ => unreachable!("module body completed with an invalid control flow"),

@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -13,6 +13,7 @@ use url::Url;
 use crate::{
     css::{MediaQueries, Viewport, image_source_size},
     html::{Document, Node, NodeId},
+    layout::{LayoutPage, Rect},
     resources::{RasterImage, Resources},
 };
 
@@ -27,6 +28,8 @@ type ImageResult = (usize, Option<RasterImage>);
 
 pub(super) struct PendingImages {
     jobs: Arc<Vec<ImageJob>>,
+    queue: Arc<Mutex<Vec<usize>>>,
+    bounds: Vec<(usize, Rect)>,
     results: mpsc::Receiver<ImageResult>,
     cancel: Arc<AtomicBool>,
     pixels: u64,
@@ -52,12 +55,13 @@ impl PendingImages {
             .sum();
         let jobs = Arc::new(jobs);
         let cancel = Arc::new(AtomicBool::new(false));
-        let next = Arc::new(AtomicUsize::new(0));
+        let queue = Arc::new(Mutex::new((0..jobs.len()).rev().collect::<Vec<_>>()));
         let deadline = Instant::now() + Duration::from_secs(15);
         let (sender, results) = mpsc::sync_channel(WORKERS);
         for _ in 0..WORKERS.min(jobs.len()) {
             let sender = sender.clone();
-            let (jobs, cancel, next) = (Arc::clone(&jobs), Arc::clone(&cancel), Arc::clone(&next));
+            let (jobs, cancel, queue) =
+                (Arc::clone(&jobs), Arc::clone(&cancel), Arc::clone(&queue));
             let (network, initiator, rules) = (
                 load.network.clone(),
                 load.initiator.clone(),
@@ -67,15 +71,15 @@ impl PendingImages {
                 .name("hayate-image".into())
                 .spawn(move || {
                     while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(((urls, referrer), _)) = jobs.get(index) else {
+                        let Some(index) = queue.lock().unwrap().pop() else {
                             break;
                         };
+                        let ((urls, referrer), _) = &jobs[index];
                         let mut loading = Load::new(&network, &cancel, initiator.clone(), false);
                         loading.image_referrer = *referrer;
                         loading.rules = Arc::clone(&rules);
                         loading.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-                        loading.requests_left = 12;
+                        loading.requests_left.store(12, Ordering::Relaxed);
                         let image = urls.iter().find_map(|url| {
                             if cancel.load(Ordering::Relaxed) || Instant::now() >= loading.deadline
                             {
@@ -95,10 +99,56 @@ impl PendingImages {
         }
         Some(Self {
             jobs,
+            queue,
+            bounds: Vec::new(),
             results,
             cancel,
             pixels,
         })
+    }
+
+    fn update_bounds(&mut self, layout: &LayoutPage) {
+        let remaining = self.queue.lock().unwrap().clone();
+        self.bounds.clear();
+        if remaining.len() < 2 {
+            return;
+        }
+        let mut by_node = HashMap::new();
+        for index in remaining {
+            for &(node, _) in &self.jobs[index].1 {
+                if node != Document::ROOT {
+                    by_node.insert(node, index);
+                }
+            }
+        }
+        for (rect, fragment) in layout.fragments() {
+            if let Some(id) = fragment.node
+                && let Some(index) = by_node.remove(&id)
+            {
+                self.bounds.push((index, rect));
+                if by_node.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn prioritize(&self, viewport: Rect) {
+        if self.bounds.is_empty() {
+            return;
+        }
+        let mut visible = vec![false; self.jobs.len()];
+        for &(index, rect) in &self.bounds {
+            if rect.intersection(viewport).is_some() {
+                visible[index] = true;
+            }
+        }
+        // Workers pop from the end. Preserve source order within each group,
+        // including when scrolling back past an earlier priority change.
+        self.queue
+            .lock()
+            .unwrap()
+            .sort_unstable_by_key(|&index| (visible[index], std::cmp::Reverse(index)));
     }
 
     fn apply(&mut self, assets: &mut Resources, (index, image): ImageResult) -> bool {
@@ -145,6 +195,27 @@ impl PendingImages {
                 Err(mpsc::TryRecvError::Empty) => return (changed, false),
                 Err(mpsc::TryRecvError::Disconnected) => return (changed, true),
             }
+        }
+    }
+}
+
+impl super::Page {
+    pub(crate) fn prioritize_images(
+        &mut self,
+        layout: Option<&LayoutPage>,
+        size: Viewport,
+        scroll: f64,
+    ) {
+        if let Some(batch) = &mut self.pending_images {
+            if let Some(layout) = layout {
+                batch.update_bounds(layout);
+            }
+            batch.prioritize(Rect {
+                y: scroll,
+                width: size.width,
+                height: size.height,
+                ..Rect::default()
+            });
         }
     }
 }
@@ -352,6 +423,49 @@ pub(super) fn data_image(source: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_prioritizes_visible_images_without_requeueing_started_jobs() {
+        let doc = crate::html::parse(
+            "<style>img{display:block;width:40px;height:200px}</style><img id=a><img id=b><img id=c>",
+        );
+        let jobs = ["a", "b", "c"].map(|id| {
+            (
+                (Vec::new(), Policy::None),
+                vec![(doc.element_by_id(id).unwrap(), false)],
+            )
+        });
+        let mut batch = PendingImages {
+            jobs: Arc::new(jobs.into()),
+            queue: Arc::new(Mutex::new(vec![2, 1, 0])),
+            bounds: Vec::new(),
+            results: mpsc::channel().1,
+            cancel: Arc::default(),
+            pixels: 0,
+        };
+        let size = Viewport {
+            width: 320.0,
+            height: 100.0,
+        };
+        let layout = crate::layout::layout(
+            &doc,
+            size,
+            &mut crate::raster::RasterMeasurer::new().unwrap(),
+        );
+        batch.update_bounds(&layout);
+        let mut viewport = Rect {
+            y: 450.0,
+            width: size.width,
+            height: size.height,
+            ..Rect::default()
+        };
+        batch.prioritize(viewport);
+        assert_eq!(batch.queue.lock().unwrap().pop(), Some(2));
+        viewport.y = 250.0;
+        batch.prioritize(viewport);
+        assert_eq!(batch.queue.lock().unwrap().pop(), Some(1));
+        assert_eq!(*batch.queue.lock().unwrap(), vec![0]);
+    }
 
     #[test]
     fn media_and_sizes_select_a_picture_source_with_fallbacks() {

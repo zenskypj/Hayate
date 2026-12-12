@@ -16,6 +16,7 @@ mod https;
 mod images;
 mod inline_frames;
 mod internal;
+mod interruptible;
 pub(crate) use internal::escape_markup;
 mod paint_resources;
 pub(crate) mod permissions;
@@ -541,7 +542,7 @@ impl Page {
     }
 
     pub(crate) fn observes_intersections(&self) -> bool {
-        self.document.observes_intersections()
+        self.pending_images.is_some() || self.document.observes_intersections()
     }
 
     pub(crate) fn intersection_sample_delay(&self) -> Option<Duration> {
@@ -809,6 +810,7 @@ pub struct Network {
     viewport: crate::css::Viewport,
     isolate_images: bool,
     isolate_stylesheets: bool,
+    interactive: bool,
     progressive_images: bool,
     extension_rules: Option<Arc<ProfileRules>>,
     preferences: Option<Arc<Settings>>,
@@ -838,6 +840,7 @@ impl Default for Network {
             viewport: crate::css::Viewport::default(),
             isolate_images: false,
             isolate_stylesheets: false,
+            interactive: false,
             progressive_images: false,
             extension_rules: None,
             preferences: None,
@@ -956,7 +959,8 @@ impl Network {
         self.with_isolated_images()
     }
 
-    pub(crate) fn with_progressive_images(mut self) -> Self {
+    pub(crate) fn with_interactive_loading(mut self) -> Self {
+        self.interactive = true;
         self.progressive_images = true;
         self
     }
@@ -1305,7 +1309,7 @@ impl Network {
                 )));
             }
         }
-        let response = loading.read(opened)?;
+        let response = loading.read(kind, opened)?;
         if he_results {
             let settings = self.preferences();
             let markup = hesearch::results(&response, &settings);
@@ -1674,7 +1678,7 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn can_load_external_scripts(&self) -> bool {
-        self.loading.requests_left != 0
+        self.loading.requests_left.load(Ordering::Relaxed) != 0
             && self
                 .loading
                 .deadline
@@ -1711,6 +1715,14 @@ impl ParserResources for PageResources<'_, '_> {
 
     fn module_base(&self, document: &Document) -> Url {
         document_base(document, self.url)
+    }
+
+    fn can_prefetch_modules(&self) -> bool {
+        // Background extension callbacks may observe and modify request order.
+        self.loading
+            .filter
+            .as_ref()
+            .is_none_or(|filter| filter.is_empty())
     }
 
     fn module_allowed(
@@ -1882,7 +1894,7 @@ struct Load<'a> {
     filter: Option<crate::js::ExtensionRequestFilter>,
     deadline: Instant,
     cancel: &'a AtomicBool,
-    requests_left: usize,
+    requests_left: Arc<AtomicUsize>,
     site: Option<Site>,
     initiator: Option<Url>,
     rules: Arc<Rules>,
@@ -1903,7 +1915,7 @@ impl<'a> Load<'a> {
             filter: None,
             cancel,
             deadline: Instant::now() + Duration::from_secs(20),
-            requests_left: 64,
+            requests_left: Arc::new(AtomicUsize::new(64)),
             site: initiator.as_ref().map(Site::of),
             initiator,
             rules: network.extension_rules(refresh_rules),
@@ -1934,7 +1946,7 @@ impl<'a> Load<'a> {
         post: Option<submission::Post>,
     ) -> Result<Response, LoadError> {
         let opened = self.open(url, kind, secure, post, false, None)?;
-        self.read(opened)
+        self.read(kind, opened)
     }
 
     fn fetch_script(
@@ -1953,7 +1965,7 @@ impl<'a> Load<'a> {
             false,
             Some((document, policy, attributes)),
         )?;
-        self.read(opened)
+        self.read(kind, opened)
     }
 
     fn open(
@@ -2053,7 +2065,11 @@ impl<'a> Load<'a> {
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(LoadError::UnsupportedScheme);
             }
-            self.requests_left = self.requests_left.checked_sub(1).ok_or(LoadError::Budget)?;
+            self.requests_left
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .map_err(|_| LoadError::Budget)?;
             let duration = self
                 .deadline
                 .checked_duration_since(Instant::now())
@@ -2141,7 +2157,7 @@ impl<'a> Load<'a> {
             let mut from_cache = matches!(cached, cache::Lookup::Fresh(_));
             let mut response = if let cache::Lookup::Fresh(value) = &cached {
                 value.response()
-            } else if let Some(post) = &post {
+            } else if let Some(post) = &mut post {
                 let mut request = agent
                     .post(fetch_url)
                     .config()
@@ -2172,9 +2188,11 @@ impl<'a> Load<'a> {
                 if !cookies.is_empty() {
                     request = request.header("Cookie", cookies.as_str());
                 }
-                request
-                    .send(post.body.as_slice())
-                    .map_err(transport_error)?
+                let body = std::mem::take(&mut post.body);
+                let (result, body) =
+                    self.io(kind, move |_| (request.send(body.as_slice()), body))?;
+                post.body = body;
+                result.map_err(transport_error)?
             } else {
                 let mut request = agent
                     .get(fetch_url)
@@ -2221,7 +2239,8 @@ impl<'a> Load<'a> {
                         request = request.header(name, value);
                     }
                 }
-                request.call().map_err(transport_error)?
+                self.io(kind, move |_| request.call())?
+                    .map_err(transport_error)?
             };
             if response.status().as_u16() == 304
                 && let cache::Lookup::Stale(value) = &cached
@@ -2298,30 +2317,34 @@ impl<'a> Load<'a> {
         Err(LoadError::Redirect)
     }
 
-    fn read(&self, mut opened: Opened) -> Result<Response, LoadError> {
-        const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+    fn read(&self, kind: Kind, mut opened: Opened) -> Result<Response, LoadError> {
+        let deadline = self.deadline;
+        let (opened, data) = self.io(kind, move |cancel| -> Result<_, LoadError> {
+            const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+            let mut reader = opened.body.body_mut().as_reader();
+            let mut data = Vec::new();
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(LoadError::Cancelled);
+                }
+                if Instant::now() > deadline {
+                    return Err(LoadError::Budget);
+                }
+                let read = reader.read(&mut buffer).map_err(ureq::Error::Io)?;
+                if read == 0 {
+                    break;
+                }
+                if read > MAX_RESPONSE_BYTES - data.len() {
+                    return Err(LoadError::Budget);
+                }
+                data.try_reserve(read)
+                    .map_err(|error| ureq::Error::Io(std::io::Error::other(error)))?;
+                data.extend_from_slice(&buffer[..read]);
+            }
+            Ok((opened, data))
+        })??;
         let response_headers = opened.body.headers().clone();
-        let mut reader = opened.body.body_mut().as_reader();
-        let mut data = Vec::new();
-        let mut buffer = [0; 16 * 1024];
-        loop {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(LoadError::Cancelled);
-            }
-            if Instant::now() > self.deadline {
-                return Err(LoadError::Budget);
-            }
-            let read = reader.read(&mut buffer).map_err(ureq::Error::Io)?;
-            if read == 0 {
-                break;
-            }
-            if read > MAX_RESPONSE_BYTES - data.len() {
-                return Err(LoadError::Budget);
-            }
-            data.try_reserve(read)
-                .map_err(|error| ureq::Error::Io(std::io::Error::other(error)))?;
-            data.extend_from_slice(&buffer[..read]);
-        }
         if let Some(request) = &opened.cache_request {
             self.network
                 .cache
@@ -2491,6 +2514,7 @@ impl<'a> Load<'a> {
                 sheets.insert(url.clone(), Some(sheet.clone()));
             }
         }
+        self.parallel_stylesheets(&pending, &mut sheets, encoding, secure);
         for (id, source) in &pending {
             if self.cancel.load(Ordering::Relaxed) || self.deadline <= Instant::now() {
                 break;
@@ -2811,6 +2835,52 @@ mod loading_tests {
     }
 
     #[test]
+    fn progressive_linked_sheets_overlap_and_reuse_duplicate_urls() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            let body = "<!doctype html><link rel=stylesheet href=/a><link rel=stylesheet href=/b><link rel=stylesheet href=/a><p>test";
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            // Neither request may depend on the other response.
+            let mut streams = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let len = stream.read(&mut buf).unwrap();
+                streams.push((
+                    String::from_utf8_lossy(&buf[..len])
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .to_owned(),
+                    stream,
+                ));
+            }
+            streams.sort_by_key(|(path, _)| path.clone());
+            assert_eq!(streams[0].0, "/a");
+            assert_eq!(streams[1].0, "/b");
+            for (_, mut stream) in streams.into_iter().rev() {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 12\r\nConnection: close\r\n\r\np{{color:red}}").unwrap();
+            }
+        });
+        let page = Network::default()
+            .with_interactive_loading()
+            .load(address, &AtomicBool::new(false))
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(page.resources.styles.len(), 3);
+        let mut sheets = page
+            .document()
+            .walk(Document::ROOT)
+            .filter(|(_, node)| node.name() == Some("link"))
+            .map(|(id, _)| &page.resources.styles[&id].sheet);
+        assert!(Arc::ptr_eq(sheets.next().unwrap(), sheets.last().unwrap()));
+    }
+
+    #[test]
     fn progressive_pages_apply_images_after_the_document_is_available() {
         use std::{io::Write, net::TcpListener};
 
@@ -2839,7 +2909,7 @@ mod loading_tests {
         });
         let cancel = AtomicBool::new(false);
         let mut page = Network::default()
-            .with_progressive_images()
+            .with_interactive_loading()
             .load(address, &cancel)
             .unwrap();
         server.join().unwrap();
@@ -2876,7 +2946,7 @@ mod loading_tests {
             posted: false,
             cache_request: None,
         };
-        let response = load.read(opened).unwrap();
+        let response = load.read(Kind::Document, opened).unwrap();
         assert_eq!(response.data.len(), size);
         assert_eq!(response.data.last(), Some(&b'z'));
     }
@@ -2888,14 +2958,17 @@ mod loading_tests {
         let load = Load::new(&network, &cancel, None, false);
         let stream = std::io::repeat(b'x').take(65 * 1024 * 1024);
         let body = ureq::Body::builder().reader(stream);
-        let response = load.read(Opened {
-            url: Url::parse("https://example.org/large").unwrap(),
-            status: 200,
-            media: Media::parse("text/html"),
-            body: ureq::http::Response::new(body),
-            posted: false,
-            cache_request: None,
-        });
+        let response = load.read(
+            Kind::Document,
+            Opened {
+                url: Url::parse("https://example.org/large").unwrap(),
+                status: 200,
+                media: Media::parse("text/html"),
+                body: ureq::http::Response::new(body),
+                posted: false,
+                cache_request: None,
+            },
+        );
         assert!(matches!(response, Err(LoadError::Budget)));
     }
 

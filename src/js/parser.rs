@@ -1,7 +1,7 @@
 pub(super) mod modules;
 use std::{
     collections::{HashSet, VecDeque},
-    rc::Rc,
+    sync::Arc,
 };
 
 use super::{
@@ -35,13 +35,13 @@ pub(super) struct Declarator {
 #[derive(Clone, Debug)]
 pub(super) struct Parameter {
     pub pattern: ParameterPattern,
-    pub default: Option<Rc<Expr>>,
+    pub default: Option<Arc<Expr>>,
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum ParameterPattern {
     Name(String),
-    Object(Vec<(Rc<Expr>, Parameter)>, Option<String>),
+    Object(Vec<(Arc<Expr>, Parameter)>, Option<String>),
     Array(Vec<Option<Parameter>>, Option<String>),
 }
 
@@ -87,7 +87,7 @@ pub(super) struct Function {
     pub offset: usize,
     pub parameters: Vec<Parameter>,
     pub rest: Option<ParameterPattern>,
-    pub body: Rc<[Stmt]>,
+    pub body: Arc<[Stmt]>,
     pub arrow: bool,
     pub constructible: bool,
     pub needs_arguments: bool,
@@ -114,7 +114,7 @@ pub(super) enum Suspension {
 pub(super) struct Class {
     pub name: Option<String>,
     pub heritage: Option<Box<Expr>>,
-    pub constructor: Option<Rc<Function>>,
+    pub constructor: Option<Arc<Function>>,
     pub elements: Vec<ClassElement>,
 }
 
@@ -128,8 +128,8 @@ pub(super) struct ClassElement {
 #[derive(Clone, Debug)]
 pub(super) enum ClassElementValue {
     Method(Function, Option<bool>),
-    Field(Option<Rc<Expr>>),
-    StaticBlock(Rc<[Stmt]>),
+    Field(Option<Arc<Expr>>),
+    StaticBlock(Arc<[Stmt]>),
 }
 
 #[derive(Clone, Debug)]
@@ -156,12 +156,12 @@ pub(super) enum Stmt {
     Empty,
     Expression(Expr),
     Bindings(BindingKind, Vec<Declarator>),
-    Function(Rc<Function>),
-    Block(Rc<[Stmt]>),
+    Function(Arc<Function>),
+    Block(Arc<[Stmt]>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
     DoWhile(Expr, Box<Stmt>),
-    Switch(Expr, Vec<(Option<Expr>, usize)>, Rc<[Stmt]>),
+    Switch(Expr, Vec<(Option<Expr>, usize)>, Arc<[Stmt]>),
     For {
         initializer: Option<Box<Stmt>>,
         condition: Option<Expr>,
@@ -177,9 +177,9 @@ pub(super) enum Stmt {
     Continue(Option<u32>),
     Throw(Expr),
     Try {
-        body: Rc<[Stmt]>,
-        catch: Option<(Option<String>, Rc<[Stmt]>)>,
-        finally: Option<Rc<[Stmt]>>,
+        body: Arc<[Stmt]>,
+        catch: Option<(Option<String>, Arc<[Stmt]>)>,
+        finally: Option<Arc<[Stmt]>>,
     },
 }
 
@@ -188,7 +188,8 @@ pub(super) enum Expr {
     Number(f64),
     BigInt(super::BigInt),
     String(JsString),
-    RegExp(super::runtime::regexp::Pattern),
+    // Keep uncommon, large payloads out of every expression node.
+    RegExp(Box<super::runtime::regexp::Pattern>),
     Boolean(bool),
     Null,
     This,
@@ -202,15 +203,15 @@ pub(super) enum Expr {
     Spread(Box<Expr>),
     Array(Vec<Option<Expr>>),
     Object(Vec<(Expr, Property)>),
-    Function(Rc<Function>),
-    Class(Class),
+    Function(Arc<Function>),
+    Class(Box<Class>),
     SuperCall(Vec<Expr>),
     SuperMember(Box<Expr>),
     Member(Box<Expr>, Box<Expr>, usize),
     Call(Box<Expr>, Vec<Expr>, usize),
     OptionalChain(Box<Expr>, Vec<ChainPart>),
-    Template(Rc<Template>),
-    TaggedTemplate(Box<Expr>, Rc<Template>),
+    Template(Arc<Template>),
+    TaggedTemplate(Box<Expr>, Arc<Template>),
     Construct(Box<Expr>, Vec<Expr>, usize),
     Unary(Op, Box<Expr>),
     Suspend(Suspension, Box<Expr>),
@@ -249,17 +250,17 @@ struct Context {
     label_base: usize,
 }
 
-pub(super) fn parse(source: &str) -> Result<Rc<[Stmt]>, Error> {
+pub(super) fn parse(source: &str) -> Result<Arc<[Stmt]>, Error> {
     parse_script(source).map(|(statements, _)| statements)
 }
 
-pub(super) fn parse_script(source: &str) -> Result<(Rc<[Stmt]>, bool), Error> {
+pub(super) fn parse_script(source: &str) -> Result<(Arc<[Stmt]>, bool), Error> {
     let mut parser = Parser::new(source);
     let (statements, strict) = parser.directive_statements(Context::default(), false)?;
     Ok((statements.into(), strict))
 }
 
-pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Rc<Function>, Error> {
+pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc<Function>, Error> {
     let formal_source = format!("({parameters}\n)");
     let mut formal = Parser::new(&formal_source);
     formal.new_target_allowed = true;
@@ -285,7 +286,7 @@ pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Rc<
         }
         body.check_strict_parameters(&parameters, rest.as_ref())?;
     }
-    Ok(Rc::new(Function {
+    Ok(Arc::new(Function {
         name: Some("anonymous".into()),
         offset: 0,
         parameters,
@@ -364,8 +365,10 @@ impl<'a> Parser<'a> {
     }
 
     fn current(&mut self) -> &Token {
-        self.look(0)
-            .expect("the lexer always supplies a current token")
+        if self.tokens.is_empty() {
+            self.tokens.push_back(self.lexer.token());
+        }
+        self.tokens.front().unwrap()
     }
 
     fn look(&mut self, distance: usize) -> Option<&Token> {
@@ -441,7 +444,15 @@ impl<'a> Parser<'a> {
     }
 
     fn eat(&mut self, text: &str) -> bool {
-        if self.punct(text) || self.word(text) {
+        let matched = match &self.current().kind {
+            Kind::Punct(value) => *value == text,
+            Kind::Word {
+                value,
+                escaped: false,
+            } => value == text,
+            _ => false,
+        };
+        if matched {
             self.bump();
             true
         } else {
@@ -560,14 +571,14 @@ impl<'a> Parser<'a> {
         Ok((statements, use_strict))
     }
 
-    fn function_block(&mut self, context: Context) -> Result<(Rc<[Stmt]>, bool), Error> {
+    fn function_block(&mut self, context: Context) -> Result<(Arc<[Stmt]>, bool), Error> {
         self.expect("{")?;
         let (statements, use_strict) = self.directive_statements(context, true)?;
         self.expect("}")?;
         Ok((statements.into(), use_strict))
     }
 
-    fn block(&mut self, context: Context) -> Result<Rc<[Stmt]>, Error> {
+    fn block(&mut self, context: Context) -> Result<Arc<[Stmt]>, Error> {
         self.expect("{")?;
         let statements = self.statements(context, true)?;
         self.expect("}")?;
@@ -614,7 +625,7 @@ impl<'a> Parser<'a> {
                 BindingKind::Let,
                 vec![Declarator {
                     pattern: ParameterPattern::Name(name),
-                    init: Some(Expr::Class(class)),
+                    init: Some(Expr::Class(Box::new(class))),
                 }],
             ));
         }
@@ -1051,7 +1062,7 @@ impl<'a> Parser<'a> {
         kind: FunctionKind,
         parameters: &[Parameter],
         rest: Option<&ParameterPattern>,
-    ) -> Result<Rc<[Stmt]>, Error> {
+    ) -> Result<Arc<[Stmt]>, Error> {
         let previous = std::mem::replace(&mut self.function_kind, kind);
         let allowed = std::mem::replace(&mut self.new_target_allowed, true);
         let strict_before = self.strict;
@@ -1073,7 +1084,7 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
-    fn function(&mut self, needs_name: bool, kind: FunctionKind) -> Result<Rc<Function>, Error> {
+    fn function(&mut self, needs_name: bool, kind: FunctionKind) -> Result<Arc<Function>, Error> {
         let previous = self.super_context.take();
         let previous_kind = std::mem::replace(&mut self.function_kind, FunctionKind::Ordinary);
         let allowed = std::mem::replace(&mut self.new_target_allowed, true);
@@ -1096,7 +1107,7 @@ impl<'a> Parser<'a> {
         &mut self,
         needs_name: bool,
         kind: FunctionKind,
-    ) -> Result<Rc<Function>, Error> {
+    ) -> Result<Arc<Function>, Error> {
         let offset = self.token_offset();
         let arguments_references = self.arguments_references;
         let name = if needs_name || !self.punct("(") {
@@ -1127,7 +1138,7 @@ impl<'a> Parser<'a> {
             }
             self.check_strict_parameters(&parameters, rest.as_ref())?;
         }
-        Ok(Rc::new(Function {
+        Ok(Arc::new(Function {
             name,
             offset,
             parameters,
@@ -1310,7 +1321,7 @@ impl<'a> Parser<'a> {
                         let result = parser.expression(2);
                         parser.super_context = previous;
                         parser.forbid_arguments = forbid_arguments;
-                        Some(Rc::new(result?))
+                        Some(Arc::new(result?))
                     } else {
                         None
                     };
@@ -1358,7 +1369,7 @@ impl<'a> Parser<'a> {
                 parser.static_block = static_block;
                 let function = result?;
                 if is_constructor {
-                    constructor = Some(Rc::new(function));
+                    constructor = Some(Arc::new(function));
                 } else {
                     elements.push(ClassElement {
                         key,
@@ -1484,7 +1495,7 @@ impl<'a> Parser<'a> {
                         shorthand.ok_or_else(|| parser.error("expected a binding name"))?,
                     )
                 };
-                properties.push((Rc::new(key), parser.parameter_default(pattern)?));
+                properties.push((Arc::new(key), parser.parameter_default(pattern)?));
                 if !parser.eat(",") {
                     break;
                 }
@@ -1496,7 +1507,7 @@ impl<'a> Parser<'a> {
 
     fn parameter_default(&mut self, pattern: ParameterPattern) -> Result<Parameter, Error> {
         let default = if self.eat("=") {
-            Some(Rc::new(self.expression(2)?))
+            Some(Arc::new(self.expression(2)?))
         } else {
             None
         };
@@ -1844,7 +1855,7 @@ impl<'a> Parser<'a> {
         start: Kind,
         mut offset: usize,
         tagged: bool,
-    ) -> Result<Rc<Template>, Error> {
+    ) -> Result<Arc<Template>, Error> {
         let mut kind = start;
         let mut chunks = Vec::new();
         let mut substitutions = Vec::new();
@@ -1859,7 +1870,7 @@ impl<'a> Parser<'a> {
             }
             chunks.push(chunk);
             if tail {
-                return Ok(Rc::new(Template {
+                return Ok(Arc::new(Template {
                     chunks,
                     substitutions,
                 }));
@@ -1919,7 +1930,7 @@ impl<'a> Parser<'a> {
             if use_strict {
                 self.check_strict_parameters(&parameters, rest.as_ref())?;
             }
-            return Ok(Expr::Function(Rc::new(Function {
+            return Ok(Expr::Function(Arc::new(Function {
                 offset: 0,
                 name: None,
                 parameters,
@@ -1940,6 +1951,7 @@ impl<'a> Parser<'a> {
             Kind::Punct("/" | "/=") => {
                 let (source, flags) = self.lexer.regexp(offset)?;
                 super::runtime::regexp::Pattern::parse(source, flags)
+                    .map(Box::new)
                     .map(Expr::RegExp)
                     .map_err(|error| self.syntax_error(offset, error.message))
             }
@@ -1996,7 +2008,7 @@ impl<'a> Parser<'a> {
             Kind::Word {
                 value,
                 escaped: false,
-            } if value == "class" => self.class(false).map(Expr::Class),
+            } if value == "class" => self.class(false).map(Box::new).map(Expr::Class),
             Kind::Word {
                 value,
                 escaped: false,

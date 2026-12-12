@@ -5,7 +5,6 @@
   box-shadow: inset 0 -3px #9de4ce;
 }
 .hayate-tab-button, .hayate-tab-close, .hayate-tool-button, #hayate-new-tab { color: #d5e5de; }
-.hayate-tab-button { font-size: 13px; }
 .active .hayate-tab-button { color: #f1f7f4; }
 .hayate-tab.discarded { opacity: 1; }
 .hayate-tab.discarded .hayate-tab-button { color: #b7cac2; font-style: italic; }
@@ -28,7 +27,6 @@
   color: #f1f7f4;
   border-color: #859f94;
   caret-color: #f1f7f4;
-  font-size: 14px;
 }
 #hayate-address:focus { border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
 #hayate-address selection { color: #13231e; background-color: #9de4ce; }

@@ -97,12 +97,17 @@ impl Inline {
         )
     }
 
-    pub(super) fn marker(&mut self, owner: NodeId, text: &str, measure: &mut impl TextMeasurer) {
+    pub(super) fn marker(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: &ComputedStyle,
+        measure: &mut impl TextMeasurer,
+    ) {
         let text = format!("{text} ");
-        let style = Rc::clone(&self.parent);
         let metrics = measure.measure(&style.font, &text);
         self.clear_for(metrics.advance);
-        self.glyph(owner, &text, &style, metrics, false);
+        self.glyph(owner, &text, style, metrics, false);
     }
 
     fn bounds(&self) -> (f64, f64) {

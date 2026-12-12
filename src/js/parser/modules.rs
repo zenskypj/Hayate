@@ -1,4 +1,4 @@
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, sync::Arc};
 
 use super::{
     BindingKind, Context, Declarator, Error, Expr, FunctionKind, Kind, ParameterPattern, Parser,
@@ -6,7 +6,7 @@ use super::{
 };
 
 pub(in crate::js) struct Module {
-    pub body: Rc<[Stmt]>,
+    pub body: Arc<[Stmt]>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
     pub requests: Vec<ModuleRequest>,
@@ -47,7 +47,7 @@ pub(in crate::js) fn parse(source: &str) -> Result<Module, Error> {
     parser.module_goal = true;
     parser.strict = true;
     let mut module = Module {
-        body: Rc::from([]),
+        body: Arc::from([]),
         imports: Vec::new(),
         exports: Vec::new(),
         requests: Vec::new(),
@@ -317,7 +317,7 @@ impl Parser<'_> {
         };
         if let Some(kind) = function_kind {
             let mut function = self.function(false, kind)?;
-            Rc::make_mut(&mut function)
+            Arc::make_mut(&mut function)
                 .name
                 .get_or_insert_with(|| "default".into());
             return Ok(Stmt::Function(function));
@@ -327,7 +327,7 @@ impl Parser<'_> {
             (
                 class.name.clone().unwrap_or_else(|| "default".into()),
                 BindingKind::Let,
-                Expr::Class(class),
+                Expr::Class(Box::new(class)),
             )
         } else {
             let value = self.expression(2)?;

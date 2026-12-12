@@ -365,6 +365,42 @@ impl Widgets {
         self.temporary.0.retain(|(target, _)| target.tab != tab);
     }
 
+    pub(super) fn can_move_tab(&self, tab: u64) -> bool {
+        self.prompt
+            .as_ref()
+            .is_none_or(|prompt| prompt.target.tab != tab)
+    }
+
+    pub(super) fn move_tab(&mut self, tab: u64, destination: &mut Self) {
+        if let (Book::Memory(source), Book::Memory(target)) = (&self.book, &mut destination.book) {
+            target.clone_from(source);
+        }
+        self.temporary.0.retain(|(target, kind)| {
+            if target.tab != tab {
+                return true;
+            }
+            destination.temporary.allow(target, *kind);
+            false
+        });
+        #[cfg(any(target_os = "linux", windows))]
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.tab == tab)
+        {
+            destination.capture = self.capture.take();
+            self.hide_capture_indicator();
+        }
+        #[cfg(target_os = "linux")]
+        if self
+            .location
+            .as_ref()
+            .is_some_and(|(owner, _, _)| owner.tab == tab)
+        {
+            destination.location = self.location.take();
+        }
+    }
+
     pub(super) fn close(&mut self) {
         if let Some(prompt) = self.prompt.take() {
             unsafe { gtk_widget_destroy(prompt.dialog) };

@@ -32,6 +32,8 @@ Windows 版はコード署名証明書の費用を確保できていないため
 
 各リリースには変更内容、`SHA256SUMS`、オープンソースライセンス一覧を掲載します。更新通知を受けるには、リポジトリ上部の **Watch → Custom → Releases** を選ぶか、[リリースのAtomフィード](https://github.com/zenskypj/Hayate/releases.atom) を購読してください。
 
+デスクトップ版は、通常ウィンドウを開いている間に GitHub の公開リリースを24時間に1回確認します。現在と同じ配布形式・アーキテクチャの新しいファイルがあるときに通知します。**⋮ → ソフトウェア情報 → 更新を確認**から手動でも確認でき、ダウンロードはボタンを押したときに開始します。
+
 ## Rust 版
 
 Rust 1.92.0 と rustfmt を `rust-toolchain.toml` で固定しています。初回の `cargo fetch --locked` で依存クレートを取得すると、以降はオフラインでビルドできます。Linux ホストでは C リンカと GTK 3、Cairo、Pango、PangoCairo、GObject の共有ライブラリが必要です。Ubuntu 24.04 では `build-essential` と `libgtk-3-0t64`、およびその依存パッケージで構成できます。
@@ -54,6 +56,16 @@ target/release/hayate --probe-url https://example.org/ --seconds 3 \
 ```
 
 `--probe-url` はページを読み込んで指定秒数だけタスクを回し、`--click X,Y` でビューポート座標をクリック（インラインフレームの中まで届きます）、`--shot` でその時点の PNG を保存します。`--eval-before` はクリック前に、`--eval` はクリック後にスクリプトを実行するので、メニューを開く・チェックボックスを押すといった操作の前後を1回の実行で調べられます。
+
+実サイトのリンク遷移は `--bench-navigation` で測れます。開始ページに対象の記事へのリンクがある期間に実行してください。
+
+```sh
+target/release/hayate --bench-navigation \
+  'https://ja.wikipedia.org/wiki/メインページ' \
+  'https://ja.wikipedia.org/wiki/佐久間ダム'
+```
+
+1280×800 のヘッドレス描画でリンクをクリックし、記事の確定時刻、初回描画時刻、読み込み完了時刻をクリックからのミリ秒で出力します。読み込み完了は、画像・フォント・フレーム・通信などの保留処理がなくなり、150ミリ秒静止した後の描画が終わった時点です。30秒以内にこの状態に達しなければ `complete_ms` は `null` になります。
 
 「設定」→「外観」→「ブラウザーの文字」で、同梱の書体、OS 標準、端末のフォント、Google Fonts を選べます。Google Fonts は保存時に選択した書体を [Google Fonts の公式リポジトリ](https://github.com/google/fonts) から取得し、プロファイルに保存します。通常のウェブサイトの書体指定は変更しません。
 
@@ -122,7 +134,7 @@ DOM の主要操作として `innerHTML` / `outerHTML`（取得・設定）、`i
 
 ページスクリプトは `Event`、`CustomEvent`、`EventTarget` と `dispatchEvent()` を使えます。DOM のイベント配信はキャプチャ・ターゲット・バブリングの順に行い、伝播の停止と既定動作のキャンセルを扱います。リスナーには `capture`、`once`、`passive` を指定できます。メディアクエリの変更は `MediaQueryListEvent` で通知します。Shadow DOM 境界をまたぐ基本的な composed event 配信と retargeting は部分対応です。イベント経路全体と入力イベントの詳細は継続して検証しています。
 
-HTTP の `Set-Cookie` と `document.cookie` に対応します。GUI の Cookie は親プロセスが管理し、同じウィンドウのタブで共有します。有効期限のある Cookie は `cookies.sqlite3` に差分をまとめて保存し、再起動後に復元します。セッション Cookie とプライベートウィンドウの Cookie はディスクに保存しません。SQLite は WAL とビジー待ちを使い、Linux のファイル権限は 0600 です。**Cookie の保存内容は暗号化していません。** 別のブラウザ親プロセスとのリアルタイム同期は未対応です。
+HTTP の `Set-Cookie` と `document.cookie` に対応します。通常プロファイルごとに一つの Cookie サービスがあり、タブやウィンドウをまたいでログイン・ログアウトが反映されます。有効期限のある Cookie は `cookies.sqlite3` に差分をまとめて保存し、再起動後に復元します。セッション Cookie とプライベートウィンドウの Cookie はディスクに保存しません。各プライベートウィンドウは独立した Cookie 保存領域を使います。SQLite は WAL とビジー待ちを使い、Linux のファイル権限は 0600 です。**Cookie の保存内容は暗号化していません。**
 
 `fetch()` は、Cookie、テキストの送信、HTTP ステータスとヘッダーの参照、`response.text()` と `response.json()` に対応します。通信を別スレッドで処理し、受信後に Promise のコールバックを実行します。別オリジンには CORS の許可判定、プリフライト、レスポンスヘッダーの公開範囲を適用します。成功したプリフライトは文書内でキャッシュします。`Access-Control-Max-Age` に従い最大2時間、256件まで保持し、オリジン・URL・メソッド・ヘッダー名・資格情報モードが一致する場合だけ再利用します。実レスポンスの CORS 判定は毎回行います。プリフライト許可の文書間共有、`no-cors` モード、ネットワーク本文の逐次ストリーミングは未対応です。
 

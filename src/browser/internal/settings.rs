@@ -1,7 +1,7 @@
 use super::{decorative_symbol, escape_markup, palette};
 use crate::browser::settings::{
-    AppearanceStyle, BookmarksBar, Platform, SearchEngine, Settings, TabBarPosition, Theme,
-    ZOOM_STEPS,
+    AppearanceStyle, BookmarksBar, HORIZONTAL_TAB_WIDTHS, Platform, SearchEngine, Settings,
+    TabBarPosition, Theme, VERTICAL_TAB_WIDTHS, ZOOM_STEPS,
 };
 use std::fmt::Write;
 use url::Url;
@@ -152,40 +152,12 @@ impl SettingsView {
     }
 
     pub(in crate::browser) fn html(&self, settings: &Settings) -> String {
-        let surface = palette(settings.theme);
-        let (background, text, muted, panel, line, field, accent, on_accent, link, selected, hover) =
-            if settings.appearance_style == AppearanceStyle::Classic {
-                if settings.theme == Theme::Dark {
-                    (
-                        "#202124", "#f1f3f4", "#c0c8d0", "#292a2d", "#53575d", "#8b929c",
-                        "#a3c9ff", "#17283a", "#a3c9ff", "#273f5b", "#3c4856",
-                    )
-                } else {
-                    (
-                        "#f5f7fa", "#202124", "#4b5563", "#ffffff", "#cbd3dd", "#75879b",
-                        "#1959aa", "#ffffff", "#17549e", "#e4eefc", "#edf2f8",
-                    )
-                }
-            } else if settings.theme == Theme::Dark {
-                (
-                    surface.background,
-                    surface.text,
-                    surface.muted,
-                    surface.panel,
-                    surface.border,
-                    "#859f94",
-                    surface.accent,
-                    "#13231e",
-                    surface.accent,
-                    surface.selected,
-                    surface.hover,
-                )
-            } else {
-                (
-                    "#f1f6f3", "#182a24", "#425b51", "#ffffff", "#c9d8d0", "#718a7e", "#176d58",
-                    "#ffffff", "#12604e", "#dceddf", "#e9f3ed",
-                )
-            };
+        let colors = appearance_colors(settings.theme, settings.appearance_style);
+        let preview = if self.setup && !self.setup_finished {
+            setup_appearance_css()
+        } else {
+            String::new()
+        };
         let mut nav = String::new();
         let searching = !self.search.is_empty();
         for section in Section::ALL {
@@ -211,7 +183,8 @@ impl SettingsView {
         } else if self.setup {
             (
                 "自分好みのブラウザにしよう",
-                "外観、タブ、検索の順に設定できます。".into(),
+                "項目を変えるとプレビューが更新されます。完了するとブラウザーに適用されます。"
+                    .into(),
             )
         } else if self.confirm_reset {
             ("設定を初期化しますか？", "このプロファイルの配色、検索エンジン、タブなどの設定を既定値に戻します。ブックマークや閲覧履歴は保持します。".into())
@@ -334,7 +307,23 @@ impl SettingsView {
         }
         if self.setup && !self.setup_finished {
             let steps = include_str!("setup-navigation.js");
-            let _ = write!(cards, "<script>{steps}</script>");
+            let search_urls = serde_json::to_string(
+                &SearchEngine::OPTIONS
+                    .iter()
+                    .map(|&(engine, name, _)| {
+                        let settings = Settings {
+                            search_engine: engine,
+                            ..Settings::default()
+                        };
+                        (name, settings.search_url("Hayate ブラウザー").to_string())
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+            .unwrap();
+            let preview = include_str!("setup-preview.html");
+            cards = format!(
+                r#"<div class="setup-content">{preview}{cards}</div><script>({steps})({search_urls})</script>"#
+            );
         }
         let setup_class = if self.setup || self.setup_finished {
             "setup"
@@ -344,8 +333,8 @@ impl SettingsView {
         format!(
             r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>設定</title>
 <style>
-html {{ --ui-font:{ui_font}; --background:{background}; --text:{text}; --muted:{muted}; --panel:{panel}; --line:{line}; --field:{field};
-        --accent:{accent}; --on-accent:{on_accent}; --link:{link}; --selected:{selected}; --hover:{hover} }}
+html {{ --ui-font:{ui_font}; {colors} }}
+{preview}
 {stylesheet}
 </style></head><body class="{setup_class}">
 <header class="settings-header">
@@ -372,10 +361,66 @@ html {{ --ui-font:{ui_font}; --background:{background}; --text:{text}; --muted:{
     }
 }
 
+fn appearance_colors(theme: Theme, style: AppearanceStyle) -> String {
+    let (background, text, muted, panel, line, field, accent, on_accent, link, selected, hover) =
+        match (theme, style) {
+            (Theme::Dark, AppearanceStyle::Classic) => (
+                "#202124", "#f1f3f4", "#c0c8d0", "#292a2d", "#53575d", "#8b929c", "#a3c9ff",
+                "#17283a", "#a3c9ff", "#273f5b", "#3c4856",
+            ),
+            (Theme::Light, AppearanceStyle::Classic) => (
+                "#f5f7fa", "#202124", "#4b5563", "#ffffff", "#cbd3dd", "#75879b", "#1959aa",
+                "#ffffff", "#17549e", "#e4eefc", "#edf2f8",
+            ),
+            (Theme::Dark, AppearanceStyle::Modern) => {
+                let surface = palette(theme);
+                (
+                    surface.background,
+                    surface.text,
+                    surface.muted,
+                    surface.panel,
+                    surface.border,
+                    "#859f94",
+                    surface.accent,
+                    "#13231e",
+                    surface.accent,
+                    surface.selected,
+                    surface.hover,
+                )
+            }
+            (Theme::Light, AppearanceStyle::Modern) => (
+                "#f1f6f3", "#182a24", "#425b51", "#ffffff", "#c9d8d0", "#718a7e", "#176d58",
+                "#ffffff", "#12604e", "#dceddf", "#e9f3ed",
+            ),
+        };
+    format!(
+        "--background:{background}; --text:{text}; --muted:{muted}; --panel:{panel}; --line:{line}; \
+         --field:{field}; --accent:{accent}; --on-accent:{on_accent}; --link:{link}; \
+         --selected:{selected}; --hover:{hover};"
+    )
+}
+
+fn setup_appearance_css() -> String {
+    let mut css = String::new();
+    for (theme_key, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        for (style_key, style) in [
+            ("modern", AppearanceStyle::Modern),
+            ("classic", AppearanceStyle::Classic),
+        ] {
+            let colors = appearance_colors(theme, style);
+            let _ = writeln!(
+                css,
+                r#"html[data-setup-appearance="{theme_key}-{style_key}"] {{ {colors} }}"#
+            );
+        }
+    }
+    css
+}
+
 fn setup_step(group: &str) -> Option<usize> {
     match group {
         "theme" | "ui-font" | "zoom" => Some(0),
-        "tab-position" | "address" | "bookmarks" => Some(1),
+        "tab-position" | "tab-width" | "address" | "bookmarks" => Some(1),
         "engine" => Some(2),
         _ => None,
     }
@@ -407,6 +452,19 @@ fn choices(
 fn select(name: &str, label: &str, options: &str) -> String {
     format!(
         r#"<div class="field"><label for="{name}">{label}</label><select id="{name}" name="{name}">{options}</select></div>"#
+    )
+}
+
+fn tab_width_input(
+    name: &str,
+    label: &str,
+    width: u16,
+    limits: std::ops::RangeInclusive<u16>,
+) -> String {
+    format!(
+        r#"<div class="field"><label for="{name}">{label}</label><input type="number" id="{name}" name="{name}" min="{}" max="{}" value="{width}" required></div>"#,
+        limits.start(),
+        limits.end(),
     )
 }
 
@@ -490,6 +548,18 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
                 .iter()
                 .map(|&(position, key, label)| (key, label, settings.tab_bar_position == position)),
         ),
+    );
+    let horizontal_width = tab_width_input(
+        "horizontal_tab_width",
+        "横置きのタブ幅 (px)",
+        settings.horizontal_tab_width,
+        HORIZONTAL_TAB_WIDTHS,
+    );
+    let vertical_width = tab_width_input(
+        "vertical_tab_width",
+        "縦置きのタブバーの幅 (px)",
+        settings.vertical_tab_width,
+        VERTICAL_TAB_WIDTHS,
     );
     let bookmark_bar = select(
         "bookmarks_bar",
@@ -632,6 +702,7 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
         Group { section: Appearance, id: "address", title: "アドレスバーの表示", description: "通常時の URL 欄に表示する範囲を選びます。入力時は URL 全体が表示されます。", keywords: "URL ホスト名 アドレスバー フル表示", body: address },
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
         Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
+        Group { section: Tabs, id: "tab-width", title: "タブの幅", description: "横置きと縦置きの幅を個別に設定できます。横置きのタブは、空きが少ないときに縮みます。", keywords: "横幅 縦タブ サイズ tab width", body: format!("{horizontal_width}{vertical_width}") },
         Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("{bookmark_bar}{bookmark_density}{bookmark_width}") },
         Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。入力中、音声再生中、通信中、フォーム送信で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 新規タブ 事前起動 discard memory prewarm", body: format!("{discard}{limit}{prewarm}") },
         Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "通信を暗号化する設定と、外部 SNS の投稿をページに表示する設定です。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: format!("{https}{embeds}") },
@@ -643,4 +714,136 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
         Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
         Group { section: Browser, id: "reset", title: "設定の初期化", description: "このブラウザーの設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;confirm_reset=1">設定を初期化…</a>"#.into() },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::{browser::Network, js::Value};
+
+    #[test]
+    fn setup_previews_each_step_then_saves_on_completion() {
+        const CHILD: &str = "HAYATE_TEST_SETUP_APPEARANCE";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "browser::internal::settings::tests::setup_previews_each_step_then_saves_on_completion",
+                ])
+                .env(CHILD, "1")
+                .env_remove("KAZE_PRIVATE")
+                .env("XDG_DATA_HOME", profile.path())
+                .env("LOCALAPPDATA", profile.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let network = Network::default();
+        let cancel = AtomicBool::new(false);
+        let url = Url::parse("hayate:settings?setup=1").unwrap();
+        let mut page = network.load(url, &cancel).unwrap();
+        let result = page
+            .scripts()
+            .evaluate(
+                r#"
+                const theme = document.getElementById("theme");
+                const style = document.getElementById("appearance_style");
+                const colors = () => getComputedStyle(document.documentElement).backgroundColor;
+                const choose = (control, value) => {
+                    control.value = value;
+                    control.dispatchEvent(new Event("change", {bubbles: true}));
+                    return colors();
+                };
+                const colorsSeen = [colors(), choose(theme, "dark"), choose(style, "classic"),
+                    choose(theme, "light"), choose(theme, "dark")];
+                const byId = id => document.getElementById(id);
+                const type = (id, value) => {
+                    const input = byId(id);
+                    input.value = value;
+                    input.dispatchEvent(new Event("input", {bubbles: true}));
+                };
+                choose(byId("zoom"), "125");
+                choose(byId("ui_font"), "biz");
+                const mini = byId("setup-preview-window");
+                const bookmarks = byId("preview-bookmarks");
+                const appearanceSeen = mini.style.fontFamily.includes("BIZ UDPGothic")
+                    && byId("preview-page").style.fontSize === "20px";
+                byId("setup-next").click();
+                choose(byId("tab_bar_position"), "right");
+                type("horizontal_tab_width", "250");
+                type("vertical_tab_width", "300");
+                choose(byId("show_full_url"), "1");
+                choose(byId("bookmark_bar_compact"), "1");
+                choose(byId("bookmark_label_width"), "36");
+                choose(byId("bookmarks_bar"), "home");
+                const regularPage = bookmarks.style.display === "none"
+                    && byId("preview-address").textContent === "https://example.org/guide/start";
+                byId("preview-home").click();
+                const newTab = bookmarks.style.display === "flex"
+                    && bookmarks.getAttribute("data-compact") === "1"
+                    && bookmarks.style.getPropertyValue("--preview-bookmark-width") === "108px";
+                const tabLayout = mini.getAttribute("data-position") === "right"
+                    && mini.style.getPropertyValue("--preview-horizontal-width") === "95px"
+                    && mini.style.getPropertyValue("--preview-vertical-width") === "90px";
+                byId("setup-next").click();
+                choose(byId("search_engine"), "hesearch");
+                choose(byId("hesearch_method"), "post");
+                const post = byId("preview-search-method").textContent.startsWith("POST")
+                    && byId("preview-search-url").textContent === "https://makingsquare.com/";
+                choose(byId("search_engine"), "custom");
+                type("custom_search_url", "https://example.org/%s");
+                const invalid = byId("preview-search-url").textContent.includes("%s");
+                type("custom_search_url", "https://example.org/search?q=%s");
+                const custom = byId("preview-search-url").textContent.startsWith("https://example.org/search?q=Hayate%20");
+                colorsSeen.concat(colors(), appearanceSeen, regularPage, newTab, tabLayout, post, invalid, custom).join("|");
+            "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            Value::String(
+                concat!(
+                    "rgb(241, 246, 243)|rgb(20, 30, 27)|rgb(32, 33, 36)|",
+                    "rgb(245, 247, 250)|rgb(32, 33, 36)|rgb(32, 33, 36)|true|true|true|true|true|true|true"
+                )
+                .into()
+            )
+        );
+        let settings = Settings::load();
+        assert_eq!(settings.theme, Theme::Light);
+        assert_eq!(settings.appearance_style, AppearanceStyle::Modern);
+        assert!(!settings.setup_complete);
+
+        let form = page.document().element_by_id("settings-edit").unwrap();
+        let submitter = page.document().element_by_id("setup-save").unwrap();
+        let submission = page
+            .form_submission(form, Some(submitter))
+            .unwrap()
+            .unwrap();
+        let finished = network.submit(submission, &cancel).unwrap();
+        assert!(
+            finished
+                .document()
+                .text_content(crate::html::Document::ROOT)
+                .contains("セットアップ完了")
+        );
+        let settings = Settings::load();
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.appearance_style, AppearanceStyle::Classic);
+        assert!(settings.setup_complete);
+        assert_eq!(settings.zoom, 125);
+        assert_eq!(settings.tab_bar_position, TabBarPosition::Right);
+        assert_eq!(settings.horizontal_tab_width, 250);
+        assert_eq!(settings.vertical_tab_width, 300);
+        assert_eq!(settings.search_engine, SearchEngine::Custom);
+        assert_eq!(
+            settings.custom_search_url.as_deref(),
+            Some("https://example.org/search?q=%s")
+        );
+    }
 }

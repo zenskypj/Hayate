@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::css::{Component, Token};
 
-use super::values::{Length, Units, ident, length, non_space, number};
+use super::values::{Length, Size, Units, deferred_size, ident, length, non_space, number};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrackBreadth {
@@ -11,6 +11,7 @@ pub enum TrackBreadth {
     MaxContent,
     FitContent(Length),
     Length(Length),
+    Math(Size),
     Fraction(f64),
 }
 
@@ -273,8 +274,8 @@ pub(super) fn track_list(
     push_tracks(&values[index + 1..], units, &mut all, false)?;
     if tracks.is_empty()
         || all.iter().any(|track| {
-            !matches!(track.min, TrackBreadth::Length(_))
-                && !matches!(track.max, TrackBreadth::Length(_))
+            !matches!(track.min, TrackBreadth::Length(_) | TrackBreadth::Math(_))
+                && !matches!(track.max, TrackBreadth::Length(_) | TrackBreadth::Math(_))
         })
     {
         return None;
@@ -400,6 +401,7 @@ fn breadth(value: &Component, units: Units) -> Option<TrackBreadth> {
                 || length.pixels >= 0.0 && length.percent >= 0.0
         })
         .map(TrackBreadth::Length)
+        .or_else(|| deferred_size(value, units).map(TrackBreadth::Math))
 }
 
 fn integer(value: &Component) -> Option<i32> {

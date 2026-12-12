@@ -484,6 +484,15 @@ fn configure_diagnostic_options(arguments: &mut Vec<std::ffi::OsString>) -> Resu
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    if arguments == ["--cookie-service"] {
+        return match hayate::desktop::run_cookie_service() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Hayate Cookie service: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Err(error) = configure_diagnostic_options(&mut arguments) {
         eprintln!("Hayate: {error}");
         return ExitCode::FAILURE;
@@ -862,6 +871,24 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Hayate: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if arguments.first().is_some_and(|flag| flag == "--bench-navigation") {
+        let [_, source, destination] = arguments.as_slice() else {
+            eprintln!("Usage: hayate --bench-navigation SOURCE_URL ARTICLE_URL");
+            return ExitCode::FAILURE;
+        };
+        return match hayate::desktop::benchmark_navigation(
+            &source.to_string_lossy(), &destination.to_string_lossy(),
+        ) {
+            Ok(result) => {
+                println!("{result}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Hayate navigation benchmark: {error}");
                 ExitCode::FAILURE
             }
         };

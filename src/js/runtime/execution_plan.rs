@@ -6,7 +6,8 @@
 use std::{
     collections::HashSet,
     mem::size_of,
-    rc::{Rc, Weak},
+    rc::Rc,
+    sync::{Arc, Weak},
 };
 
 use indexmap::IndexMap;
@@ -52,13 +53,13 @@ enum Declaration {
 }
 
 impl FunctionPlans {
-    pub(super) fn prepare(&mut self, function: &Rc<Function>) -> Rc<FunctionPlan> {
-        let key = Rc::as_ptr(function) as usize;
+    pub(super) fn prepare(&mut self, function: &Arc<Function>) -> Rc<FunctionPlan> {
+        let key = Arc::as_ptr(function) as usize;
         if let Some(entry) = self.entries.get(&key)
             && entry
                 .function
                 .upgrade()
-                .is_some_and(|cached| Rc::ptr_eq(&cached, function))
+                .is_some_and(|cached| Arc::ptr_eq(&cached, function))
         {
             return Rc::clone(&entry.plan);
         }
@@ -89,7 +90,7 @@ impl FunctionPlans {
         if let Some(previous) = self.entries.insert(
             key,
             CachedPlan {
-                function: Rc::downgrade(function),
+                function: Arc::downgrade(function),
                 plan: Rc::clone(&plan),
                 bytes,
             },
@@ -237,7 +238,7 @@ impl Realm {
                     };
                     let name = function.name.as_deref().unwrap();
                     let closure = self.function_object(Closure {
-                        function: Rc::clone(function),
+                        function: Arc::clone(function),
                         scope,
                     })?;
                     if let Some(binding) = self.scopes[scope].bindings.get_mut(name) {

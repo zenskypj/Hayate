@@ -9,8 +9,8 @@ ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
 head, title, script, style, link, meta, base, template, noscript, [hidden] { display: none }
 dialog:not([open]) { display: none !important }
 dialog:modal { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; z-index: 2147483647 }
-details > summary:first-of-type::before { content: "▸ " }
-details[open] > summary:first-of-type::before { content: "▾ " }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 body { margin: 8px }
 /* Keep the default Latin serif while using a Japanese face for Japanese glyphs. */
 html:lang(ja) {

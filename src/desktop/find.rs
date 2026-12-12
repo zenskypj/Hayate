@@ -83,6 +83,18 @@ impl Run<'_> {
             self.offsets[boundary - 1].1
         }
     }
+
+    fn folded(&self, byte: usize) -> usize {
+        self.span.start
+            + if self.offsets.is_empty() {
+                byte
+            } else {
+                let boundary = self
+                    .offsets
+                    .partition_point(|&(_, original)| original < byte);
+                self.offsets[boundary].0
+            }
+    }
 }
 
 #[derive(Default)]
@@ -319,6 +331,12 @@ pub(super) struct TextSelection {
     pub image: Option<NodeId>,
 }
 
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+pub(super) enum SelectionUnit {
+    Word,
+    Paragraph,
+}
+
 impl TextPosition {
     pub(super) fn hit(page: &LayoutPage, point: (f64, f64), exact: bool) -> Option<Self> {
         let index = Index::new(page, page.container);
@@ -352,6 +370,60 @@ impl TextPosition {
 }
 
 impl TextSelection {
+    pub(super) fn unit_at(
+        page: &LayoutPage,
+        (x, y): (f64, f64),
+        unit: SelectionUnit,
+    ) -> Option<(TextPosition, Self)> {
+        let index = Index::new(page, page.container);
+        let run = index.runs.iter().find(|run| {
+            run.text.selectable
+                && intersect(run.rect, run.clip).is_some_and(|rect| rect.contains(x, y))
+        })?;
+        let start = index.text[..run.span.start]
+            .rfind('\0')
+            .map_or(0, |end| end + 1);
+        let end = index.text[run.span.end..]
+            .find('\0')
+            .map_or(index.text.len(), |end| run.span.end + end);
+        let range = match unit {
+            SelectionUnit::Paragraph => start..end,
+            SelectionUnit::Word => {
+                let byte = RasterMeasurer::new().ok()?.text_character(
+                    &run.text.font,
+                    &run.text.text,
+                    x - run.rect.x,
+                );
+                let hit = run.folded(byte).min(run.span.end.saturating_sub(1));
+                let range = crate::raster::word_at(&index.text[start..end], hit - start)?;
+                start + range.start..start + range.end
+            }
+        };
+        let mut runs = index
+            .selection
+            .iter()
+            .enumerate()
+            .filter_map(|(index_id, item)| {
+                let SelectionItem::Text(run_id) = *item else {
+                    return None;
+                };
+                let run = &index.runs[run_id];
+                (run.text.selectable && run.span.start < range.end && run.span.end > range.start)
+                    .then_some((index_id, run))
+            });
+        let (first_id, first) = runs.next()?;
+        let (last_id, last) = runs.next_back().unwrap_or((first_id, first));
+        let start = TextPosition {
+            run: first_id,
+            byte: first.original(range.start.max(first.span.start), false),
+        };
+        let end = TextPosition {
+            run: last_id,
+            byte: last.original(range.end.min(last.span.end), true),
+        };
+        Some((start, Self::extract(&index, start, end)))
+    }
+
     pub(super) fn all(page: &LayoutPage) -> Self {
         let index = Index::new(page, page.container);
         let Some((run, last)) = index.selection.iter().enumerate().next_back() else {
@@ -515,4 +587,36 @@ fn selection_keeps_unicode_and_inline_spacing_and_excludes_nonselectable_text() 
     assert_eq!(selection.rects.len(), 2);
     let all = TextSelection::all(&page);
     assert_eq!(all.text, "日本 語\nTail");
+}
+
+#[cfg(test)]
+#[test]
+fn multi_click_selection_uses_whole_words_and_paragraphs() {
+    let page = crate::layout::layout(
+        &crate::html::parse(
+            r#"<style>body{margin:0}p{margin:0;width:140px} .locked{user-select:none}</style>
+            <p>Read the café and <span>inter</span><em>national</em> notes.</p>
+            <p class=locked>Private</p><p>Following paragraph.</p>"#,
+        ),
+        crate::css::Viewport::default(),
+        &mut RasterMeasurer::new().unwrap(),
+    );
+    let index = Index::new(&page, page.container);
+    let point = |text| {
+        let run = index.runs.iter().find(|run| run.text.text == text).unwrap();
+        (
+            run.rect.x + run.rect.width / 2.0,
+            run.rect.y + run.rect.height / 2.0,
+        )
+    };
+    for (text, expected) in [("café", "café"), ("inter", "international")] {
+        let (_, selection) =
+            TextSelection::unit_at(&page, point(text), SelectionUnit::Word).unwrap();
+        assert_eq!(selection.text, expected);
+        assert!(!selection.rects.is_empty());
+    }
+    let (_, paragraph) =
+        TextSelection::unit_at(&page, point("inter"), SelectionUnit::Paragraph).unwrap();
+    assert_eq!(paragraph.text, "Read the café and international notes.");
+    assert!(TextSelection::unit_at(&page, point("Private"), SelectionUnit::Word).is_none());
 }

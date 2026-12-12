@@ -143,7 +143,20 @@ impl Widgets {
                 super::extension_ui::open as Handler,
             );
             add_action(main, Icon::Settings, "設定", "", menu_settings as Handler);
-            add_action(main, Icon::Logout, "終了", "", menu_quit as Handler);
+            add_action(
+                main,
+                Icon::Refresh,
+                "ソフトウェア情報",
+                "",
+                menu_software_info as Handler,
+            );
+            add_action(
+                main,
+                Icon::Logout,
+                "ウィンドウを閉じる",
+                "",
+                menu_close_window as Handler,
+            );
 
             let (tab_panel, tab_back) = subpanel(stack, Panel::Tabs, "タブの管理");
             add_action(
@@ -550,6 +563,13 @@ extern "C" fn menu_downloads(_item: *mut Widget, data: *mut c_void) {
     });
 }
 
+extern "C" fn menu_software_info(_item: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.show_software_info();
+        0
+    });
+}
+
 extern "C" fn menu_settings(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
@@ -600,15 +620,16 @@ extern "C" fn menu_fullscreen(_item: *mut Widget, data: *mut c_void) {
     });
 }
 
-extern "C" fn menu_quit(_item: *mut Widget, data: *mut c_void) {
+extern "C" fn menu_close_window(_item: *mut Widget, data: *mut c_void) {
+    let mut window = std::ptr::null_mut();
     callback(data, |state| {
         state.dismiss_popovers();
-        if state.may_close_window() {
-            state.save_session();
-            unsafe { gtk_main_quit() };
-        }
+        window = state.window;
         0
     });
+    if !window.is_null() {
+        unsafe { gtk_window_close(window) };
+    }
 }
 
 extern "C" fn menu_new_window(_: *mut Widget, data: *mut c_void) {

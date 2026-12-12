@@ -27,6 +27,7 @@ mod messaging;
 mod misc;
 mod modern;
 mod modules;
+mod scripts;
 pub use modules::LocalModulePhase;
 mod navigator_ext;
 mod numbers;
@@ -71,7 +72,7 @@ pub(crate) use timers::NavigationTiming;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    rc::Rc,
+    sync::Arc,
 };
 
 use super::{
@@ -177,7 +178,7 @@ struct Scope {
 
 #[derive(Clone, Debug)]
 struct Closure {
-    function: Rc<Function>,
+    function: Arc<Function>,
     scope: ScopeId,
 }
 
@@ -1195,28 +1196,42 @@ impl Realm {
     }
 
     pub fn evaluate(&mut self, source: &str) -> Result<Value, Error> {
+        self.begin_evaluation();
+        self.evaluate_with_budget(source)
+    }
+
+    fn evaluate_builtin(&mut self, script: &scripts::Builtin) -> Result<Value, Error> {
+        self.begin_evaluation();
+        let result = self.evaluate_parsed(script.source, || script.parse());
+        self.complete_evaluation(result)
+    }
+
+    fn begin_evaluation(&mut self) {
         if crate::diagnostics::enabled()
             && let Some(dom) = &self.dom
         {
             crate::diagnostics::set_page_url(&dom.location);
         }
         self.reset_budget();
-        self.evaluate_with_budget(source)
     }
 
     fn evaluate_with_budget(&mut self, source: &str) -> Result<Value, Error> {
-        let result = self.evaluate_script_body(source);
+        let result = self.evaluate_parsed(source, || parser::parse(source));
         self.complete_evaluation(result)
     }
 
-    fn evaluate_script_body(&mut self, source: &str) -> Result<Value, Error> {
+    fn evaluate_parsed(
+        &mut self,
+        source: &str,
+        parse: impl FnOnce() -> scripts::Parsed,
+    ) -> Result<Value, Error> {
         if source.len() > self.limits.source_bytes {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "source exceeds the byte limit",
             ));
         }
-        let statements = parser::parse(source)?;
+        let statements = parse()?;
         let run = (|| {
             self.schedule_mutation_observers()?;
             self.instantiate(0, &statements, true)?;
@@ -1635,7 +1650,7 @@ impl Realm {
             } else if let Stmt::Function(function) = statement {
                 let name = function.name.as_deref().unwrap();
                 let closure = self.function_object(Closure {
-                    function: Rc::clone(function),
+                    function: Arc::clone(function),
                     scope,
                 })?;
                 let target = variable.unwrap_or(scope);
@@ -2574,7 +2589,7 @@ impl Realm {
             Expr::Number(value) => Ok(Value::Number(*value)),
             Expr::BigInt(value) => Ok(Value::BigInt(value.clone())),
             Expr::String(value) => Ok(Value::String(value.clone())),
-            Expr::RegExp(pattern) => self.regexp_value(pattern.clone()),
+            Expr::RegExp(pattern) => self.regexp_value(pattern.as_ref().clone()),
             Expr::Template(template) => self.evaluate_template(scope, template),
             Expr::TaggedTemplate(tag, template) => {
                 self.evaluate_tagged_template(scope, tag, template)
@@ -2609,7 +2624,7 @@ impl Realm {
                     scope
                 };
                 let value = self.function_object(Closure {
-                    function: Rc::clone(function),
+                    function: Arc::clone(function),
                     scope: captured,
                 })?;
                 if let Some(name) = &function.name {
@@ -2808,12 +2823,12 @@ impl Realm {
                     let name = format!("{prefix}{display_name}");
                     let closure = Closure {
                         scope,
-                        function: Rc::new(Function {
+                        function: Arc::new(Function {
                             offset: 0,
                             name: Some(name),
                             parameters: function.parameters.clone(),
                             rest: function.rest.clone(),
-                            body: Rc::clone(&function.body),
+                            body: Arc::clone(&function.body),
                             arrow: false,
                             constructible: false,
                             needs_arguments: function.needs_arguments,
