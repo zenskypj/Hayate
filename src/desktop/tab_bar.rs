@@ -1,4 +1,7 @@
-use std::{ffi::c_void, ptr};
+use std::{
+    ffi::{c_int, c_void},
+    ptr,
+};
 
 use crate::browser::settings::{
     HORIZONTAL_TAB_WIDTHS, Settings, TabBarPosition, VERTICAL_TAB_WIDTHS,
@@ -17,6 +20,7 @@ pub(super) struct Widgets {
     pub(super) search_button: *mut Widget,
     position: TabBarPosition,
     column_width: i32,
+    column_limit: i32,
     resize: Option<Resize>,
 }
 
@@ -43,7 +47,7 @@ impl Widgets {
             gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
             gtk_container_add(scroll, strip);
             gtk_box_pack_start(bar, scroll, 1, 1, 0);
-            gtk_box_pack_start(bar, add_button, 0, 0, 0);
+            gtk_box_pack_start(strip, add_button, 0, 0, 0);
             gtk_box_pack_start(bar, search_button, 0, 0, 0);
             gtk_box_pack_start(title_slot, bar, 1, 1, 0);
             gtk_box_pack_start(title_slot, drag_space, 0, 0, 0);
@@ -58,6 +62,7 @@ impl Widgets {
                 search_button,
                 position: TabBarPosition::Top,
                 column_width: 240,
+                column_limit: i32::from(*VERTICAL_TAB_WIDTHS.end()),
                 resize: None,
             }
         }
@@ -72,11 +77,37 @@ impl Widgets {
         self.apply_width();
     }
 
+    pub(super) fn is_resizing(&self) -> bool {
+        self.resize.is_some()
+    }
+
+    pub(super) fn reserve_page_width(&mut self, available: i32) {
+        if available <= 1 {
+            return;
+        }
+        let limit = (available - 252).clamp(
+            i32::from(*VERTICAL_TAB_WIDTHS.start()),
+            i32::from(*VERTICAL_TAB_WIDTHS.end()),
+        );
+        if self.column_limit != limit {
+            self.column_limit = limit;
+            self.apply_width();
+        }
+    }
+
+    pub(super) fn vertical_width(&self) -> i32 {
+        if self.position == TabBarPosition::Top {
+            0
+        } else {
+            self.column_width.min(self.column_limit) + 6
+        }
+    }
+
     fn apply_width(&self) {
         let width = if self.position == TabBarPosition::Top {
             -1
         } else {
-            self.column_width
+            self.column_width.min(self.column_limit)
         };
         unsafe { gtk_widget_set_size_request(self.bar, width, -1) };
     }
@@ -98,9 +129,11 @@ impl Widgets {
                 gtk_scrolled_window_set_policy(self.scroll, horizontal_policy, vertical_policy);
                 let style = gtk_widget_get_style_context(self.bar);
                 if vertical {
+                    move_to(self.add_button, self.bar, 0, 1);
                     gtk_style_context_add_class(style, c"vertical-tabs".as_ptr());
                     move_to(self.bar, self.content, 0, 0);
                 } else {
+                    move_to(self.add_button, self.strip, 0, -1);
                     gtk_style_context_remove_class(style, c"vertical-tabs".as_ptr());
                     move_to(self.bar, self.title_slot, 1, 0);
                 }
@@ -142,6 +175,7 @@ struct Resize {
     handle: *mut Widget,
     root_x: f64,
     width: u16,
+    displayed_width: u16,
 }
 
 pub(super) unsafe fn resize_handle() -> *mut Widget {
@@ -178,6 +212,82 @@ pub(super) unsafe fn connect_resize(handle: *mut Widget, data: *mut c_void) {
     }
 }
 
+pub(super) unsafe fn connect_sidebar_resize(handle: *mut Widget, data: *mut c_void) {
+    unsafe {
+        connect(handle, c"realize", resize_cursor as *const c_void, data);
+        connect(
+            handle,
+            c"button-press-event",
+            sidebar_resize_begin as *const c_void,
+            data,
+        );
+    }
+}
+
+fn sidebar_pointer(state: &State) -> Option<(f64, bool)> {
+    unsafe {
+        let window = gtk_widget_get_window(state.window);
+        let seat = gdk_display_get_default_seat(gtk_widget_get_display(state.window));
+        if window.is_null() || seat.is_null() {
+            return None;
+        }
+        let device = gdk_seat_get_pointer(seat);
+        if device.is_null() {
+            return None;
+        }
+        let (mut x, mut y, mut mask) = (0, 0, 0);
+        gdk_window_get_device_position(window, device, &mut x, &mut y, &mut mask);
+        Some((f64::from(x), mask & (1 << 8) != 0)) // GDK_BUTTON1_MASK
+    }
+}
+
+extern "C" fn sidebar_resize_begin(
+    handle: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    let mut button = 0;
+    if unsafe { gdk_event_get_button(event, &mut button) } == 0 || button != 1 {
+        return 0;
+    }
+    callback(data, |state| {
+        let Some((x, _)) = sidebar_pointer(state) else {
+            return 0;
+        };
+        let width = state.agent.preferred_width();
+        state.tab_bar.resize = Some(Resize {
+            handle,
+            root_x: x,
+            width,
+            displayed_width: width.min(state.agent_width_limit()),
+        });
+        1
+    })
+}
+
+pub(super) fn poll_sidebar_resize(state: &mut State) {
+    let handle = state.agent.resize_handle;
+    if !state
+        .tab_bar
+        .resize
+        .as_ref()
+        .is_some_and(|resize| resize.handle == handle)
+    {
+        return;
+    }
+    if unsafe { gtk_widget_get_visible(state.agent.root) == 0 } {
+        state.tab_bar.resize = None;
+        return;
+    }
+    if let Some((x, pressed)) = sidebar_pointer(state) {
+        resize_to_pointer(state, handle, x);
+        if pressed {
+            return;
+        }
+    }
+    state.tab_bar.resize = None;
+}
+
 extern "C" fn resize_cursor(handle: *mut Widget, _: *mut c_void) {
     unsafe {
         let cursor =
@@ -207,14 +317,17 @@ extern "C" fn resize_begin(gesture: *mut Widget, _: f64, _: f64, data: *mut c_vo
     };
     let handle = unsafe { gtk_event_controller_get_widget(gesture) };
     callback(data, |state| {
-        let width = match state.tab_bar.position() {
-            TabBarPosition::Top => state.horizontal_tab_width,
-            _ => state.vertical_tab_width,
+        let (width, displayed_width) = if state.tab_bar.position() == TabBarPosition::Top {
+            (state.horizontal_tab_width, state.horizontal_tab_width)
+        } else {
+            let width = state.vertical_tab_width;
+            (width, width.min(state.tab_bar.column_limit as u16))
         };
         state.tab_bar.resize = Some(Resize {
             handle,
             root_x,
             width,
+            displayed_width,
         });
         1
     });
@@ -222,7 +335,14 @@ extern "C" fn resize_begin(gesture: *mut Widget, _: f64, _: f64, data: *mut c_vo
     unsafe { gtk_gesture_set_state(gesture, 1) }; // GTK_EVENT_SEQUENCE_CLAIMED
 }
 
-fn apply_resize(state: &mut State, width: u16) {
+fn apply_resize(state: &mut State, handle: *mut Widget, width: u16) {
+    if handle == state.agent.resize_handle {
+        if state.agent.preferred_width() != width {
+            state.agent.set_preferred_width(width);
+            state.agent.resize(state.agent_width_limit());
+        }
+        return;
+    }
     match state.tab_bar.position() {
         TabBarPosition::Top => state.horizontal_tab_width = width,
         _ => {
@@ -239,22 +359,35 @@ fn resize_to_pointer(state: &mut State, handle: *mut Widget, root_x: f64) -> Opt
         .resize
         .as_ref()
         .filter(|resize| resize.handle == handle)?;
-    let position = state.tab_bar.position();
-    let limits = if position == TabBarPosition::Top {
-        HORIZONTAL_TAB_WIDTHS
+    let (minimum, maximum, direction) = if handle == state.agent.resize_handle {
+        (290, state.agent_width_limit(), -1.0)
     } else {
-        VERTICAL_TAB_WIDTHS
-    };
-    let direction = if position == TabBarPosition::Right {
-        -1.0
-    } else {
-        1.0
+        match state.tab_bar.position() {
+            TabBarPosition::Top => (
+                *HORIZONTAL_TAB_WIDTHS.start(),
+                *HORIZONTAL_TAB_WIDTHS.end(),
+                1.0,
+            ),
+            position => (
+                *VERTICAL_TAB_WIDTHS.start(),
+                state.tab_bar.column_limit as u16,
+                if position == TabBarPosition::Right {
+                    -1.0
+                } else {
+                    1.0
+                },
+            ),
+        }
     };
     let original = start.width;
-    let width = (f64::from(original) + (root_x - start.root_x) * direction)
-        .round()
-        .clamp(f64::from(*limits.start()), f64::from(*limits.end())) as u16;
-    apply_resize(state, width);
+    let change = ((root_x - start.root_x) * direction).round();
+    let width = if change == 0.0 {
+        original
+    } else {
+        (f64::from(start.displayed_width) + change).clamp(f64::from(minimum), f64::from(maximum))
+            as u16
+    };
+    apply_resize(state, handle, width);
     Some((original, width))
 }
 
@@ -306,6 +439,6 @@ fn cancel_resize(state: &mut State, handle: *mut Widget) {
         .is_some_and(|resize| resize.handle == handle)
     {
         let width = state.tab_bar.resize.take().unwrap().width;
-        apply_resize(state, width);
+        apply_resize(state, handle, width);
     }
 }

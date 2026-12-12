@@ -522,6 +522,15 @@ unsafe extern "C" {
         dx: *mut c_double,
         dy: *mut c_double,
     ) -> c_int;
+    pub(super) fn gdk_display_get_default_seat(display: *mut Widget) -> *mut Widget;
+    pub(super) fn gdk_seat_get_pointer(seat: *mut Widget) -> *mut Widget;
+    pub(super) fn gdk_window_get_device_position(
+        window: *mut GdkWindow,
+        device: *mut Widget,
+        x: *mut c_int,
+        y: *mut c_int,
+        mask: *mut c_uint,
+    ) -> *mut GdkWindow;
     pub(super) fn gdk_event_get_root_coords(
         event: *const GdkEvent,
         x: *mut c_double,

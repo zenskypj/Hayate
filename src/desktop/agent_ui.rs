@@ -127,8 +127,7 @@ pub(super) struct Sidebar {
     pub button: *mut Widget,
     pub root: *mut Widget,
     close: *mut Widget,
-    narrower: *mut Widget,
-    wider: *mut Widget,
+    pub(super) resize_handle: *mut Widget,
     preferred_width: c_int,
     enabled: bool,
     provider_control: *mut Widget,
@@ -215,18 +214,36 @@ impl Sidebar {
             style_class(button, c"hayate-tool-button");
             gtk_widget_set_tooltip_text(button, c"AI サイドバー".as_ptr());
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
+            let container = gtk_box_new(BOX_HORIZONTAL, 0);
+            let resize_handle = super::tab_bar::resize_handle();
+            style_class(resize_handle, c"hayate-agent-resize");
+            gtk_widget_set_size_request(resize_handle, 9, -1);
+            gtk_widget_set_visible(resize_handle, 1);
+            gtk_widget_set_can_focus(resize_handle, 1);
+            gtk_widget_add_events(
+                resize_handle,
+                BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | LEAVE_NOTIFY_MASK,
+            );
+            atk_object_set_name(
+                gtk_widget_get_accessible(resize_handle),
+                c"AI サイドバーの幅".as_ptr(),
+            );
+            gtk_widget_set_tooltip_text(
+                resize_handle,
+                c"ドラッグして AI サイドバーの幅を変更".as_ptr(),
+            );
             let root = gtk_box_new(BOX_VERTICAL, 8);
             gtk_widget_set_name(root, c"hayate-agent-sidebar".as_ptr());
+            gtk_box_pack_start(container, resize_handle, 0, 0, 0);
+            gtk_box_pack_start(container, root, 1, 1, 0);
             let title_bar = gtk_box_new(BOX_HORIZONTAL, 6);
             let title = gtk_label_new(c"AI サイドバー".as_ptr());
             style_class(title, c"hayate-agent-title");
             gtk_label_set_xalign(title, 0.0);
             let close = Icon::Close.button(c"AI サイドバーを閉じる");
-            let narrower = Icon::Remove.button(c"AI サイドバーを狭くする");
-            let wider = Icon::Add.button(c"AI サイドバーを広くする");
             let new_chat = Icon::Add.button(c"新しい会話");
             let connection_toggle = Icon::Settings.button(c"モデルと接続先");
-            for button in [narrower, wider, new_chat, connection_toggle] {
+            for button in [new_chat, connection_toggle] {
                 style_class(button, c"hayate-tool-button");
             }
             style_class(close, c"hayate-tool-button");
@@ -235,7 +252,7 @@ impl Sidebar {
             gtk_box_pack_start(title_bar, connection_toggle, 0, 0, 0);
             gtk_box_pack_start(title_bar, close, 0, 0, 0);
             gtk_box_pack_start(root, title_bar, 0, 0, 0);
-            gtk_widget_set_size_request(root, 380, -1);
+            gtk_widget_set_size_request(container, 380, -1);
             let header = gtk_box_new(BOX_HORIZONTAL, 5);
             let provider_control = gtk_combo_box_text_new();
             for provider in Provider::ALL {
@@ -289,13 +306,6 @@ impl Sidebar {
             gtk_entry_set_max_length(manual_model, 256);
             gtk_entry_set_placeholder_text(manual_model, c"モデル ID を手入力（任意）".as_ptr());
             gtk_box_pack_start(connection_panel, manual_model, 0, 0, 0);
-            let width_bar = gtk_box_new(BOX_HORIZONTAL, 6);
-            let width_label = gtk_label_new(c"サイドバーの幅".as_ptr());
-            gtk_label_set_xalign(width_label, 0.0);
-            gtk_box_pack_start(width_bar, width_label, 1, 1, 0);
-            gtk_box_pack_start(width_bar, narrower, 0, 0, 0);
-            gtk_box_pack_start(width_bar, wider, 0, 0, 0);
-            gtk_box_pack_start(connection_panel, width_bar, 0, 0, 0);
             let shortcuts = gtk_flow_box_new();
             gtk_flow_box_set_selection_mode(shortcuts, 0);
             gtk_flow_box_set_min_children_per_line(shortcuts, 2);
@@ -382,9 +392,9 @@ impl Sidebar {
             gtk_box_pack_start(actions, send, 0, 0, 0);
             gtk_box_pack_start(composer, actions, 0, 0, 0);
             gtk_box_pack_start(root, composer, 0, 0, 0);
-            gtk_widget_show_all(root);
-            gtk_widget_set_no_show_all(root, 1);
-            gtk_widget_set_visible(root, 0);
+            gtk_widget_show_all(container);
+            gtk_widget_set_no_show_all(container, 1);
+            gtk_widget_set_visible(container, 0);
             gtk_widget_set_visible(approval, 0);
             gtk_widget_set_sensitive(stop, 0);
             gtk_widget_set_sensitive(send, 0);
@@ -400,10 +410,9 @@ impl Sidebar {
             gtk_combo_box_set_active(provider_control, active as i32);
             let mut sidebar = Self {
                 button,
-                root,
+                root: container,
                 close,
-                narrower,
-                wider,
+                resize_handle,
                 preferred_width: 380,
                 enabled: false,
                 provider_control,
@@ -470,8 +479,11 @@ impl Sidebar {
         for (widget, signal, handler) in [
             (self.button, c"clicked", toggle as *const c_void),
             (self.close, c"clicked", toggle as *const c_void),
-            (self.narrower, c"clicked", change_width as *const c_void),
-            (self.wider, c"clicked", change_width as *const c_void),
+            (
+                self.resize_handle,
+                c"key-press-event",
+                resize_key as *const c_void,
+            ),
             (
                 self.provider_control,
                 c"changed",
@@ -539,14 +551,22 @@ impl Sidebar {
         }
     }
 
-    pub(super) fn resize(&self, window_width: c_int, overlay: bool) {
-        let available = (window_width - if overlay { 48 } else { 320 }).max(230);
-        let width = self.preferred_width.min(available);
-        unsafe {
-            gtk_widget_set_size_request(self.root, width, -1);
-            gtk_widget_set_sensitive(self.narrower, (width > 290).into());
-            gtk_widget_set_sensitive(self.wider, (width < available.min(520)).into());
-        }
+    pub(super) fn width_limit(window_width: c_int, overlay: bool, tab_width: c_int) -> u16 {
+        let reserved = if overlay { 48 } else { 252 + tab_width };
+        (window_width - reserved).clamp(290, 520) as u16
+    }
+
+    pub(super) fn preferred_width(&self) -> u16 {
+        self.preferred_width as u16
+    }
+
+    pub(super) fn set_preferred_width(&mut self, width: u16) {
+        self.preferred_width = c_int::from(width);
+    }
+
+    pub(super) fn resize(&self, limit: u16) {
+        let width = self.preferred_width.min(c_int::from(limit));
+        unsafe { gtk_widget_set_size_request(self.root, width, -1) };
     }
 
     pub fn set_enabled(&mut self, enabled: bool, tabs: &[Tab]) {
@@ -1465,21 +1485,25 @@ fn ready<T, R>(
     }
 }
 
-extern "C" fn change_width(button: *mut Widget, data: *mut c_void) {
+extern "C" fn resize_key(_: *mut Widget, event: *const GdkEvent, data: *mut c_void) -> c_int {
+    let mut key = 0;
+    if unsafe { gdk_event_get_keyval(event, &mut key) } == 0 {
+        return 0;
+    }
+    let change = match key {
+        0xff51 => 16, // Left arrow moves the sidebar boundary left.
+        0xff53 => -16,
+        _ => return 0,
+    };
     callback(data, |state| {
-        let width = unsafe { gtk_widget_get_allocated_width(state.window) };
-        let overlay = width < 850;
-        let available = (width - if overlay { 48 } else { 320 }).max(230);
-        let current = state.agent.preferred_width.min(available);
-        let step = if button == state.agent.narrower {
-            -40
-        } else {
-            40
-        };
-        state.agent.preferred_width = (current + step).clamp(290, 520);
-        state.agent.resize(width, overlay);
-        0
-    });
+        let limit = state.agent_width_limit();
+        let width = i32::from(state.agent.preferred_width().min(limit));
+        state
+            .agent
+            .set_preferred_width((width + change).clamp(290, i32::from(limit)) as u16);
+        state.agent.resize(limit);
+        1
+    })
 }
 
 extern "C" fn toggle(_: *mut Widget, data: *mut c_void) {

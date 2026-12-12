@@ -521,6 +521,8 @@ impl Session {
                 .flatten(),
             self.script_redraw
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            self.resize_assets_due
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         ]
         .into_iter()
         .flatten()
@@ -558,10 +560,14 @@ impl Session {
             self.script_redraw.get_or_insert(earliest);
         }
         self.poll_history();
-        if self
-            .script_redraw
-            .is_some_and(|deadline| deadline <= Instant::now())
-        {
+        let now = Instant::now();
+        let resize_assets_due = self
+            .resize_assets_due
+            .is_some_and(|deadline| deadline <= now);
+        if resize_assets_due {
+            self.resize_assets_due = None;
+        }
+        if resize_assets_due || self.script_redraw.is_some_and(|deadline| deadline <= now) {
             if let Some(page) = &mut self.page {
                 self.network.refresh_assets(page, &cancel);
                 self.render(None, images_finished);
@@ -964,9 +970,9 @@ impl Session {
                 session.cursor = None;
                 if let Some(page) = &mut session.page {
                     page.set_viewport(viewport);
-                    session
-                        .network
-                        .refresh_assets(page, &session.background_cancel);
+                    // Reflow immediately. Fetch viewport-dependent assets once
+                    // the size settles so slow requests cannot stall the drag.
+                    session.resize_assets_due = Some(Instant::now() + Duration::from_millis(160));
                 }
                 session.render(jump, false);
             }
@@ -1242,6 +1248,7 @@ struct Session {
     editing: Option<(NodeId, bool)>,
     credential_editor_changed: bool,
     script_redraw: Option<Instant>,
+    resize_assets_due: Option<Instant>,
     initial_script_navigation: bool,
     last_frame: Option<Instant>,
     last_image_frame: Option<Instant>,
@@ -1350,6 +1357,7 @@ impl Session {
             editing: None,
             credential_editor_changed: false,
             script_redraw: None,
+            resize_assets_due: None,
             initial_script_navigation: false,
             last_frame: None,
             last_image_frame: None,
@@ -1648,6 +1656,7 @@ impl Session {
                     }
                     self.initial_script_navigation = page.scripts().has_navigation();
                     self.page = Some(page);
+                    self.resize_assets_due = None;
                     self.scroll_offsets.clear();
                 }
                 Ok(BrowseResult::Download(download)) => {

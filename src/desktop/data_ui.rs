@@ -217,7 +217,7 @@ impl State {
             }
         }
         for tab in &self.tabs {
-            if tab.engine_online && !tab.engine.is_closed() && (storage || cache) {
+            if tab.engine_online && !tab.commands.is_closed() && (storage || cache) {
                 if tab
                     .commands
                     .send(Command::ClearData {

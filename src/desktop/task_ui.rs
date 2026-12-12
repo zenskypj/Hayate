@@ -35,9 +35,9 @@ impl State {
                 let title = gtk_label_new(ctext(&tab.title).as_ptr());
                 gtk_label_set_xalign(title, 0.0);
                 gtk_label_set_ellipsize(title, 3);
-                let live = tab.engine_online && !tab.engine.is_closed() && !tab.discarded;
-                let status = if live {
-                    let pid = tab.engine.pid();
+                let live = tab.engine_online && !tab.commands.is_closed() && !tab.discarded;
+                let status = if let Some(engine) = tab.engine.as_ref().filter(|_| live) {
+                    let pid = engine.pid();
                     let rss = resident_memory(pid).map_or_else(String::new, |size| {
                         format!(" · メモリ {:.1} MiB", size as f64 / 1024.0)
                     });

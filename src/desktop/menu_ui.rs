@@ -145,7 +145,7 @@ impl Widgets {
             add_action(main, Icon::Settings, "設定", "", menu_settings as Handler);
             add_action(
                 main,
-                Icon::Refresh,
+                Icon::Info,
                 "ソフトウェア情報",
                 "",
                 menu_software_info as Handler,

@@ -215,7 +215,6 @@ textview.hayate-page-control text selection {
 
 #hayate-agent-sidebar {
   padding: 10px;
-  border-left: 1px solid alpha(currentColor, 0.18);
 }
 
 
@@ -306,8 +305,9 @@ textview.hayate-page-control text selection {
 #hayate-agent-sidebar {
   background-color: @hayate_surface;
   color: @hayate_text;
-  border-left-color: @hayate_edge;
 }
+.hayate-agent-resize { background-color: @hayate_edge; }
+.hayate-agent-resize:hover, .hayate-agent-resize:active, .hayate-agent-resize:focus { background-color: @hayate_accent; }
 .hayate-agent-title {
   font-size: 17px;
   font-weight: 700;

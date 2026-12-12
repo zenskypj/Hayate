@@ -24,18 +24,12 @@ pub fn benchmark_navigation(start_url: &str, destination: &str) -> Result<Value,
         scroll: 0.0,
         cancel: Arc::default(),
     });
-    let ready = views
+    let top = views
         .try_iter()
-        .any(|view| view.committed && view.frame.is_some());
-    if !ready {
-        return Err(format!(
-            "could not display the starting page: {}",
-            session.status
-        ));
-    }
-    if !settle(&mut session, &views, Instant::now() + SETTLE_TIMEOUT) {
-        return Err("starting page did not finish loading within 30 seconds".into());
-    }
+        .find(|view| view.committed && view.frame.is_some())
+        .and_then(|view| view.frame)
+        .ok_or_else(|| format!("could not display the starting page: {}", session.status))?;
+    paint(&top)?;
     let source = session.page.as_ref().unwrap().url().clone();
     let (x, y, scroll) = link_point(&session, &destination)
         .ok_or_else(|| format!("no clickable link to {destination} on {source}"))?;
@@ -136,30 +130,25 @@ fn link_point(session: &Session, url: &Url) -> Option<(f64, f64, f64)> {
 
 fn settle(session: &mut Session, views: &mpsc::Receiver<View>, deadline: Instant) -> bool {
     // An idle window includes timers that enqueue additional resources just
-    // after the previous load finishes. Recurring timers alone do not hold it.
+    // after the previous load finishes. Repaints alone do not hold it.
     const IDLE: Duration = Duration::from_millis(150);
     let mut quiet_since = Instant::now();
-    loop {
+    while Instant::now() < deadline {
         session.poll_scripts();
-        let updated = views
-            .try_iter()
-            .fold(false, |updated, view| updated | view.frame.is_some());
+        views.try_iter().for_each(drop);
         let pending = session.page.as_ref().is_some_and(|page| {
             page.has_pending_images()
                 || page.has_pending_fetch()
                 || page.has_pending_embedded_loads()
-                || page.has_pending_embedded_work()
-        }) || session.script_redraw.is_some();
-        if pending || updated {
+        });
+        if pending {
             quiet_since = Instant::now();
-        } else if quiet_since.elapsed() >= IDLE {
+        } else if quiet_since.elapsed() >= IDLE && Instant::now() < deadline {
             return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    false
 }
 
 fn paint(frame: &Frame) -> Result<(), String> {

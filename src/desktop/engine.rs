@@ -114,6 +114,18 @@ enum Reply {
     },
 }
 
+// Logical viewport sizes pass through JSON twice. Compare the original
+// integer canvas dimensions so a one-ULP difference cannot suppress a paint.
+pub(super) fn canvas_size(viewport: crate::css::Viewport, zoom: u16) -> (i32, i32) {
+    let scale = f64::from(zoom) / 100.0;
+    (
+        (viewport.width * scale).round() as i32,
+        (viewport.height * scale).round() as i32,
+    )
+}
+
+type LayoutKey = (u64, u64, (i32, i32), u16);
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PaintRequest {
     pub sequence: u64,
@@ -121,7 +133,7 @@ pub(super) struct PaintRequest {
     pub height: i32,
     pub zoom: u16,
     pub top: f64,
-    pub expected_layout: Option<(u64, u64, crate::css::Viewport, u16)>,
+    pub expected_layout: Option<LayoutKey>,
 }
 
 pub(super) enum Update {
@@ -548,6 +560,23 @@ impl CommandSender {
 }
 
 impl Tab {
+    // A restored background tab has no worker until it becomes visible.
+    pub(super) fn dormant(cookies: Arc<crate::browser::cookies::CookieJar>) -> Self {
+        Self {
+            tab: 0,
+            connection: Arc::new(Connection {
+                requests: mpsc::channel().0,
+                rtc_video_queued: AtomicBool::new(false),
+                mail: Mutex::new(Mailboxes {
+                    closed: true,
+                    ..Default::default()
+                }),
+                cookies,
+                private_storage: None,
+            }),
+        }
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.connection.mail.lock().map_or(true, |m| m.closed)
     }
@@ -990,9 +1019,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 crate::browser::rtc_document::configure_worker(rtc_loopback_origin);
                 assigned = true;
                 let (actions, views) = session::start(network.new_tab(), zoom)?;
-                let frame = Arc::new(Mutex::new(
-                    None::<((u64, u64, crate::css::Viewport, u16), Arc<Frame>)>,
-                ));
+                let frame = Arc::new(Mutex::new(None::<(LayoutKey, Arc<Frame>)>));
                 let (paint, painting) = mpsc::sync_channel(1);
                 let requested = Arc::new(Mutex::new(None::<PaintRequest>));
                 let next_paint = Arc::clone(&requested);
@@ -1059,7 +1086,12 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                             if let Some(next) = view.frame.take() {
                                 if let Ok(mut frame) = frame.lock() {
                                     *frame = Some((
-                                        (view.version, view.document_id, view.viewport, view.zoom),
+                                        (
+                                            view.version,
+                                            view.document_id,
+                                            canvas_size(view.viewport, view.zoom),
+                                            view.zoom,
+                                        ),
                                         Arc::new(next),
                                     ));
                                 }
@@ -1174,6 +1206,23 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_dimensions_survive_zoom_and_worker_transport() {
+        for zoom in super::super::ZOOM_LEVELS {
+            let scale = f64::from(zoom) / 100.0;
+            for width in [252, 257, 271, 316, 811, 1366, 1920, 3840] {
+                let viewport = crate::css::Viewport {
+                    width: f64::from(width) / scale,
+                    height: 901.0 / scale,
+                };
+                let message = serde_json::to_vec(&viewport).unwrap();
+                let received = serde_json::from_slice(&message).unwrap();
+                assert_eq!(canvas_size(received, zoom), (width, 901));
+                assert_ne!(canvas_size(received, zoom), (width + 1, 901));
+            }
+        }
+    }
 
     #[test]
     fn cookie_broker_shares_normal_tabs_and_keeps_private_tabs_separate() {

@@ -89,6 +89,7 @@ struct Tab {
     organization: restore::Organization,
     last_active: Instant,
     discarded: bool,
+    pending_restore: bool,
     discard_pending: Option<DiscardRequest>,
     connection_security: ConnectionSecurity,
     permission_document: u64,
@@ -115,7 +116,7 @@ struct Tab {
     title_width: (c_int, c_int),
     commands: engine::Tab,
     views: mpsc::Receiver<engine::Update>,
-    engine: engine::Client,
+    engine: Option<engine::Client>,
     title: String,
     address: String,
     committed: String,
@@ -329,6 +330,7 @@ impl Tab {
     }
 
     fn navigate(&mut self, action: Action) {
+        self.pending_restore = false;
         let scroll = self.scroll();
         let (version, cancel) = self.begin();
         if self
@@ -550,11 +552,9 @@ impl Tab {
                 zoom,
                 scroll: self.target_scroll(),
             });
-            if self.is_internal_page() {
-                self.tile = None;
-                self.paint_key = None;
-                self.first_paint_sequence = self.paint_sequence + 1;
-            }
+            // Keep the last displayed tile while the worker lays out the new size.
+            self.paint_key = None;
+            self.first_paint_sequence = self.paint_sequence + 1;
             self.zoom = zoom;
             self.viewport = viewport;
         }
@@ -697,32 +697,25 @@ impl Tab {
         }
     }
 
-    fn is_internal_page(&self) -> bool {
-        self.home || self.displayed_address.starts_with("hayate:")
-    }
-
-    fn internal_layout_fits(&self) -> bool {
+    fn layout_fits(&self) -> bool {
         let widget = self.widget_rect();
-        let scale = f64::from(self.rendered_zoom) / 100.0;
         self.rendered_zoom == self.zoom
-            && self.rendered_viewport
-                == Some(Viewport {
-                    width: widget.width / scale,
-                    height: widget.height / scale,
-                })
+            && self.rendered_viewport.is_some_and(|viewport| {
+                engine::canvas_size(viewport, self.rendered_zoom)
+                    == (widget.width as i32, widget.height as i32)
+            })
     }
 
-    fn request_paint(&mut self) {
-        let internal = self.is_internal_page();
-        if self.page_height.is_none()
-            || !self.engine_online
-            || internal && !self.internal_layout_fits()
+    fn request_paint(&mut self, live_resize: bool) {
+        let use_preview = live_resize && self.tile.is_some() && self.rendered_zoom == self.zoom;
+        if self.page_height.is_none() || !self.engine_online || !use_preview && !self.layout_fits()
         {
             return;
         }
-        let viewport = self.widget_rect();
-        let width = viewport.width as i32;
-        let height = viewport.height as i32;
+        let Some(viewport) = self.rendered_viewport else {
+            return;
+        };
+        let size @ (width, height) = engine::canvas_size(viewport, self.rendered_zoom);
         let Some((top, height)) = paint_region(width, height, self.scroll_pixels()) else {
             return;
         };
@@ -740,14 +733,12 @@ impl Tab {
                 height,
                 zoom: self.rendered_zoom,
                 top,
-                expected_layout: self.rendered_viewport.filter(|_| internal).map(|viewport| {
-                    (
-                        self.version,
-                        self.permission_document,
-                        viewport,
-                        self.rendered_zoom,
-                    )
-                }),
+                expected_layout: Some((
+                    self.version,
+                    self.permission_document,
+                    size,
+                    self.rendered_zoom,
+                )),
             })
             .is_err()
         {
@@ -755,11 +746,18 @@ impl Tab {
         }
     }
 
-    fn accept_tile(&mut self, sequence: u64, tile: Tile) {
-        if sequence < self.first_paint_sequence
-            || sequence <= self.displayed_paint_sequence
-            || self.is_internal_page() && !self.internal_layout_fits()
+    fn accept_tile(&mut self, sequence: u64, tile: Tile, live_resize: bool) {
+        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence {
+            return;
+        }
+        if !(self.layout_fits()
+            || live_resize && self.tile.is_some() && self.rendered_zoom == self.zoom)
         {
+            // GTK can pass through a transient allocation and return to the
+            // requested size before the next poll. Allow that paint to retry.
+            if sequence == self.paint_sequence {
+                self.paint_key = None;
+            }
             return;
         }
         let viewport = self.widget_rect();
@@ -969,6 +967,7 @@ struct State {
     settings_path: Option<std::path::PathBuf>,
     settings_stamp: Option<std::time::SystemTime>,
     next_settings_check: Instant,
+    next_drag_layout: Instant,
     find_widgets: find_ui::Widgets,
     find_open: bool,
     find_query: String,
@@ -1226,6 +1225,7 @@ impl State {
         }
         let focus_address =
             foreground && matches!(&action, Action::Address(text, _) if text.is_empty());
+        let pending_restore = !foreground && restored.is_some();
         let (committed, restored_scroll) = restored.map_or_else(
             || (String::new(), None),
             |(address, scroll)| (address, Some(scroll)),
@@ -1240,13 +1240,21 @@ impl State {
                 })
             })
             .unwrap_or(zoom);
-        let (engine, commands, views) = match self.start_tab_engine(zoom) {
-            Ok(session) => session,
-            Err(error) => {
-                unsafe {
-                    gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr());
+        let (engine, commands, views) = if pending_restore {
+            (
+                None,
+                engine::Tab::dormant(Arc::clone(&self.cookies)),
+                mpsc::channel().1,
+            )
+        } else {
+            match self.start_tab_engine(zoom) {
+                Ok((engine, commands, views)) => (Some(engine), commands, views),
+                Err(error) => {
+                    unsafe {
+                        gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr());
+                    }
+                    return;
                 }
-                return;
             }
         };
         let owner = CallbackTarget::state(self.callbacks).expect("window is alive");
@@ -1372,6 +1380,7 @@ impl State {
                 organization: restore::Organization::default(),
                 last_active: Instant::now(),
                 discarded: false,
+                pending_restore,
                 discard_pending: None,
                 connection_security: ConnectionSecurity::Unconfirmed,
                 permission_document: 0,
@@ -1399,12 +1408,27 @@ impl State {
                 commands,
                 views,
                 engine,
-                title: "Hayate".to_owned(),
-                address: String::new(),
-                committed,
-                displayed_address: String::new(),
+                title: if pending_restore {
+                    url::Url::parse(&committed)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_else(|| "Hayate".to_owned())
+                } else {
+                    "Hayate".to_owned()
+                },
+                address: if pending_restore {
+                    committed.clone()
+                } else {
+                    String::new()
+                },
+                displayed_address: if pending_restore {
+                    committed.clone()
+                } else {
+                    String::new()
+                },
                 pending_destination: false,
-                home: false,
+                home: pending_restore && committed.is_empty(),
+                committed,
                 site,
                 status: String::new(),
                 version: 0,
@@ -1428,7 +1452,7 @@ impl State {
                 first_paint_sequence: 0,
                 displayed_paint_sequence: 0,
                 paint_key: None,
-                engine_online: true,
+                engine_online: !pending_restore,
                 cancel: None,
                 loading: false,
                 jump: None,
@@ -1449,10 +1473,14 @@ impl State {
             }
         }
         if let Some(tab) = self.tabs.last_mut() {
-            if foreground {
-                tab.resize(zoom);
+            if pending_restore {
+                tab.update_tab_label();
+            } else {
+                if foreground {
+                    tab.resize(zoom);
+                }
+                tab.navigate(action);
             }
-            tab.navigate(action);
         }
         self.update_chrome();
         if focus_address {
@@ -1549,7 +1577,7 @@ impl State {
         if index < self.tabs.len() {
             self.tabs[index].last_active = Instant::now();
             self.tabs[index].discard_pending = None;
-            if self.tabs[index].discarded {
+            if self.tabs[index].discarded || self.tabs[index].pending_restore {
                 let action = Action::Address(
                     self.tabs[index].committed.clone(),
                     self.tabs[index].restored_scroll,
@@ -1698,7 +1726,7 @@ impl State {
             self.stop();
             return;
         }
-        if !self.tabs[index].engine_online || self.tabs[index].engine.is_closed() {
+        if !self.tabs[index].engine_online || self.tabs[index].commands.is_closed() {
             self.restart_tab_engine(index, action);
         } else {
             self.tabs[index].navigate(action);
@@ -1742,7 +1770,7 @@ impl State {
         !self.downloads.active()
             && tab.discard_pending.is_none()
             && self.site_permissions.can_move_tab(tab.id)
-            && (tab.discarded || tab.engine_online)
+            && (tab.discarded || tab.pending_restore || tab.engine_online)
     }
 
     fn request_detach_tab(&mut self, index: usize) {
@@ -1809,6 +1837,7 @@ impl State {
             unsafe {
                 gtk_notebook_append_page(destination.notebook, surface, ptr::null_mut());
                 gtk_box_pack_start(destination.tab_bar.strip, header, 0, 0, 0);
+                gtk_box_reorder_child(destination.tab_bar.strip, header, 0);
                 g_object_unref(surface.cast());
                 g_object_unref(header.cast());
                 gtk_notebook_set_current_page(destination.notebook, 0);
@@ -1859,7 +1888,9 @@ impl State {
         tab.restored_scroll = Some(tab.scroll());
         tab.cancel();
         tab.version += 1;
-        tab.engine.stop();
+        if let Some(engine) = tab.engine.take() {
+            engine.stop();
+        }
         tab.engine_online = false;
         tab.discarded = true;
         tab.discarded_thumbnail = tab.live_thumbnail();
@@ -1899,6 +1930,7 @@ impl State {
     }
 
     fn restart_tab_engine(&mut self, index: usize, action: Action) {
+        self.tabs[index].pending_restore = false;
         let (engine, commands, views) = match self.start_tab_engine(self.tabs[index].zoom) {
             Ok(session) => session,
             Err(error) => {
@@ -1917,7 +1949,7 @@ impl State {
         tab.permission_document = 0;
         tab.commands = commands;
         tab.views = views;
-        tab.engine = engine;
+        tab.engine = Some(engine);
         tab.engine_online = true;
         tab.discarded = false;
         tab.last_active = Instant::now();
@@ -2109,6 +2141,15 @@ impl State {
         }
     }
 
+    fn agent_width_limit(&self) -> u16 {
+        let window_width = unsafe { gtk_widget_get_allocated_width(self.window) };
+        agent_ui::Sidebar::width_limit(
+            window_width,
+            window_width < 850,
+            self.tab_bar.vertical_width(),
+        )
+    }
+
     fn fit_tab_titles(&mut self) {
         const PINNED_WIDTH: c_int = 96;
         let vertical = self.tab_bar.position() != crate::browser::settings::TabBarPosition::Top;
@@ -2138,13 +2179,21 @@ impl State {
     }
 
     fn poll(&mut self) {
+        tab_bar::poll_sidebar_resize(self);
         self.updates.poll(self.window, self.callbacks);
         if self.spare_engine.as_ref().is_some_and(|(engine, created)| {
             engine.is_closed() || created.elapsed() > Duration::from_secs(120)
         }) {
             self.spare_engine.take();
         }
-        if self.next_spare.is_some_and(|when| Instant::now() >= when) {
+        // Starting the Windows sandbox runs synchronously on the GTK thread.
+        // Give the visible page its first paint before preparing another worker.
+        if self.next_spare.is_some_and(|when| Instant::now() >= when)
+            && self.current().is_some_and(|i| {
+                let tab = &self.tabs[i];
+                tab.tile.is_some() && !tab.loading
+            })
+        {
             self.next_spare = None;
             if self.spare_engine.is_none() {
                 if let Ok(engine) = engine::Client::start_with_cookies(
@@ -2174,7 +2223,15 @@ impl State {
         let mut discard_tabs = Vec::new();
         let mut discard_denied = false;
         let current = self.current();
+        if let Some(index) = current
+            && self.tabs[index].pending_restore
+        {
+            self.select_tab(index);
+        }
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.pending_restore {
+                continue;
+            }
             if current == Some(index) {
                 tab.last_active = Instant::now();
                 tab.apply_jump();
@@ -2191,7 +2248,7 @@ impl State {
                     Ok(engine::Update::View(view)) => *view,
                     Ok(engine::Update::Paint { sequence, tile }) => {
                         match tile {
-                            Ok(tile) => tab.accept_tile(sequence, tile),
+                            Ok(tile) => tab.accept_tile(sequence, tile, self.tab_bar.is_resizing()),
                             Err(error) if sequence == tab.paint_sequence => tab.status = error,
                             _ => {}
                         }
@@ -2522,7 +2579,7 @@ impl State {
                 &self
                     .tabs
                     .iter()
-                    .map(|tab| (tab.id, tab.engine_online && !tab.engine.is_closed()))
+                    .map(|tab| (tab.id, tab.engine_online && !tab.commands.is_closed()))
                     .collect::<Vec<_>>(),
             );
         }
@@ -2550,13 +2607,30 @@ impl State {
             self.library_refresh();
         }
         self.update_chrome();
+        unsafe {
+            let sidebar = self.agent.root;
+            let docked_width = if gtk_widget_get_parent(sidebar) == self.content
+                && gtk_widget_get_visible(sidebar) != 0
+            {
+                gtk_widget_get_allocated_width(sidebar)
+            } else {
+                0
+            };
+            self.tab_bar
+                .reserve_page_width(gtk_widget_get_allocated_width(self.content) - docked_width);
+        }
         if let Some(index) = self.current() {
             let tab = &mut self.tabs[index];
-            tab.resize(tab.zoom);
+            let live_resize = self.tab_bar.is_resizing();
+            let now = Instant::now();
+            if !live_resize || now >= self.next_drag_layout {
+                tab.resize(tab.zoom);
+                self.next_drag_layout = now + Duration::from_millis(70);
+            }
             if tab.jump.is_some() {
                 tab.apply_jump();
             }
-            tab.request_paint();
+            tab.request_paint(live_resize);
         }
         if std::mem::take(&mut self.bookmarks_dirty) {
             self.library_refresh();
@@ -3253,7 +3327,7 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
                 }
                 g_object_unref(reference);
             }
-            state.agent.resize(width, overlay);
+            state.agent.resize(state.agent_width_limit());
         }
         0
     });
@@ -3318,9 +3392,8 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             let widget = tab.widget_rect();
             let scroll = tab.scroll_pixels();
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
-            if (!tab.is_internal_page() || tab.internal_layout_fits())
-                && let Some(tile) = &mut tab.tile
-            {
+            let layout_fits = tab.layout_fits();
+            if let Some(tile) = &mut tab.tile {
                 unsafe {
                     tile.draw(cairo, widget, scroll);
                     crate::raster::draw_selection(
@@ -3342,6 +3415,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                     }
                 }
                 if tab.engine_online
+                    && layout_fits
                     && tab.address == "hayate:licenses"
                     && tab.displayed_paint_sequence >= tab.first_paint_sequence
                     && tile.overlap(widget, scroll) > 0.0
@@ -4152,9 +4226,17 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         {
             let mut state = window.state.borrow_mut();
             if !snapshot.tabs.is_empty() {
-                for tab in snapshot.tabs {
+                // Start the selected page first. Inactive restored tabs do not
+                // compete for network and layout work until they are selected.
+                for (index, tab) in snapshot.tabs.into_iter().enumerate() {
                     let before = state.tabs.len();
-                    state.create_tab(tab.address, tab.zoom, Some(tab.scroll));
+                    let address = tab.address;
+                    state.add_tab(
+                        Action::Address(address.clone(), Some(tab.scroll)),
+                        tab.zoom,
+                        Some((address, tab.scroll)),
+                        index == snapshot.selected,
+                    );
                     if state.tabs.len() > before {
                         state.tabs[before].organization = tab.organization;
                         state.tabs[before].update_tab_label();
@@ -4398,6 +4480,7 @@ unsafe fn make_window(
             settings_stamp: settings_stamp(settings_path.as_deref()),
             settings_path,
             next_settings_check: Instant::now() + Duration::from_millis(400),
+            next_drag_layout: Instant::now(),
             find_widgets,
             find_open: false,
             find_query: String::new(),
@@ -4414,6 +4497,7 @@ unsafe fn make_window(
             state.extension_widgets.connect(data);
             state.menu_widgets.connect(data);
             state.agent.connect(data);
+            tab_bar::connect_sidebar_resize(state.agent.resize_handle, data);
             state.tab_search.connect(data);
             state.find_widgets.connect(data);
             state.downloads.connect(data);
