@@ -5,6 +5,7 @@ use super::{Document, NodeId, NodeKind, forms};
 #[derive(Clone, Copy)]
 pub(crate) enum InsertPosition {
     Before(Option<NodeId>),
+    Move(Option<NodeId>),
     Replace(NodeId),
     ReplaceAll,
 }
@@ -78,6 +79,9 @@ impl Document {
         let mut pending = vec![(root, cloned)];
         while let Some((original, copy)) = pending.pop() {
             forms.clone_control(original, copy);
+            if let Some(&state) = self.option_selectedness.get(&original) {
+                self.option_selectedness.insert(copy, state);
+            }
             let children = if deep {
                 self.node(original).children.clone()
             } else {
@@ -108,7 +112,9 @@ impl Document {
         }
         let current = &self.node(parent).children;
         let insertion = match position {
-            InsertPosition::Before(Some(reference)) | InsertPosition::Replace(reference) => {
+            InsertPosition::Before(Some(reference))
+            | InsertPosition::Move(Some(reference))
+            | InsertPosition::Replace(reference) => {
                 if self.dom_parent(reference) != Some(parent) {
                     return Err(TreeError::NotFound);
                 }
@@ -117,7 +123,7 @@ impl Document {
                     .position(|&child| child == reference)
                     .unwrap()
             }
-            InsertPosition::Before(None) => current.len(),
+            InsertPosition::Before(None) | InsertPosition::Move(None) => current.len(),
             InsertPosition::ReplaceAll => usize::from(self.template_content(parent).is_some()),
         };
         let ancestors =
@@ -133,6 +139,19 @@ impl Document {
             None => Vec::new(),
         };
         let document = matches!(container, NodeKind::Document);
+        let preserve_state = matches!(position, InsertPosition::Move(_));
+        if preserve_state
+            && (added.len() != 1
+                || document
+                    && added.iter().any(|&id| {
+                        matches!(self.node(id).kind, NodeKind::Element { .. })
+                            && current.iter().any(|&child| {
+                                matches!(self.node(child).kind, NodeKind::Element { .. })
+                            })
+                    }))
+        {
+            return Err(TreeError::Hierarchy);
+        }
         if added.iter().any(|&id| {
             ancestors.contains(&id)
                 || match self.node(id).kind {
@@ -199,7 +218,14 @@ impl Document {
                 if !matches!(position, InsertPosition::ReplaceAll)
                     || self.dom_parent(id) != Some(parent)
                 {
-                    self.detach(id);
+                    if preserve_state {
+                        if let Some(old_parent) = self.dom_parent(id) {
+                            self.note_svg_change(old_parent);
+                        }
+                        self.detach_for_move(id);
+                    } else {
+                        self.detach(id);
+                    }
                 }
             }
         }
@@ -216,7 +242,11 @@ impl Document {
         self.cursor_insert(parent, dom_index, added.len());
         self.invalidate_stylesheet_ancestors(parent);
         self.record_custom_element_tree_change(parent, &removed, false);
-        self.record_custom_element_tree_change(parent, &added, true);
+        if preserve_state {
+            self.record_custom_element_move(parent, added[0]);
+        } else {
+            self.record_custom_element_tree_change(parent, &added, true);
+        }
         if self.observers.is_some() {
             let (previous, next) = if matches!(position, InsertPosition::ReplaceAll) {
                 (None, None)

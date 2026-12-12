@@ -313,7 +313,9 @@ properties! {
     "counter-set" => |_s: &ComputedStyle| "none".into(),
     "cursor" => |s: &ComputedStyle| s.cursor.as_css().into(),
     "empty-cells" => |_s: &ComputedStyle| "show".into(),
-    "filter" => |_s: &ComputedStyle| "none".into(),
+    "filter" => |s: &ComputedStyle| if s.filters.is_empty() { "none".into() } else {
+        s.filters.iter().copied().map(super::ColorFilter::css).collect::<Vec<_>>().join(" ")
+    },
     "flex" => |s: &ComputedStyle| format!(
         "{} {} {}",
         number(s.flex_grow),
@@ -473,7 +475,7 @@ properties! {
     "scroll-timeline" => |_s: &ComputedStyle| "none".into(),
     "scrollbar-color" => |_s: &ComputedStyle| "auto".into(),
     "scrollbar-gutter" => |_s: &ComputedStyle| "auto".into(),
-    "scrollbar-width" => |_s: &ComputedStyle| "auto".into(),
+    "scrollbar-width" => |s: &ComputedStyle| s.scrollbar_width.as_css().into(),
     "shape-image-threshold" => |_s: &ComputedStyle| "0".into(),
     "shape-margin" => |_s: &ComputedStyle| "0px".into(),
     "shape-outside" => |_s: &ComputedStyle| "none".into(),

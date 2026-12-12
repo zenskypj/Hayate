@@ -1,0 +1,394 @@
+use super::*;
+use std::ffi::CStr;
+
+pub(super) struct Picker {
+    pub root: *mut Widget,
+    pub button: *mut Widget,
+    pub list: *mut Widget,
+    scroll: *mut Widget,
+    label: *mut Widget,
+    selected: std::cell::Cell<i32>,
+}
+
+impl Picker {
+    pub fn new() -> Self {
+        unsafe {
+            let root = gtk_box_new(BOX_VERTICAL, 4);
+            let button = gtk_button_new();
+            let row = gtk_box_new(BOX_HORIZONTAL, 6);
+            let label = gtk_label_new(c"".as_ptr());
+            gtk_label_set_xalign(label, 0.);
+            gtk_label_set_ellipsize(label, 3);
+            gtk_label_set_max_width_chars(label, 21);
+            gtk_box_pack_start(row, label, 1, 1, 0);
+            gtk_box_pack_start(row, Icon::Next.image(18), 0, 0, 0);
+            gtk_container_add(button, row);
+            gtk_box_pack_start(root, button, 0, 0, 0);
+            let list = gtk_list_box_new();
+            let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
+            gtk_scrolled_window_set_max_content_height(scroll, 190);
+            gtk_container_add(scroll, list);
+            gtk_list_box_set_adjustment(list, gtk_scrolled_window_get_vadjustment(scroll));
+            gtk_box_pack_start(root, scroll, 0, 0, 0);
+            gtk_widget_show_all(scroll);
+            gtk_widget_set_no_show_all(scroll, 1);
+            gtk_widget_set_visible(scroll, 0);
+            Self {
+                selected: std::cell::Cell::new(-1),
+                root,
+                button,
+                label,
+                list,
+                scroll,
+            }
+        }
+    }
+
+    pub fn fill<'a>(&self, items: impl IntoIterator<Item = &'a str>, selected: usize) {
+        unsafe {
+            self.collapse();
+            self.selected.set(-1);
+            loop {
+                let row = gtk_list_box_get_row_at_index(self.list, 0);
+                if row.is_null() {
+                    break;
+                }
+                gtk_widget_destroy(row);
+            }
+            gtk_label_set_text(self.label, c"未選択".as_ptr());
+            for (index, item) in items.into_iter().enumerate() {
+                let label = gtk_label_new(ctext(item).as_ptr());
+                gtk_label_set_xalign(label, 0.);
+                gtk_label_set_line_wrap(label, 1);
+                gtk_label_set_line_wrap_mode(label, 2);
+                gtk_label_set_max_width_chars(label, 22);
+                gtk_list_box_insert(self.list, label, -1);
+                if index == selected {
+                    self.selected.set(index as i32);
+                    gtk_list_box_select_row(
+                        self.list,
+                        gtk_list_box_get_row_at_index(self.list, index as i32),
+                    );
+                    gtk_label_set_text(self.label, ctext(item).as_ptr());
+                }
+            }
+            gtk_widget_show_all(self.list);
+        }
+    }
+    pub fn collapse(&self) {
+        unsafe { gtk_widget_set_visible(self.scroll, 0) }
+    }
+    pub fn index(&self) -> i32 {
+        self.selected.get()
+    }
+}
+pub(super) fn label(parent: *mut Widget, text: &CStr, class: &CStr) -> *mut Widget {
+    unsafe {
+        let label = gtk_label_new(text.as_ptr());
+        gtk_label_set_line_wrap(label, 1);
+        gtk_label_set_line_wrap_mode(label, 2);
+        gtk_label_set_max_width_chars(label, 24);
+        gtk_label_set_xalign(label, 0.);
+        style_class(label, class);
+        gtk_box_pack_start(parent, label, 0, 0, 0);
+        label
+    }
+}
+pub(super) fn page(stack: *mut Widget, id: &CStr, title: &CStr) -> *mut Widget {
+    unsafe {
+        let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+        gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
+        let content = gtk_box_new(BOX_VERTICAL, 10);
+        style_class(content, c"ai-sheet");
+        gtk_container_add(scroll, content);
+        gtk_stack_add_named(stack, scroll, id.as_ptr());
+        let brand = gtk_box_new(BOX_HORIZONTAL, 8);
+        gtk_box_pack_start(brand, assistant_mark(), 0, 0, 0);
+        label(brand, title, c"ai-heading");
+        gtk_box_pack_start(content, brand, 0, 0, 4);
+        content
+    }
+}
+pub(super) fn card(parent: *mut Widget) -> *mut Widget {
+    unsafe {
+        let box_ = gtk_box_new(BOX_VERTICAL, 8);
+        style_class(box_, c"ai-card");
+        gtk_box_pack_start(parent, box_, 0, 0, 0);
+        box_
+    }
+}
+pub(super) fn action(parent: *mut Widget, title: &CStr) -> *mut Widget {
+    unsafe {
+        let button = gtk_button_new_with_label(title.as_ptr());
+        style_class(button, c"ai-primary");
+        gtk_box_pack_start(parent, button, 0, 0, 3);
+        button
+    }
+}
+
+pub(super) struct Panels {
+    pub stack: *mut Widget,
+    pub back: *mut Widget,
+    pub language: Picker,
+    pub custom: *mut Widget,
+    pub translate: *mut Widget,
+    pub source: *mut Widget,
+    pub origin: *mut Widget,
+    pub share: *mut Widget,
+    pub share_session: *mut Widget,
+    pub revoke: *mut Widget,
+    pub checks: [*mut Widget; 6],
+    pub all: *mut Widget,
+    pub clear: *mut Widget,
+    pub apply: *mut Widget,
+    pub grant: *mut Widget,
+    pub pending: Option<(TabTarget, String)>,
+    pub return_to: &'static CStr,
+    pub current: &'static CStr,
+}
+
+impl Panels {
+    pub fn new(stack: *mut Widget, back: *mut Widget) -> Self {
+        unsafe {
+            let translation = page(stack, c"translate", c"翻訳");
+            let source = label(translation, c"このページを翻訳", c"ai-subtitle");
+            let choices = card(translation);
+            label(choices, c"翻訳先", c"ai-caption");
+            let language = Picker::new();
+            language.fill(LANGUAGES.iter().copied(), 0);
+            gtk_box_pack_start(choices, language.root, 0, 0, 0);
+            label(choices, c"自由入力（優先）", c"ai-caption");
+            let custom = gtk_entry_new();
+            gtk_entry_set_placeholder_text(custom, c"例：イギリス英語".as_ptr());
+            gtk_entry_set_max_length(custom, 80);
+            gtk_box_pack_start(choices, custom, 0, 0, 0);
+            let translate = action(translation, c"翻訳する");
+
+            let consent = page(stack, c"share", c"本文の共有");
+            let details = card(consent);
+            let origin = label(details, c"", c"ai-caption");
+            label(
+                details,
+                c"選択中の AI に本文のみ送信（最大24,000文字）",
+                c"ai-subtitle",
+            );
+            let share = action(consent, c"今回のみ共有");
+            let share_session = gtk_button_new_with_label(c"このセッションでは許可".as_ptr());
+            gtk_box_pack_start(consent, share_session, 0, 0, 0);
+            label(
+                consent,
+                c"このサイトのみ。新規会話・サイドバー終了で解除。",
+                c"ai-subtitle",
+            );
+            let permissions = page(stack, c"access", c"操作と権限");
+            label(permissions, c"このウィンドウのタスク用", c"ai-subtitle");
+            let options = card(permissions);
+            let checks = PERMISSIONS.map(|(title, description)| {
+                let check = gtk_check_button_new_with_label(title.as_ptr());
+                gtk_box_pack_start(options, check, 0, 0, 0);
+                let hint = label(options, description, c"hayate-agent-hint");
+                gtk_widget_set_margin_start(hint, 24);
+                check
+            });
+            let row = gtk_box_new(BOX_HORIZONTAL, 6);
+            gtk_box_pack_start(permissions, row, 0, 0, 0);
+            let all = gtk_button_new_with_label(c"すべて許可…".as_ptr());
+            let clear = gtk_button_new_with_label(c"全解除".as_ptr());
+            for button in [all, clear] {
+                gtk_box_pack_start(row, button, 1, 1, 0);
+            }
+            let apply = action(permissions, c"適用する");
+            let revoke = gtk_button_new_with_label(c"セッションの許可を解除".as_ptr());
+            gtk_box_pack_start(permissions, revoke, 0, 0, 0);
+            let warning = page(stack, c"warning", c"すべて許可する？");
+            label(card(warning), WARNING, c"ai-subtitle");
+            let grant = action(warning, c"すべての権限を許可");
+            style_class(grant, c"ai-danger");
+            Self {
+                stack,
+                back,
+                language,
+                custom,
+                translate,
+                source,
+                origin,
+                share,
+                share_session,
+                revoke,
+                checks,
+                all,
+                clear,
+                apply,
+                grant,
+                pending: None,
+                return_to: c"chat",
+                current: c"chat",
+            }
+        }
+    }
+}
+impl Sidebar {
+    pub(super) fn pickers(&self) -> [&Picker; 4] {
+        [
+            &self.provider_control,
+            &self.model_control,
+            &self.account_picker,
+            &self.panels.language,
+        ]
+    }
+    pub(super) fn navigate(&mut self, id: &'static CStr) {
+        for picker in self.pickers() {
+            picker.collapse();
+        }
+        self.panels.return_to = if id == c"warning" {
+            c"access"
+        } else if id == c"share" && self.panels.current == c"translate" {
+            c"translate"
+        } else {
+            c"chat"
+        };
+        self.panels.current = id;
+        if id != c"share" {
+            self.panels.pending = None;
+        }
+        let chat = id == c"chat";
+        unsafe {
+            gtk_stack_set_visible_child_name(self.panels.stack, id.as_ptr());
+            gtk_widget_set_visible(self.connection_toggle, (chat && !self.local).into());
+            gtk_widget_set_visible(self.local_title, (chat && self.local).into());
+            gtk_widget_set_visible(self.new_chat, chat.into());
+            gtk_widget_set_visible(self.panels.back, (!chat).into());
+            if chat {
+                gtk_widget_grab_focus(self.prompt);
+            }
+        }
+    }
+}
+pub(super) extern "C" fn expand(widget: *mut Widget, data: *mut c_void) {
+    callback(data, |state| unsafe {
+        for picker in state.agent.pickers() {
+            let open = picker.button == widget && gtk_widget_get_visible(picker.scroll) == 0;
+            gtk_widget_set_visible(picker.scroll, open.into());
+            if open {
+                let row = gtk_list_box_get_row_at_index(picker.list, picker.index());
+                if !row.is_null() {
+                    gtk_list_box_select_row(picker.list, row);
+                    gtk_widget_grab_focus(row);
+                }
+            }
+        }
+        0
+    });
+}
+pub(super) extern "C" fn choose(list: *mut Widget, row: *mut Widget, data: *mut c_void) {
+    callback(data, |state| unsafe {
+        let sidebar = &mut state.agent;
+        let Some(picker) = sidebar
+            .pickers()
+            .into_iter()
+            .find(|picker| picker.list == list)
+        else {
+            return 0;
+        };
+        gtk_list_box_select_row(list, row);
+        let index = gtk_list_box_row_get_index(row) as usize;
+        picker.selected.set(index as i32);
+        let label = gtk_bin_get_child(row);
+        gtk_label_set_text(picker.label, gtk_label_get_text(label));
+        picker.collapse();
+        gtk_widget_grab_focus(picker.button);
+        if list == sidebar.provider_control.list {
+            if let Some(&provider) = Provider::ALL.get(index)
+                && provider != sidebar.provider
+            {
+                sidebar.provider = provider;
+                sidebar.catalog = None;
+                gtk_entry_set_text(sidebar.manual_model, c"".as_ptr());
+                sidebar.set_models(Vec::new());
+                sidebar.show_connection();
+                sidebar.load_models();
+            }
+        } else if list == sidebar.model_control.list {
+            gtk_entry_set_text(sidebar.manual_model, c"".as_ptr());
+            sidebar.session_grants.clear();
+            sidebar.history.clear();
+            sidebar.update_model_name();
+        } else if list == sidebar.account_picker.list {
+            sidebar.choose_account(index);
+        } else {
+            gtk_entry_set_text(sidebar.panels.custom, c"".as_ptr());
+        }
+        0
+    });
+}
+const WARNING:&CStr=c"AI と共有する情報\n・ページの本文や画像、タブのタイトルと URL\n・閲覧履歴、ブックマーク、ダウンロード名と日時\n・ブラウザ設定（保存前に毎回確認）\n\nタブの開閉・グループ変更は確認なし。\nタブを閉じると未保存の入力を失う場合があります。\n\nこのウィンドウでは接続先の変更後も許可が継続。\n送信済みの情報は取り消せません。";
+const PERMISSIONS: [(&CStr, &CStr); 6] = [
+    (
+        c"タブ・ページ操作",
+        c"タブの開閉・整理は確認なし。ページ操作には本文共有が必要。",
+    ),
+    (c"ページ内容", c"本文・画像・タブ名・URL"),
+    (c"閲覧履歴", c"検索可。削除は毎回確認。"),
+    (c"ブックマーク", c"検索可。追加・編集・削除は毎回確認。"),
+    (c"ダウンロード履歴", c"完了したファイル名・日時のみ"),
+    (c"ブラウザ設定", c"外観・タブ・検索など。変更は毎回確認。"),
+];
+pub(super) const LANGUAGES: &[&str] = &[
+    "日本語",
+    "英語",
+    "中国語（簡体字）",
+    "中国語（繁体字）",
+    "韓国語",
+    "フランス語",
+    "ドイツ語",
+    "スペイン語",
+    "イタリア語",
+    "ポルトガル語",
+    "ポルトガル語（ブラジル）",
+    "ロシア語",
+    "アラビア語",
+    "ヒンディー語",
+    "ベンガル語",
+    "インドネシア語",
+    "ベトナム語",
+    "タイ語",
+    "マレー語",
+    "フィリピノ語",
+    "トルコ語",
+    "オランダ語",
+    "スウェーデン語",
+    "ノルウェー語",
+    "デンマーク語",
+    "フィンランド語",
+    "アイスランド語",
+    "ポーランド語",
+    "ウクライナ語",
+    "チェコ語",
+    "スロバキア語",
+    "ハンガリー語",
+    "ルーマニア語",
+    "ギリシャ語",
+    "ブルガリア語",
+    "クロアチア語",
+    "セルビア語",
+    "リトアニア語",
+    "ラトビア語",
+    "エストニア語",
+    "スロベニア語",
+    "カタルーニャ語",
+    "ヘブライ語",
+    "ペルシャ語",
+    "ウルドゥー語",
+    "スワヒリ語",
+    "タミル語",
+    "テルグ語",
+    "ネパール語",
+    "モンゴル語",
+    "ミャンマー語",
+    "クメール語",
+    "ラオ語",
+    "広東語",
+    "やさしい日本語",
+];

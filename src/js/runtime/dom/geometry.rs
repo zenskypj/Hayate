@@ -18,6 +18,8 @@ pub(in crate::js::runtime) struct BoxGeometry {
     pub scroll: [f64; 2],
     pub vertical: bool,
     pub layout_box: bool,
+    clip: Option<Rect>,
+    viewport_fixed: bool,
 }
 
 pub(super) struct Geometry {
@@ -38,7 +40,9 @@ impl Realm {
                 continue;
             };
             match &fragment.kind {
-                FragmentKind::Box(paint) if rect.width > 0.0 || rect.height > 0.0 => {
+                FragmentKind::Box(paint)
+                    if !paint.generated && (rect.width > 0.0 || rect.height > 0.0) =>
+                {
                     let [top, right, bottom, left] = paint.border_width;
                     let [pad_top, pad_right, pad_bottom, pad_left] = paint.padding;
                     let client = [
@@ -66,9 +70,26 @@ impl Realm {
                             ],
                             vertical: paint.vertical_writing,
                             layout_box: true,
+                            clip: paint.clip.then_some(Rect {
+                                x: rect.x + left,
+                                y: rect.y + top,
+                                width: client[0],
+                                height: client[1],
+                            }),
+                            viewport_fixed: paint.viewport_fixed,
                         });
                 }
                 FragmentKind::Text(_) | FragmentKind::Image(_) => {
+                    let rect = if let FragmentKind::Text(text) = &fragment.kind {
+                        let [ascent, descent] = text.font_bounds;
+                        Rect {
+                            y: rect.y + text.baseline - ascent,
+                            height: ascent + descent,
+                            ..rect
+                        }
+                    } else {
+                        rect
+                    };
                     let mut parent = dom.document.dom_parent(node);
                     while let Some(node) = parent {
                         if boxes.contains_key(&node) || dom.document.node(node).name().is_none() {
@@ -94,8 +115,17 @@ impl Realm {
         // out of the box, relative to its border box. `overflow: visible`
         // boxes still report it even though they do not scroll themselves.
         let mut extents: HashMap<NodeId, [f64; 2]> = HashMap::new();
-        for (rect, fragment) in layout.fragments() {
-            let mut parent = fragment.node.and_then(|node| dom.document.dom_parent(node));
+        for (mut rect, fragment) in layout.fragments() {
+            if matches!(&fragment.kind, FragmentKind::Box(paint) if paint.viewport_fixed) {
+                continue;
+            }
+            let mut parent = fragment.node.and_then(|node| {
+                if matches!(&fragment.kind, FragmentKind::Box(paint) if paint.generated) {
+                    Some(node)
+                } else {
+                    dom.document.dom_parent(node)
+                }
+            });
             while let Some(node) = parent {
                 let Some(entry) = boxes.get(&node) else {
                     parent = dom.document.dom_parent(node);
@@ -104,6 +134,15 @@ impl Realm {
                 let extent = extents.entry(node).or_default();
                 extent[0] = extent[0].max(rect.right() - entry.border.x);
                 extent[1] = extent[1].max(rect.bottom() - entry.border.y);
+                if entry.viewport_fixed {
+                    break;
+                }
+                if let Some(clip) = entry.clip {
+                    let Some(visible) = rect.intersection(clip) else {
+                        break;
+                    };
+                    rect = visible;
+                }
                 parent = dom.document.dom_parent(node);
             }
         }

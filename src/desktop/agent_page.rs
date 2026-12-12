@@ -20,9 +20,20 @@ pub(super) enum Operation {
     Read,
     Find(String),
     Outline,
-    Click { element: u32, approved: bool },
-    Fill { element: u32, value: String },
+    Click {
+        element: u32,
+        approved: bool,
+    },
+    Fill {
+        element: u32,
+        value: String,
+        approved: bool,
+    },
     Capture,
+    Article,
+    Point {
+        element: u32,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +55,7 @@ pub(super) struct Signal {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Outcome {
     Page(Observation),
+    Pointer { point: (f64, f64), label: String },
     ReadOnly(String),
     Image(String),
     Done,
@@ -284,6 +296,60 @@ pub(super) fn outline(page: &Page, layout: &LayoutPage, top: f64) -> String {
     .to_string()
 }
 
+// Use rendered text across the document, without scrolling or exposing form values.
+pub(super) fn article_text(page: &Page, layout: &LayoutPage) -> String {
+    let doc = page.document();
+    let mut text = String::new();
+    let mut remaining: usize = 24_000;
+    let mut previous = None;
+    for (_, fragment) in layout.fragments() {
+        let (Some(id), FragmentKind::Text(paint)) = (fragment.node, &fragment.kind) else {
+            continue;
+        };
+        if !paint.searchable || paint.color.3 == 0 || paint.text.is_empty() {
+            continue;
+        }
+        if std::iter::once(id)
+            .chain(forms::ancestors(doc, id))
+            .any(|id| {
+                let node = doc.node(id);
+                matches!(
+                    node.name(),
+                    Some("nav" | "footer" | "button" | "input" | "textarea" | "select" | "iframe")
+                ) || node.attribute("contenteditable").is_some()
+                    || node.attribute("hidden").is_some()
+                    || node.attribute("aria-hidden") == Some("true")
+                    || matches!(
+                        node.attribute("role"),
+                        Some("textbox" | "navigation" | "menu")
+                    )
+            })
+        {
+            continue;
+        }
+        if !text.is_empty() && remaining > 0 {
+            if previous != Some(id) {
+                text.push('\n');
+                remaining -= 1;
+            } else if paint.search_space_before {
+                text.push(' ');
+                remaining -= 1;
+            }
+        }
+        previous = Some(id);
+        let part = bounded(&paint.text, remaining + 1);
+        let len = part.chars().count();
+        if len > remaining {
+            text.push_str(&bounded(&part, remaining));
+            text.push_str("\n[本文はここまで。続きは省略されています]");
+            break;
+        }
+        remaining -= len;
+        text.push_str(&part);
+    }
+    text
+}
+
 pub(super) fn observe(
     page: &Page,
     layout: &LayoutPage,
@@ -371,7 +437,7 @@ pub(super) fn observe(
             url,
             document,
             revision: doc.revision,
-            forms: page.forms().revision,
+            forms: page.forms().interaction_revision(),
             targets,
         },
     )
@@ -386,12 +452,12 @@ impl Snapshot {
         top: f64,
         document: u64,
         element: u32,
-    ) -> Option<(NodeId, &str)> {
+    ) -> Option<(NodeId, &str, (f64, f64))> {
         let doc = page.document();
         if self.url != *page.script_url()
             || self.document != document
             || self.revision != doc.revision
-            || self.forms != page.forms().revision
+            || self.forms != page.forms().interaction_revision()
         {
             return None;
         }
@@ -403,7 +469,7 @@ impl Snapshot {
         }
         let hit = layout.node_at(x, y)?;
         (hit == target.node || forms::ancestors(doc, hit).any(|parent| parent == target.node))
-            .then_some((target.node, target.label.as_str()))
+            .then_some((target.node, target.label.as_str(), target.point))
     }
 }
 
@@ -454,6 +520,19 @@ pub(super) fn fillable(doc: &Document, id: NodeId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_hover_does_not_invalidate_a_form_but_edits_do() {
+        let mut state = forms::FormState::default();
+        let doc = crate::html::parse(r#"<input id="query">"#);
+        let field = doc.element_by_id("query").unwrap();
+        let before = state.interaction_revision();
+        state.set_hovered(Some(field));
+        state.set_hovered(None);
+        assert_eq!(before, state.interaction_revision());
+        state.set_value(&doc, field, "test".into());
+        assert_ne!(before, state.interaction_revision());
+    }
 
     #[test]
     fn password_one_time_codes_and_payment_fields_are_never_editable_targets() {

@@ -1532,7 +1532,6 @@ impl Realm {
         extra: &[(&str, Value)],
         host: bool,
     ) -> bool {
-        self.cap_task_budget(std::time::Duration::from_secs(2));
         let result = (|| {
             let event_type: JsString = name.into();
             if !self.event_registry().listeners.contains_key(&event_type)
@@ -1540,6 +1539,7 @@ impl Realm {
             {
                 return Ok(true);
             }
+            self.cap_task_budget(std::time::Duration::from_secs(2));
             let media =
                 name == "change" && matches!(self.objects[target.0].kind, ObjectKind::MediaList(_));
             let interface = if media {
@@ -1550,7 +1550,13 @@ impl Realm {
                 Interface::HashChangeEvent
             } else if name == "popstate" {
                 Interface::PopStateEvent
-            } else if matches!(name, "click" | "auxclick" | "pointerdown" | "pointerup") {
+            } else if matches!(name, "keydown" | "keypress" | "keyup") {
+                Interface::KeyboardEvent
+            } else if matches!(name, "input" | "beforeinput") {
+                Interface::InputEvent
+            } else if matches!(name, "pointerdown" | "pointerup") {
+                Interface::PointerEvent
+            } else if matches!(name, "click" | "auxclick" | "mousedown" | "mouseup") {
                 Interface::MouseEvent
             } else {
                 Interface::Event
@@ -1558,9 +1564,39 @@ impl Realm {
             let id = self.new_event(interface, event_type)?;
             let event = self.event_state_mut(id);
             event.bubbles = bubbles;
-            event.cancelable = matches!(name, "click" | "auxclick" | "submit" | "invalid");
+            event.cancelable = matches!(
+                name,
+                "click"
+                    | "auxclick"
+                    | "submit"
+                    | "invalid"
+                    | "keydown"
+                    | "keypress"
+                    | "keyup"
+                    | "pointerdown"
+                    | "pointerup"
+                    | "mousedown"
+                    | "mouseup"
+                    | "beforeinput"
+            );
+            event.composed = matches!(
+                interface,
+                Interface::KeyboardEvent
+                    | Interface::InputEvent
+                    | Interface::MouseEvent
+                    | Interface::PointerEvent
+            );
             event.trusted = host;
             for (key, value) in extra {
+                if *key == "detail" && interface.is_ui() {
+                    self.event_state_mut(id).detail = value.clone();
+                    continue;
+                }
+                if !matches!(interface, Interface::PointerEvent)
+                    && matches!(*key, "pointerId" | "pointerType" | "isPrimary" | "pressure")
+                {
+                    continue;
+                }
                 if let Some(mouse) = self.event_state_mut(id).mouse.as_mut()
                     && let Some((field, _)) =
                         MouseField::ALL.into_iter().find(|(_, name)| name == key)

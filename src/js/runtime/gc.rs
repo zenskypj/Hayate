@@ -261,6 +261,9 @@ impl Realm {
         {
             mark.object(id);
         }
+        if let Some(canvas) = &self.worker_canvas {
+            canvas.trace(mark);
+        }
         for id in self.primitive_prototypes.into_iter().flatten() {
             mark.object(id);
         }
@@ -457,6 +460,11 @@ impl Realm {
                     mark.object(body);
                 }
             }
+            ObjectKind::Canvas2d(_, owner) | ObjectKind::OffscreenCanvas(_, owner) => {
+                if let Some(owner) = owner {
+                    mark.object(*owner);
+                }
+            }
             ObjectKind::Dead => debug_assert!(false, "traced a collected object"),
             ObjectKind::Native(native) => native.trace(mark),
             // Kinds whose references live only in properties or host tables.
@@ -468,8 +476,6 @@ impl Realm {
             | ObjectKind::DomCursor(_)
             | ObjectKind::CssSheet(_)
             | ObjectKind::CssRuleList(_)
-            | ObjectKind::Canvas2d(_)
-            | ObjectKind::OffscreenCanvas(_)
             | ObjectKind::ImageBitmap(_)
             | ObjectKind::Path2D(_)
             | ObjectKind::WebSocket(_)
@@ -626,6 +632,11 @@ impl Realm {
         for (index, object) in self.objects.iter_mut().enumerate() {
             if index == 0 || mark.objects[index] || free_object[index] {
                 continue;
+            }
+            if let Some(canvas) = &mut self.worker_canvas
+                && let ObjectKind::OffscreenCanvas(node, _) = object.kind
+            {
+                canvas.release(node);
             }
             *object = Object::new(ObjectKind::Dead);
             self.free_objects.push(ObjectId(index));

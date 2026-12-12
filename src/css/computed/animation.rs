@@ -88,7 +88,8 @@ impl Animation {
         let total = self.duration * self.iterations;
         let elapsed = match elapsed {
             Some(elapsed) => (if self.paused { 0.0 } else { elapsed }) - self.delay,
-            None if forwards && self.iterations.is_finite() && !self.paused => total,
+            None if self.paused => -self.delay,
+            None if forwards && self.iterations.is_finite() => total,
             None => return (None, false),
         };
         let (iteration, progress, active) = if elapsed < 0.0 {
@@ -260,6 +261,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "height",
     "color",
     "background-color",
+    "filter",
 ];
 
 pub(super) fn interpolate(
@@ -309,6 +311,9 @@ pub(super) fn interpolate(
             }
         }
         "opacity" => target.opacity = scalar(start.opacity, end.opacity).clamp(0.0, 1.0),
+        "filter" => {
+            target.filters = super::filter::interpolate(&start.filters, &end.filters, position);
+        }
         "width" => target.width = size(start.width, end.width),
         "height" => target.height = size(start.height, end.height),
         "transform" => {

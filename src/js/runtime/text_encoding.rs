@@ -189,6 +189,17 @@ impl Realm {
                 Ok(Value::Object(result))
             }
             (ObjectKind::TextDecoder(_), Method::Decode) => {
+                if !matches!(&input, Value::Undefined)
+                    && !matches!(&input, Value::Object(id) if matches!(
+                        self.objects[id.0].kind,
+                        ObjectKind::ArrayBuffer(_) | ObjectKind::DetachedArrayBuffer
+                            | ObjectKind::TypedArray(_) | ObjectKind::DataView(_)
+                    ))
+                {
+                    return Err(
+                        Error::new(ErrorKind::Type, "decode requires a BufferSource").into(),
+                    );
+                }
                 let streaming = match arguments.get(1) {
                     None | Some(Value::Null | Value::Undefined) => false,
                     Some(options @ Value::Object(_)) => {
@@ -200,18 +211,8 @@ impl Realm {
                 };
                 let budget = self.fetch_value_budget(&input);
                 let bytes = match input {
-                    Value::Undefined => Vec::new(),
-                    Value::Object(id) => self
-                        .buffer_source(id)
-                        .ok_or_else(|| {
-                            Error::new(ErrorKind::Type, "decode requires a BufferSource")
-                        })?
-                        .to_vec(),
-                    _ => {
-                        return Err(
-                            Error::new(ErrorKind::Type, "decode requires a BufferSource").into(),
-                        );
-                    }
+                    Value::Object(id) => self.buffer_source(id).unwrap_or_default().to_vec(),
+                    _ => Vec::new(),
                 };
                 self.charge(1 + bytes.len())?;
                 let ObjectKind::TextDecoder(decoder) = &mut self.objects[receiver.0].kind else {

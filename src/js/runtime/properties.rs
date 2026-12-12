@@ -189,6 +189,22 @@ impl Realm {
         Some(Attributes::data(true, true, true))
     }
 
+    fn own_attributes_for_reflection(
+        &mut self,
+        id: ObjectId,
+        name: &PropertyKey,
+    ) -> RuntimeResult<Option<Attributes>> {
+        let attributes = self.own_attributes(id, name);
+        if attributes.is_none()
+            && array_index(name.units()).is_some()
+            && matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_))
+            && self.dom_collection_has_property(id, name)?
+        {
+            return Ok(Some(Attributes::data(false, true, true)));
+        }
+        Ok(attributes)
+    }
+
     pub(super) fn property_owner(
         &mut self,
         mut id: ObjectId,
@@ -621,7 +637,22 @@ impl Realm {
             }
             return Ok(enumerable);
         }
-        Ok(self.own_keys_of(object, enumerable_only))
+        let mut keys = self.own_keys_of(object, enumerable_only);
+        if matches!(self.objects[object.0].kind, ObjectKind::DomCollection(ref collection)
+            if !matches!(collection, super::dom::Collection::Static(_)))
+        {
+            let length = self.dom_collection_length(object)?;
+            self.charge(length)?;
+            keys.extend((0..length).map(|index| PropertyKey::from(index.to_string().as_str())));
+            keys.sort_by_key(|key| {
+                (
+                    matches!(key, PropertyKey::Symbol(_)),
+                    array_index(key.units()).unwrap_or(u32::MAX),
+                )
+            });
+            keys.dedup();
+        }
+        Ok(keys)
     }
 
     pub(super) fn own_keys_of(&self, object: ObjectId, enumerable_only: bool) -> Vec<PropertyKey> {
@@ -1088,7 +1119,7 @@ impl Realm {
                 self.definition(descriptor)?.enumerable.unwrap_or(false),
             )),
             None => Ok(self
-                .own_attributes(target, name)
+                .own_attributes_for_reflection(target, name)?
                 .map(|attributes| attributes.enumerable)),
         }
     }
@@ -1148,7 +1179,7 @@ impl Realm {
             )?;
             return Ok(Value::Object(result));
         }
-        let Some(attributes) = self.own_attributes(id, &name) else {
+        let Some(attributes) = self.own_attributes_for_reflection(id, &name)? else {
             return Ok(Value::Undefined);
         };
         let result = self.object(ObjectKind::Ordinary)?;
@@ -1269,7 +1300,7 @@ impl Realm {
                     }));
                 }
                 let own = match &target {
-                    Value::Object(id) => self.own_attributes(*id, &name),
+                    Value::Object(id) => self.own_attributes_for_reflection(*id, &name)?,
                     Value::String(text) if is_ascii(name.units(), "length") => {
                         Some(Attributes::data(false, false, false))
                     }

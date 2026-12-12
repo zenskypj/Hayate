@@ -6,6 +6,7 @@ use super::{Attribute, AttributeNamespace, Document, Namespace, NodeId, NodeKind
 pub(crate) enum CustomElementMutation {
     Connected(NodeId),
     Disconnected(NodeId),
+    Moved(NodeId),
     Attribute {
         node: NodeId,
         name: String,
@@ -80,6 +81,24 @@ impl Document {
         children: &[NodeId],
         connected: bool,
     ) {
+        let reaction = if connected {
+            CustomElementMutation::Connected
+        } else {
+            CustomElementMutation::Disconnected
+        };
+        self.record_custom_element_tree_reaction(parent, children, reaction);
+    }
+
+    pub(super) fn record_custom_element_move(&mut self, parent: NodeId, node: NodeId) {
+        self.record_custom_element_tree_reaction(parent, &[node], CustomElementMutation::Moved);
+    }
+
+    fn record_custom_element_tree_reaction(
+        &mut self,
+        parent: NodeId,
+        children: &[NodeId],
+        reaction: fn(NodeId) -> CustomElementMutation,
+    ) {
         let Some(state) = self.custom_elements.as_ref() else {
             return;
         };
@@ -111,11 +130,7 @@ impl Document {
                 {
                     return None;
                 }
-                Some(if connected {
-                    CustomElementMutation::Connected(node)
-                } else {
-                    CustomElementMutation::Disconnected(node)
-                })
+                Some(reaction(node))
             })
             .collect::<Vec<_>>();
         self.custom_elements

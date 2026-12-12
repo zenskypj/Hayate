@@ -6,8 +6,8 @@ pub(crate) use runtime::dom::{ExtensionRequestFilter, RequestDecision};
 mod value;
 
 pub use bigint::BigInt;
+pub(crate) use runtime::{EnterKey, NavigationTiming, ParserResources, PointerClick};
 pub use runtime::{Limits, LocalModulePhase, Realm, ScriptPage};
-pub(crate) use runtime::{NavigationTiming, ParserResources, PointerClick};
 pub(crate) use runtime::{history, windows};
 pub use value::{JsString, Symbol, Value};
 

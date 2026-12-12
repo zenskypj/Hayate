@@ -40,6 +40,11 @@ pub struct Settings {
     pub prewarm_tabs: bool,
     pub discard_after_minutes: u16,
     pub ai_sidebar: bool,
+    pub local_assist: bool,
+    pub setup_character: bool,
+    pub assistant_character: bool,
+    pub assistant_name: String,
+    pub assistant_avatar: u8,
     pub bookmarks_bar: BookmarksBar,
     pub bookmark_bar_compact: bool,
     pub bookmark_label_width: u16,
@@ -366,6 +371,11 @@ impl Default for Settings {
             prewarm_tabs: true,
             discard_after_minutes: 0,
             ai_sidebar: false,
+            local_assist: false,
+            setup_character: true,
+            assistant_character: true,
+            assistant_name: "ソラ".into(),
+            assistant_avatar: 0,
             bookmarks_bar: BookmarksBar::Home,
             bookmark_bar_compact: false,
             bookmark_label_width: 24,
@@ -399,7 +409,7 @@ impl Settings {
         let _ = self.try_save();
     }
 
-    pub(super) fn try_save(&self) -> std::io::Result<()> {
+    pub(crate) fn try_save(&self) -> std::io::Result<()> {
         let path =
             Self::path().ok_or_else(|| std::io::Error::other("settings path unavailable"))?;
         if let Some(parent) = path.parent() {
@@ -510,9 +520,21 @@ impl Settings {
                         self.platform = *platform;
                     }
                 }
-                "ai_sidebar" if value == "0" || value == "1" => {
-                    let enabled = value == "1";
-                    self.ai_sidebar = enabled;
+                "assistant_name" => self.assistant_name = value.into_owned(),
+                "assistant_avatar" => {
+                    if let Ok(avatar @ 0..=2) = value.parse() {
+                        self.assistant_avatar = avatar;
+                    }
+                }
+                "ai_sidebar" if matches!(value.as_ref(), "0" | "1" | "2") => {
+                    self.ai_sidebar = value != "0";
+                    self.local_assist = value == "2";
+                }
+                "setup_character" if matches!(value.as_ref(), "0" | "1") => {
+                    self.setup_character = value == "1"
+                }
+                "assistant_character" if matches!(value.as_ref(), "0" | "1") => {
+                    self.assistant_character = value == "1"
                 }
                 "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
                 "prewarm_tabs" if value == "0" || value == "1" => self.prewarm_tabs = value == "1",
@@ -579,7 +601,28 @@ impl Settings {
         *self != previous
     }
 
+    pub(crate) fn avatar(index: u8) -> &'static [u8] {
+        match index {
+            1 => include_bytes!("../assets/guide-1.png"),
+            2 => include_bytes!("../assets/guide-2.png"),
+            _ => include_bytes!("../assets/guide-0.png"),
+        }
+    }
+
     fn normalize(&mut self) {
+        self.assistant_avatar = self.assistant_avatar.min(2);
+        self.assistant_name = self
+            .assistant_name
+            .trim()
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            .take(16)
+            .collect();
+        if self.assistant_name.is_empty() {
+            self.assistant_name = "ソラ".into();
+        }
         if !matches!(self.ui_font.key(), "local" | "google") {
             self.ui_font.family.clear();
         }
@@ -1031,4 +1074,23 @@ mod tests {
         assert_eq!(settings.time_zone, None);
         assert!(!settings.social_embeds);
     }
+}
+
+#[test]
+fn assistant_modes_are_independent_and_default_to_off() {
+    let mut prefs: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!prefs.ai_sidebar && !prefs.local_assist);
+    assert!(prefs.apply_query("ai_sidebar=2&setup_character=0&assistant_character=1"));
+    assert!(
+        prefs.ai_sidebar
+            && prefs.local_assist
+            && !prefs.setup_character
+            && prefs.assistant_character
+    );
+    let mut prefs: Settings =
+        serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+    assert!(prefs.apply_query("ai_sidebar=1&assistant_character=0"));
+    assert!(prefs.ai_sidebar && !prefs.local_assist && !prefs.assistant_character);
+    assert!(prefs.apply_query("ai_sidebar=0"));
+    assert!(!prefs.ai_sidebar);
 }

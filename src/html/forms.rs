@@ -267,6 +267,19 @@ pub(crate) fn option_disabled(doc: &Document, option: NodeId, select: NodeId) ->
             })
 }
 
+impl Document {
+    pub(crate) fn option_selected(&self, node: NodeId) -> bool {
+        self.option_selectedness.get(&node).map_or_else(
+            || self.node(node).attribute("selected").is_some(),
+            |&(selected, _)| selected,
+        )
+    }
+
+    pub(crate) fn set_option_selected(&mut self, node: NodeId, selected: bool, dirty: bool) {
+        self.option_selectedness.insert(node, (selected, dirty));
+    }
+}
+
 pub(crate) fn option_value(doc: &Document, option: NodeId) -> String {
     doc.node(option).attribute("value").map_or_else(
         || {
@@ -288,7 +301,7 @@ pub(crate) fn initially_selected(
     let selected = options
         .iter()
         .copied()
-        .filter(|&id| doc.node(id).attribute("selected").is_some());
+        .filter(|&id| doc.option_selected(id));
     if node.attribute("multiple").is_some() {
         return selected.collect();
     }
@@ -367,6 +380,7 @@ pub(crate) struct FormState {
     pub(crate) focus: Option<NodeId>,
     pub(crate) active: Option<NodeId>,
     pub(crate) hovered: Option<NodeId>,
+    hover_revision: u64,
     pub(crate) modal_dialogs: Vec<(NodeId, Option<NodeId>)>,
     pub(crate) revision: u64,
 }
@@ -394,6 +408,21 @@ pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
 }
 
 impl FormState {
+    // Hover must repaint :hover, but moving onto a confirmation button does not edit a form.
+    pub(crate) fn set_hovered(&mut self, hovered: Option<NodeId>) -> bool {
+        if self.hovered == hovered {
+            return false;
+        }
+        self.hovered = hovered;
+        self.revision = self.revision.wrapping_add(1);
+        self.hover_revision = self.hover_revision.wrapping_add(1);
+        true
+    }
+
+    pub(crate) fn interaction_revision(&self) -> u64 {
+        self.revision.wrapping_sub(self.hover_revision)
+    }
+
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         !self.values.is_empty()
             || !self.checked.is_empty()

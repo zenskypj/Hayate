@@ -157,6 +157,7 @@ unsafe extern "C" {
     pub(super) fn gtk_window_get_transient_for(window: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_entry_set_activates_default(entry: *mut Widget, setting: c_int);
     pub(super) fn gtk_entry_set_input_purpose(entry: *mut Widget, purpose: c_int);
+    pub(super) fn gtk_label_set_markup(label: *mut Widget, markup: *const c_char);
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
     pub(super) fn gtk_label_set_selectable(label: *mut Widget, selectable: c_int);
     pub(super) fn gtk_label_set_line_wrap_mode(label: *mut Widget, mode: c_int);
@@ -416,6 +417,20 @@ unsafe extern "C" {
     pub(super) fn gtk_text_view_set_right_margin(view: *mut Widget, margin: c_int);
     pub(super) fn gtk_text_view_set_wrap_mode(view: *mut Widget, mode: c_int);
     pub(super) fn gtk_text_buffer_set_text(buffer: *mut Widget, text: *const c_char, len: c_int);
+    pub(super) fn gtk_text_buffer_delete_selection(
+        buffer: *mut Widget,
+        interactive: c_int,
+        editable: c_int,
+    ) -> c_int;
+    pub(super) fn gtk_text_buffer_insert_at_cursor(
+        buffer: *mut Widget,
+        text: *const c_char,
+        len: c_int,
+    );
+    pub(super) fn gtk_text_view_im_context_filter_keypress(
+        view: *mut Widget,
+        event: *const GdkEvent,
+    ) -> c_int;
     pub(super) fn gtk_overlay_new() -> *mut Widget;
     pub(super) fn gtk_overlay_add_overlay(overlay: *mut Widget, widget: *mut Widget);
     pub(super) fn gtk_label_new(text: *const c_char) -> *mut Widget;

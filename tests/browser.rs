@@ -1977,8 +1977,20 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
         const remote = new Worker(new URL('/ordinary-worker.js', location.href).href);
         remote.addEventListener('message', event => remoteResult = event.data);
         remote.postMessage({input: 41});
-        const url = URL.createObjectURL(new Blob([
-          'const id = setInterval(() => postMessage({worker: self === globalThis}), 5);'
+        const url = URL.createObjectURL(new Blob([`
+          const canvas = new OffscreenCanvas(2, 2);
+          const context = canvas.getContext('2d');
+          context.fillStyle = 'red';
+          context.fillRect(0, 0, 2, 2);
+          const red = context.getImageData(1, 1, -1, -1).data[0];
+          context.reset();
+          const cleared = context.getImageData(0, 0, 1, 1).data[3] === 0;
+          const id = setInterval(() => postMessage({
+              worker: self === globalThis,
+              canvas: context.canvas === canvas && red === 255 && cleared,
+              streams: new TextEncoderStream().encoding === 'utf-8'
+          }), 5);
+        `
         ], {type: 'text/javascript'}));
         const local = new Worker(url);
         URL.revokeObjectURL(url);
@@ -2011,7 +2023,7 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
     thread::sleep(Duration::from_millis(30));
     page.scripts().poll_timer();
     assert_eq!(page.scripts().evaluate(
-        "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && ticks === 1"
+        "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && localResult.canvas && localResult.streams && ticks === 1"
     ).unwrap(), hayate::js::Value::Boolean(true));
 }
 

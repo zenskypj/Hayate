@@ -977,6 +977,8 @@ fn run_worker(
     realm.install_file_reader_sync();
     realm.workers.events = Some(events);
     realm.install_worker_global_scope();
+    realm.install_stream_extras();
+    realm.install_worker_canvas();
     realm.install_blob_api();
     realm
         .set_property(ObjectId(0), "self".into(), Value::Object(ObjectId(0)))

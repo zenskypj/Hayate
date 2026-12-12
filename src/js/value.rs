@@ -1,7 +1,7 @@
 use std::{
     fmt,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use super::lexer::{line_terminator, whitespace};
@@ -12,6 +12,15 @@ pub struct JsString(Arc<[u16]>);
 impl JsString {
     pub fn from_units(units: Vec<u16>) -> Self {
         Self(units.into())
+    }
+
+    pub(super) fn from_code_unit(unit: u16) -> Self {
+        static ASCII: [OnceLock<JsString>; 128] = [const { OnceLock::new() }; 128];
+        if let Some(entry) = ASCII.get(usize::from(unit)) {
+            entry.get_or_init(|| Self(Arc::new([unit]))).clone()
+        } else {
+            Self(Arc::new([unit]))
+        }
     }
 
     pub(crate) fn weak_units(&self) -> std::sync::Weak<[u16]> {

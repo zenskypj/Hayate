@@ -40,6 +40,7 @@ pub(super) enum Subject<'a> {
     Id(&'a str),
     Class(&'a str),
     Tag(&'a str),
+    Attribute(&'a str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -622,7 +623,8 @@ impl Selector {
             .filter_map(|simple| match simple {
                 Simple::Id(value) => Some((0, Subject::Id(value))),
                 Simple::Class(value) => Some((1, Subject::Class(value))),
-                Simple::Tag(value) => Some((2, Subject::Tag(value))),
+                Simple::Tag(value) => Some((3, Subject::Tag(value))),
+                Simple::Attribute(attribute) => Some((2, Subject::Attribute(&attribute.name))),
                 _ => None,
             })
             .min_by_key(|(priority, _)| *priority)

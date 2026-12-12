@@ -66,7 +66,7 @@ mod worker;
 
 use crate::html::NodeId;
 pub use dom::ScriptPage;
-pub(crate) use dom::{ParserResources, PointerClick};
+pub(crate) use dom::{EnterKey, ParserResources, PointerClick};
 use indexmap::IndexMap;
 pub(crate) use timers::NavigationTiming;
 
@@ -322,6 +322,7 @@ enum Native {
     WasmGlobalValueOf,
     WasmFunction(wasmi::Func),
     ArrayBuffer,
+    TransferArrayBuffer,
     DataViewConstructor,
     TypedArrayConstructor(binary::Element),
     Error(&'static str),
@@ -340,8 +341,8 @@ enum ObjectKind {
     DomCursor(std::sync::Arc<std::sync::Mutex<crate::html::LiveCursor>>),
     CssSheet(NodeId),
     CssRuleList(NodeId),
-    Canvas2d(NodeId),
-    OffscreenCanvas(NodeId),
+    Canvas2d(NodeId, Option<ObjectId>),
+    OffscreenCanvas(NodeId, Option<ObjectId>),
     ImageBitmap(Box<dom::canvas::Bitmap>),
     Path2D(Box<Vec<crate::html::canvas::PathPart>>),
     Animation(Box<dom::animation::State>),
@@ -542,6 +543,7 @@ pub struct Realm {
     gpu: webgpu::State,
     image_data_prototype: Option<ObjectId>,
     image_bitmap_prototype: Option<ObjectId>,
+    worker_canvas: Option<Box<dom::canvas::WorkerCanvas>>,
     pub(super) window_scroll: [f64; 2],
     pub(super) wasm_memories: Vec<ObjectId>,
     pub(super) pending_wasm_memory: bool,
@@ -668,6 +670,7 @@ impl Realm {
             gpu: webgpu::State::default(),
             image_data_prototype: None,
             image_bitmap_prototype: None,
+            worker_canvas: None,
             window_scroll: [0.0, 0.0],
             wasm_memories: Vec::new(),
             pending_wasm_memory: false,
@@ -1254,7 +1257,9 @@ impl Realm {
         if let Ok(value) = &result {
             self.gc_protect(value.clone());
         }
-        let mut errors = self.microtask_checkpoint().into_iter();
+        // The script and its initial microtasks share the same deadline.
+        // Input, timer and networking callbacks keep their shorter deadline.
+        let mut errors = self.run_microtask_checkpoint(false).into_iter();
         let outcome = if let Some(dom) = &mut self.dom {
             dom.errors.extend(errors);
             result
@@ -3747,6 +3752,9 @@ impl Realm {
             )) => {
                 return self.construct_mutation_observer(*prototype, arguments);
             }
+            ObjectKind::Native(Native::Dom(dom::DomMethod::OptionConstructor)) => {
+                return self.construct_option(arguments);
+            }
             ObjectKind::Native(Native::Dom(
                 method @ (dom::DomMethod::Text | dom::DomMethod::Comment),
             )) => {
@@ -4531,6 +4539,7 @@ impl Realm {
             }
             Native::TypedArray(method) => self.typed_array_native(method, receiver, arguments),
             Native::DataView(method) => self.data_view_native(method, receiver, arguments),
+            Native::TransferArrayBuffer => self.transfer_array_buffer(receiver, first()),
             Native::IsBufferView => Ok(Value::Boolean(matches!(
                 arguments.first(),
                 Some(Value::Object(id)) if matches!(self.objects[id.0].kind, ObjectKind::DataView(_) | ObjectKind::TypedArray(_))

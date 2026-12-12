@@ -83,8 +83,8 @@ pub use computed::{
 pub(crate) use computed::{Cursor, TransitionState};
 
 pub(crate) use computed::{
-    CaptionSide, ClipPath, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES,
-    canvas_font_needs_source, canvas_letter_spacing, canvas_text_font, css_px,
+    CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES,
+    ScrollbarWidth, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font, css_px,
     svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;

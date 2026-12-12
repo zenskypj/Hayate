@@ -14,6 +14,7 @@ mod frames;
 pub(crate) mod hesearch;
 mod https;
 mod images;
+pub(crate) use images::picture_sources;
 mod inline_frames;
 mod internal;
 mod interruptible;
@@ -1749,6 +1750,20 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn can_load_external_scripts(&self) -> bool {
+        // Dynamically inserted external scripts can wait for the first
+        // interactive frame. Parser-blocking scripts use the parser's fetch path.
+        if self.timing.is_some()
+            && self.loading.network.interactive
+            && self.frame.is_none()
+            && self.loading.frame.is_none()
+            && self
+                .loading
+                .filter
+                .as_ref()
+                .is_none_or(|filter| filter.is_empty())
+        {
+            return false;
+        }
         self.loading.requests_left.load(Ordering::Relaxed) != 0
             && self
                 .loading
@@ -3071,6 +3086,67 @@ mod loading_tests {
             assert_eq!(page.url().path(), "/target");
             assert_eq!(page.url().fragment(), Some(fragment));
         }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn interactive_load_presents_content_before_dynamic_external_scripts() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for (path, mime, body) in [
+                (
+                    "/",
+                    "text/html",
+                    r#"<!doctype html><p id=article>Readable article</p><script>
+                    var order = [];
+                    document.addEventListener('DOMContentLoaded', () => order.push('ready'));
+                    window.addEventListener('load', () => order.push('load'));
+                    const script = document.createElement('script');
+                    script.src = '/dynamic.js';
+                    document.head.appendChild(script);
+                </script>"#,
+                ),
+                ("/dynamic.js", "text/javascript", "order.push('script');"),
+            ] {
+                let mut stream = loop {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = String::new();
+                    BufReader::new(&mut stream).read_line(&mut request).unwrap();
+                    if request.starts_with("GET /favicon.ico ") {
+                        write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .unwrap();
+                        continue;
+                    }
+                    assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+                    break stream;
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let network = Network::default().with_interactive_loading();
+        let cancel = AtomicBool::new(false);
+        let mut page = network.load(url, &cancel).unwrap();
+        assert!(page.document().element_by_id("article").is_some());
+        assert!(page.scripts().needs_script_resources());
+        assert_eq!(
+            page.scripts()
+                .evaluate("document.readyState + ':' + order.join(',')")
+                .unwrap(),
+            crate::js::Value::String("interactive:ready".into()),
+        );
+        network.refresh_assets(&mut page, &cancel);
+        network.refresh_assets(&mut page, &cancel);
+        assert_eq!(
+            page.scripts()
+                .evaluate("document.readyState + ':' + order.join(',')")
+                .unwrap(),
+            crate::js::Value::String("complete:ready,script,load".into()),
+        );
         server.join().unwrap();
     }
 

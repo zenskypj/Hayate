@@ -1,5 +1,6 @@
 //! Browser chrome actions exposed to the sidebar, separate from page-worker operations.
 
+mod preferences;
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -15,6 +16,7 @@ pub(super) struct Access {
     pub history: bool,
     pub bookmarks: bool,
     pub downloads: bool,
+    pub settings: bool,
 }
 
 impl Access {
@@ -24,6 +26,7 @@ impl Access {
             && (!earlier.history || self.history)
             && (!earlier.bookmarks || self.bookmarks)
             && (!earlier.downloads || self.downloads)
+            && (!earlier.settings || self.settings)
     }
 }
 
@@ -151,6 +154,8 @@ impl Panel {
 
 #[derive(Clone)]
 pub(super) enum BrowserTool {
+    Preferences,
+    ChangeSetting(preferences::Edit),
     ListTabs,
     Tab {
         id: u64,
@@ -194,6 +199,10 @@ pub(super) enum BrowserTool {
 }
 
 pub(super) fn tools(access: Access, tools: &mut Vec<Value>) {
+    if access.settings {
+        tools.push(tool("browser_settings","Get current adjustable browser preferences and allowed values. No credentials or URLs.",&[]));
+        tools.push(tool("change_setting","Propose one preference from browser_settings. Only after explicit approval. Use string values including 0 or 1 for booleans.",&[("key","string"),("value","string")]));
+    }
     if access.tabs {
         tools.extend([
             tool("list_tabs", "List current window tabs, their IDs, groups, pinned state and selected state. URLs and titles are available only with page sharing.", &[]),
@@ -315,6 +324,11 @@ struct BookmarkMove {
 impl BrowserTool {
     pub fn parse(name: &str, args: &str) -> Option<Self> {
         Some(match name {
+            "browser_settings" => {
+                serde_json::from_str::<Empty>(args).ok()?;
+                Self::Preferences
+            }
+            "change_setting" => Self::ChangeSetting(preferences::Edit::parse(args)?),
             "list_tabs" => {
                 serde_json::from_str::<Empty>(args).ok()?;
                 Self::ListTabs
@@ -429,6 +443,7 @@ impl BrowserTool {
 
     pub fn permitted(&self, access: Access) -> bool {
         match self {
+            Self::Preferences | Self::ChangeSetting(_) => access.settings,
             Self::Search { collection, .. } | Self::RemoveSaved { collection, .. } => {
                 collection.permitted(access)
             }
@@ -446,7 +461,10 @@ impl BrowserTool {
 
     pub fn review(&self, context: &Context) -> Option<String> {
         let text = match self {
-            Self::ListTabs | Self::Search { .. } | Self::SearchDownloads(_) => return None,
+            Self::ChangeSetting(edit) => edit.review(),
+            Self::Preferences | Self::ListTabs | Self::Search { .. } | Self::SearchDownloads(_) => {
+                return None;
+            }
             Self::Tab {
                 operation: TabOperation::Close,
                 ..
@@ -567,6 +585,17 @@ pub(super) fn execute(
     }
     let mut retarget = false;
     match tool {
+        BrowserTool::Preferences => return Ok((preferences::describe(), false)),
+        BrowserTool::ChangeSetting(edit) => {
+            if state.tabs.iter().any(|tab| tab.settings_changed) {
+                return Err(
+                    "設定画面に未保存の変更があります。先に保存または破棄してください。".into(),
+                );
+            }
+            let result = edit.apply()?;
+            state.sync_settings();
+            return Ok((result, false));
+        }
         BrowserTool::ListTabs => {
             context.tabs = state.tabs.iter().map(|tab| (tab.id, tab.version)).collect();
             let active = state.current();

@@ -137,6 +137,7 @@ const METRIC_FIELDS: [&str; 12] = [
 pub(super) struct Interfaces {
     pub element: ObjectId,
     context: ObjectId,
+    offscreen_context: ObjectId,
     metrics: ObjectId,
 }
 
@@ -144,14 +145,35 @@ impl Interfaces {
     pub(super) fn trace(&self, mark: &mut super::super::gc::Mark) {
         mark.object(self.element);
         mark.object(self.context);
+        mark.object(self.offscreen_context);
         mark.object(self.metrics);
     }
 }
 
+pub(in crate::js::runtime) struct WorkerCanvas {
+    document: Document,
+    interfaces: Interfaces,
+    free_surfaces: Vec<NodeId>,
+}
+
+impl WorkerCanvas {
+    pub(in crate::js::runtime) fn trace(&self, mark: &mut super::super::gc::Mark) {
+        self.interfaces.trace(mark);
+    }
+
+    pub(in crate::js::runtime) fn release(&mut self, node: NodeId) {
+        self.document.canvas_images.remove(&node);
+        self.document.canvas_styles.remove(&node);
+        self.free_surfaces.push(node);
+    }
+}
+
 impl Realm {
-    pub(super) fn install_canvas(&mut self, element: ObjectId) -> Interfaces {
+    pub(super) fn install_canvas(&mut self, element: Option<ObjectId>) -> Interfaces {
         let canvas = self.builtin(ObjectKind::Ordinary);
-        self.objects[canvas.0].prototype = Some(element);
+        if let Some(element) = element {
+            self.objects[canvas.0].prototype = Some(element);
+        }
         let context = self.builtin(ObjectKind::Ordinary);
         let metrics = self.builtin(ObjectKind::Ordinary);
         for (name, prototype) in [
@@ -159,6 +181,9 @@ impl Realm {
             ("CanvasRenderingContext2D", context),
             ("TextMetrics", metrics),
         ] {
+            if element.is_none() && prototype != metrics {
+                continue;
+            }
             let constructor = self.canvas_function(name, 0, Method::Interface);
             self.link_constructor(constructor, prototype);
             let tag = self.symbol_key(WellKnown::ToStringTag);
@@ -179,8 +204,10 @@ impl Realm {
         let stop = self.canvas_function("addColorStop", 2, Method::AddColorStop);
         self.install_builtin_method(gradient, "addColorStop", stop);
         self.canvas_gradient = Some(gradient);
-        let webgl = self.install_webgl();
-        self.webgl = Some(webgl);
+        if element.is_some() {
+            let webgl = self.install_webgl();
+            self.webgl = Some(webgl);
+        }
         let measure = self.canvas_function("measureText", 1, Method::MeasureText);
         self.install_builtin_method(context, "measureText", measure);
         for (name, arity, method) in [
@@ -340,11 +367,59 @@ impl Realm {
         for (index, name) in METRIC_FIELDS.into_iter().enumerate() {
             self.canvas_accessor(metrics, name, Method::ReadMetric(index), None);
         }
+        let offscreen_context = self.builtin(ObjectKind::Ordinary);
+        self.objects[offscreen_context.0].properties = self.objects[context.0].properties.clone();
+        self.objects[offscreen_context.0].descriptors = self.objects[context.0].descriptors.clone();
+        let name = "OffscreenCanvasRenderingContext2D";
+        let constructor = self.canvas_function(name, 0, Method::Interface);
+        self.link_constructor(constructor, offscreen_context);
+        let tag = self.symbol_key(WellKnown::ToStringTag);
+        self.symbol_property(
+            offscreen_context,
+            tag,
+            Value::String(name.into()),
+            Attributes::data(false, false, true),
+        );
+        self.define_global(name, constructor);
         Interfaces {
             element: canvas,
             context,
+            offscreen_context,
             metrics,
         }
+    }
+
+    pub(in crate::js::runtime) fn install_worker_canvas(&mut self) {
+        let interfaces = self.install_canvas(None);
+        self.worker_canvas = Some(Box::new(WorkerCanvas {
+            document: Document::default(),
+            interfaces,
+            free_surfaces: Vec::new(),
+        }));
+        self.install_path2d(self.object_prototype.unwrap());
+    }
+
+    fn canvas_document(&self) -> &Document {
+        if let Some(dom) = &self.dom {
+            &dom.document
+        } else {
+            &self.worker_canvas.as_ref().unwrap().document
+        }
+    }
+
+    fn canvas_document_mut(&mut self) -> &mut Document {
+        if let Some(dom) = &mut self.dom {
+            &mut dom.document
+        } else {
+            &mut self.worker_canvas.as_mut().unwrap().document
+        }
+    }
+
+    fn canvas_interfaces(&self) -> &Interfaces {
+        self.dom.as_ref().map_or_else(
+            || &self.worker_canvas.as_ref().unwrap().interfaces,
+            |dom| &dom.canvas,
+        )
     }
 
     fn canvas_function(&mut self, name: &str, arity: u8, method: Method) -> ObjectId {
@@ -395,23 +470,27 @@ impl Realm {
                         0
                     };
                 }
-                let node = self.create_dom_node(
-                    crate::html::NodeKind::Element {
-                        namespace: crate::html::Namespace::Html,
-                        name: "canvas".into(),
-                        attributes: Vec::new(),
-                    },
-                    Document::ROOT,
-                )?;
-                {
-                    let dom = self.dom.as_mut().unwrap();
-                    for (name, value) in [("width", size[0]), ("height", size[1])] {
-                        dom.document
-                            .set_attribute(node, name.into(), Some(value.to_string()));
-                    }
-                    dom.document.canvas_styles.entry(node).or_default();
+                self.allocate()?;
+                let reused = self
+                    .worker_canvas
+                    .as_mut()
+                    .and_then(|canvas| canvas.free_surfaces.pop());
+                let document = self.canvas_document_mut();
+                let node = reused.unwrap_or_else(|| {
+                    document.create_dom_node(
+                        crate::html::NodeKind::Element {
+                            namespace: crate::html::Namespace::Html,
+                            name: "canvas".into(),
+                            attributes: Vec::new(),
+                        },
+                        Document::ROOT,
+                    )
+                });
+                for (name, value) in [("width", size[0]), ("height", size[1])] {
+                    document.set_attribute(node, name.into(), Some(value.to_string()));
                 }
-                let object = self.object(ObjectKind::OffscreenCanvas(node))?;
+                document.canvas_styles.entry(node).or_default();
+                let object = self.object(ObjectKind::OffscreenCanvas(node, None))?;
                 if let Value::Object(id) = &receiver
                     && let Value::Object(prototype) =
                         self.read_property(&Value::Object(*id), &"prototype".into())?
@@ -448,17 +527,11 @@ impl Realm {
             }
             Method::TransferToImageBitmap => {
                 let node = self.offscreen_node(&receiver)?;
-                let image = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
-                    .canvas_images
-                    .remove(&node);
+                let image = self.canvas_document_mut().canvas_images.remove(&node);
                 let image = match image {
                     Some(image) => image,
                     None => {
-                        let document = &self.dom.as_ref().unwrap().document;
+                        let document = self.canvas_document();
                         let element = document.node(node);
                         let width = dimension(element, true);
                         let height = dimension(element, false);
@@ -557,6 +630,26 @@ impl Realm {
                     );
                 }
                 let kind = self.as_string(argument())?.to_string_lossy();
+                let offscreen = if let Value::Object(owner) = receiver
+                    && let ObjectKind::OffscreenCanvas(_, context) = self.objects[owner.0].kind
+                {
+                    if let Some(context) = context {
+                        return Ok(if kind == "2d" {
+                            Value::Object(context)
+                        } else {
+                            Value::Null
+                        });
+                    }
+                    Some(owner)
+                } else {
+                    None
+                };
+                if self.dom.is_none() {
+                    return match (kind.as_str(), offscreen) {
+                        ("2d", Some(owner)) => self.new_offscreen_context(node, owner),
+                        _ => Ok(Value::Null),
+                    };
+                }
                 #[cfg(any(target_os = "linux", windows))]
                 if kind == "webgpu" {
                     if !self.webgpu_secure()
@@ -627,14 +720,17 @@ impl Realm {
                 }
                 if let Some(&id) = self.dom.as_ref().unwrap().canvas_contexts.get(&node) {
                     return Ok(
-                        if matches!(self.objects[id.0].kind, ObjectKind::Canvas2d(_)) {
+                        if matches!(self.objects[id.0].kind, ObjectKind::Canvas2d(..)) {
                             Value::Object(id)
                         } else {
                             Value::Null
                         },
                     );
                 }
-                let id = self.object(ObjectKind::Canvas2d(node))?;
+                if let Some(owner) = offscreen {
+                    return self.new_offscreen_context(node, owner);
+                }
+                let id = self.object(ObjectKind::Canvas2d(node, None))?;
                 let dom = self.dom.as_mut().unwrap();
                 dom.document.canvas_styles.entry(node).or_default();
                 self.objects[id.0].prototype = Some(dom.canvas.context);
@@ -643,7 +739,7 @@ impl Realm {
             }
             Method::ReadDimension(width) => {
                 let node = self.canvas_node(&receiver)?;
-                let element = self.dom.as_ref().unwrap().document.node(node);
+                let element = self.canvas_document().node(node);
                 Ok(Value::Number(f64::from(dimension(element, width))))
             }
             Method::WriteDimension(width) => {
@@ -660,7 +756,7 @@ impl Realm {
                     default
                 };
                 self.allocate()?;
-                self.dom.as_mut().unwrap().document.set_attribute(
+                self.canvas_document_mut().set_attribute(
                     node,
                     name.into(),
                     Some(value.to_string()),
@@ -707,9 +803,12 @@ impl Realm {
                 return Ok(Value::Undefined);
             }
             method => {
-                let node = self.canvas_context_node(receiver)?;
+                let (node, offscreen) = self.canvas_context_node(receiver)?;
                 match method {
-                    Method::GetCanvas => self.dom_value(Some(node)),
+                    Method::GetCanvas => match offscreen {
+                        Some(owner) => Ok(Value::Object(owner)),
+                        None => self.dom_value(Some(node)),
+                    },
                     Method::Read(field) => Ok(self.read_canvas_style(node, field)),
                     Method::Write(field) => self.write_canvas_style(node, field, argument()),
                     Method::MeasureText => {
@@ -728,6 +827,13 @@ impl Realm {
         }
     }
 
+    fn new_offscreen_context(&mut self, node: NodeId, owner: ObjectId) -> RuntimeResult<Value> {
+        let id = self.object(ObjectKind::Canvas2d(node, Some(owner)))?;
+        self.objects[id.0].prototype = Some(self.canvas_interfaces().offscreen_context);
+        self.objects[owner.0].kind = ObjectKind::OffscreenCanvas(node, Some(id));
+        Ok(Value::Object(id))
+    }
+
     fn canvas_paint(
         &mut self,
         node: NodeId,
@@ -737,7 +843,7 @@ impl Realm {
         let arg = |index| args.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
             Paint::Get(field) => {
-                let style = &self.dom.as_ref().unwrap().document.canvas_styles[&node];
+                let style = &self.canvas_document().canvas_styles[&node];
                 match field {
                     PaintField::LineWidth => return Ok(Value::Number(style.line_width)),
                     PaintField::LineCap => return Ok(Value::String(style.line_cap.into())),
@@ -770,10 +876,7 @@ impl Realm {
                 PaintField::LineWidth => {
                     let value = self.as_number(arg(0))?;
                     if value.is_finite() && value > 0.0 {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                        self.canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap()
@@ -783,10 +886,7 @@ impl Realm {
                 PaintField::LineCap => {
                     let value = self.as_string(arg(0))?.to_string_lossy();
                     if let Some(value) = keyword(&value, &["butt", "round", "square"]) {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                        self.canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap()
@@ -796,10 +896,7 @@ impl Realm {
                 PaintField::LineJoin => {
                     let value = self.as_string(arg(0))?.to_string_lossy();
                     if let Some(value) = keyword(&value, &["miter", "round", "bevel"]) {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                        self.canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap()
@@ -809,10 +906,7 @@ impl Realm {
                 PaintField::Alpha => {
                     let value = self.as_number(arg(0))?;
                     let style = self
-                        .dom
-                        .as_mut()
-                        .unwrap()
-                        .document
+                        .canvas_document_mut()
                         .canvas_styles
                         .get_mut(&node)
                         .unwrap();
@@ -825,10 +919,7 @@ impl Realm {
                 PaintField::DashOffset => {
                     let value = self.as_number(arg(0))?;
                     if value.is_finite() {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                        self.canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap()
@@ -838,10 +929,7 @@ impl Realm {
                 PaintField::MiterLimit => {
                     let value = self.as_number(arg(0))?;
                     if value.is_finite() && value > 0.0 {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                        self.canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap()
@@ -880,10 +968,7 @@ impl Realm {
                         };
                         if let Some(color) = color {
                             let style = self
-                                .dom
-                                .as_mut()
-                                .unwrap()
-                                .document
+                                .canvas_document_mut()
                                 .canvas_styles
                                 .get_mut(&node)
                                 .unwrap();
@@ -898,10 +983,7 @@ impl Realm {
                     let value = self.as_string(arg(0))?.to_string_lossy();
                     if let Some(color) = crate::css::canvas_color(&value) {
                         let style = self
-                            .dom
-                            .as_mut()
-                            .unwrap()
-                            .document
+                            .canvas_document_mut()
                             .canvas_styles
                             .get_mut(&node)
                             .unwrap();
@@ -915,10 +997,7 @@ impl Realm {
             },
             Paint::Save => {
                 let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                    .canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap();
@@ -932,10 +1011,7 @@ impl Realm {
             }
             Paint::Restore => {
                 let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                    .canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap();
@@ -959,10 +1035,7 @@ impl Realm {
                     return Ok(Value::Undefined);
                 }
                 let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                    .canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap();
@@ -995,18 +1068,11 @@ impl Realm {
                 return Ok(Value::Undefined);
             }
             Paint::Clip => {
-                let path = self.path2d_argument(node, &arg(0)).or_else(|| {
-                    Some(
-                        self.dom.as_ref().unwrap().document.canvas_styles[&node]
-                            .path
-                            .clone(),
-                    )
-                });
+                let path = self
+                    .path2d_argument(node, &arg(0))
+                    .or_else(|| Some(self.canvas_document().canvas_styles[&node].path.clone()));
                 let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                    .canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap();
@@ -1035,10 +1101,7 @@ impl Realm {
                         }
                     }
                 }
-                self.dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                self.canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap()
@@ -1047,10 +1110,7 @@ impl Realm {
             }
             Paint::GetLineDash => {
                 let dash = self
-                    .dom
-                    .as_ref()
-                    .unwrap()
-                    .document
+                    .canvas_document()
                     .canvas_styles
                     .get(&node)
                     .map(|style| style.dash.clone())
@@ -1153,12 +1213,7 @@ impl Realm {
                 let (path, start) = if let Some(path) = self.path2d_argument(node, &arg(0)) {
                     (path, 1)
                 } else {
-                    (
-                        self.dom.as_ref().unwrap().document.canvas_styles[&node]
-                            .path
-                            .clone(),
-                        0,
-                    )
+                    (self.canvas_document().canvas_styles[&node].path.clone(), 0)
                 };
                 let mut point = [0.0; 2];
                 if !self.canvas_numbers(&args, start, &mut point)? {
@@ -1169,7 +1224,7 @@ impl Realm {
                 let point = self.canvas_point(node, point[0], point[1]);
                 let even_odd = matches!(arg(start + 2), Value::String(value)
                     if value.to_string_lossy() == "evenodd");
-                let width = self.dom.as_ref().unwrap().document.canvas_styles[&node].line_width;
+                let width = self.canvas_document().canvas_styles[&node].line_width;
                 let inside = if stroke {
                     path_stroke_hit(&path, point, width)
                 } else {
@@ -1178,15 +1233,12 @@ impl Realm {
                 return Ok(Value::Boolean(inside));
             }
             Paint::Reset => {
-                let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                let document = self.canvas_document_mut();
+                document
                     .canvas_styles
-                    .get_mut(&node)
-                    .unwrap();
-                *style = crate::html::canvas::CanvasTextStyle::default();
+                    .insert(node, CanvasTextStyle::default());
+                document.canvas_images.remove(&node);
+                document.revision = document.revision.wrapping_add(1);
                 return Ok(Value::Undefined);
             }
             Paint::GetImageData => {
@@ -1194,18 +1246,20 @@ impl Realm {
                 if !self.canvas_numbers(&args, 0, &mut area)? {
                     return Err(Error::new(ErrorKind::Type, "invalid ImageData rectangle").into());
                 }
-                let (x, y) = (area[0].trunc(), area[1].trunc());
-                let (width, height) = (area[2].trunc(), area[3].trunc());
-                if !(width > 0.0) || !(height > 0.0) || !width.is_finite() || !height.is_finite() {
-                    return self.index_size("getImageData requires a positive rectangle");
+                let [mut x, mut y, width, height] = area.map(f64::trunc);
+                if width == 0.0 || height == 0.0 {
+                    return self.index_size("getImageData requires a nonzero rectangle");
                 }
+                x += width.min(0.0);
+                y += height.min(0.0);
+                let (width, height) = (width.abs(), height.abs());
                 let pixels = (width * height) as u64;
                 if pixels > 64 * 1024 * 1024 {
                     return self.index_size("getImageData rectangle is too large");
                 }
                 self.charge(1 + pixels as usize)?;
                 let mut bytes = vec![0u8; pixels as usize * 4];
-                let document = &self.dom.as_ref().unwrap().document;
+                let document = self.canvas_document();
                 if let Some(image) = document.canvas_images.get(&node) {
                     let canvas_width = f64::from(image.pixel_width).max(1.0);
                     let canvas_height = f64::from(image.pixel_height).max(1.0);
@@ -1284,12 +1338,10 @@ impl Realm {
                     };
                 }
                 let (offset_x, offset_y) = (offset[0], offset[1]);
-                let document_width =
-                    dimension(self.dom.as_ref().unwrap().document.node(node), true);
-                let document_height =
-                    dimension(self.dom.as_ref().unwrap().document.node(node), false);
+                let document_width = dimension(self.canvas_document().node(node), true);
+                let document_height = dimension(self.canvas_document().node(node), false);
                 {
-                    let document = &mut self.dom.as_mut().unwrap().document;
+                    let document = self.canvas_document_mut();
                     let Some(bitmap) =
                         document.canvas_surface(node, document_width, document_height, false)
                     else {
@@ -1428,7 +1480,7 @@ impl Realm {
                 let [top_left, top_right, bottom_right, bottom_left] = radii;
                 let mut path = Vec::with_capacity(40);
                 {
-                    let mut point = |path: &mut Vec<PathPart>, x: f64, y: f64| {
+                    let point = |path: &mut Vec<PathPart>, x: f64, y: f64| {
                         let [x, y] = self.canvas_point(node, x, y);
                         path.push(PathPart::Line(x, y));
                     };
@@ -1500,10 +1552,7 @@ impl Realm {
                 return Ok(Value::Object(pattern));
             }
             Paint::Begin => self
-                .dom
-                .as_mut()
-                .unwrap()
-                .document
+                .canvas_document_mut()
                 .canvas_styles
                 .get_mut(&node)
                 .unwrap()
@@ -1525,9 +1574,8 @@ impl Realm {
             Paint::Quadratic => {
                 let mut values = [0.0; 4];
                 if self.canvas_numbers(&args, 0, &mut values)? {
-                    let start = super::path2d::path_end(
-                        &self.dom.as_ref().unwrap().document.canvas_styles[&node].path,
-                    );
+                    let start =
+                        super::path2d::path_end(&self.canvas_document().canvas_styles[&node].path);
                     let control = self.canvas_point(node, values[0], values[1]);
                     let end = self.canvas_point(node, values[2], values[3]);
                     let mut parts = Vec::new();
@@ -1540,9 +1588,8 @@ impl Realm {
             Paint::Bezier => {
                 let mut values = [0.0; 6];
                 if self.canvas_numbers(&args, 0, &mut values)? {
-                    let start = super::path2d::path_end(
-                        &self.dom.as_ref().unwrap().document.canvas_styles[&node].path,
-                    );
+                    let start =
+                        super::path2d::path_end(&self.canvas_document().canvas_styles[&node].path);
                     let control1 = self.canvas_point(node, values[0], values[1]);
                     let control2 = self.canvas_point(node, values[2], values[3]);
                     let end = self.canvas_point(node, values[4], values[5]);
@@ -1556,9 +1603,8 @@ impl Realm {
             Paint::ArcTo => {
                 let mut values = [0.0; 5];
                 if self.canvas_numbers(&args, 0, &mut values)? {
-                    let start = super::path2d::path_end(
-                        &self.dom.as_ref().unwrap().document.canvas_styles[&node].path,
-                    );
+                    let start =
+                        super::path2d::path_end(&self.canvas_document().canvas_styles[&node].path);
                     let corner = self.canvas_point(node, values[0], values[1]);
                     let end = self.canvas_point(node, values[2], values[3]);
                     let radius = values[4].max(0.0) * self.canvas_scale(node);
@@ -1599,12 +1645,7 @@ impl Realm {
                 let (path, rule_at) = if let Some(path) = self.path2d_argument(node, &arg(0)) {
                     (path, 1)
                 } else {
-                    (
-                        self.dom.as_ref().unwrap().document.canvas_styles[&node]
-                            .path
-                            .clone(),
-                        0,
-                    )
+                    (self.canvas_document().canvas_styles[&node].path.clone(), 0)
                 };
                 let even_odd = !stroke
                     && matches!(arg(rule_at), Value::String(value)
@@ -1764,7 +1805,7 @@ impl Realm {
     /// native byte order; PNG wants straight RGBA.
     fn canvas_png(&mut self, node: NodeId) -> RuntimeResult<Option<Vec<u8>>> {
         let (width, height, pixels) = {
-            let document = &self.dom.as_ref().unwrap().document;
+            let document = self.canvas_document();
             let width = dimension(document.node(node), true);
             let height = dimension(document.node(node), false);
             let pixels = document
@@ -1906,10 +1947,7 @@ impl Realm {
     }
 
     fn canvas_transform(&self, node: NodeId) -> [f64; 6] {
-        self.dom
-            .as_ref()
-            .unwrap()
-            .document
+        self.canvas_document()
             .canvas_styles
             .get(&node)
             .map_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], |style| style.transform)
@@ -1949,10 +1987,7 @@ impl Realm {
 
     fn push_canvas_path(&mut self, node: NodeId, part: PathPart) {
         let path = &mut self
-            .dom
-            .as_mut()
-            .unwrap()
-            .document
+            .canvas_document_mut()
             .canvas_styles
             .get_mut(&node)
             .unwrap()
@@ -1963,7 +1998,7 @@ impl Realm {
     }
 
     fn render_canvas(&mut self, node: NodeId, command: CanvasDraw<'_>) -> RuntimeResult<()> {
-        let document = &mut self.dom.as_mut().unwrap().document;
+        let document = self.canvas_document_mut();
         let width = dimension(document.node(node), true);
         let height = dimension(document.node(node), false);
         if document
@@ -1982,12 +2017,17 @@ impl Realm {
     fn canvas_node(&self, receiver: &Value) -> RuntimeResult<NodeId> {
         if let Value::Object(id) = receiver {
             match self.objects[id.0].kind {
-                ObjectKind::OffscreenCanvas(node) | ObjectKind::Canvas2d(node) => return Ok(node),
+                ObjectKind::OffscreenCanvas(node, _) | ObjectKind::Canvas2d(node, _) => {
+                    return Ok(node);
+                }
                 _ => {}
             }
         }
+        if self.dom.is_none() {
+            return Err(Error::new(ErrorKind::Type, "OffscreenCanvas receiver required").into());
+        }
         let node = self.node_id(receiver)?;
-        if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "canvas") {
+        if forms::is_html(self.canvas_document().node(node), "canvas") {
             Ok(node)
         } else {
             Err(Error::new(ErrorKind::Type, "HTMLCanvasElement receiver required").into())
@@ -1996,7 +2036,7 @@ impl Realm {
 
     fn offscreen_node(&self, receiver: &Value) -> RuntimeResult<NodeId> {
         if let Value::Object(id) = receiver
-            && let ObjectKind::OffscreenCanvas(node) = self.objects[id.0].kind
+            && let ObjectKind::OffscreenCanvas(node, _) = self.objects[id.0].kind
         {
             return Ok(node);
         }
@@ -2038,9 +2078,9 @@ impl Realm {
                 ];
                 return Ok(Some((bitmap.image.clone(), size)));
             }
-            ObjectKind::OffscreenCanvas(node) => {
+            ObjectKind::OffscreenCanvas(node, _) => {
                 let node = *node;
-                let document = &self.dom.as_ref().unwrap().document;
+                let document = self.canvas_document();
                 let size = [
                     f64::from(dimension(document.node(node), true)),
                     f64::from(dimension(document.node(node), false)),
@@ -2060,10 +2100,9 @@ impl Realm {
             }
             _ => {}
         }
-        let Ok(node) = self.node_id(value) else {
+        let (Some(dom), Ok(node)) = (self.dom.as_ref(), self.node_id(value)) else {
             return Ok(None);
         };
-        let dom = self.dom.as_ref().unwrap();
         let document = &dom.document;
         if forms::is_html(document.node(node), "video") {
             return Ok(document.canvas_images.get(&node).map(|image| {
@@ -2094,11 +2133,11 @@ impl Realm {
         Ok(None)
     }
 
-    fn canvas_context_node(&self, receiver: Value) -> RuntimeResult<NodeId> {
+    fn canvas_context_node(&self, receiver: Value) -> RuntimeResult<(NodeId, Option<ObjectId>)> {
         if let Value::Object(id) = receiver
-            && let ObjectKind::Canvas2d(node) = self.objects[id.0].kind
+            && let ObjectKind::Canvas2d(node, owner) = self.objects[id.0].kind
         {
-            return Ok(node);
+            return Ok((node, owner));
         }
         Err(Error::new(
             ErrorKind::Type,
@@ -2108,7 +2147,7 @@ impl Realm {
     }
 
     fn read_canvas_style(&self, node: NodeId, field: Field) -> Value {
-        let style = &self.dom.as_ref().unwrap().document.canvas_styles[&node];
+        let style = &self.canvas_document().canvas_styles[&node];
         let value = match field {
             Field::Font => style.font_css.clone(),
             Field::Align => style.align.into(),
@@ -2129,11 +2168,14 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let value = self.as_string(value)?.to_string_lossy();
         self.charge(1 + value.len() / 8)?;
-        let viewport = self.dom.as_ref().unwrap().viewport;
+        let viewport = self
+            .dom
+            .as_ref()
+            .map_or_else(Default::default, |dom| dom.viewport);
         if matches!(field, Field::Font) {
             let default = CanvasTextStyle::default().font;
-            let (parent, root_size) = if canvas_font_needs_source(&value) {
-                let document = &self.dom.as_ref().unwrap().document;
+            let (parent, root_size) = if self.dom.is_some() && canvas_font_needs_source(&value) {
+                let document = self.canvas_document();
                 let root = document
                     .node(Document::ROOT)
                     .children
@@ -2152,10 +2194,7 @@ impl Realm {
             };
             if let Some(font) = canvas_text_font(&value, &parent, root_size, viewport) {
                 let style = self
-                    .dom
-                    .as_mut()
-                    .unwrap()
-                    .document
+                    .canvas_document_mut()
                     .canvas_styles
                     .get_mut(&node)
                     .unwrap();
@@ -2186,10 +2225,7 @@ impl Realm {
             return Ok(Value::Undefined);
         }
         let style = self
-            .dom
-            .as_mut()
-            .unwrap()
-            .document
+            .canvas_document_mut()
             .canvas_styles
             .get_mut(&node)
             .unwrap();
@@ -2236,8 +2272,7 @@ impl Realm {
 
     fn measure_canvas_text(&mut self, node: NodeId, text: &str) -> RuntimeResult<Value> {
         self.charge(1 + text.len())?;
-        let dom = self.dom.as_ref().unwrap();
-        let document = &dom.document;
+        let document = self.canvas_document();
         let style = &document.canvas_styles[&node];
         let mut font = style.font.clone();
         let ancestors = || std::iter::successors(Some(node), |&id| document.dom_parent(id));
@@ -2318,7 +2353,7 @@ impl Realm {
             -baseline,
             -em_descent - baseline,
         ];
-        let prototype = dom.canvas.metrics;
+        let prototype = self.canvas_interfaces().metrics;
         let id = self.object(ObjectKind::CanvasTextMetrics(Box::new(values)))?;
         self.objects[id.0].prototype = Some(prototype);
         Ok(Value::Object(id))

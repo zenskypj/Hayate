@@ -44,6 +44,8 @@ pub(super) enum Icon {
     Refresh,
     Remove,
     Search,
+    SendUp,
+    Compose,
     Settings,
     Tab,
 }
@@ -78,6 +80,12 @@ impl Icon {
             Self::Previous => include_str!("../assets/material-symbols/keyboard_arrow_up.svg"),
             Self::Refresh => include_str!("../assets/material-symbols/refresh.svg"),
             Self::Remove => include_str!("../assets/material-symbols/remove.svg"),
+            Self::Compose => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6M18 3a2.12 2.12 0 0 1 3 3l-10 10-4 1 1-4Z" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>"#
+            }
+            Self::SendUp => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7" fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+            }
             Self::Search => include_str!("../assets/material-symbols/search.svg"),
             Self::Settings => include_str!("../assets/material-symbols/settings.svg"),
             Self::Tab => include_str!("../assets/material-symbols/tab.svg"),

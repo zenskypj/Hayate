@@ -50,6 +50,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     bottom_captions.push(child)
                 }
                 Display::TableCaption => top_captions.push(child),
+                Display::TableColumn | Display::TableColumnGroup => {}
                 Display::TableRow => rows.push(child),
                 Display::TableRowGroup => rows.extend(self.children(child)),
                 Display::TableRowGroupHeader => heads.extend(self.children(child)),
@@ -87,8 +88,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             super::append_fragments(&mut table, body.fragments, cursor);
             cursor += body.height;
         }
+        let hints = self.column_width_hints(id);
         let rows = self.table_rows(
             &rows,
+            &hints,
             Space {
                 height: space.height.map(|height| (height - cursor).max(0.0)),
                 ..space
@@ -117,6 +120,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 node: None,
                 children,
             }],
+            &[],
             Space {
                 height: None,
                 ..space
@@ -126,21 +130,112 @@ impl<M: TextMeasurer> Engine<'_, M> {
         )
     }
 
-    fn table_rows(
+    pub(super) fn table_intrinsic(
         &mut self,
-        rows: &[Row],
-        space: Space,
-        style: &Rc<ComputedStyle>,
+        id: NodeId,
+        style: &ComputedStyle,
         depth: usize,
-    ) -> Content {
-        let [horizontal, vertical] = if style.border_collapse {
-            [0.0; 2]
+    ) -> super::Intrinsic {
+        let rows = self
+            .children(id)
+            .into_iter()
+            .flat_map(|child| match self.style(child).display {
+                Display::TableRow => vec![child],
+                Display::TableRowGroup
+                | Display::TableRowGroupHeader
+                | Display::TableRowGroupFooter => self.children(child),
+                _ => Vec::new(),
+            })
+            .filter(|&row| self.style(row).display == Display::TableRow)
+            .take(MAX_TRACKS)
+            .map(|row| Row {
+                node: Some(row),
+                children: self.children(row),
+            })
+            .collect::<Vec<_>>();
+        let (cells, columns) = self.table_cells(&rows);
+        let hints = self.column_width_hints(id);
+        let columns = columns.max(hints.len());
+        let spacing = if style.border_collapse {
+            0.0
         } else {
-            style
-                .border_spacing
-                .map(|length| length.resolve(space.width).max(0.0))
+            style.border_spacing[0].resolve(0.0).max(0.0)
         };
+        let tracks = self.table_columns(&cells, columns, &hints, None, spacing, depth);
+        let gaps = if columns == 0 {
+            0.0
+        } else {
+            spacing * (columns + 1) as f64
+        };
+        let mut minimum = gaps + tracks.iter().map(|column| column.min).sum::<f64>();
+        let mut maximum = gaps + tracks.iter().map(|column| column.preferred).sum::<f64>();
+        for child in self.children(id) {
+            let child_style = self.style(child);
+            if matches!(
+                child_style.display,
+                Display::None
+                    | Display::TableRow
+                    | Display::TableRowGroup
+                    | Display::TableRowGroupHeader
+                    | Display::TableRowGroupFooter
+                    | Display::TableColumn
+                    | Display::TableColumnGroup
+            ) {
+                continue;
+            }
+            let measured = self.intrinsic(child, depth + 1);
+            let frame = Self::edges(&child_style, 0.0).horizontal();
+            minimum = minimum.max(measured.min + frame);
+            if child_style.display != Display::TableCaption {
+                maximum = maximum.max(measured.max + frame);
+            }
+        }
+        super::Intrinsic::new(minimum, maximum.max(minimum))
+    }
 
+    fn column_width_hints(&self, table: NodeId) -> Vec<Size> {
+        let mut widths = Vec::new();
+        let mut push = |node, width| {
+            let span = self
+                .document
+                .node(node)
+                .attribute("span")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            widths.extend(std::iter::repeat_n(
+                width,
+                span.min(MAX_TRACKS - widths.len()),
+            ));
+        };
+        for child in self.children(table) {
+            let style = self.style(child);
+            if style.display == Display::TableColumn {
+                push(child, style.width);
+            } else if style.display == Display::TableColumnGroup {
+                let columns = self.children(child);
+                let mut has_column = false;
+                for column in columns {
+                    let column_style = self.style(column);
+                    if column_style.display == Display::TableColumn {
+                        has_column = true;
+                        let width = if column_style.width == Size::Auto {
+                            style.width
+                        } else {
+                            column_style.width
+                        };
+                        push(column, width);
+                    }
+                }
+                if !has_column && self.document.dom_children(child).is_empty() {
+                    push(child, style.width);
+                }
+            }
+        }
+        widths
+    }
+
+    fn table_cells(&self, rows: &[Row]) -> (Vec<Cell>, usize) {
         let mut occupied = vec![[false; MAX_TRACKS]; rows.len()];
         let mut cells = Vec::new();
         let mut columns = 0;
@@ -184,20 +279,41 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 columns = columns.max(next);
             }
         }
+        (cells, columns)
+    }
+
+    fn table_columns(
+        &mut self,
+        cells: &[Cell],
+        columns: usize,
+        hints: &[Size],
+        basis: Option<f64>,
+        horizontal: f64,
+        depth: usize,
+    ) -> Vec<Column> {
         let mut tracks = (0..columns).map(|_| Column::default()).collect::<Vec<_>>();
+        for (track, hint) in tracks.iter_mut().zip(hints) {
+            // Table columns accept a length or a percentage. A calculation
+            // that combines the two leaves the column's width automatic.
+            if !matches!(hint, Size::Length(length) if length.pixels == 0.0 || length.percent == 0.0)
+                && *hint != Size::ZeroPercent
+            {
+                continue;
+            }
+            if let Some(width) = hint.definite(basis) {
+                track.preferred = width.max(0.0);
+                track.min = hint.definite(None).unwrap_or(0.0).max(0.0);
+                track.explicit = true;
+            }
+        }
         let mut contributors = cells.iter().collect::<Vec<_>>();
         contributors.sort_by_key(|cell| cell.columns);
         for cell in contributors {
             let computed = self.style(cell.id);
-            let edges = Self::edges(&computed, space.width);
+            let edges = Self::edges(&computed, basis.unwrap_or(0.0));
             let measured = self.intrinsic(cell.id, depth + 1);
             let frame = edges.horizontal();
-            let width = box_dimension(
-                computed.width,
-                Some(space.width),
-                frame,
-                computed.box_sizing,
-            );
+            let width = box_dimension(computed.width, basis, frame, computed.box_sizing);
             let percent = matches!(computed.width, Size::Length(length) if length.percent != 0.0);
             let low = measured.content_min.max(measured.min) + frame;
             let low = if percent {
@@ -208,25 +324,37 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let high = width.unwrap_or(measured.max + frame).max(low);
             let gaps = horizontal * cell.columns.saturating_sub(1) as f64;
             let tracks = &mut tracks[cell.column..cell.column + cell.columns];
-            let flexible = tracks.iter().filter(|track| !track.explicit).count();
-            let count = if flexible == 0 {
-                tracks.len()
+            if let [track] = tracks {
+                track.min = track.min.max(low);
+                track.preferred = track.preferred.max(high);
+                track.explicit |= width.is_some();
             } else {
-                flexible
-            };
-            let minimum = (low - gaps - tracks.iter().map(|track| track.min).sum::<f64>()).max(0.0)
-                / count as f64;
-            let preferred = (high - gaps - tracks.iter().map(|track| track.preferred).sum::<f64>())
-                .max(0.0)
-                / count as f64;
-            for track in tracks {
-                if flexible == 0 || !track.explicit {
-                    track.min += minimum;
-                    track.preferred = (track.preferred + preferred).max(track.min);
-                }
-                track.explicit |= width.is_some() && cell.columns == 1;
+                distribute_span(tracks, low - gaps, high - gaps);
             }
         }
+        tracks
+    }
+
+    fn table_rows(
+        &mut self,
+        rows: &[Row],
+        hints: &[Size],
+        space: Space,
+        style: &Rc<ComputedStyle>,
+        depth: usize,
+    ) -> Content {
+        let [horizontal, vertical] = if style.border_collapse {
+            [0.0; 2]
+        } else {
+            style
+                .border_spacing
+                .map(|length| length.resolve(space.width).max(0.0))
+        };
+
+        let (cells, columns) = self.table_cells(rows);
+        let columns = columns.max(hints.len());
+        let tracks =
+            self.table_columns(&cells, columns, hints, Some(space.width), horizontal, depth);
         let widths = table_widths(
             &tracks,
             (space.width - horizontal * (columns + 1) as f64).max(0.0),
@@ -305,8 +433,32 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
         }
         let ys = offsets(&row_heights, vertical);
+        let row_width = widths.iter().sum::<f64>() + horizontal * columns.saturating_sub(1) as f64;
+        let mut groups: Vec<(NodeId, Rect)> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let Some(id) = row.node else { continue };
+            let rect = Rect {
+                x: horizontal,
+                y: ys[index],
+                width: row_width,
+                height: row_heights[index],
+            };
+            if let Some(parent) = self.document.node(id).parent
+                && matches!(
+                    self.style(parent).display,
+                    Display::TableRowGroup
+                        | Display::TableRowGroupHeader
+                        | Display::TableRowGroupFooter
+                )
+            {
+                if let Some((last, bounds)) = groups.last_mut()
+                    && *last == parent
+                {
+                    *bounds = bounds.union(rect);
+                } else {
+                    groups.push((parent, rect));
+                }
+            }
             let computed = self.style(id);
             let mut paint = super::BoxPaint::new(
                 computed.background,
@@ -322,17 +474,36 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 node: Some(id),
                 pointer_events: computed.pointer_events,
                 cursor: computed.cursor,
-                rect: Rect {
-                    x: horizontal,
-                    y: ys[index],
-                    width: widths.iter().sum::<f64>()
-                        + horizontal * columns.saturating_sub(1) as f64,
-                    height: row_heights[index],
-                },
+                rect,
                 kind: FragmentKind::Box(paint),
                 children: Vec::new(),
             });
         }
+        table.splice(
+            0..0,
+            groups.into_iter().map(|(id, rect)| {
+                let style = self.style(id);
+                let background = if style.visible {
+                    style.background
+                } else {
+                    Color::TRANSPARENT
+                };
+                Fragment {
+                    node: Some(id),
+                    pointer_events: style.pointer_events && style.visible,
+                    cursor: style.cursor,
+                    rect,
+                    kind: FragmentKind::Box(super::BoxPaint::new(
+                        background,
+                        [crate::css::Border::default(); 4],
+                        [0.0; 4],
+                        Color::BLACK,
+                        false,
+                    )),
+                    children: Vec::new(),
+                }
+            }),
+        );
         for (cell, (width, result)) in cells.into_iter().zip(contents) {
             if let Some(mut child) = result {
                 let total = row_heights[cell.row..cell.row + cell.rows]
@@ -403,6 +574,38 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 table.push(element.fragment);
             }
         }
+    }
+}
+
+fn distribute_span(tracks: &mut [Column], minimum: f64, preferred: f64) {
+    let min_total = tracks.iter().map(|track| track.min).sum::<f64>();
+    let preferred_total = tracks.iter().map(|track| track.preferred).sum::<f64>();
+    let all_explicit = tracks.iter().all(|track| track.explicit);
+    let can_grow = |track: &Column| all_explicit || !track.explicit;
+    let mut count = 0;
+    let mut growth = 0.0;
+    let mut share_total = 0.0;
+    for track in tracks.iter().filter(|track| can_grow(track)) {
+        count += 1;
+        growth += track.preferred - track.min;
+        share_total += track.preferred;
+    }
+    let toward_preferred = if growth > 0.0 {
+        ((minimum - min_total) / growth).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let extra_min = (minimum - min_total - growth).max(0.0);
+    let extra_preferred = (preferred - preferred_total).max(0.0);
+    let equal_share = 1.0 / f64::from(count);
+    for track in tracks.iter_mut().filter(|track| can_grow(track)) {
+        let share = if share_total > 0.0 {
+            track.preferred / share_total
+        } else {
+            equal_share
+        };
+        track.min += (track.preferred - track.min) * toward_preferred + extra_min * share;
+        track.preferred = (track.preferred + extra_preferred * share).max(track.min);
     }
 }
 

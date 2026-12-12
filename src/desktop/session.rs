@@ -20,7 +20,7 @@ use crate::{
         NodeId,
         forms::{self, Input},
     },
-    js::{PointerClick, history},
+    js::{EnterKey, PointerClick, history},
     layout::{FragmentKind, LayoutPage, Rect, TextAlignment},
     raster::{Frame, RasterMeasurer},
 };
@@ -157,6 +157,8 @@ pub(super) enum Command {
     },
     Commit {
         id: NodeId,
+        key: EnterKey,
+        document: u64,
         version: u64,
         scroll: f64,
         #[serde(skip)]
@@ -283,6 +285,7 @@ pub(super) struct View {
     pub loading: bool,
     pub focus_chrome: bool,
     pub editor: Option<Editor>,
+    pub editor_line_break: Option<NodeId>,
     pub credential_editor_changed: bool,
     pub hovered_link: Option<String>,
     pub cursor: Option<String>,
@@ -971,12 +974,18 @@ impl Session {
             }
             Command::Commit {
                 id,
+                key,
+                document,
                 version,
                 scroll,
                 cancel,
             } => {
                 session.version = version;
-                session.commit(id, scroll, &cancel);
+                if document == session.document && !cancel.load(Ordering::Relaxed) {
+                    session.commit(id, key, scroll, &cancel);
+                } else {
+                    session.render(None, true);
+                }
             }
             Command::Resize {
                 viewport,
@@ -1271,6 +1280,7 @@ struct Session {
     pending_jump: Option<Jump>,
     editing: Option<(NodeId, bool)>,
     credential_editor_changed: bool,
+    editor_line_break: Option<NodeId>,
     script_redraw: Option<Instant>,
     resize_assets_due: Option<Instant>,
     hover_redraw: Option<Instant>,
@@ -1380,6 +1390,7 @@ impl Session {
             pending_jump: None,
             editing: None,
             credential_editor_changed: false,
+            editor_line_break: None,
             script_redraw: None,
             resize_assets_due: None,
             hover_redraw: None,
@@ -2078,7 +2089,15 @@ impl Session {
                 Err(error) => self.status = error,
                 Ok(None) => {
                     if let Some(id) = layout.node_at(x, y) {
-                        self.activate_node(id, input, scroll, cancel);
+                        self.activate_node(
+                            id,
+                            PointerClick {
+                                viewport_point: Some([x, y - scroll]),
+                                ..input
+                            },
+                            scroll,
+                            cancel,
+                        );
                     } else {
                         self.autoscroll = input.middle;
                         self.emit(None, None, true);
@@ -2095,7 +2114,15 @@ impl Session {
             self.emit(None, None, true);
             return;
         };
-        self.activate_node(id, input, scroll, cancel);
+        self.activate_node(
+            id,
+            PointerClick {
+                viewport_point: Some([x, y - scroll]),
+                ..input
+            },
+            scroll,
+            cancel,
+        );
     }
 
     fn activate_node(&mut self, id: NodeId, input: PointerClick, scroll: f64, cancel: &AtomicBool) {
@@ -2452,6 +2479,7 @@ impl Session {
             return Outcome::Handoff(reason);
         }
         match action {
+            Operation::Article => Outcome::ReadOnly(agent_page::article_text(page, layout)),
             Operation::Read => {
                 let (result, snapshot) =
                     agent_page::observe(page, layout, self.viewport, top, self.document);
@@ -2482,8 +2510,8 @@ impl Session {
                     Err(error) => Outcome::Error(error.to_string()),
                 }
             }
-            Operation::Click { element, .. } | Operation::Fill { element, .. } => {
-                let Some((node, label)) =
+            Operation::Point { element } | Operation::Click { element, .. } | Operation::Fill { element, .. } => {
+                let Some((node, label, point)) =
                     self.agent_snapshot.as_ref().and_then(|(read, snapshot)| {
                         (Some(*read) == observation)
                             .then(|| {
@@ -2503,6 +2531,9 @@ impl Session {
                         "要素が移動したかページが変わりました。ページを読み直してください。".into(),
                     );
                 };
+                if matches!(action, Operation::Point { .. }) {
+                    return Outcome::Pointer { point, label: label.to_owned() };
+                }
                 if let Operation::Click { approved, .. } = action {
                     match agent_page::click(page, node, label, approved) {
                         Click::Review(message) => return Outcome::Review(message),
@@ -2521,7 +2552,10 @@ impl Session {
                             );
                         }
                     }
-                } else if let Operation::Fill { value, .. } = action {
+                } else if let Operation::Fill { value, approved, .. } = action {
+                    if !approved {
+                        return Outcome::Error("入力には確認が必要です。".into());
+                    }
                     if !agent_page::fillable(page.document(), node) {
                         return Outcome::Handoff("この入力欄はページで操作してください。".into());
                     }
@@ -2594,7 +2628,10 @@ impl Session {
         if let Some(page) = self.page.as_mut() {
             let _ = page.scripts().edit_control(id, value);
             self.editing = Some((id, true));
-            self.render(None, true);
+            // Dispatch each input immediately, but share one frame for a
+            // burst of edits from the native widget.
+            self.script_redraw
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(17));
         }
     }
 
@@ -2621,10 +2658,30 @@ impl Session {
         }
     }
 
-    fn commit(&mut self, id: NodeId, scroll: f64, cancel: &AtomicBool) {
+    fn commit(&mut self, id: NodeId, key: EnterKey, scroll: f64, cancel: &AtomicBool) {
         if !self.editing.is_some_and(|editing| editing.0 == id) {
             self.emit(None, None, true);
             return;
+        }
+        if let Some(page) = self.page.as_mut() {
+            let multiline = forms::input(page.document().node(id)) == Some(Input::Textarea);
+            let allowed = page
+                .scripts()
+                .enter_key(id, key, multiline)
+                .unwrap_or(false);
+            if self.poll_navigation(scroll, cancel) {
+                return;
+            }
+            if multiline || !allowed {
+                if multiline && allowed && !key.control && !key.alt && !key.meta {
+                    self.editor_line_break = Some(id);
+                }
+                if let Some(page) = self.page.as_mut() {
+                    self.network.refresh_assets(page, cancel);
+                }
+                self.render(None, true);
+                return;
+            }
         }
         self.finish_edit();
         if let Some(page) = self.page.as_mut() {
@@ -2910,6 +2967,7 @@ impl Session {
             loading: self.loading,
             focus_chrome: std::mem::take(&mut self.focus_chrome),
             credential_editor_changed: std::mem::take(&mut self.credential_editor_changed),
+            editor_line_break: self.editor_line_break.take(),
             editor: self.editing.and_then(|(id, _)| {
                 let page = self.page.as_ref()?;
                 let (mut rect, paint) = self.layout.as_ref()?.box_data(id)?;
@@ -3182,6 +3240,59 @@ mod history_tests {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn textarea_enter_allows_pages_to_submit_and_keeps_the_default_line_break() {
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        session.page = Some(
+            session
+                .network
+                .load(Url::parse("hayate:home").unwrap(), &cancel)
+                .unwrap(),
+        );
+        let page = session.page.as_mut().unwrap();
+        page.scripts().evaluate(r#"
+            document.body.innerHTML = '<form id=f><textarea id=question></textarea><button>Send</button></form>';
+            const field = document.querySelector('#question');
+            field.closest('form').addEventListener('submit', event => {
+                event.preventDefault();
+                document.title = 'Sent';
+            });
+            field.addEventListener('keydown', event => {
+                if (event instanceof KeyboardEvent && event.key === 'Enter' && event.which === 13
+                    && event.isTrusted && !event.shiftKey) {
+                    event.preventDefault();
+                    field.form.requestSubmit();
+                }
+            });
+        "#).unwrap();
+        let id = page.document().element_by_id("question").unwrap();
+        session.editing = Some((id, false));
+        session.commit(id, EnterKey::default(), 0.0, &cancel);
+        assert_eq!(session.page.as_ref().unwrap().title(), "Sent");
+        assert!(
+            views
+                .try_iter()
+                .all(|view| view.editor_line_break.is_none())
+        );
+
+        session.commit(
+            id,
+            EnterKey {
+                shift: true,
+                ..EnterKey::default()
+            },
+            0.0,
+            &cancel,
+        );
+        assert!(
+            views
+                .try_iter()
+                .any(|view| view.editor_line_break == Some(id))
+        );
+    }
 
     #[test]
     fn replacing_a_stalled_navigation_does_not_wait_for_the_server() {

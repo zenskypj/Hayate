@@ -100,6 +100,8 @@ struct Intrinsic {
     min: f64,
     max: f64,
     content_min: f64,
+    leading_space: bool,
+    trailing_space: bool,
 }
 
 impl Intrinsic {
@@ -108,6 +110,8 @@ impl Intrinsic {
             min,
             max,
             content_min: min,
+            leading_space: false,
+            trailing_space: false,
         }
     }
 }
@@ -418,8 +422,10 @@ fn layout_pass(
         while let Some(fragment) = pending.pop() {
             if let Some(origin) = fragment.node.and_then(|node| generated_owners.get(&node)) {
                 fragment.node = Some(*origin);
-                if let FragmentKind::Text(text) = &mut fragment.kind {
-                    text.searchable = false;
+                match &mut fragment.kind {
+                    FragmentKind::Box(paint) => paint.generated = true,
+                    FragmentKind::Text(text) => text.searchable = false,
+                    _ => {}
                 }
             }
             pending.extend(fragment.children.iter_mut());
@@ -430,6 +436,7 @@ fn layout_pass(
         for (rect, fragment) in page.fragments() {
             if let Some(id) = fragment.node
                 && let FragmentKind::Box(paint) = &fragment.kind
+                && !paint.generated
                 && let Some(style) = engine.styles.get(&id)
                 && style.container_type != crate::css::ContainerType::Normal
             {
@@ -691,8 +698,24 @@ fn overflow_edge(fragment: &Fragment, offset: f64, horizontal: bool) -> f64 {
     };
     let start = start + offset;
     let end = start + extent;
-    if matches!(&fragment.kind, FragmentKind::Box(box_style) if box_style.clip) {
-        return end;
+    if let FragmentKind::Box(style) = &fragment.kind {
+        if style.viewport_fixed {
+            return f64::NEG_INFINITY;
+        }
+        if let Some(clip) = style.clip_rect {
+            if clip.width <= 0.0 || clip.height <= 0.0 {
+                return f64::NEG_INFINITY;
+            }
+            let limit = if horizontal {
+                clip.right()
+            } else {
+                clip.bottom()
+            };
+            return end.min(start + limit);
+        }
+        if style.clip {
+            return end;
+        }
     }
     fragment
         .children
@@ -731,7 +754,9 @@ fn canvas_background(
             return Some(color);
         }
     }
-    None
+    html.and_then(|id| styles.get(&id))
+        .filter(|style| style.color_scheme.is_dark())
+        .map(|_| Color(18, 18, 18, 255))
 }
 
 impl<M: TextMeasurer> Engine<'_, M> {
@@ -858,11 +883,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
             NodeKind::Element { .. } if style.display == Display::Ruby => {
                 self.ruby_intrinsic(id, depth + 1)
             }
+            NodeKind::Element { .. }
+                if matches!(style.display, Display::Table | Display::InlineTable) =>
+            {
+                self.table_intrinsic(id, &style, depth)
+            }
             NodeKind::Element { .. } => {
                 let mut widest = 0.0_f64;
                 let mut longest = 0.0_f64;
-                let mut caption_min = 0.0_f64;
                 let mut row = 0.0_f64;
+                let mut leading_space = false;
                 let mut trailing_space = false;
                 for child in self.children(id) {
                     let child_style = self.style(child);
@@ -890,20 +920,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         row = 0.0;
                         trailing_space = false;
                     }
-                    let (leading, trailing) = match &self.document.node(child).kind {
-                        NodeKind::Text(text)
-                            if matches!(
-                                child_style.white_space,
-                                WhiteSpace::Normal | WhiteSpace::NoWrap
-                            ) =>
-                        {
-                            (
-                                text.starts_with(inline::css_space),
-                                text.ends_with(inline::css_space),
-                            )
-                        }
-                        _ => (false, false),
-                    };
                     let mut value = self.intrinsic(child, depth + 1);
                     if element {
                         let edges = Self::edges(&child_style, 0.0);
@@ -911,36 +927,36 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         value.min += extra;
                         value.max += extra;
                     }
-                    if matches!(style.display, Display::Table | Display::InlineTable)
-                        && child_style.display == Display::TableCaption
-                    {
-                        // The caption can set the table's minimum width, but
-                        // wrapping caption text does not set its preferred width.
-                        caption_min = caption_min.max(value.min);
-                        continue;
-                    }
                     longest = longest.max(value.min);
                     if block {
                         widest = widest.max(row).max(value.max);
                         row = 0.0;
                         trailing_space = false;
                     } else {
-                        if row > 0.0 && value.max > 0.0 && (trailing_space || leading) {
+                        if row == 0.0 && widest == 0.0 {
+                            leading_space |= value.leading_space;
+                        }
+                        if row > 0.0 && value.max > 0.0 && (trailing_space || value.leading_space) {
                             row += self.measure.measure(&child_style.font, " ").advance;
                         }
                         row += value.max;
-                        trailing_space = trailing || value.max == 0.0 && trailing_space;
+                        trailing_space = value.trailing_space || value.max == 0.0 && trailing_space;
                     }
                 }
-                let maximum = widest.max(row).max(caption_min);
+                let maximum = widest.max(row);
                 let minimum = if style.display == Display::Inline
                     && style.white_space == WhiteSpace::NoWrap
                 {
                     maximum
                 } else {
-                    longest.max(caption_min)
+                    longest
                 };
-                Intrinsic::new(minimum, maximum)
+                let mut size = Intrinsic::new(minimum, maximum);
+                if matches!(style.display, Display::Inline | Display::Contents) {
+                    size.leading_space = leading_space;
+                    size.trailing_space = trailing_space;
+                }
+                size
             }
             _ => Intrinsic::default(),
         };
@@ -1006,6 +1022,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .join(" ")
         };
         let text = if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap) {
+            result.leading_space = text.starts_with(inline::css_space);
+            result.trailing_space = text.ends_with(inline::css_space);
             collapse(&text)
         } else {
             text
@@ -1142,6 +1160,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 style.box_sizing,
             );
         }
+        if matches!(style.display, Display::Table | Display::InlineTable) {
+            width = width.max(self.intrinsic(node, depth + 1).content_min + frame);
+        }
         width.max(frame)
     }
 
@@ -1262,6 +1283,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             if position.iter().any(Option::is_some) {
                 self.viewport_positions.insert(id, position);
             }
+        }
+        if viewport_contained
+            && style.position == Position::Fixed
+            && let FragmentKind::Box(paint) = &mut child.fragment.kind
+        {
+            paint.viewport_fixed = true;
         }
         Some(child.fragment)
     }
@@ -1611,13 +1638,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
             } else {
                 0.0
             };
-        let scrollbar = if scrollbox
-            && (style.overflow_x == Overflow::Scroll || horizontal_scroll_max > 0.001)
-        {
-            SCROLLBAR_HEIGHT
-        } else {
-            0.0
-        };
+        let scrollbar =
+            if scrollbox && (style.overflow_x == Overflow::Scroll || horizontal_scroll_max > 0.5) {
+                match style.scrollbar_width {
+                    crate::css::ScrollbarWidth::Auto => SCROLLBAR_HEIGHT,
+                    crate::css::ScrollbarWidth::Thin => 8.0,
+                    crate::css::ScrollbarWidth::None => 0.0,
+                }
+            } else {
+                0.0
+            };
         let natural_height = output.height + edges.vertical() + scrollbar;
         let height = if let Some(height) = force.height {
             height
@@ -1703,6 +1733,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
             );
         }
         paint.opacity = style.opacity;
+        paint.filters.clone_from(&style.filters);
+        paint.dark_scrollbar = style.color_scheme.is_dark();
         paint.isolate = style.isolate;
         paint.radius = style.radius;
         if !style.background_clip_text {
@@ -1752,6 +1784,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     && !matches!(self.document.node(*ancestor).name(), Some("html" | "body"))
             });
             paint.sticky = Some(geometry::StickyPosition {
+                node: id,
                 ancestors,
                 containing,
                 scroller,
@@ -1919,6 +1952,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         color: style.color,
                         gradient: None,
                         baseline,
+                        font_bounds: [metrics.ascent, metrics.descent],
                         underline: false,
                         searchable: false,
                         selectable: false,
@@ -2063,6 +2097,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 color: style.color,
                 gradient: None,
                 baseline,
+                font_bounds: [metrics.ascent, metrics.descent],
                 underline: false,
                 searchable: false,
                 selectable: false,
@@ -2234,7 +2269,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut floated = Vec::new();
         let mut positioned = Vec::new();
         let mut y = 0.0;
-        let mut previous_margin = 0.0;
+        let mut margins = CollapsedMargins::default();
         let mut children = children.into_iter().peekable();
         while let Some(id) = children.next() {
             if !self.step(depth) {
@@ -2242,7 +2277,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
             let style = self.style(id);
             let node = self.document.node(id);
-            line.set_origin(y + previous_margin);
+            line.set_origin(y + margins.size());
             match &node.kind {
                 NodeKind::Text(text) => line.text(
                     id,
@@ -2258,12 +2293,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Element { .. } if style.float != Float::None => {
                     let inline = line.take(self.measure);
                     if inline.height > 0.0 {
-                        push_content(&mut fragments, inline, y + previous_margin, &mut y);
-                        previous_margin = 0.0;
+                        push_content(&mut fragments, inline, y + margins.size(), &mut y);
+                        margins = CollapsedMargins::default();
                     } else {
-                        append_fragments(&mut fragments, inline.fragments, y + previous_margin);
+                        append_fragments(&mut fragments, inline.fragments, y + margins.size());
                     }
-                    let top = line.exclusions.clearance(y + previous_margin, style.clear);
+                    let top = line.exclusions.clearance(y + margins.size(), style.clear);
                     if let Some(mut child) = self.element(
                         id,
                         space,
@@ -2297,9 +2332,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
                 NodeKind::Element { .. } if style.display == Display::TableCell => {
                     let inline = line.take(self.measure);
-                    let top = y + previous_margin;
+                    let top = y + margins.size();
                     push_content(&mut fragments, inline, top, &mut y);
-                    previous_margin = 0.0;
+                    margins = CollapsedMargins::default();
                     let mut cells = vec![id];
                     while let Some(&sibling) = children.peek() {
                         match &self.document.node(sibling).kind {
@@ -2321,13 +2356,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Element { .. } if block_level(style.display) => {
                     let inline = line.take(self.measure);
                     if inline.height > 0.0 {
-                        push_content(&mut fragments, inline, y + previous_margin, &mut y);
-                        previous_margin = 0.0;
+                        push_content(&mut fragments, inline, y + margins.size(), &mut y);
+                        margins = CollapsedMargins::default();
                     } else {
-                        append_fragments(&mut fragments, inline.fragments, y + previous_margin);
+                        append_fragments(&mut fragments, inline.fragments, y + margins.size());
                     }
                     let edges = Self::edges(&style, space.width);
-                    let top = y + collapse_margin(previous_margin, edges.margin(0));
+                    margins.add(edges.margin(0));
+                    let top = y + margins.size();
                     let mut top = line.exclusions.clearance(top, style.clear);
                     let share_floats = matches!(style.display, Display::Block | Display::ListItem)
                         && !style.scrolls_content()
@@ -2386,8 +2422,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         let x =
                             left + block_left(child.edges, child.fragment.rect.width, available);
                         child.fragment.rect = child.fragment.rect.offset(x, top);
-                        y = top + child.fragment.rect.height;
-                        previous_margin = child.edges.margin(2);
+                        let collapses_through = style.display == Display::Block
+                            && style.clear == crate::css::Clear::None
+                            && !style.scrolls_content()
+                            && child.fragment.rect.height == 0.0
+                            && child.fragment.children.iter().all(empty_block_fragment);
+                        if !collapses_through {
+                            y = top + child.fragment.rect.height;
+                            margins = CollapsedMargins::default();
+                        }
+                        margins.add(child.edges.margin(2));
                         fragments.push(child.fragment);
                     }
                 }
@@ -2398,7 +2442,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
         }
         let inline = line.take(self.measure);
-        push_content(&mut fragments, inline, y + previous_margin, &mut y);
+        push_content(&mut fragments, inline, y + margins.size(), &mut y);
         if let Some(context) = shared {
             line.exclusions.translate_origin(-context.x, -context.y);
             *context.exclusions = line.exclusions;
@@ -2571,8 +2615,31 @@ fn append_fragments(fragments: &mut Vec<Fragment>, children: Vec<Fragment>, top:
     }));
 }
 
-fn collapse_margin(previous: f64, next: f64) -> f64 {
-    previous.max(next).max(0.0) + previous.min(next).min(0.0)
+fn empty_block_fragment(fragment: &Fragment) -> bool {
+    match &fragment.kind {
+        FragmentKind::Box(paint) if paint.viewport_fixed => true,
+        FragmentKind::Box(paint) if fragment.rect.height == 0.0 && !paint.clip => {
+            fragment.children.iter().all(empty_block_fragment)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct CollapsedMargins {
+    positive: f64,
+    negative: f64,
+}
+
+impl CollapsedMargins {
+    fn add(&mut self, margin: f64) {
+        self.positive = self.positive.max(margin);
+        self.negative = self.negative.min(margin);
+    }
+
+    fn size(&self) -> f64 {
+        self.positive + self.negative
+    }
 }
 
 fn block_left(edges: Edges, width: f64, available: f64) -> f64 {

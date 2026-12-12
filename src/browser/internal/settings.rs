@@ -232,6 +232,17 @@ impl SettingsView {
                     group.section.details().1
                 );
             }
+            if self.setup && group.id == "ai" {
+                let _ = write!(
+                    cards,
+                    r#"<section data-setup-step="8" id="ai-intro"><p class="eyebrow">H A Y A T E　 A I</p>
+                <h3 id="assist-title">アシスタント</h3>
+                <div class="ai-example" id="assist-example">このページの要点を教えて　　↑</div>
+                {}<p class="note" id="assist-note"></p></section>"#,
+                    group.body
+                );
+                continue;
+            }
             let step = if self.setup {
                 format!(r#" data-setup-step="{}""#, setup_step(group.id).unwrap())
             } else {
@@ -260,7 +271,7 @@ impl SettingsView {
         };
         let mut discard_prompt = String::new();
         if self.setup_finished {
-            cards = r#"<div class="form-actions"><a class="action" href="hayate:home">ブラウジングを始める</a><a class="action" href="hayate:settings">設定を開く</a></div>"#.into();
+            cards = r#"<div class="form-actions"><a class="action" href="hayate:home">始める</a><a class="action" href="hayate:settings">設定を開く</a></div>"#.into();
         } else if self.confirm_reset {
             cards = r#"<section class="setting-card reset-actions">
 <a class="action" href="hayate:settings?section=browser">キャンセル</a>
@@ -276,13 +287,23 @@ impl SettingsView {
 </dialog><script>{}</script>"#,
                 include_str!("settings-navigation.js")
             );
+            let guide = if self.setup {
+                setup_guide(settings)
+            } else {
+                String::new()
+            };
             let setup_fields = if self.setup {
                 r#"<input type="hidden" name="setup" value="1"><input type="hidden" name="setup_done" value="1"><p id="setup-progress" role="status"></p>"#
             } else {
                 ""
             };
+            if self.setup {
+                cards = format!(
+                    r#"<div id="answer"><strong id="my-turn" aria-live="polite"></strong>{cards}</div>"#
+                );
+            }
             let actions = if self.setup {
-                r#"<button type="button" id="setup-back" style="display:none">戻る</button><button type="button" id="setup-next" style="display:none">次へ</button><button type="submit" id="setup-save">完了</button><a class="action" href="hayate:settings?setup=1&amp;setup_done=1">変更せずに終了</a>"#
+                r#"<button type="button" id="setup-back" style="display:none">戻る</button><button type="button" id="setup-next" style="display:none">次へ</button><button type="submit" id="setup-save">設定を保存</button><a class="action" href="hayate:settings?setup=1&amp;setup_done=1">変更せずに終了</a>"#
             } else {
                 r#"<button type="submit">変更を保存</button>"#
             };
@@ -291,7 +312,7 @@ impl SettingsView {
 <input type="hidden" name="section" value="{}">
 <input type="hidden" name="q" value="{query}">
 <input type="hidden" name="save" value="1">
-{setup_fields}{cards}<div class="form-actions">{actions}{}</div></form>"#,
+{setup_fields}{guide}{cards}<div class="form-actions">{actions}{}</div></form>"#,
                 self.section.key(),
                 std::mem::take(&mut feedback)
             );
@@ -322,13 +343,24 @@ impl SettingsView {
             .unwrap();
             let preview = include_str!("setup-preview.html");
             cards = format!(
-                r#"<div class="setup-content">{preview}{cards}</div><script>({steps})({search_urls})</script>"#
+                r#"<div class="setup-content" id="journey" data-stage="0">{preview}{cards}</div><script>({steps})({search_urls})</script>"#
+            );
+        }
+        if self.setup_finished && !settings.setup_character {
+            cards = format!(r#"<div class="welcome"><h2>セットアップ完了</h2>{cards}</div>"#);
+        } else if self.setup_finished {
+            let face = guide_image(settings.assistant_avatar, 128);
+            let name = escape_markup(&settings.assistant_name);
+            cards = format!(
+                r#"<div class="welcome">{face}<h2>準備完了！</h2><p>{name}です。よろしくね！</p>{cards}</div>"#
             );
         }
         let setup_class = if self.setup || self.setup_finished {
             "setup"
+        } else if settings.theme == Theme::Dark {
+            "preferences night"
         } else {
-            ""
+            "preferences"
         };
         format!(
             r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>設定</title>
@@ -417,11 +449,50 @@ fn setup_appearance_css() -> String {
     css
 }
 
+fn guide_image(index: u8, size: u16) -> String {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(Settings::avatar(index));
+    format!(r#"<img src="data:image/png;base64,{data}" width="{size}" height="{size}" alt="">"#)
+}
+
+fn setup_guide(settings: &Settings) -> String {
+    let mut choices = String::new();
+    for (index, species) in ["シマエナガ", "キツネ", "アザラシ"].into_iter().enumerate()
+    {
+        let image = guide_image(index as u8, 112);
+        let _ = write!(
+            choices,
+            r#"<button type="button" class="companion" data-avatar="{index}" aria-pressed="{}">{image}<span>{species}</span></button>"#,
+            index == settings.assistant_avatar as usize
+        );
+    }
+    let name = escape_markup(&settings.assistant_name);
+    let avatar = settings.assistant_avatar;
+    let guide = if settings.setup_character { "1" } else { "0" };
+    format!(
+        r#"<section id="meet" data-setup-step="0">
+    <p class="eyebrow">H A Y A T E　 /　 W E L C O M E</p>
+    <h2>Hayate へようこそ</h2>
+    <input id="setup_character" type="hidden" name="setup_character" value="{guide}">
+    <div id="guide-switch"><button type="button" id="guided">キャラと一緒に</button><button type="button" id="plain">シンプル</button></div>
+    <div id="guide-options"><p>誰と始める？</p>
+    <div id="companions">{choices}</div>
+    <input type="hidden" id="assistant_avatar" name="assistant_avatar" value="{avatar}">
+    <div class="field" id="naming"><label for="assistant_name">案内役の名前</label><input id="assistant_name" name="assistant_name" value="{name}" maxlength="16" placeholder="ソラ"></div></div>
+    </section><div id="guide-speech"><span id="guide-face"></span><div id="speech"><strong id="guide-name"></strong><h2 id="question"></h2></div></div>"#
+    )
+}
+
 fn setup_step(group: &str) -> Option<usize> {
     match group {
-        "theme" | "ui-font" | "zoom" => Some(0),
-        "tab-position" | "tab-width" | "address" | "bookmarks" => Some(1),
-        "engine" => Some(2),
+        "theme" => Some(1),
+        "ui-font" => Some(2),
+        "zoom" => Some(3),
+        "tab-position" | "tab-width" => Some(4),
+        "address" => Some(5),
+        "bookmarks" => Some(6),
+        "engine" => Some(7),
+        "ai" => Some(8),
         _ => None,
     }
 }
@@ -689,11 +760,49 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
     );
     let ai = select(
         "ai_sidebar",
-        "AI サイドバー",
+        "アシスト",
         &choices([
-            ("0", "表示しない", !settings.ai_sidebar),
-            ("1", "表示する", settings.ai_sidebar),
+            ("0", "使わない", !settings.ai_sidebar),
+            ("1", "AI", settings.ai_sidebar && !settings.local_assist),
+            (
+                "2",
+                "簡易アシスト（端末内）",
+                settings.ai_sidebar && settings.local_assist,
+            ),
         ]),
+    );
+    let character = select(
+        "assistant_character",
+        "サイドバーの表示",
+        &choices([
+            ("1", "キャラあり", settings.assistant_character),
+            ("0", "アバターなし", !settings.assistant_character),
+        ]),
+    );
+    let ai = format!("{ai}{character}");
+    let guide_mode = select(
+        "setup_character",
+        "セットアップ",
+        &choices([
+            ("1", "キャラと一緒に", settings.setup_character),
+            ("0", "シンプル", !settings.setup_character),
+        ]),
+    );
+    let avatar = select(
+        "assistant_avatar",
+        "キャラクター",
+        &choices([
+            ("0", "シマエナガ", settings.assistant_avatar == 0),
+            ("1", "キツネ", settings.assistant_avatar == 1),
+            ("2", "アザラシ", settings.assistant_avatar == 2),
+        ]),
+    );
+    let nickname = input(
+        "assistant_name",
+        "名前",
+        &settings.assistant_name,
+        "ソラ",
+        16,
     );
 
     vec![
@@ -709,8 +818,9 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
         Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
         Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: format!("{language}{zone}{platform}") },
         Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing HeSearch POST GET カスタム 検索 URL search engine", body: format!(r#"{engine}{method}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。例は入力欄に表示しています。空欄で保存すると DuckDuckGo に戻ります。</p>"#) },
-        Group { section: Browser, id: "setup", title: "セットアップ", description: "保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", keywords: "初回 ウィザード onboarding setup", body: r#"<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#.into() },
-        Group { section: Browser, id: "ai", title: "AI サイドバー", description: "ツールバーに AI サイドバーを開くボタンを表示します。", keywords: "AI chatgpt sidebar サイドパネル", body: ai },
+        Group { section: Browser, id: "setup", title: "セットアップ", description: "保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", keywords: "初回 ウィザード onboarding setup", body: format!(r#"{guide_mode}<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#) },
+        Group { section: Browser, id: "ai", title: "アシスタント", description: "簡易アシストは端末内で指示を解析。AI 接続は不要です。", keywords: "AI chatgpt sidebar サイドパネル ローカル アバター キャラ オフライン", body: ai },
+        Group { section: Browser, id: "persona",title:"キャラクター",description:"",keywords:"キャラ アバター 名前",body:format!("{avatar}{nickname}") },
         Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
         Group { section: Browser, id: "reset", title: "設定の初期化", description: "このブラウザーの設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;confirm_reset=1">設定を初期化…</a>"#.into() },
     ]
@@ -767,13 +877,19 @@ mod tests {
                     input.value = value;
                     input.dispatchEvent(new Event("input", {bubbles: true}));
                 };
+                byId("plain").click();
+                if (byId("setup_character").value !== "0" || byId("assistant_character").value !== "0") throw new Error("plain setup");
+                byId("guided").click();
+                byId("companions").querySelectorAll("button")[1].click();
+                type("assistant_name","ユキ");
+                byId("setup-next").click();
                 choose(byId("zoom"), "125");
                 choose(byId("ui_font"), "biz");
                 const mini = byId("setup-preview-window");
                 const bookmarks = byId("preview-bookmarks");
                 const appearanceSeen = mini.style.fontFamily.includes("BIZ UDPGothic")
                     && byId("preview-page").style.fontSize === "20px";
-                byId("setup-next").click();
+                for(let i=0;i<3;i++) byId("setup-next").click();
                 choose(byId("tab_bar_position"), "right");
                 type("horizontal_tab_width", "250");
                 type("vertical_tab_width", "300");
@@ -790,7 +906,7 @@ mod tests {
                 const tabLayout = mini.getAttribute("data-position") === "right"
                     && mini.style.getPropertyValue("--preview-horizontal-width") === "95px"
                     && mini.style.getPropertyValue("--preview-vertical-width") === "90px";
-                byId("setup-next").click();
+                for(let i=0;i<3;i++) byId("setup-next").click();
                 choose(byId("search_engine"), "hesearch");
                 choose(byId("hesearch_method"), "post");
                 const post = byId("preview-search-method").textContent.startsWith("POST")
@@ -800,6 +916,11 @@ mod tests {
                 const invalid = byId("preview-search-url").textContent.includes("%s");
                 type("custom_search_url", "https://example.org/search?q=%s");
                 const custom = byId("preview-search-url").textContent.startsWith("https://example.org/search?q=Hayate%20");
+                byId("setup-next").click();
+                byId("ai-intro").querySelectorAll(".reply-options button")[2].click();
+                if (byId("ai_sidebar").value !== "2") throw new Error("local assist");
+                byId("ai-intro").querySelectorAll(".reply-options button")[1].click();
+                if (byId("ai_sidebar").value !== "1" || !byId("my-turn").textContent.includes("AI")) throw new Error("AI choice did not update");
                 colorsSeen.concat(colors(), appearanceSeen, regularPage, newTab, tabLayout, post, invalid, custom).join("|");
             "#,
             )
@@ -836,6 +957,9 @@ mod tests {
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.appearance_style, AppearanceStyle::Classic);
         assert!(settings.setup_complete);
+        assert!(settings.ai_sidebar);
+        assert_eq!(settings.assistant_avatar, 1);
+        assert_eq!(settings.assistant_name, "ユキ");
         assert_eq!(settings.zoom, 125);
         assert_eq!(settings.tab_bar_position, TabBarPosition::Right);
         assert_eq!(settings.horizontal_tab_width, 250);

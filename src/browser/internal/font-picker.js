@@ -10,8 +10,8 @@ function (local, google) {
     const custom = remote || source.value === "local";
     document.getElementById("font-picker").style.display = custom ? "block" : "none";
     document.getElementById("font-note").textContent = remote
-      ? "初回の保存時に Google Fonts の公式リポジトリ（GitHub）から取得します。取得後はオフラインでも使えます。"
-      : "端末にあるフォントの名前で検索できます。";
+      ? "初回保存時に Google Fonts から取得（GitHub）"
+      : "";
     results.textContent = "";
     const query = input.value.trim().toLowerCase();
     const list = remote ? google : local;

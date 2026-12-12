@@ -147,6 +147,7 @@ pub struct Document {
     pub(crate) constructed_stylesheets: std::collections::HashMap<NodeId, (Option<String>, bool)>,
     pub(crate) adopted_style_sheets: Vec<NodeId>,
     pub(crate) cssom_sheets: std::collections::HashMap<NodeId, CssomSheet>,
+    pub(super) option_selectedness: std::collections::HashMap<NodeId, (bool, bool)>,
     pub(crate) canvas_styles: std::collections::HashMap<NodeId, super::canvas::CanvasTextStyle>,
     pub(crate) canvas_images:
         std::collections::HashMap<NodeId, std::sync::Arc<crate::resources::RasterImage>>,
@@ -175,6 +176,7 @@ impl Clone for Document {
             constructed_stylesheets: self.constructed_stylesheets.clone(),
             adopted_style_sheets: self.adopted_style_sheets.clone(),
             cssom_sheets: self.cssom_sheets.clone(),
+            option_selectedness: self.option_selectedness.clone(),
             canvas_styles: self.canvas_styles.clone(),
             canvas_images: self.canvas_images.clone(),
             svg_epoch: self.svg_epoch,
@@ -212,6 +214,7 @@ impl Document {
             constructed_stylesheets: Default::default(),
             adopted_style_sheets: Vec::new(),
             cssom_sheets: Default::default(),
+            option_selectedness: Default::default(),
             canvas_styles: Default::default(),
             canvas_images: Default::default(),
             svg_epoch: 0,
@@ -616,6 +619,15 @@ impl Document {
             }
             self.canvas_images.remove(&node);
         }
+        if changed.namespace.is_none()
+            && changed.name == "selected"
+            && self
+                .option_selectedness
+                .get(&node)
+                .is_some_and(|&(_, dirty)| !dirty)
+        {
+            self.option_selectedness.remove(&node);
+        }
         if let Some(custom) = &mut self.custom_elements
             && custom.observes_attribute(node, changed.local_name())
         {
@@ -674,6 +686,14 @@ impl Document {
     }
 
     pub(crate) fn detach(&mut self, node: NodeId) {
+        self.detach_node(node, false);
+    }
+
+    fn detach_for_move(&mut self, node: NodeId) {
+        self.detach_node(node, true);
+    }
+
+    fn detach_node(&mut self, node: NodeId, preserve_state: bool) {
         if let Some(parent) = self.nodes[node.0].parent {
             if let Some(index) = self.dom_children(parent).iter().position(|&id| id == node) {
                 self.cursor_remove(node, parent, index);
@@ -689,7 +709,9 @@ impl Document {
                 if self.observers.is_some() {
                     self.queue_child_list(parent, Vec::new(), vec![node], previous, next);
                 }
-                self.record_custom_element_tree_change(parent, &[node], false);
+                if !preserve_state {
+                    self.record_custom_element_tree_change(parent, &[node], false);
+                }
             }
         }
     }

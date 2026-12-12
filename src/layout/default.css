@@ -11,6 +11,7 @@ dialog:not([open]) { display: none !important }
 dialog:modal { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; z-index: 2147483647 }
 details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
+html { color: CanvasText }
 body { margin: 8px }
 /* Keep the default Latin serif while using a Japanese face for Japanese glyphs. */
 html:lang(ja) {
@@ -44,6 +45,8 @@ thead { display: table-header-group }
 tfoot { display: table-footer-group }
 tr { display: table-row }
 td, th { display: table-cell; padding: 1px }
+colgroup { display: table-column-group }
+col { display: table-column }
 caption { display: table-caption; text-align: center }
 
 input, textarea, button {

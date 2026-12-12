@@ -478,7 +478,7 @@ impl Realm {
                 .then(|| text.units().get(index as usize).copied())
                 .flatten();
             return Ok(match (method, unit) {
-                (Method::CharAt, Some(unit)) => Value::String(JsString::from_units(vec![unit])),
+                (Method::CharAt, Some(unit)) => Value::String(JsString::from_code_unit(unit)),
                 (Method::CharAt, None) => Value::String("".into()),
                 (_, unit) => Value::Number(unit.map_or(f64::NAN, f64::from)),
             });

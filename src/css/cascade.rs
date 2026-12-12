@@ -256,6 +256,7 @@ struct Subjects {
     ids: HashMap<String, Vec<SelectorIndex>>,
     classes: HashMap<String, Vec<SelectorIndex>>,
     tags: HashMap<String, Vec<SelectorIndex>>,
+    attributes: HashMap<String, Vec<SelectorIndex>>,
     other: Vec<SelectorIndex>,
 }
 
@@ -270,6 +271,7 @@ impl Subjects {
             Some(Subject::Id(key)) => (&mut self.ids, key),
             Some(Subject::Class(key)) => (&mut self.classes, key),
             Some(Subject::Tag(key)) => (&mut self.tags, key),
+            Some(Subject::Attribute(key)) => (&mut self.attributes, key),
             None => {
                 self.other.push(index);
                 return;
@@ -285,14 +287,21 @@ impl Subjects {
         let Some(tag) = node.name() else {
             return Vec::new();
         };
+        fn lookup<'a>(
+            index: &'a HashMap<String, Vec<SelectorIndex>>,
+            key: &str,
+        ) -> Option<&'a Vec<SelectorIndex>> {
+            if key.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                index.get(&key.to_ascii_lowercase())
+            } else {
+                index.get(key)
+            }
+        }
         let mut rules = self.other.clone();
-        if let Some(matches) = self.tags.get(&tag.to_ascii_lowercase()) {
+        if let Some(matches) = lookup(&self.tags, tag) {
             rules.extend(matches);
         }
-        if let Some(matches) = node
-            .attribute("id")
-            .and_then(|id| self.ids.get(&id.to_ascii_lowercase()))
-        {
+        if let Some(matches) = node.attribute("id").and_then(|id| lookup(&self.ids, id)) {
             rules.extend(matches);
         }
         for class in node
@@ -300,8 +309,17 @@ impl Subjects {
             .unwrap_or_default()
             .split_ascii_whitespace()
         {
-            if let Some(matches) = self.classes.get(&class.to_ascii_lowercase()) {
+            if let Some(matches) = lookup(&self.classes, class) {
                 rules.extend(matches);
+            }
+        }
+        if !self.attributes.is_empty()
+            && let crate::html::NodeKind::Element { attributes, .. } = &node.kind
+        {
+            for attribute in attributes {
+                if let Some(matches) = lookup(&self.attributes, &attribute.name) {
+                    rules.extend(matches);
+                }
             }
         }
         rules.retain(|index| index.required & !ancestors == 0);
@@ -819,9 +837,26 @@ impl Cascade {
                     hint("border-width", "0");
                 }
             }
-            if matches!(tag, "table" | "td" | "th" | "img" | "iframe") {
+            if matches!(
+                tag,
+                "table" | "td" | "th" | "col" | "colgroup" | "img" | "iframe"
+            ) {
+                let picture = (tag == "img")
+                    .then(|| {
+                        crate::browser::picture_sources(
+                            document,
+                            node,
+                            self.viewport.unwrap_or_default(),
+                        )
+                        .next()
+                    })
+                    .flatten();
                 for name in ["width", "height"] {
-                    if let Some(value) = element.attribute(name).map(str::trim) {
+                    if let Some(value) = picture
+                        .and_then(|source| source.attribute(name))
+                        .or_else(|| element.attribute(name))
+                        .map(str::trim)
+                    {
                         let (number, unit) = if tag == "img" {
                             let digits = value
                                 .as_bytes()

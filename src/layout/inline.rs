@@ -363,6 +363,7 @@ impl Inline {
                         Color::TRANSPARENT
                     },
                     baseline,
+                    font_bounds: [metrics.ascent, metrics.descent],
                     underline: style.underline,
                     searchable: searchable && style.visible,
                     selectable: style.user_select != crate::css::UserSelect::None,
@@ -715,6 +716,7 @@ fn ellipsize(
             gradient: style.text_gradient.clone(),
             background: Color::TRANSPARENT,
             baseline: metrics.ascent,
+            font_bounds: [metrics.ascent, metrics.descent],
             underline: style.underline,
             searchable: false,
             selectable: false,

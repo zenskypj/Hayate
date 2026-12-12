@@ -2307,3 +2307,107 @@ fn line_clamp_counts_wrapped_lines_and_removes_hidden_fragment_hits() {
             .any(|text| text.contains("ijkl") || text.contains("mnop"))
     );
 }
+
+#[test]
+fn columns_split_a_nested_list_without_separating_its_markers_and_links() {
+    let doc = parse(
+        r##"<!doctype html><style>
+          body { margin: 0 }
+          main { width: 220px; columns: 2; column-gap: 20px }
+          ol { margin: 0; padding: 0 0 0 20px }
+          li { height: 24px; line-height: 24px }
+        </style>
+        <main id="columns"><ol>
+          <li id="first"><a href="#first">One</a></li><li>Two</li>
+          <li id="third"><a href="#third">Three</a></li><li>Four</li>
+        </ol></main>"##,
+    );
+    let page = calculate(&doc, 320.0);
+    let first = bounds(&page, &doc, "first");
+    let third = bounds(&page, &doc, "third");
+    assert_eq!(third.x - first.x, 120.0);
+    assert_eq!(third.y, first.y);
+    assert_eq!(bounds(&page, &doc, "columns").height, 48.0);
+}
+
+#[test]
+fn table_width_includes_intrinsic_width_of_spanning_cells() {
+    let doc = parse(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          table { width: 100px; border-spacing: 0; }
+          td { padding: 0 }
+          #wide { width: 150px; height: 20px; }
+        </style>
+        <table id="table">
+          <tr><td colspan="2"><div id="wide"></div></td></tr>
+          <tr><td id="label">Left</td><td>Right much wider than the label</td></tr>
+        </table>"#,
+    );
+    let page = calculate(&doc, 320.0);
+    assert_eq!(bounds(&page, &doc, "table").width, 150.0);
+    assert_eq!(bounds(&page, &doc, "wide").right(), 150.0);
+    assert!(bounds(&page, &doc, "label").width < 50.0);
+}
+
+#[test]
+fn inline_block_intrinsic_width_includes_space_at_inline_boundaries() {
+    let doc = parse(
+        r#"<!doctype html><style>
+          body { margin: 0; line-height: 20px }
+          li { display: inline-block }
+          li::after { content: " -\a0"; }
+        </style><ul><li id="item"><a href="/">Label</a></li></ul>"#,
+    );
+    let page = calculate(&doc, 320.0);
+    assert_eq!(bounds(&page, &doc, "item").height, 20.0);
+}
+
+#[test]
+fn empty_block_adjoining_margins_do_not_double_the_grid_row_height() {
+    let doc = parse(
+        "<style>body{margin:0} main{display:grid} .empty{margin:24px 0} #next{height:20px}</style>
+        <main><div id=wrapper><div class=empty><div></div></div></div><div id=next></div></main>",
+    );
+    let page = calculate(&doc, 320.0);
+    assert_eq!(bounds(&page, &doc, "wrapper").height, 24.0);
+    assert_eq!(bounds(&page, &doc, "next").y, 24.0);
+}
+
+#[test]
+fn table_row_groups_get_the_bounds_of_their_rows() {
+    let doc = parse(
+        "<style>table{border-spacing:3px} td{height:20px}</style>
+        <table><tbody id=group><tr id=first><td>A</td></tr>
+        <tr id=last><td>B</td></tr></tbody></table>",
+    );
+    let page = calculate(&doc, 320.0);
+    let first = bounds(&page, &doc, "first");
+    let last = bounds(&page, &doc, "last");
+    let group = bounds(&page, &doc, "group");
+    assert_eq!(group.y, first.y);
+    assert_eq!(group.width, first.width);
+    assert_eq!(group.bottom(), last.bottom());
+}
+
+#[test]
+fn picture_dimensions_follow_the_selected_source_and_allow_css_overrides() {
+    let doc = parse(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          img { display: block; }
+          .override { width: 60px }
+        </style>
+        <picture><source media="(min-width: 300px)" srcset="wide.svg" width="84" height="29">
+          <img id="logo" src="fallback.svg" width="25" height="25"></picture>
+        <picture><source media="(min-width: 300px)" srcset="wide.svg" width="84" height="29">
+          <img id="change" class="override" src="fallback.svg" width="25" height="25"></picture>"#,
+    );
+    let wide = calculate(&doc, 400.0);
+    assert_eq!(bounds(&wide, &doc, "logo").width, 84.0);
+    assert_eq!(bounds(&wide, &doc, "logo").height, 29.0);
+    assert_eq!(bounds(&wide, &doc, "change").width, 60.0);
+    let narrow = calculate(&doc, 200.0);
+    assert_eq!(bounds(&narrow, &doc, "logo").width, 25.0);
+    assert_eq!(bounds(&narrow, &doc, "logo").height, 25.0);
+}

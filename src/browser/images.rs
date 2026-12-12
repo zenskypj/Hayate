@@ -312,34 +312,11 @@ pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
 pub(super) fn sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
     let image = document.node(id);
     let mut result = Vec::new();
-    if let Some(picture) = image
-        .parent
-        .map(|id| document.node(id))
-        .filter(|node| node.name() == Some("picture"))
+    if let Some(source) = picture_sources(document, id, viewport)
+        .map(|source| candidates(source, base, viewport))
+        .find(|candidates| !candidates.is_empty())
     {
-        for child in picture
-            .children
-            .iter()
-            .copied()
-            .take_while(|&child| child != id)
-        {
-            let source = document.node(child);
-            if source.name() == Some("source")
-                && source
-                    .attribute("media")
-                    .is_none_or(|value| MediaQueries::parse(value).matches(viewport))
-                && source.attribute("type").is_none_or(|value| {
-                    let media = Media::parse(value);
-                    media.mime.starts_with("image/") && media.is_displayable()
-                })
-            {
-                let candidates = candidates(source, base, viewport);
-                if !candidates.is_empty() {
-                    result.extend(candidates.into_iter().take(2));
-                    break;
-                }
-            }
-        }
+        result.extend(source.into_iter().take(2));
     }
     result.extend(
         candidates(image, base, viewport)
@@ -349,6 +326,38 @@ pub(super) fn sources(document: &Document, id: NodeId, base: &Url, viewport: Vie
     let mut seen = HashSet::new();
     result.retain(|url| seen.insert(url.clone()));
     result
+}
+
+pub(crate) fn picture_sources(
+    document: &Document,
+    id: NodeId,
+    viewport: Viewport,
+) -> impl Iterator<Item = &Node> {
+    document
+        .node(id)
+        .parent
+        .into_iter()
+        .map(|parent| document.node(parent))
+        .filter(|parent| {
+            parent.name() == Some("picture")
+                && parent.namespace() == Some(crate::html::Namespace::Html)
+        })
+        .flat_map(|parent| parent.children.iter().copied())
+        .take_while(move |&child| child != id)
+        .map(|child| document.node(child))
+        .filter(move |source| {
+            source.name() == Some("source")
+                && source
+                    .attribute("srcset")
+                    .is_some_and(|value| parse_srcset(value).next().is_some())
+                && source
+                    .attribute("media")
+                    .is_none_or(|media| MediaQueries::parse(media).matches(viewport))
+                && source.attribute("type").is_none_or(|value| {
+                    let media = Media::parse(value);
+                    media.mime.starts_with("image/") && media.is_displayable()
+                })
+        })
 }
 
 fn candidates(node: &Node, base: &Url, viewport: Viewport) -> Vec<Url> {

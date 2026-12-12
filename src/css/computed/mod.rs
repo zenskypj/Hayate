@@ -1,7 +1,9 @@
 mod animation;
 mod transition;
 pub(crate) use transition::TransitionState;
+mod filter;
 mod grid;
+pub(crate) use filter::ColorFilter;
 mod paint_image;
 mod rollback;
 mod serialized;
@@ -82,6 +84,7 @@ keywords!(Display: "none" => None, "contents" => Contents, "inline" => Inline, "
     "inline-block" => InlineBlock, "flow-root" => FlowRoot, "flex" => Flex, "inline-flex" => InlineFlex, "grid" => Grid, "inline-grid" => InlineGrid, "table" => Table, "inline-table" => InlineTable,
     "table-row-group" => TableRowGroup, "table-header-group" => TableRowGroupHeader,
     "table-footer-group" => TableRowGroupFooter, "table-row" => TableRow, "table-cell" => TableCell,
+    "table-column" => TableColumn, "table-column-group" => TableColumnGroup,
     "table-caption" => TableCaption, "list-item" => ListItem, "ruby" => Ruby, "ruby-text" => RubyText);
 keywords!(BoxSizing: "content-box" => Content, "border-box" => Border);
 keywords!(TextTransform: "none" => None, "uppercase" => Uppercase, "lowercase" => Lowercase, "capitalize" => Capitalize);
@@ -261,6 +264,8 @@ pub struct ComputedStyle {
     pub(crate) background_bitmap: PaintImage,
     pub(crate) mask_image: PaintImage,
     pub opacity: f64,
+    pub(crate) filters: Vec<ColorFilter>,
+    pub(crate) scrollbar_width: ScrollbarWidth,
     pub(crate) isolate: bool,
     animation: animation::Animation,
     transition: transition::Transitions,
@@ -374,6 +379,8 @@ impl Default for ComputedStyle {
             background_bitmap: PaintImage::default(),
             mask_image: PaintImage::default(),
             opacity: 1.0,
+            filters: Vec::new(),
+            scrollbar_width: ScrollbarWidth::Auto,
             isolate: false,
             animation: animation::Animation::default(),
             transition: transition::Transitions::default(),
@@ -904,6 +911,35 @@ impl ComputedStyle {
                 None => return false,
             };
             scheme_values.as_slice()
+        } else {
+            input
+        };
+        let system_values;
+        let input = if (name.ends_with("color")
+            || name.starts_with("border")
+            || matches!(name, "background" | "outline" | "box-shadow"))
+            && input
+                .iter()
+                .any(|component| ident(component).and_then(system_color).is_some())
+        {
+            system_values = input
+                .iter()
+                .map(|value| {
+                    let Some((light, dark)) = ident(value).and_then(system_color) else {
+                        return value.clone();
+                    };
+                    Component::Token(Token::Hash {
+                        value: if self.color_scheme.is_dark() {
+                            dark
+                        } else {
+                            light
+                        }
+                        .into(),
+                        id: false,
+                    })
+                })
+                .collect::<Vec<_>>();
+            system_values.as_slice()
         } else {
             input
         };
@@ -1792,6 +1828,17 @@ impl ComputedStyle {
                     return true;
                 }
             }
+            "filter" => field!(filters, false, filter::parse(&values)),
+            "scrollbar-width" => field!(
+                scrollbar_width,
+                false,
+                match word.as_deref() {
+                    Some("auto") => Some(ScrollbarWidth::Auto),
+                    Some("thin") => Some(ScrollbarWidth::Thin),
+                    Some("none") => Some(ScrollbarWidth::None),
+                    _ => None,
+                }
+            ),
             "caption-side" => field!(caption_side, true, first.and_then(CaptionSide::parse)),
             "clip" => field!(
                 clip_rect,
@@ -3234,7 +3281,7 @@ impl ColorScheme {
             _ => None,
         }
     }
-    fn is_dark(self) -> bool {
+    pub(crate) fn is_dark(self) -> bool {
         matches!(self, Self::Dark | Self::OnlyDark)
             || self == Self::Both && super::media::prefers_dark()
     }
@@ -3246,6 +3293,40 @@ impl ColorScheme {
             Self::Both => "light dark",
             Self::OnlyLight => "only light",
             Self::OnlyDark => "only dark",
+        }
+    }
+}
+
+fn system_color(name: &str) -> Option<(&'static str, &'static str)> {
+    if !name
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| matches!(byte.to_ascii_lowercase(), b'c' | b'f' | b'b'))
+    {
+        return None;
+    }
+    Some(match name.to_ascii_lowercase().as_str() {
+        "canvas" | "field" => ("ffffff", "121212"),
+        "canvastext" | "fieldtext" | "buttontext" => ("000000", "ffffff"),
+        "buttonface" => ("efefef", "343434"),
+        "buttonborder" => ("767676", "858585"),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ScrollbarWidth {
+    Auto,
+    Thin,
+    None,
+}
+
+impl ScrollbarWidth {
+    pub(super) fn as_css(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Thin => "thin",
+            Self::None => "none",
         }
     }
 }

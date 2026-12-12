@@ -213,9 +213,6 @@ textview.hayate-page-control text selection {
 .hayate-choice-popover row:selected { background: #d4ebe4; color: #115c53; }
 .hayate-choice-popover row:selected label { color: #115c53; }
 
-#hayate-agent-sidebar {
-  padding: 10px;
-}
 
 
 #hayate-site-popover { padding: 8px; background: #fcfdfa; color: #172e2b; }
@@ -302,44 +299,115 @@ textview.hayate-page-control text selection {
   background-color: alpha(currentColor, 0.22);
 }
 
+@define-color ai_ink #202337;
+@define-color ai_dim #60677e;
+@define-color ai_paper #ffffff;
+@define-color ai_bubble #e9efff;
+@define-color ai_send #365eed;
+@define-color ai_glow1 #889aff;
+@define-color ai_glow2 #aed5ff;
+@define-color ai_base #fbfbfe;
 #hayate-agent-sidebar {
-  background-color: @hayate_surface;
-  color: @hayate_text;
+  padding: 10px 16px 24px;
+  color: @ai_ink;
+  background-color: @ai_base;
+  background-image: linear-gradient(to bottom, @ai_base 0%, @ai_base 37%, alpha(@ai_base,0.91) 55%, alpha(@ai_base,0.27) 82%, alpha(@ai_base,0) 100%),
+                    radial-gradient(ellipse at 8% 104%, @ai_glow1 0%, alpha(@ai_glow1,0) 60%),
+                    radial-gradient(ellipse at 93% 92%, @ai_glow2 0%, alpha(@ai_glow2,0) 61%),
+                    linear-gradient(to bottom, @ai_base, @ai_glow2);
 }
-.hayate-agent-resize { background-color: @hayate_edge; }
-.hayate-agent-resize:hover, .hayate-agent-resize:active, .hayate-agent-resize:focus { background-color: @hayate_accent; }
-.hayate-agent-title {
-  font-size: 17px;
-  font-weight: 700;
+.hayate-agent-resize { background: linear-gradient(to right, @hayate_edge 1px, alpha(@ai_base,0) 1px), linear-gradient(to bottom, @ai_base 40%, @ai_glow1 104%); }
+.hayate-agent-resize:hover, .hayate-agent-resize:focus { background: alpha(@ai_send,0.4); }
+#hayate-agent-sidebar scrolledwindow, #hayate-agent-sidebar viewport,
+#hayate-agent-sidebar textview, #hayate-agent-sidebar textview text {
+  background: transparent; color: @ai_ink; border: none; box-shadow: none;
 }
-.hayate-agent-card,
-.hayate-agent-message,
-.hayate-agent-review {
-  border: 1px solid @hayate_edge;
-  border-radius: 10px;
-  background-color: @hayate_surface;
-  padding: 8px;
+#hayate-agent-sidebar textview { font-size: 16px; caret-color: @ai_send; padding: 10px 0; }
+#hayate-agent-sidebar textview text selection { background: @ai_send; color: white; }
+button.hayate-agent-tool, button.hayate-agent-mode {
+  background: transparent; border: none; border-radius: 24px;
+  color: @ai_ink; box-shadow: none; text-shadow: none;
+  min-height: 34px; min-width: 34px; padding: 0 2px;
+  font-size: 14px; font-weight: 500;
 }
-.hayate-agent-transcript { padding: 4px 3px; }
-.hayate-agent-message { padding: 9px 11px; }
-.hayate-agent-user { background-color: @hayate_bar; margin-left: 20px; }
-.hayate-agent-speaker { font-size: 12px; font-weight: 700; color: @hayate_accent; }
-.hayate-agent-empty { padding: 20px 9px; }
-.hayate-agent-hint { font-size: 11px; }
-.hayate-agent-shortcut { padding: 4px 7px; border-radius: 8px; }
-.hayate-agent-review { border-color: @hayate_accent; }
-.hayate-agent-send {
-  background-image: none;
-  background-color: @hayate_accent;
-  color: @hayate_on_accent;
-  border-color: @hayate_accent;
-  font-weight: 700;
+#hayate-agent-sidebar button.hayate-agent-tool:first-child { color: @ai_dim; }
+.hayate-agent-title { font-size: 19px; font-weight: 600; color: @ai_ink; }
+.hayate-agent-welcome { font-size: 26px; font-weight: 500; color: @ai_ink; }
+.hayate-agent-transcript { padding: 8px 2px; }
+.hayate-agent-card, .hayate-agent-review {
+  border: 1px solid alpha(@hayate_text,0.12);
+  padding: 12px; border-radius: 18px; background: @hayate_surface; color: @hayate_text;
 }
-.hayate-agent-send:hover {
-  background-color: shade(@hayate_accent, 0.90);
-  color: @hayate_on_accent;
+.hayate-agent-message { padding: 10px 12px; color: @ai_ink; }
+.hayate-agent-user { background: @ai_bubble; margin-left: 28px; border-radius: 18px 18px 5px 18px; }
+.hayate-agent-speaker { font-size: 12px; font-weight: 600; color: @ai_dim; }
+.hayate-agent-status { font-size: 13px; color: @ai_ink; background: alpha(@ai_paper,0.77); padding: 8px 12px; border-radius: 14px; }
+.hayate-agent-menu { padding: 6px; background: @ai_paper; color: @ai_ink; border-radius: 12px; }
+.hayate-agent-menu button { padding: 1px 20px; border-radius: 12px; }
+.hayate-agent-hint { font-size: 12px; color: @ai_dim; }
+button.hayate-agent-mode { min-height: 36px; padding: 0 17px; }
+button.hayate-agent-tool:hover, button.hayate-agent-mode:hover { background: alpha(@ai_ink,0.07); }
+button.hayate-agent-mode.selected { background: @ai_paper; box-shadow: 0 1px 4px alpha(#243375,0.08); }
+button.hayate-agent-tool:disabled { color: alpha(@ai_dim,0.6); }
+.hayate-agent-composer {
+  background: @ai_paper;
+  padding: 10px 11px;
+  border-radius: 34px;
+  box-shadow: 0 5px 18px alpha(#283d91,0.12), 0 1px 4px alpha(#283d91,0.06);
 }
+.hayate-agent-placeholder { font-size: 16px; color: @ai_dim; }
+button.hayate-agent-access { font-size: 13px; padding: 0 5px; color: @ai_dim; }
+button.hayate-agent-send { min-height: 40px; min-width: 40px; padding: 0; background: @ai_send; color: white; }
+button.hayate-agent-send:hover { background: shade(@ai_send,0.9); }
+
 
 .hayate-ai-permissions { padding: 12px 18px 6px; }
 .hayate-ai-permissions checkbutton { font-weight: bold; }
 .hayate-ai-permissions > label { opacity: 0.82; font-size: 0.93em; }
+
+#hayate-agent-sidebar stack { background: transparent; }
+.ai-sheet { padding: 10px 3px 16px; }
+.ai-heading { font-size: 22px; font-weight: 600; color: @ai_ink; }
+.ai-subtitle { font-size: 14px; color: @ai_ink; padding: 0 5px 6px; }
+.ai-caption { font-size: 14px; font-weight: 600; padding: 3px 5px; color: @ai_ink; }
+.ai-card {
+  padding: 15px; border-radius: 23px; background: alpha(@ai_paper,0.94);
+  border: 1px solid alpha(@ai_ink,0.06); box-shadow: 0 3px 10px alpha(#263783,0.05);
+}
+#hayate-agent-sidebar .ai-sheet button, #hayate-agent-sidebar .ai-sheet entry {
+  color: @ai_ink; background: alpha(@ai_bubble,0.68);
+  box-shadow: none; text-shadow: none; min-height: 40px; padding: 0 13px;
+  border: 1px solid transparent; border-radius: 16px; font-size: 14px;
+}
+#hayate-agent-sidebar .ai-sheet entry { background: alpha(@ai_base,0.84); border-color: alpha(@ai_ink,0.09); caret-color: @ai_send; }
+#hayate-agent-sidebar .ai-sheet entry:focus, #hayate-agent-sidebar .ai-sheet button:focus { border-color: alpha(@ai_send,0.65); }
+#hayate-agent-sidebar .ai-sheet entry placeholder { color: @ai_dim; }
+#hayate-agent-sidebar .ai-sheet button:hover { background: alpha(@ai_send,0.14); }
+#hayate-agent-sidebar .ai-sheet button:disabled { color: alpha(@ai_dim,0.55); }
+#hayate-agent-sidebar .ai-sheet button.ai-primary {
+  background: @ai_send; color: white; border-radius: 25px; min-height: 48px; font-weight: 600;
+  box-shadow: 0 4px 10px alpha(@ai_send,0.16);
+}
+#hayate-agent-sidebar .ai-sheet button.ai-primary:hover { background: shade(@ai_send,0.91); }
+#hayate-agent-sidebar .ai-sheet button.ai-danger { background: #bb344e; }
+#hayate-agent-sidebar .ai-sheet button.ai-link { min-height: 28px; padding: 0 10px; font-size: 12px; }
+#hayate-agent-sidebar .ai-sheet list { background: transparent; }
+#hayate-agent-sidebar .ai-sheet row { padding: 8px 12px; border-radius: 13px; color: @ai_ink; background: transparent; }
+#hayate-agent-sidebar .ai-sheet row:hover { background: alpha(@ai_ink,0.05); }
+#hayate-agent-sidebar .ai-sheet row:selected { background: @ai_bubble; font-weight: 600; }
+#hayate-agent-sidebar .ai-sheet checkbutton { color: @ai_ink; font-weight: 600; }
+#hayate-agent-sidebar .ai-sheet check:checked { background: @ai_send; color: white; }
+#hayate-agent-sidebar .ai-sheet row:selected label { color: @ai_ink; }
+
+#hayate-agent-sidebar .hayate-agent-review {
+  background: @ai_paper; color: @ai_ink; border: 1px solid alpha(@ai_ink,0.08);
+  border-radius: 6px 24px 24px 24px; padding: 12px 16px;
+  box-shadow: 0 5px 15px alpha(#23327b,0.1);
+}
+.ai-review-name { color: @ai_ink; font-size: 16px; font-weight: 600; }
+#hayate-agent-sidebar .hayate-agent-review button {
+  background: @ai_bubble; color: @ai_ink; border: none; border-radius: 24px;
+  min-height: 38px; font-size: 14px; padding: 0 10px; box-shadow:none; text-shadow:none;
+}
+#hayate-agent-sidebar .hayate-agent-review button.allow-once {background:@ai_send; color:white;}
+#hayate-agent-sidebar .hayate-agent-review button:hover {box-shadow: inset 0 0 0 2px alpha(@ai_send,0.5);}

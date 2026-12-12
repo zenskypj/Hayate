@@ -512,6 +512,13 @@ impl Realm {
         }
         for id in buffers {
             self.objects[id.0].kind = ObjectKind::DetachedArrayBuffer;
+        }
+        self.forget_buffer_transfers(buffers);
+        Ok(())
+    }
+
+    pub(super) fn forget_buffer_transfers(&mut self, buffers: &[ObjectId]) {
+        for id in buffers {
             self.fetch_bodies.objects.remove(id);
         }
         let transferred = buffers.iter().copied().collect::<HashSet<_>>();
@@ -521,7 +528,6 @@ impl Realm {
                 ObjectKind::TypedArray(view) | ObjectKind::DataView(view)
                     if transferred.contains(&view.buffer))
         });
-        Ok(())
     }
 
     pub(super) fn structured_clone(

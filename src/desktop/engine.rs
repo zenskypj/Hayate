@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 14;
+const PROTOCOL: u32 = 16;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -103,6 +103,10 @@ enum Reply {
     TabClosed {
         tab: u64,
     },
+    PaintStale {
+        tab: u64,
+        sequence: u64,
+    },
     PaintError {
         tab: u64,
         sequence: u64,
@@ -138,6 +142,7 @@ pub(super) struct PaintRequest {
 
 pub(super) enum Update {
     View(Box<View>),
+    PaintStale(u64),
     Paint {
         sequence: u64,
         tile: Result<Tile, String>,
@@ -688,6 +693,13 @@ fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply
                 let _ = connection.send(Request::DropDownload { id });
             }
         }
+        Reply::PaintStale { tab, sequence } => {
+            if let Ok(mail) = connection.mail.lock()
+                && let Some(sender) = mail.tabs.get(&tab)
+            {
+                let _ = sender.send(Update::PaintStale(sequence));
+            }
+        }
         Reply::PaintError {
             tab,
             sequence,
@@ -1046,7 +1058,18 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                             if let Some(expected) = request.expected_layout
                                 && frame.as_ref().is_none_or(|(actual, _)| *actual != expected)
                             {
-                                // A newer snapshot will trigger another paint request.
+                                if reply(
+                                    &paint_output,
+                                    Reply::PaintStale {
+                                        tab,
+                                        sequence: request.sequence,
+                                    },
+                                    VIEW_LIMIT,
+                                )
+                                .is_err()
+                                {
+                                    break;
+                                }
                                 continue;
                             }
                             let tile = frame

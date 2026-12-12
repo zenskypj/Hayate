@@ -23,6 +23,7 @@ struct Definition {
     constructor: ObjectId,
     connected: Value,
     disconnected: Value,
+    moved: Value,
     attribute_changed: Value,
     observed: HashSet<String>,
 }
@@ -51,6 +52,7 @@ impl Registry {
             for value in [
                 &definition.connected,
                 &definition.disconnected,
+                &definition.moved,
                 &definition.attribute_changed,
             ] {
                 mark.value(value);
@@ -302,6 +304,7 @@ impl Realm {
         }
         let connected = self.custom_element_callback(&prototype, "connectedCallback")?;
         let disconnected = self.custom_element_callback(&prototype, "disconnectedCallback")?;
+        let moved = self.custom_element_callback(&prototype, "connectedMoveCallback")?;
         let attribute_changed =
             self.custom_element_callback(&prototype, "attributeChangedCallback")?;
         let mut observed = HashSet::new();
@@ -319,6 +322,7 @@ impl Realm {
             constructor,
             connected,
             disconnected,
+            moved,
             attribute_changed,
             observed,
         })
@@ -578,6 +582,7 @@ impl Realm {
             let node = match &mutation {
                 CustomElementMutation::Connected(node)
                 | CustomElementMutation::Disconnected(node)
+                | CustomElementMutation::Moved(node)
                 | CustomElementMutation::Attribute { node, .. } => *node,
             };
             if let Some(definition) = self
@@ -601,6 +606,26 @@ impl Realm {
                             definition.disconnected.clone(),
                             Vec::new(),
                         )?;
+                    }
+                    CustomElementMutation::Moved(_) => {
+                        if definition.moved == Value::Undefined {
+                            self.call_custom_element_callback(
+                                node,
+                                definition.disconnected.clone(),
+                                Vec::new(),
+                            )?;
+                            self.call_custom_element_callback(
+                                node,
+                                definition.connected.clone(),
+                                Vec::new(),
+                            )?;
+                        } else {
+                            self.call_custom_element_callback(
+                                node,
+                                definition.moved.clone(),
+                                Vec::new(),
+                            )?;
+                        }
                     }
                     CustomElementMutation::Attribute {
                         name,

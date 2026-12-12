@@ -39,6 +39,6 @@ python3 tools/check_wpt.py "$run_dir/wpt-manifest.json" target/debug/examples/wp
   "$run_dir/wpt.jsonl" "$run_dir/wpt.revision" --jobs 8
 ```
 
-WPT は結果を JSON Lines で逐次書き込み、開始時に実行条件のハッシュを記録します。同じ条件での再開には、新しい出力先と `--resume-from` で前回の JSON Lines を指定します。全項目の処理後に `wpt.summary.json` を生成します。公式の testharness、WPT に含まれる Test262 ラッパー、描画比較、クラッシュテストの各 URL を処理します。手動評価、アクセシビリティの OS 検査、WebDriver、印刷比較、未対応の通信やテストドライバーを必要とする項目には未対応と理由を記録します。描画比較は 800 × 600 ピクセルのビューポートを使います。`--match` と `--kind` で公式の同じマニフェストから対象ケースを絞って再実行できます。
+WPT は結果を JSON Lines で逐次書き込み、開始時に実行条件のハッシュを記録します。同じ条件での再開には、新しい出力先と `--resume-from` で前回の JSON Lines を指定します。全項目の処理後に `wpt.summary.json` を生成します。公式の testharness、WPT に含まれる Test262 ラッパー、描画比較、クラッシュテストの各 URL を処理します。手動評価、アクセシビリティの OS 検査、WebDriver、印刷比較、未対応の通信やテストドライバーを必要とする項目には未対応と理由を記録します。描画比較は 800 × 600 ピクセルのビューポートを使います。`--match` は部分一致、`--match-regex` は正規表現で variant を選べます。`--kind` を組み合わせると種別でも絞り込めます。
 
 WPT 同梱の Test262 では、公式の判定結果を子フレームから親フレームに渡す部分にメッセージ中継を使います。子フレームで例外が記録されている状態でラッパーが成功を返した場合は、ハーネスエラーとして記録します。

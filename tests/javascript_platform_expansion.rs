@@ -465,3 +465,28 @@ fn added_ecmascript_methods_have_standard_names_lengths_and_descriptors() {
     "#,
     );
 }
+
+#[test]
+fn buffer_transfer_detaches_views_and_preserves_the_wasm_memory_buffer() {
+    let mut page = hayate::js::ScriptPage::parse("", hayate::js::Limits::default());
+    let value = page
+        .evaluate(
+            r#"
+            const source = new Uint8Array([5, 12]);
+            const destination = new Uint8Array(source.buffer.transfer(3));
+            const memory = new WebAssembly.Memory({initial: 1});
+            let protectedBuffer = false;
+            try { memory.buffer.transfer(); } catch (error) {
+                protectedBuffer = error instanceof TypeError;
+            }
+            const input = new Uint8Array([65]);
+            const decoded = new TextDecoder().decode(input, {
+                get stream() { input.buffer.transfer(0); return false; }
+            });
+            protectedBuffer && memory.buffer.byteLength === 65536 &&
+                source.byteLength === 0 && destination.join() === '5,12,0' && decoded === ''
+        "#,
+        )
+        .unwrap();
+    assert_eq!(value, hayate::js::Value::Boolean(true));
+}

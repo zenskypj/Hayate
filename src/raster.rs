@@ -47,6 +47,10 @@ struct PangoFontDescription {
 unsafe extern "C" {
     fn cairo_image_surface_create(format: c_int, width: c_int, height: c_int) -> *mut CairoSurface;
     fn cairo_image_surface_get_stride(surface: *mut CairoSurface) -> c_int;
+    fn cairo_image_surface_get_width(surface: *mut CairoSurface) -> c_int;
+    fn cairo_image_surface_get_height(surface: *mut CairoSurface) -> c_int;
+    fn cairo_surface_mark_dirty(surface: *mut CairoSurface);
+    fn cairo_get_group_target(context: *mut CairoContext) -> *mut CairoSurface;
     fn cairo_image_surface_get_data(surface: *mut CairoSurface) -> *mut u8;
     fn cairo_surface_flush(surface: *mut CairoSurface);
     fn cairo_image_surface_create_for_data(
@@ -827,7 +831,11 @@ impl Shaper {
         // caches. A private map is allocated lazily when this shaper first sees
         // a document font, so ordinary tiles do not rebuild the font database.
         let layout = NonNull::new(create_text_layout(context)).ok_or_else(allocation)?;
-        unsafe { pango_layout_set_single_paragraph_mode(layout.as_ptr(), 1) };
+        unsafe {
+            // Measure and paint using the same fractional glyph advances.
+            pango_context_set_round_glyph_positions(pango_layout_get_context(layout.as_ptr()), 0);
+            pango_layout_set_single_paragraph_mode(layout.as_ptr(), 1);
+        }
         Ok(Self {
             layout,
             font: None,
@@ -1938,6 +1946,52 @@ fn paint_fragments(fragments: &[Fragment], x: f64, y: f64, context: &Context, sh
     }
 }
 
+fn filter_group(cairo: *mut CairoContext, filters: &[crate::css::ColorFilter]) {
+    if filters.is_empty() {
+        return;
+    }
+    // The screen and PNG targets use Cairo image surfaces. Other targets can
+    // return a backend-specific group without accessible pixels.
+    let surface = unsafe { cairo_get_group_target(cairo) };
+    unsafe { cairo_surface_flush(surface) };
+    let width = unsafe { cairo_image_surface_get_width(surface) };
+    let height = unsafe { cairo_image_surface_get_height(surface) };
+    let stride = unsafe { cairo_image_surface_get_stride(surface) };
+    let data = unsafe { cairo_image_surface_get_data(surface) };
+    if width <= 0 || height <= 0 || stride / 4 < width || data.is_null() {
+        return;
+    }
+    let matrices = filters
+        .iter()
+        .map(|filter| filter.matrix())
+        .collect::<Vec<_>>();
+    for row in 0..height as usize {
+        let start = unsafe { data.add(row * stride as usize) };
+        let pixels = unsafe { std::slice::from_raw_parts_mut(start.cast::<u32>(), width as usize) };
+        for pixel in pixels {
+            let alpha = f64::from(*pixel >> 24);
+            if alpha == 0.0 {
+                continue;
+            }
+            let mut rgb = [
+                f64::from((*pixel >> 16) & 255),
+                f64::from((*pixel >> 8) & 255),
+                f64::from(*pixel & 255),
+            ];
+            for matrix in &matrices {
+                rgb = matrix.map(|m| {
+                    (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2] + m[3] * alpha).clamp(0.0, alpha)
+                });
+            }
+            *pixel = (*pixel & 0xff000000)
+                | ((rgb[0].round() as u32) << 16)
+                | ((rgb[1].round() as u32) << 8)
+                | rgb[2].round() as u32;
+        }
+    }
+    unsafe { cairo_surface_mark_dirty(surface) };
+}
+
 fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Shaper) {
     let rect = fragment.rect.offset(x, y);
     let cairo = context.0.as_ptr();
@@ -1957,7 +2011,8 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             {
                 return;
             }
-            let grouped = style.opacity < 1.0 || style.mask_image.is_some();
+            let filtered = !style.filters.is_empty();
+            let grouped = style.opacity < 1.0 || style.mask_image.is_some() || filtered;
             let transformed = !style.transform.is_empty();
             if transformed {
                 let matrix = crate::layout::box_matrix(rect, style);
@@ -1981,6 +2036,23 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             if let Some(clip) = style.clip_rect {
                 unsafe { cairo_save(cairo) };
                 context.rectangle(clip.offset(rect.x, rect.y));
+                unsafe { cairo_clip(cairo) };
+            }
+            // Replaced elements have no painted overflow apart from their shadows.
+            // Bound the filter surface to the box instead of the full page tile.
+            let tight_filter = filtered
+                && style.shadows.is_empty()
+                && !fragment.children.is_empty()
+                && fragment.children.iter().all(|child| {
+                    matches!(&child.kind, FragmentKind::Image(_))
+                        && child.rect.x >= 0.0
+                        && child.rect.y >= 0.0
+                        && child.rect.right() <= rect.width
+                        && child.rect.bottom() <= rect.height
+                });
+            if tight_filter {
+                unsafe { cairo_save(cairo) };
+                context.rectangle(rect);
                 unsafe { cairo_clip(cairo) };
             }
             if grouped {
@@ -2025,7 +2097,11 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                 unsafe { cairo_restore(cairo) };
             }
             if let Some((track, thumb)) = style.horizontal_bar(rect) {
-                context.color(Color(238, 238, 238, 255));
+                context.color(if style.dark_scrollbar {
+                    Color(44, 44, 44, 255)
+                } else {
+                    Color(238, 238, 238, 255)
+                });
                 context.rectangle(track);
                 unsafe { cairo_fill(cairo) };
                 let thumb = Rect {
@@ -2033,11 +2109,16 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                     height: (thumb.height - 4.0).max(0.0),
                     ..thumb
                 };
-                context.color(Color(133, 133, 133, 255));
+                context.color(if style.dark_scrollbar {
+                    Color(110, 110, 110, 255)
+                } else {
+                    Color(133, 133, 133, 255)
+                });
                 context.rectangle(thumb);
                 unsafe { cairo_fill(cairo) };
             }
             if grouped {
+                filter_group(cairo, &style.filters);
                 unsafe { cairo_pop_group_to_source(cairo) };
                 if let Some(mask) = &style.mask_image {
                     if style.opacity < 1.0 {
@@ -2061,6 +2142,9 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                 } else {
                     unsafe { cairo_paint_with_alpha(cairo, style.opacity) };
                 }
+            }
+            if tight_filter {
+                unsafe { cairo_restore(cairo) };
             }
             if style.clip_rect.is_some() {
                 unsafe { cairo_restore(cairo) };
@@ -2258,26 +2342,20 @@ fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
     for shadow in style.shadows.iter().rev() {
         paint_shadow(cairo, rect, style.radius, shadow);
     }
-    let mut painted = false;
+    if rounded && style.background.3 != 0 {
+        context.color(style.background);
+        unsafe {
+            rounded_path(cairo, rect, radii);
+            cairo_fill(cairo);
+        }
+    } else if !rounded {
+        context.fill(rect, style.background);
+    }
     if let Some(gradient) = &style.gradient
         && rect.width > 0.0
         && rect.height > 0.0
     {
         paint_gradient(cairo, rect, radii, rounded, gradient);
-        painted = true;
-    }
-    if !painted {
-        if rounded {
-            context.color(style.background);
-            if style.background.3 > 0 {
-                unsafe {
-                    rounded_path(cairo, rect, radii);
-                    cairo_fill(cairo);
-                }
-            }
-        } else {
-            context.fill(rect, style.background);
-        }
     }
     let [top, right, bottom, left] = style.border_width;
     if let Some(bitmap) = &style.background_bitmap {
@@ -2519,15 +2597,39 @@ fn gradient_source(
         if pattern.is_null() {
             return false;
         }
-        for (offset, color) in &gradient.stops {
-            cairo_pattern_add_color_stop_rgba(
-                pattern,
-                *offset,
-                f64::from(color.0) / 255.0,
-                f64::from(color.1) / 255.0,
-                f64::from(color.2) / 255.0,
-                f64::from(color.3) / 255.0,
-            );
+        let add_stop = |offset, rgb: [f64; 3], alpha| {
+            cairo_pattern_add_color_stop_rgba(pattern, offset, rgb[0], rgb[1], rgb[2], alpha);
+        };
+        let channels = |color: Color| [color.0, color.1, color.2].map(|v| f64::from(v) / 255.0);
+        for pair in gradient.stops.windows(2) {
+            let [(left, first), (right, last)] = [pair[0], pair[1]];
+            let (first_alpha, last_alpha) = (f64::from(first.3) / 255.0, f64::from(last.3) / 255.0);
+            let (first_rgb, last_rgb) = (channels(first), channels(last));
+            if left == right || first_alpha == last_alpha || first_rgb == last_rgb {
+                add_stop(left, first_rgb, first_alpha);
+                add_stop(right, last_rgb, last_alpha);
+            } else if first_alpha == 0.0 || last_alpha == 0.0 {
+                // The RGB of a transparent endpoint must not tint the fade.
+                let rgb = if first_alpha == 0.0 {
+                    last_rgb
+                } else {
+                    first_rgb
+                };
+                add_stop(left, rgb, first_alpha);
+                add_stop(right, rgb, last_alpha);
+            } else {
+                // Cairo interpolates straight RGBA. Provide premultiplied
+                // samples when both the color and opacity vary.
+                for step in 0..=16 {
+                    let at = f64::from(step) / 16.0;
+                    let alpha = first_alpha * (1.0 - at) + last_alpha * at;
+                    let rgb = std::array::from_fn(|i| {
+                        (first_rgb[i] * first_alpha * (1.0 - at) + last_rgb[i] * last_alpha * at)
+                            / alpha
+                    });
+                    add_stop(left + (right - left) * at, rgb, alpha);
+                }
+            }
         }
         cairo_set_source(cairo, pattern);
         cairo_pattern_destroy(pattern);
@@ -2538,6 +2640,37 @@ fn gradient_source(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+
+    #[test]
+    fn dark_gradient_and_filtered_images_keep_the_expected_pixel_colors() {
+        let document = crate::html::parse(
+            r#"<!doctype html><style>
+                body { margin: 0; background: #101418 }
+                div { height: 20px; background: linear-gradient(rgba(255,255,255,0), #101418) }
+                svg { display: block; filter: brightness(0) invert(1) }
+            </style><div></div><svg width="20" height="20"><rect width="20" height="20" fill="red"/></svg>"#,
+        );
+        let viewport = crate::css::Viewport {
+            width: 80.0,
+            height: 50.0,
+        };
+        let mut measure = RasterMeasurer::new().unwrap();
+        let page = crate::layout::layout(&document, viewport, &mut measure);
+        let frame = Frame::new(Arc::new(page));
+        let tile = frame.tile(80, 50, 1.0, 0.0).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let index = (y * tile.width as usize + x) * 4;
+            u32::from_ne_bytes(tile.pixels[index..index + 4].try_into().unwrap())
+        };
+        for (actual, expected) in pixel(10, 10)
+            .to_be_bytes()
+            .into_iter()
+            .zip([255u8, 16, 20, 24])
+        {
+            assert!(actual.abs_diff(expected) <= 1, "{actual} vs {expected}");
+        }
+        assert_eq!(pixel(10, 30), 0xffffffff);
+    }
 
     #[test]
     fn pdf_export_paints_multiple_a4_pages() {
@@ -2778,5 +2911,32 @@ mod thumbnail_tests {
             .unwrap();
         assert_eq!((preview.width, preview.height), (1, 1));
         assert_eq!(preview.rgba, [255, 0, 0, 128]);
+    }
+}
+
+// Paint only on the desktop canvas. The page and its scripts never receive OS pointer events.
+pub(crate) unsafe fn draw_agent_cursor(context: *mut c_void, x: f64, y: f64) {
+    let cr = context.cast::<CairoContext>();
+    unsafe {
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0.18, 0.38, 1., 0.21);
+        cairo_arc(cr, x, y, 20., 0., std::f64::consts::TAU);
+        cairo_fill(cr);
+        for outline in [true, false] {
+            cairo_move_to(cr, x, y);
+            for (dx, dy) in [(7., 30.), (13., 21.), (25., 20.)] {
+                cairo_line_to(cr, x + dx, y + dy);
+            }
+            cairo_close_path(cr);
+            if outline {
+                cairo_set_line_width(cr, 3.);
+                cairo_set_source_rgba(cr, 1., 1., 1., 1.);
+                cairo_stroke(cr);
+            } else {
+                cairo_set_source_rgba(cr, 0.20, 0.31, 0.98, 1.);
+                cairo_fill(cr);
+            }
+        }
+        cairo_restore(cr);
     }
 }

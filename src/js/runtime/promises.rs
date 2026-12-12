@@ -526,6 +526,10 @@ impl Realm {
     }
 
     pub(super) fn microtask_checkpoint(&mut self) -> Vec<Error> {
+        self.run_microtask_checkpoint(true)
+    }
+
+    pub(super) fn run_microtask_checkpoint(&mut self, limit_jobs: bool) -> Vec<Error> {
         if self.call_depth > 0 || self.promises.running {
             return Vec::new();
         }
@@ -542,6 +546,9 @@ impl Realm {
             // Cleanup is deferred past collection and behind ordinary promise
             // jobs, including jobs enqueued by another cleanup callback.
             let result = if let Some(job) = self.promises.queue.pop_front() {
+                if limit_jobs {
+                    self.cap_task_budget(std::time::Duration::from_secs(2));
+                }
                 self.charge(1).and_then(|()| self.run_job(job))
             } else if let Some(id) = self.weak_refs.pending.pop_front() {
                 self.charge(1)
@@ -566,8 +573,6 @@ impl Realm {
     }
 
     fn run_job(&mut self, job: Job) -> RuntimeResult<()> {
-        // A microtask is its own task; keep the full page budget out of it.
-        self.cap_task_budget(std::time::Duration::from_secs(2));
         match job {
             Job::MutationObservers => self.notify_mutation_observers()?,
             Job::Callback(callback) => {

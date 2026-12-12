@@ -65,6 +65,8 @@ pub(super) enum DomMethod {
     CreateComment,
     CloneNode,
     InsertBefore,
+    MoveBefore,
+    OptionConstructor,
     ReplaceChild,
     Append,
     Prepend,
@@ -169,6 +171,8 @@ impl DomMethod {
             Self::CreateComment => "createComment",
             Self::CloneNode => "cloneNode",
             Self::InsertBefore => "insertBefore",
+            Self::MoveBefore => "moveBefore",
+            Self::OptionConstructor => "Option",
             Self::ReplaceChild => "replaceChild",
             Self::Append => "append",
             Self::Prepend => "prepend",
@@ -298,6 +302,7 @@ impl DomMethod {
                             | Self::Append
                             | Self::Prepend
                             | Self::ReplaceChildren
+                            | Self::MoveBefore
                             | Self::QuerySelector
                             | Self::QuerySelectorAll
                             | Self::ElementFromPoint
@@ -310,6 +315,7 @@ impl DomMethod {
                     | Self::Append
                     | Self::Prepend
                     | Self::ReplaceChildren
+                    | Self::MoveBefore
                     | Self::QuerySelector
                     | Self::QuerySelectorAll
                     | Self::GetElementsByTagNameNs
@@ -326,6 +332,7 @@ impl DomMethod {
         match self {
             Self::Node
             | Self::LiveCursor
+            | Self::OptionConstructor
             | Self::Document
             | Self::DocumentFragment
             | Self::CreateHtmlDocument
@@ -372,6 +379,7 @@ impl DomMethod {
             Self::Append
             | Self::Prepend
             | Self::ReplaceChildren
+            | Self::MoveBefore
             | Self::QuerySelector
             | Self::QuerySelectorAll => matches!(
                 node.kind,
@@ -788,6 +796,17 @@ pub(crate) struct PointerClick {
     pub shift: bool,
     pub alt: bool,
     pub meta: bool,
+    #[serde(skip)]
+    pub viewport_point: Option<[f64; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct EnterKey {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+    pub keypad: bool,
 }
 
 pub(crate) trait ParserResources {
@@ -1275,12 +1294,22 @@ impl ScriptPage {
             &[],
         );
         realm.navigation_milestone("domContentLoadedEventEnd", std::time::Instant::now());
-        realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
-        realm.navigation_milestone("domComplete", std::time::Instant::now());
-        extensions
+        let mut page = Self { realm, extensions };
+        if !page.realm.dom.as_ref().unwrap().deferred_external_scripts {
+            page.complete_document_load(&mut loader);
+        }
+        page
+    }
+
+    fn complete_document_load(&mut self, loader: &mut impl ParserResources) {
+        self.realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
+        self.realm
+            .navigation_milestone("domComplete", std::time::Instant::now());
+        self.extensions
             .borrow_mut()
-            .run_at(realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
-        let body_handler = realm
+            .run_at(self.realm.dom.as_mut().unwrap(), RunAt::DocumentIdle);
+        let body_handler = self
+            .realm
             .dom
             .as_ref()
             .unwrap()
@@ -1295,18 +1324,22 @@ impl ScriptPage {
                     .flatten()
             });
         if let Some((body, source)) = body_handler
-            && realm.global_binding(&"onload".into()).is_none()
-            && realm.script_policy.allows_inline(&source, None, true)
+            && self.realm.global_binding(&"onload".into()).is_none()
+            && self.realm.script_policy.allows_inline(&source, None, true)
         {
             let handler = format!("window.onload = function(event) {{\n{source}\n}};");
-            realm.evaluate_page_script(body, &handler, "body onload", None);
+            self.realm
+                .evaluate_page_script(body, &handler, "body onload", None);
         }
-        realm.navigation_milestone("loadEventStart", std::time::Instant::now());
-        realm.dispatch_listeners(ObjectId(0), "load", false);
-        realm.navigation_milestone("loadEventEnd", std::time::Instant::now());
-        realm.run_inserted_scripts(&mut loader);
-        extensions.borrow_mut().load(realm.dom.as_mut().unwrap());
-        Self { realm, extensions }
+        self.realm
+            .navigation_milestone("loadEventStart", std::time::Instant::now());
+        self.realm.dispatch_listeners(ObjectId(0), "load", false);
+        self.realm
+            .navigation_milestone("loadEventEnd", std::time::Instant::now());
+        self.realm.run_inserted_scripts(loader);
+        self.extensions
+            .borrow_mut()
+            .load(self.realm.dom.as_mut().unwrap());
     }
 
     pub(crate) fn safe_to_discard(&self) -> bool {
@@ -1388,6 +1421,10 @@ impl ScriptPage {
     pub(crate) fn run_inserted_scripts(&mut self, mut loader: impl ParserResources) {
         self.realm.reset_budget();
         self.realm.run_inserted_scripts(&mut loader);
+        let state = self.realm.dom.as_ref().unwrap();
+        if state.ready == ReadyState::Interactive && !state.deferred_external_scripts {
+            self.complete_document_load(&mut loader);
+        }
     }
 
     pub fn document(&self) -> &Document {
@@ -1613,6 +1650,7 @@ impl ScriptPage {
             .dom_wrapper(id)
             .map_err(|fault| self.realm.public_error(fault))?;
         let name = if input.middle { "auxclick" } else { "click" };
+        let [x, y] = input.viewport_point.unwrap_or_default();
         let extra = [
             (
                 "button",
@@ -1622,6 +1660,19 @@ impl ScriptPage {
             ("shiftKey", Value::Boolean(input.shift)),
             ("altKey", Value::Boolean(input.alt)),
             ("metaKey", Value::Boolean(input.meta)),
+            ("clientX", Value::Number(x)),
+            ("clientY", Value::Number(y)),
+            ("pointerId", Value::Number(1.0)),
+            ("pointerType", Value::String("mouse".into())),
+            ("isPrimary", Value::Boolean(true)),
+            (
+                "detail",
+                Value::Number(if input.viewport_point.is_some() {
+                    1.0
+                } else {
+                    0.0
+                }),
+            ),
         ];
         let previous_active = if !input.middle {
             let forms = &mut self.realm.dom.as_mut().unwrap().forms;
@@ -1633,10 +1684,19 @@ impl ScriptPage {
         if !input.middle {
             self.realm.activate_audio();
             self.realm.activate_site_permissions();
-            self.realm
-                .dispatch_event_with(target, "pointerdown", true, None, &extra);
+            let mouse_down =
+                self.realm
+                    .dispatch_event_with(target, "pointerdown", true, None, &extra);
+            if mouse_down {
+                self.realm
+                    .dispatch_event_with(target, "mousedown", true, None, &extra);
+            }
             self.realm
                 .dispatch_event_with(target, "pointerup", true, None, &extra);
+            if mouse_down {
+                self.realm
+                    .dispatch_event_with(target, "mouseup", true, None, &extra);
+            }
         }
         let page_allowed = self
             .realm
@@ -1658,18 +1718,69 @@ impl ScriptPage {
         Ok(page_allowed && extension_allowed)
     }
 
+    pub(crate) fn enter_key(
+        &mut self,
+        id: NodeId,
+        key: EnterKey,
+        multiline: bool,
+    ) -> Result<bool, Error> {
+        self.realm.reset_budget();
+        let target = self
+            .realm
+            .dom_wrapper(id)
+            .map_err(|fault| self.realm.public_error(fault))?;
+        let extra = [
+            ("key", Value::String("Enter".into())),
+            (
+                "code",
+                Value::String(if key.keypad { "NumpadEnter" } else { "Enter" }.into()),
+            ),
+            ("keyCode", Value::Number(13.0)),
+            ("which", Value::Number(13.0)),
+            (
+                "location",
+                Value::Number(if key.keypad { 3.0 } else { 0.0 }),
+            ),
+            ("shiftKey", Value::Boolean(key.shift)),
+            ("ctrlKey", Value::Boolean(key.control)),
+            ("altKey", Value::Boolean(key.alt)),
+            ("metaKey", Value::Boolean(key.meta)),
+            ("isComposing", Value::Boolean(false)),
+        ];
+        self.realm.activate_audio();
+        self.realm.activate_site_permissions();
+        let mut allowed = self
+            .realm
+            .dispatch_event_with(target, "keydown", true, None, &extra);
+        if allowed && !key.control && !key.alt && !key.meta {
+            allowed = self
+                .realm
+                .dispatch_event_with(target, "keypress", true, None, &extra);
+        }
+        if allowed && multiline {
+            allowed = self.realm.dispatch_event_with(
+                target,
+                "beforeinput",
+                true,
+                None,
+                &[
+                    ("inputType", Value::String("insertLineBreak".into())),
+                    ("data", Value::Null),
+                ],
+            );
+        }
+        self.realm
+            .dispatch_event_with(target, "keyup", true, None, &extra);
+        Ok(allowed)
+    }
+
     pub(crate) fn forms(&self) -> &FormState {
         &self.realm.dom.as_ref().unwrap().forms
     }
 
     pub(crate) fn hover_element(&mut self, hovered: Option<NodeId>) -> bool {
         let forms = &mut self.realm.dom.as_mut().unwrap().forms;
-        if forms.hovered == hovered {
-            return false;
-        }
-        forms.hovered = hovered;
-        forms.revision = forms.revision.wrapping_add(1);
-        true
+        forms.set_hovered(hovered)
     }
 
     pub(crate) fn focus_element(&mut self, focused: Option<NodeId>) -> Result<(), Error> {
@@ -2336,6 +2447,7 @@ impl Realm {
             DomMethod::CreateComment,
             DomMethod::CloneNode,
             DomMethod::InsertBefore,
+            DomMethod::MoveBefore,
             DomMethod::ReplaceChild,
             DomMethod::Append,
             DomMethod::Prepend,
@@ -2419,7 +2531,8 @@ impl Realm {
                 DomMethod::Animate | DomMethod::SetCustomValidity => 1,
                 DomMethod::GetElementsByTagNameNs
                 | DomMethod::CreateProcessingInstruction
-                | DomMethod::IsSameNode => 2,
+                | DomMethod::IsSameNode
+                | DomMethod::MoveBefore => 2,
                 DomMethod::CreateDocument => 3,
                 DomMethod::CreateDocumentType => 3,
                 DomMethod::AdoptNode => 1,
@@ -2569,6 +2682,7 @@ impl Realm {
             DomMethod::Append,
             DomMethod::Prepend,
             DomMethod::ReplaceChildren,
+            DomMethod::MoveBefore,
             DomMethod::Before,
             DomMethod::After,
             DomMethod::ReplaceWith,
@@ -2966,6 +3080,22 @@ impl Realm {
                 }
             }
         }
+        let option_prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[option_prototype.0].prototype = Some(html_element_prototype);
+        let constructor =
+            self.function_builtin("HTMLOptionElement", 0, Native::Dom(DomMethod::HtmlElement));
+        self.link_constructor(constructor, option_prototype);
+        self.define_global("HTMLOptionElement", constructor);
+        let factory = self.function_builtin("Option", 0, Native::Dom(DomMethod::OptionConstructor));
+        self.objects[factory.0]
+            .properties
+            .insert("prototype".into(), Value::Object(option_prototype));
+        self.objects[factory.0].descriptors.insert(
+            "prototype".into(),
+            super::properties::Attributes::data(false, false, false),
+        );
+        self.define_global("Option", factory);
+        element_prototypes.insert("option", option_prototype);
         let get = self.function_builtin("get size", 0, Native::InputSizeGet);
         let set = self.function_builtin("set size", 1, Native::InputSizeSet);
         self.objects[input_prototype.0].descriptors.insert(
@@ -2996,7 +3126,7 @@ impl Realm {
         self.install_style_property(element_prototype);
         let media_prototype = self.install_media(events.target_prototype);
         let image_prototype = self.install_image(html_element_prototype);
-        let canvas = self.install_canvas(html_element_prototype);
+        let canvas = self.install_canvas(Some(html_element_prototype));
         self.install_path2d(html_element_prototype);
         self.install_animation(html_element_prototype);
         self.install_websocket(events.target_prototype);
@@ -3726,11 +3856,14 @@ impl Realm {
                         .into(),
                 )
             }
+            "defaultSelected" if forms::is_html(entry, "option") => {
+                Value::Boolean(entry.attribute("selected").is_some())
+            }
             "selected" if forms::is_html(entry, "option") => {
                 let select = forms::ancestors(&dom.document, node)
                     .find(|&id| forms::is_html(dom.document.node(id), "select"));
                 Value::Boolean(select.map_or_else(
-                    || entry.attribute("selected").is_some(),
+                    || dom.document.option_selected(node),
                     |select| {
                         dom.forms
                             .selection(
@@ -4494,6 +4627,11 @@ impl Realm {
         Ok(false)
     }
 
+    pub(super) fn dom_collection_length(&mut self, id: ObjectId) -> RuntimeResult<usize> {
+        self.dom_collection_lookup(id, None)
+            .map(|(_, length)| length)
+    }
+
     fn dom_collection_lookup(
         &mut self,
         id: ObjectId,
@@ -4933,6 +5071,11 @@ impl Realm {
             }
             "files" | "validity" | "willValidate" | "validationMessage" | "options"
             | "selectedOptions" => {}
+            "defaultSelected"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "option") =>
+            {
+                self.set_dom_attribute(node, "selected".into(), value.truthy().then(String::new));
+            }
             "selected"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "option") =>
             {
@@ -4954,10 +5097,8 @@ impl Realm {
                         selection.retain(|&id| id != node);
                     }
                     dom.forms.select(select, selection);
-                } else {
-                    dom.document
-                        .set_attribute(node, "selected".into(), selected.then(String::new));
                 }
+                dom.document.set_option_selected(node, selected, true);
             }
             "value" | "selectedIndex"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "select") =>
@@ -5183,6 +5324,9 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        if matches!(method, DomMethod::OptionConstructor) {
+            return self.construct_option(arguments);
+        }
         if matches!(method, DomMethod::LiveCursor) {
             return self.live_cursor_native(arguments);
         }
@@ -6110,6 +6254,42 @@ impl Realm {
                 let value = arg(1);
                 self.insert_adjacent_element(node, &position, &value)
             }
+            DomMethod::MoveBefore => {
+                if arguments.len() < 2 {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "moveBefore requires a node and a reference node or null",
+                    )
+                    .into());
+                }
+                let child = self.node_id(&arg(0))?;
+                let reference = arg(1);
+                let reference = if reference.nullish() {
+                    None
+                } else {
+                    Some(self.node_id(&reference)?)
+                };
+                let dom = self.dom.as_ref().unwrap();
+                let document = &dom.document;
+                if dom.tree_root(node, true) != dom.tree_root(child, true) {
+                    return self
+                        .dom_tree_result(Err(TreeError::Hierarchy))
+                        .map(|()| Value::Undefined);
+                }
+                if !matches!(
+                    document.node(child).kind,
+                    NodeKind::Element { .. }
+                        | NodeKind::Text(_)
+                        | NodeKind::Comment(_)
+                        | NodeKind::ProcessingInstruction { .. }
+                ) {
+                    return self
+                        .dom_tree_result(Err(TreeError::Hierarchy))
+                        .map(|()| Value::Undefined);
+                }
+                self.dom_insert(node, Some(child), InsertPosition::Move(reference))?;
+                Ok(Value::Undefined)
+            }
             DomMethod::AppendChild
             | DomMethod::InsertBefore
             | DomMethod::ReplaceChild
@@ -6283,7 +6463,10 @@ impl Realm {
             DomMethod::XmlSerializer => {
                 Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
             }
-            DomMethod::Text | DomMethod::Comment | DomMethod::LiveCursor => {
+            DomMethod::Text
+            | DomMethod::Comment
+            | DomMethod::LiveCursor
+            | DomMethod::OptionConstructor => {
                 Err(Error::new(ErrorKind::Type, "Illegal constructor").into())
             }
         }
@@ -6303,6 +6486,60 @@ impl Realm {
             _ => return Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
         };
         self.create_dom_value(kind, Document::ROOT)
+    }
+
+    pub(super) fn construct_option(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
+        let mut arguments = arguments.into_iter();
+        let text = arguments
+            .next()
+            .filter(|value| *value != Value::Undefined)
+            .map(|value| self.as_string(value))
+            .transpose()?;
+        let value = arguments
+            .next()
+            .filter(|value| *value != Value::Undefined)
+            .map(|value| self.as_string(value))
+            .transpose()?;
+        let default_selected = arguments.next().is_some_and(|value| value.truthy());
+        let selected = arguments.next().is_some_and(|value| value.truthy());
+        let mut attributes = Vec::new();
+        if let Some(value) = value {
+            self.charge(value.units().len())?;
+            attributes.push(crate::html::Attribute {
+                name: "value".into(),
+                value: value.to_string_lossy(),
+                namespace: None,
+            });
+        }
+        if default_selected {
+            attributes.push(crate::html::Attribute {
+                name: "selected".into(),
+                value: String::new(),
+                namespace: None,
+            });
+        }
+        let node = self.create_dom_node(
+            NodeKind::Element {
+                name: "option".into(),
+                namespace: Namespace::Html,
+                attributes,
+            },
+            Document::ROOT,
+        )?;
+        if let Some(text) = text.filter(|text| !text.units().is_empty()) {
+            self.charge(text.units().len())?;
+            let child =
+                self.create_dom_node(NodeKind::Text(text.to_string_lossy()), Document::ROOT)?;
+            self.dom_insert(node, Some(child), InsertPosition::Before(None))?;
+        }
+        if selected != default_selected {
+            self.dom
+                .as_mut()
+                .unwrap()
+                .document
+                .set_option_selected(node, selected, false);
+        }
+        self.dom_value(Some(node))
     }
 
     pub(super) fn construct_character_data(

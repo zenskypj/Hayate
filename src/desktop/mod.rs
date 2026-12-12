@@ -57,7 +57,7 @@ use crate::{
     browser::settings::{BookmarksBar, Settings, Theme},
     css::Viewport,
     html::NodeId,
-    js::PointerClick,
+    js::{EnterKey, PointerClick},
     layout::{Rect, TextAlignment},
     raster::{Thumbnail, Tile},
 };
@@ -134,6 +134,7 @@ struct Tab {
     zoom: u16,
     rendered_zoom: u16,
     rendered_viewport: Option<Viewport>,
+    rendered_document: (u64, u64),
     page_height: Option<f64>,
     scroll_regions: Vec<(Rect, [bool; 2])>,
     autoscroll: Option<autoscroll::Autoscroll>,
@@ -650,6 +651,7 @@ impl Tab {
             }
             self.rendered_zoom = view.zoom;
             self.rendered_viewport = Some(view.viewport);
+            self.rendered_document = (view.version, view.document_id);
             self.restored_scroll = None;
             self.page_height = Some(height);
             self.paint_key = None;
@@ -689,6 +691,18 @@ impl Tab {
             unsafe { gtk_widget_destroy(editor.widget) };
         }
         self.show_editor(view.editor, callbacks);
+        if let Some(id) = view.editor_line_break
+            && let Some(editor) = self.editor.as_ref().filter(|editor| editor.id == id)
+            && matches!(editor.kind, NativeControl::Textarea)
+        {
+            let buffer = editor.source;
+            let value = unsafe {
+                gtk_text_buffer_delete_selection(buffer, 1, 1);
+                gtk_text_buffer_insert_at_cursor(buffer, c"\n".as_ptr(), 1);
+                text_buffer_text(buffer)
+            };
+            let _ = self.commands.send(Command::Edit { id, value });
+        }
         if let Some((rect, message)) = view.validation_message {
             select_ui::show_validation(self, rect, &message);
         }
@@ -708,6 +722,12 @@ impl Tab {
             })
     }
 
+    fn tile_matches_scroll(&self) -> bool {
+        self.tile
+            .as_ref()
+            .is_some_and(|tile| tile.overlap(self.widget_rect(), self.scroll_pixels()) > 0.0)
+    }
+
     fn request_paint(&mut self, live_resize: bool) {
         let use_preview = live_resize && self.tile.is_some() && self.rendered_zoom == self.zoom;
         if self.page_height.is_none() || !self.engine_online || !use_preview && !self.layout_fits()
@@ -718,8 +738,16 @@ impl Tab {
             return;
         };
         let size @ (width, height) = engine::canvas_size(viewport, self.rendered_zoom);
-        let Some((top, height)) = paint_region(width, height, self.scroll_pixels()) else {
+        let scroll = self.scroll_pixels();
+        let Some((top, full_height)) = paint_region(width, height, scroll) else {
             return;
+        };
+        // Prioritize the requested viewport after a jump past the buffered tile.
+        // The next regular request fills in the surrounding scroll area.
+        let (top, height) = if self.tile.is_some() && !self.tile_matches_scroll() {
+            (scroll, height)
+        } else {
+            (top, full_height)
         };
         let key = (width, height, self.rendered_zoom, top.to_bits());
         if self.paint_key == Some(key) {
@@ -736,8 +764,8 @@ impl Tab {
                 zoom: self.rendered_zoom,
                 top,
                 expected_layout: Some((
-                    self.version,
-                    self.permission_document,
+                    self.rendered_document.0,
+                    self.rendered_document.1,
                     size,
                     self.rendered_zoom,
                 )),
@@ -807,6 +835,12 @@ impl Tab {
                         let buffer = gtk_text_view_get_buffer(widget);
                         gtk_text_view_set_wrap_mode(widget, 3);
                         gtk_text_buffer_set_text(buffer, ctext(&value).as_ptr(), -1);
+                        connect(
+                            widget,
+                            c"key-press-event",
+                            editor_key_press as *const c_void,
+                            callbacks,
+                        );
                         (widget, buffer, NativeControl::Textarea)
                     }
                     EditorKind::Entry { value, password } => {
@@ -1449,6 +1483,7 @@ impl State {
                 zoom,
                 rendered_zoom: zoom,
                 rendered_viewport: None,
+                rendered_document: (0, 0),
                 page_height: None,
                 scroll_regions: Vec::new(),
                 autoscroll: None,
@@ -2258,6 +2293,12 @@ impl State {
             loop {
                 let mut view = match tab.views.try_recv() {
                     Ok(engine::Update::View(view)) => *view,
+                    Ok(engine::Update::PaintStale(sequence)) => {
+                        if sequence == tab.paint_sequence {
+                            tab.paint_key = None;
+                        }
+                        continue;
+                    }
                     Ok(engine::Update::Paint { sequence, tile }) => {
                         match tile {
                             Ok(tile) => tab.accept_tile(sequence, tile, self.tab_bar.is_resizing()),
@@ -2941,6 +2982,7 @@ impl State {
             self.dismiss_context_menus();
             self.tab_bar.set_position(settings.tab_bar_position);
         }
+        self.agent.personalize(&settings, &self.tabs);
         self.agent
             .set_enabled(settings.ai_sidebar && !is_private(), &self.tabs);
         self.show_full_url = settings.show_full_url;
@@ -2993,6 +3035,7 @@ impl State {
         if (tab.cancel.is_some() && !tab.loading)
             || tab.page_height.is_none()
             || tab.rendered_zoom != tab.zoom
+            || !tab.tile_matches_scroll()
         {
             return;
         }
@@ -3056,13 +3099,13 @@ impl State {
         }
     }
 
-    fn editor_activate(&mut self, widget: *mut Widget) {
+    fn editor_activate(&mut self, widget: *mut Widget, key: EnterKey) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|tab| {
             tab.editor
                 .as_ref()
                 .is_some_and(|editor| editor.widget == widget)
         }) else {
-            return;
+            return false;
         };
         let id = tab.editor.as_ref().unwrap().id;
         let scroll = tab.scroll();
@@ -3071,6 +3114,8 @@ impl State {
             .commands
             .send(Command::Commit {
                 id,
+                key,
+                document: tab.permission_document,
                 version,
                 scroll,
                 cancel,
@@ -3078,7 +3123,9 @@ impl State {
             .is_err()
         {
             tab.cancel();
+            return false;
         }
+        true
     }
 }
 
@@ -3400,7 +3447,19 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             let scroll = tab.scroll_pixels();
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
             let layout_fits = tab.layout_fits();
+            let agent_cursor = state.agent.cursor(tab);
             if let Some(tile) = &mut tab.tile {
+                if tile.overlap(widget, scroll) <= 0.0 {
+                    // Keep the previous region visible until the paint worker
+                    // returns pixels at the new offset.
+                    let previous = if scroll < tile.top {
+                        tile.top
+                    } else {
+                        (tile.top + f64::from(tile.height) - widget.height).max(tile.top)
+                    };
+                    unsafe { tile.draw(cairo, widget, previous) };
+                    return 0;
+                }
                 unsafe {
                     tile.draw(cairo, widget, scroll);
                     crate::raster::draw_selection(
@@ -3420,6 +3479,9 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                             widget,
                         );
                     }
+                }
+                if layout_fits && let Some((x, y)) = agent_cursor {
+                    unsafe { crate::raster::draw_agent_cursor(cairo, x * scale, y * scale - scroll) };
                 }
                 if tab.engine_online
                     && layout_fits
@@ -3534,6 +3596,7 @@ extern "C" fn button_press(
             shift: modifiers & SHIFT_MASK != 0,
             alt: modifiers & MOD1_MASK != 0,
             meta: modifiers & META_MASK != 0,
+            viewport_point: None,
         };
         if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas)
             && tab.stop_autoscroll()
@@ -3547,6 +3610,9 @@ extern "C" fn button_press(
         let Some(tab) = state.tabs.iter_mut().find(|tab| tab.canvas == canvas) else {
             return 0;
         };
+        if !tab.tile_matches_scroll() {
+            return 1;
+        }
         let mut clicks = 1;
         unsafe { gdk_event_get_click_count(event, &mut clicks) };
         if button == 1 && clicks > 1 && tab.page_height.is_some() && tab.rendered_zoom == tab.zoom {
@@ -3732,9 +3798,39 @@ extern "C" fn editor_changed(source: *mut Widget, data: *mut c_void) {
 
 extern "C" fn editor_activate(widget: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        state.editor_activate(widget);
+        state.editor_activate(widget, EnterKey::default());
         0
     });
+}
+
+extern "C" fn editor_key_press(
+    widget: *mut Widget,
+    event: *const GdkEvent,
+    data: *mut c_void,
+) -> c_int {
+    let mut key = 0;
+    if unsafe { gdk_event_get_keyval(event, &mut key) } == 0 || !matches!(key, 0xff0d | 0xff8d) {
+        return 0;
+    }
+    if unsafe { gtk_text_view_im_context_filter_keypress(widget, event) } != 0 {
+        return 1;
+    }
+    let mut modifiers = 0;
+    unsafe { gdk_event_get_state(event, &mut modifiers) };
+    callback(data, |state| {
+        state
+            .editor_activate(
+                widget,
+                EnterKey {
+                    shift: modifiers & SHIFT_MASK != 0,
+                    control: modifiers & CONTROL_MASK != 0,
+                    alt: modifiers & MOD1_MASK != 0,
+                    meta: modifiers & META_MASK != 0,
+                    keypad: key == 0xff8d,
+                },
+            )
+            .into()
+    })
 }
 
 extern "C" fn close_text_dialog(dialog: *mut Widget, _: c_int, _: *mut c_void) {
@@ -3781,8 +3877,10 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             return 1;
         }
         let shift = modifiers & SHIFT_MASK != 0;
+        let document_edge = matches!(key, 0xff50 | 0xff57);
         if let Some(tab) = state.current().and_then(|index| state.tabs.get_mut(index))
-            && modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
+            && modifiers & (MOD1_MASK | META_MASK) == 0
+            && (modifiers & CONTROL_MASK == 0 || document_edge)
             && unsafe { gtk_widget_has_focus(tab.canvas) } != 0
         {
             if matches!(key, 0xff09 | 0xfe20) && tab.page_height.is_some() {
@@ -4387,6 +4485,7 @@ unsafe fn make_window(
         style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(tools, password_button, 0, 0, 0);
         let mut agent = agent_ui::Sidebar::new(tools);
+        agent.personalize(&settings, &[]);
         agent.set_enabled(settings.ai_sidebar && !is_private(), &[]);
         let menu_widgets = menu_ui::Widgets::new(toolbar);
         let library_widgets = library_ui::LibraryWidgets::new(entry, omnibox, menu_widgets.button);

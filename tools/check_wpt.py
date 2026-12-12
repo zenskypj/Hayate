@@ -6,6 +6,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
+import re
 import socket
 from pathlib import Path
 import subprocess
@@ -258,11 +259,17 @@ def main():
     parser.add_argument("--server-config", default=SERVER_CONFIG, type=Path)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--resume-from", type=Path, help="reuse completed results from an identical WPT run")
-    parser.add_argument("--match", default="")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--match", default="", help="select variants containing this substring")
+    selection.add_argument("--match-regex", help="select variants matching this regular expression")
     parser.add_argument("--kind", choices=sorted(AUTOMATED), action="append")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    try:
+        pattern = re.compile(args.match_regex) if args.match_regex is not None else None
+    except re.error as error:
+        parser.error(f"invalid --match-regex: {error}")
     args.ports = json.loads(args.server_config.read_text(encoding="utf-8"))["ports"]
     for name in ("probe", "ca", "fonts", "loopback"):
         path = getattr(args, name).resolve()
@@ -285,7 +292,8 @@ def main():
             variant = item[0] or path
             if kind == "reftest":
                 catalog[resolve_test(variant, args.ports)] = item
-            if args.match in variant and (not args.kind or kind in args.kind):
+            selected = pattern.search(variant) if pattern is not None else args.match in variant
+            if selected and (not args.kind or kind in args.kind):
                 cases.append((kind, path, variant, item))
     counts = Counter()
     start = time.monotonic()
@@ -300,6 +308,7 @@ def main():
         "runner_sha256": digest(Path(__file__)),
         "cases": len(cases),
         "match": args.match,
+        "match_regex": args.match_regex,
         "kinds": args.kind,
         "jobs": args.jobs,
     }

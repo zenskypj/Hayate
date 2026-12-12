@@ -70,3 +70,12 @@
 @define-color hayate_edge #526e60;
 @define-color hayate_accent #9de4ce;
 @define-color hayate_on_accent #13231e;
+
+@define-color ai_base #090a10;
+@define-color ai_ink #f1f2fa;
+@define-color ai_dim #b1b6ca;
+@define-color ai_paper #20222d;
+@define-color ai_bubble #292f47;
+@define-color ai_send #435fdc;
+@define-color ai_glow1 #243985;
+@define-color ai_glow2 #12214b;

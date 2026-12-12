@@ -139,6 +139,10 @@ impl Realm {
         self.binary_prototypes[0] = Some(buffer);
         let is_view = self.function_builtin("isView", 1, Native::IsBufferView);
         self.install_builtin_method(constructor, "isView", is_view);
+        let transfer = self.function_builtin("transfer", 0, Native::TransferArrayBuffer);
+        self.install_builtin_method(buffer, "transfer", transfer);
+        let fixed = self.function_builtin("transferToFixedLength", 0, Native::TransferArrayBuffer);
+        self.install_builtin_method(buffer, "transferToFixedLength", fixed);
         self.install_data_view();
 
         let prototype = self.builtin(ObjectKind::Ordinary);
@@ -218,6 +222,52 @@ impl Realm {
                 });
             }
         }
+    }
+
+    pub(super) fn transfer_array_buffer(
+        &mut self,
+        receiver: Value,
+        length: Value,
+    ) -> RuntimeResult<Value> {
+        let Value::Object(source) = receiver else {
+            return Err(Error::new(ErrorKind::Type, "ArrayBuffer receiver required").into());
+        };
+        let original_length = match &self.objects[source.0].kind {
+            ObjectKind::ArrayBuffer(bytes) => bytes.len(),
+            ObjectKind::DetachedArrayBuffer => 0,
+            _ => return Err(Error::new(ErrorKind::Type, "ArrayBuffer receiver required").into()),
+        };
+        let length = if length == Value::Undefined {
+            original_length
+        } else {
+            self.buffer_index(length, self.limits.allocations)?
+        };
+        self.require_attached_buffer(source)?;
+        if self.wasm_memories.iter().any(|&id| {
+            matches!(self.objects[id.0].kind, ObjectKind::WasmMemory { buffer, .. } if buffer == source)
+        }) {
+            return Err(Error::new(ErrorKind::Type, "Cannot transfer a WebAssembly memory buffer").into());
+        }
+        self.charge(1 + length)?;
+        let budget = self.fetch_value_budget(&Value::Object(source));
+        let target = self.array_buffer(Vec::new())?;
+        let ObjectKind::ArrayBuffer(mut bytes) = std::mem::replace(
+            &mut self.objects[source.0].kind,
+            ObjectKind::DetachedArrayBuffer,
+        ) else {
+            unreachable!("buffer attachment was checked before allocation");
+        };
+        bytes.resize(length, 0);
+        if bytes.capacity() / 2 > length {
+            bytes.shrink_to_fit();
+        }
+        self.objects[target.0].kind = ObjectKind::ArrayBuffer(bytes);
+        self.forget_buffer_transfers(&[source]);
+        let result = Value::Object(target);
+        if let Some(budget) = budget {
+            self.retain_fetch_value(&result, budget);
+        }
+        Ok(result)
     }
 
     pub(super) fn buffer_source(&self, object: ObjectId) -> Option<&[u8]> {

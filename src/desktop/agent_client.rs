@@ -351,6 +351,7 @@ impl Connection {
             ];
             if access.page {
                 tools.extend([
+                    tool("point_element","Show the user the target with a browser-only cursor without activating it. Use an ID from read_page.",&[("element","integer")]),
                     tool("click_element", "Click an element identified by the most recent page observation.", &[("element", "integer")]),
                     tool("fill_element", "Fill an ordinary editable field from the latest observation. Never ask for, enter, or infer passwords or payment data.", &[("element", "integer"), ("value", "string")]),
                     tool("scroll_page", "Scroll the task tab vertically, in CSS pixels. Positive is down.", &[("delta", "integer")]),
@@ -596,6 +597,7 @@ pub(super) enum Action {
     Read,
     Find(String),
     Outline,
+    Point(u32),
     Click(u32),
     Fill(u32, String),
     Scroll(i32),
@@ -609,7 +611,9 @@ impl Action {
             Self::Open(_) | Self::Close => access.tabs,
             Self::Read | Self::Find(_) | Self::Outline => access.page,
             Self::Capture => access.page && vision,
-            Self::Click(_) | Self::Fill(_, _) | Self::Scroll(_) => access.page && access.tabs,
+            Self::Point(_) | Self::Click(_) | Self::Fill(_, _) | Self::Scroll(_) => {
+                access.page && access.tabs
+            }
             Self::Browser(tool) => tool.permitted(access),
         }
     }
@@ -732,11 +736,15 @@ impl Function {
                         return Ok(Action::Find(args.text.trim().to_owned()));
                     }
                 }
-                "click_element" => {
+                "click_element" | "point_element" => {
                     if let Ok(args) = serde_json::from_str::<Click>(&self.arguments)
                         && args.element > 0
                     {
-                        return Ok(Action::Click(args.element));
+                        return Ok(if self.name == "point_element" {
+                            Action::Point(args.element)
+                        } else {
+                            Action::Click(args.element)
+                        });
                     }
                 }
                 "fill_element" => {

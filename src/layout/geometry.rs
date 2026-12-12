@@ -157,6 +157,11 @@ pub struct BoxPaint {
     pub(crate) clip_rect: Option<Rect>,
     pub(crate) scroll_max: [f64; 2],
     pub(crate) horizontal_scrollbar: f64,
+    pub(crate) dark_scrollbar: bool,
+    pub(crate) filters: Vec<crate::css::ColorFilter>,
+    pub(crate) viewport_fixed: bool,
+    #[serde(skip)]
+    pub(crate) generated: bool,
     #[serde(skip)]
     pub(crate) scroll_offset: [f64; 2],
     #[serde(skip)]
@@ -173,6 +178,7 @@ pub struct BoxPaint {
 
 #[derive(Clone, Debug)]
 pub(super) struct StickyPosition {
+    pub node: NodeId,
     pub ancestors: Vec<NodeId>,
     pub containing: Option<NodeId>,
     pub scroller: Option<NodeId>,
@@ -205,6 +211,10 @@ impl BoxPaint {
             clip_rect: None,
             scroll_max: [0.0; 2],
             horizontal_scrollbar: 0.0,
+            dark_scrollbar: false,
+            filters: Vec::new(),
+            viewport_fixed: false,
+            generated: false,
             scroll_offset: [0.0; 2],
             sticky: None,
             stack_level: None,
@@ -316,6 +326,7 @@ fn collect_positioned_layers(
             || paint.mask_image.is_some()
             || paint.clip
             || paint.clip_rect.is_some()
+            || !paint.filters.is_empty()
         {
             order_positioned_layers(&mut fragment.children);
         } else {
@@ -360,6 +371,8 @@ pub struct TextPaint {
     pub(crate) gradient: Option<Arc<LinearGradient>>,
     pub(crate) background: Color,
     pub baseline: f64,
+    #[serde(skip)]
+    pub(crate) font_bounds: [f64; 2],
     pub underline: bool,
     pub(crate) searchable: bool,
     pub(crate) selectable: bool,
@@ -400,9 +413,7 @@ impl LayoutPage {
             {
                 fragment.rect.x -= sticky.applied[0];
                 fragment.rect.y -= sticky.applied[1];
-                if let Some(node) = fragment.node {
-                    previous.insert(node, sticky.applied);
-                }
+                previous.insert(sticky.node, sticky.applied);
                 sticky.applied = [0.0; 2];
             }
             pending.extend(fragment.children.iter_mut());
@@ -410,24 +421,24 @@ impl LayoutPage {
         let boxes = self
             .fragments()
             .filter_map(|(rect, fragment)| match (&fragment.kind, fragment.node) {
-                (FragmentKind::Box(paint), Some(node)) => Some((node, (rect, paint.border_width))),
+                (FragmentKind::Box(paint), Some(node)) if !paint.generated => {
+                    Some((node, (rect, paint.border_width)))
+                }
                 _ => None,
             })
             .collect::<HashMap<_, _>>();
         let mut sticky = self
             .fragments()
-            .filter_map(|(rect, fragment)| match (&fragment.kind, fragment.node) {
-                (FragmentKind::Box(paint), Some(node)) => {
-                    paint.sticky.clone().map(|sticky| (node, rect, sticky))
-                }
+            .filter_map(|(rect, fragment)| match &fragment.kind {
+                FragmentKind::Box(paint) => paint.sticky.clone().map(|sticky| (rect, sticky)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        sticky.sort_by_key(|(_, _, position)| position.ancestors.len());
+        sticky.sort_by_key(|(_, position)| position.ancestors.len());
         let mut offsets: HashMap<NodeId, [f64; 2]> = HashMap::new();
         // Use DOM ancestry even when z-index moved a fragment to a different
         // paint layer. Ancestor sticky movement is accounted for only once.
-        for (node, rect, position) in &sticky {
+        for (rect, position) in &sticky {
             let offset_to = |ancestor: Option<NodeId>| {
                 let mut result = [0.0; 2];
                 let mut include = ancestor.is_none();
@@ -505,7 +516,7 @@ impl LayoutPage {
                 target - normal
             };
             offsets.insert(
-                *node,
+                position.node,
                 [
                     axis(
                         normal.x,
@@ -535,9 +546,9 @@ impl LayoutPage {
             .any(|(node, offset)| previous.get(node) != Some(offset));
         let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
         while let Some(fragment) = pending.pop() {
-            if let Some(offset) = fragment.node.and_then(|node| offsets.get(&node))
-                && let FragmentKind::Box(paint) = &mut fragment.kind
+            if let FragmentKind::Box(paint) = &mut fragment.kind
                 && let Some(sticky) = &mut paint.sticky
+                && let Some(offset) = offsets.get(&sticky.node)
             {
                 fragment.rect = fragment.rect.offset(offset[0], offset[1]);
                 sticky.applied = *offset;
@@ -568,7 +579,7 @@ impl LayoutPage {
                     matrix = inherited.multiply(box_matrix(rect, paint));
                 }
                 opaque &= paint.opacity >= 1.0 && paint.transform.is_empty();
-                if let Some(node) = fragment.node {
+                if let Some(node) = fragment.node.filter(|_| !paint.generated) {
                     let [top, right, bottom, left] = paint.border_width;
                     let clip = paint.clip.then(|| Rect {
                         x: rect.x + left,
@@ -682,16 +693,14 @@ impl LayoutPage {
     }
 
     pub fn box_rect(&self, node: NodeId) -> Option<Rect> {
-        self.fragments().find_map(|(rect, fragment)| {
-            (fragment.node == Some(node) && matches!(fragment.kind, FragmentKind::Box(_)))
-                .then_some(rect)
-        })
+        self.box_data(node).map(|(rect, _)| rect)
     }
 
     pub(crate) fn box_data(&self, node: NodeId) -> Option<(Rect, &BoxPaint)> {
         self.fragments().find_map(|(rect, fragment)| {
             if fragment.node == Some(node)
                 && let FragmentKind::Box(paint) = &fragment.kind
+                && !paint.generated
             {
                 Some((rect, paint))
             } else {

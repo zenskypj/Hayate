@@ -171,3 +171,68 @@ fn element_interfaces_identify_their_tags() {
         Value::Boolean(true)
     );
 }
+
+#[test]
+fn move_before_keeps_identity_and_runs_one_move_reaction() {
+    assert_eq!(
+        check(
+            r#"
+            const events = [];
+            class MovingElement extends HTMLElement {
+                connectedCallback() { events.push('connected'); }
+                disconnectedCallback() { events.push('disconnected'); }
+                connectedMoveCallback() { events.push('moved'); }
+            }
+            customElements.define('moving-element', MovingElement);
+            const first = document.createElement('div');
+            const second = document.createElement('div');
+            document.body.append(first, second);
+            const element = document.createElement('moving-element');
+            const input = document.createElement('input');
+            element.append(input);
+            first.append(element);
+            input.value = 'kept';
+            second.moveBefore(element, null);
+            const detached = document.createDocumentFragment();
+            detached.append(first);
+            const child = document.createElement('span');
+            first.append(child);
+            detached.moveBefore(child, first);
+            const children = detached.childNodes;
+            const descriptor = Object.getOwnPropertyDescriptor(children, '0');
+            children.hasOwnProperty(0) && Object.keys(children).join(',') === '0,1' &&
+                descriptor.value === child && descriptor.enumerable &&
+                child.nextSibling === first && second.firstChild === element &&
+                element.firstChild === input && input.value === 'kept' &&
+                events.join(',') === 'connected,moved'
+        "#,
+        ),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
+fn option_constructor_keeps_live_selectedness_separate_from_default() {
+    assert_eq!(
+        check(
+            r#"
+            const option = new Option('display', 'value', true, false);
+            const startsUnselected = option.defaultSelected && !option.selected;
+            option.defaultSelected = false;
+            option.defaultSelected = true;
+            const tracksAttribute = option.selected;
+            option.selected = false;
+            option.removeAttribute('selected');
+            option.setAttribute('selected', '');
+            const select = document.createElement('select');
+            select.multiple = true;
+            select.append(option, new Option('selected', '', false, true));
+            startsUnselected && tracksAttribute && !option.selected &&
+                option instanceof HTMLOptionElement && option.value === 'value' &&
+                select.selectedOptions.length === 1 &&
+                select.selectedOptions[0] === select.options[1]
+        "#,
+        ),
+        Value::Boolean(true),
+    );
+}
