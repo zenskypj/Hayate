@@ -5114,3 +5114,35 @@ fn webgl_default_color_buffer_can_be_read_and_drawn_onto_a_canvas() {
     );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
 }
+
+#[test]
+fn performance_observer_delivers_real_buffered_and_new_entries() {
+    let mut page = ScriptPage::parse(
+        r#"<script>
+        performance.mark("early", {startTime: 4});
+        const observer = new PerformanceObserver((list, self) => {
+            console.log(self === observer,
+                list.getEntries().map(e => e.name + "@" + e.startTime).join(","),
+                list.getEntriesByName("later", "mark").length,
+                list.getEntriesByType("measure").length);
+        });
+        observer.observe({type: "mark", buffered: true});
+        observer.observe({type: "measure"});
+        performance.mark("later", {startTime: 8});
+        performance.measure("elapsed", "early", "later");
+        const draining = new PerformanceObserver(() => console.log("unexpected delivery"));
+        draining.observe({type: "mark", buffered: true});
+        console.log(draining.takeRecords().length);
+        draining.disconnect();
+        draining.observe({type: "mark"});
+        performance.mark("discarded", {startTime: 9});
+        draining.disconnect();
+        </script>"#,
+        Default::default(),
+    );
+    assert!(page.poll_timer());
+    assert_eq!(
+        page.take_output(),
+        ["2", "true early@4,elapsed@4,later@8,discarded@9 1 1"]
+    );
+}

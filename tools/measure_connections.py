@@ -191,7 +191,6 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.set_alpn_protocols(["http/1.1"])
         context.load_cert_chain(args.cert, args.key)
-        context.set_alpn_protocols(["http/1.1"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     result = {"schema": 1, "label": args.label, "protocol": "HTTP/1.1", "tls": bool(context),
               "assets": args.assets, "delay_ms": args.delay_ms, "server_closes_connections": args.close_connections,

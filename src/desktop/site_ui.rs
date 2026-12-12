@@ -646,12 +646,10 @@ impl State {
     fn show_permission_prompt(&mut self, target: Target, request: Request) {
         unsafe {
             gtk_popover_popdown(self.site_popover);
-            let dialog = gtk_dialog_new();
-            gtk_window_set_title(dialog, c"サイトの権限".as_ptr());
-            gtk_window_set_transient_for(dialog, self.window);
-            gtk_window_set_modal(dialog, 1);
+            let shell = super::modal::Dialog::new(self.window, c"サイトの権限");
+            let dialog = shell.widget;
             gtk_window_set_default_size(dialog, 420, -1);
-            let content = gtk_dialog_get_content_area(dialog);
+            let content = shell.content;
             for set in [
                 gtk_widget_set_margin_start,
                 gtk_widget_set_margin_end,
@@ -662,6 +660,8 @@ impl State {
             }
             let origin = gtk_label_new(ctext(&target.origin).as_ptr());
             gtk_label_set_xalign(origin, 0.0);
+            gtk_label_set_line_wrap(origin, 1);
+            gtk_label_set_line_wrap_mode(origin, 2);
             style_class(origin, c"title");
             let requested = match request.operation {
                 Operation::Capture(media) => media
@@ -679,17 +679,12 @@ impl State {
             gtk_label_set_line_wrap(question, 1);
             gtk_box_pack_start(content, origin, 0, 0, 4);
             gtk_box_pack_start(content, question, 0, 0, 5);
-            gtk_dialog_add_button(dialog, c"閉じる".as_ptr(), -6);
-            gtk_dialog_add_button(dialog, c"ブロック".as_ptr(), -2);
-            gtk_dialog_add_button(dialog, c"このページだけ許可".as_ptr(), RESPONSE_ALLOW_ONCE);
-            gtk_dialog_add_button(dialog, c"常に許可".as_ptr(), -3);
-            gtk_dialog_set_default_response(dialog, -6);
-            connect(
-                dialog,
-                c"response",
-                respond as *const c_void,
-                self.callbacks,
-            );
+            shell.button(c"閉じる", -6);
+            shell.button(c"ブロック", -2);
+            shell.button(c"このページだけ許可", RESPONSE_ALLOW_ONCE);
+            shell.button(c"常に許可", -3);
+            shell.default(-6);
+            shell.on_response(respond, self.callbacks);
             self.site_permissions.prompt = Some(Prompt {
                 target,
                 request,

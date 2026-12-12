@@ -1159,15 +1159,13 @@ fn builtin_settings_page_is_addressable_and_renders() {
     let text = page.document().text_content(hayate::html::Document::ROOT);
     assert!(text.contains("設定"), "{text}");
     assert!(text.contains("外観"), "{text}");
-    let link = page
-        .document()
-        .walk(hayate::html::Document::ROOT)
-        .filter_map(|(id, node)| (node.name() == Some("a")).then(|| page.link(id)).flatten())
-        .find(|link| link.query().is_some_and(|query| query.contains("theme=")))
-        .expect("a settings option link");
-    assert_eq!(link.scheme(), "hayate");
-    assert_eq!(link.path(), "settings");
-    assert!(link.query().is_some_and(|query| query.contains("theme=")));
+    assert!(
+        page.document()
+            .walk(hayate::html::Document::ROOT)
+            .any(|(_, node)| {
+                node.name() == Some("select") && node.attribute("name") == Some("theme")
+            })
+    );
     let clear = network
         .load(address("hayate:settings?clear_data=1").unwrap(), &cancel)
         .unwrap();
@@ -1217,6 +1215,53 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
     );
     assert!(!text.contains("タブの休止と上限"), "{text}");
 
+    let mut editable_search = network
+        .load(address("hayate:settings?q=ライト").unwrap(), &cancel)
+        .unwrap();
+    let form = editable_search
+        .document()
+        .walk(hayate::html::Document::ROOT)
+        .find(|(_, node)| node.attribute("class") == Some("setting-form"))
+        .map(|(id, _)| id)
+        .expect("the real theme choices are searchable");
+    let submission = editable_search
+        .form_submission(form, None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        submission
+            .url()
+            .query_pairs()
+            .any(|(key, value)| key == "q" && value == "ライト")
+    );
+    assert!(
+        submission
+            .url()
+            .query_pairs()
+            .any(|(key, _)| key == "theme")
+    );
+
+    let confirmation = network
+        .load(
+            address("hayate:settings?section=browser&confirm_reset=1").unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    let document = confirmation.document();
+    assert!(
+        document
+            .text_content(hayate::html::Document::ROOT)
+            .contains("設定を初期化しますか")
+    );
+    assert!(
+        document
+            .walk(hayate::html::Document::ROOT)
+            .filter_map(|(id, _)| confirmation.link(id))
+            .any(|link| link
+                .query_pairs()
+                .any(|(key, value)| key == "confirmed" && value == "1"))
+    );
+
     let unmatched = network
         .load(address("hayate:settings?q=%3Cscript%3E").unwrap(), &cancel)
         .unwrap();
@@ -1230,6 +1275,71 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
         !document
             .walk(hayate::html::Document::ROOT)
             .any(|(_, node)| node.name() == Some("script"))
+    );
+}
+
+#[test]
+fn builtin_settings_confirms_leaving_a_dirty_view() {
+    let cancel = AtomicBool::new(false);
+    let mut page = Network::default()
+        .load(address("hayate:settings").unwrap(), &cancel)
+        .unwrap();
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    let tabs = page
+        .document()
+        .walk(hayate::html::Document::ROOT)
+        .filter_map(|(node, _)| page.link(node).map(|url| (node, url)))
+        .find(|(_, url)| url.query() == Some("section=tabs"))
+        .unwrap()
+        .0;
+    assert!(page.scripts().click(tabs).unwrap());
+    page.scripts().evaluate(
+        "const theme = document.getElementById('theme'); theme.selectedIndex = 1 - theme.selectedIndex;"
+    ).unwrap();
+    assert!(!page.scripts().click(tabs).unwrap());
+    assert!(
+        page.document()
+            .walk(hayate::html::Document::ROOT)
+            .any(|(_, node)| {
+                node.attribute("id") == Some("settings-discard") && node.attribute("open").is_some()
+            })
+    );
+}
+
+#[test]
+fn builtin_settings_invalid_submission_preserves_other_changes_and_search() {
+    let cancel = AtomicBool::new(false);
+    let source = address("hayate:settings?q=既定").unwrap();
+    let mut target = source.clone();
+    target
+        .query_pairs_mut()
+        .append_pair("save", "1")
+        .append_pair("search_engine", "custom")
+        .append_pair("zoom", "125")
+        .append_pair("custom_search_url", "unfinished <example>");
+    let page = Network::default()
+        .navigate_from(target, &source, &cancel)
+        .unwrap();
+    assert_eq!(page.url(), &source);
+    let doc = page.document();
+    let form = doc.node(doc.element_by_id("settings-edit").unwrap());
+    assert!(form.attribute("data-unsaved").is_some());
+    let url = doc.node(doc.element_by_id("custom_search_url").unwrap());
+    assert_eq!(url.attribute("value"), Some("unfinished <example>"));
+    assert!(doc.walk(hayate::html::Document::ROOT).any(|(_, node)| {
+        node.name() == Some("option")
+            && node.attribute("value") == Some("custom")
+            && node.attribute("selected").is_some()
+    }));
+    let zoom = doc.element_by_id("zoom").unwrap();
+    assert!(
+        doc.walk(zoom)
+            .any(|(_, node)| node.attribute("value") == Some("125")
+                && node.attribute("selected").is_some())
     );
 }
 
@@ -2541,4 +2651,67 @@ fn url_capture_waits_for_an_embedded_observer_and_its_image_callback() {
         image::open(capture).unwrap().to_rgb8().get_pixel(20, 20).0,
         [0, 120, 95]
     );
+}
+
+#[test]
+fn ui_font_picker_preserves_an_unknown_google_family_without_saving() {
+    let cancel = AtomicBool::new(false);
+    let source = address("hayate:settings").unwrap();
+    let mut target = source.clone();
+    target
+        .query_pairs_mut()
+        .append_pair("save", "1")
+        .append_pair("ui_font", "google")
+        .append_pair("ui_font_family", "Unknown <font>");
+    let page = Network::default()
+        .navigate_from(target, &source, &cancel)
+        .unwrap();
+    let doc = page.document();
+    let picker = doc.element_by_id("ui_font").unwrap();
+    let choices = doc.text_content(picker);
+    for label in [
+        "Noto Sans JP",
+        "BIZ UDPGothic",
+        "LINE Seed JP",
+        "OS",
+        "Google Fonts",
+    ] {
+        assert!(choices.contains(label));
+    }
+    assert!(
+        doc.node(doc.element_by_id("settings-edit").unwrap())
+            .attribute("data-unsaved")
+            .is_some()
+    );
+    assert_eq!(
+        doc.node(doc.element_by_id("ui_font_family").unwrap())
+            .attribute("value"),
+        Some("Unknown <font>")
+    );
+}
+
+#[test]
+fn builtin_setup_reuses_settings_controls_and_does_not_complete_on_navigation() {
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let page = network
+        .load(
+            address("hayate:settings?setup=1&setup_done=1").unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    let doc = page.document();
+    assert_eq!(page.url().query(), Some("setup=1"));
+    for control in [
+        "theme",
+        "ui_font",
+        "tab_bar_position",
+        "search_engine",
+        "hesearch_method",
+        "setup-next",
+    ] {
+        assert!(doc.element_by_id(control).is_some(), "{control}");
+    }
+    let search = doc.element_by_id("search_engine").unwrap();
+    assert!(doc.text_content(search).contains("HeSearch"));
 }

@@ -93,3 +93,21 @@ cargo test --locked --offline --test http_cache   repeated_navigation_reduces_bo
 ```
 
 TLS 試験サーバーは ALPN で HTTP/1.1 を提示します。JSON の `tls_alpn` は実際に合意したプロトコルごとの接続数、`requests_per_connection` は接続ごとのリクエスト数、`duplicate_asset_requests` は同じ資源への再要求数です。
+
+## Local TLS follow-up
+
+The WPT probe used the Hayate network client with a dedicated local test CA.
+Each sample loaded one document and all 24 assets through the same HTTPS
+fixture with a 10 ms asset delay. The server certificate was for the loopback
+address. The workstation trust store was unchanged.
+
+| TLS fixture, four runs | TCP sockets and TLS handshakes per run | Asset response window |
+| --- | ---: | ---: |
+| Keep-alive | 4 | 452–632 ms |
+| Close after each response | 25 | 775–928 ms |
+
+All requests used HTTP/1.1. The TLS server observed no negotiated ALPN or
+resumed handshakes in these runs. The earlier Chrome comparison used plain
+HTTP. The results establish connection reuse and the effect of disabling it
+on the local TLS fixture. An HTTP/2 transport comparison would require an
+HTTP/2 server and an HTTP/2-capable Hayate client.

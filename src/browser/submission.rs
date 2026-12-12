@@ -103,12 +103,20 @@ impl PreparedSubmission {
     fn resolve(self, settings: &super::settings::Settings) -> Result<Submission, LoadError> {
         match self {
             Self::Navigate(submission) => Ok(submission),
-            Self::Search { query, source } => Ok(Submission {
-                url: super::address_with_search(&query, settings)?,
-                post: None,
-                secure: false,
-                source,
-            }),
+            Self::Search { query, source } => {
+                let (url, term) = super::resolve_address(&query, |term| settings.search_url(term))?;
+                if let Some(post) =
+                    term.and_then(|term| super::hesearch::submission(settings, term))
+                {
+                    return Ok(post);
+                }
+                Ok(Submission {
+                    url,
+                    post: None,
+                    secure: false,
+                    source,
+                })
+            }
         }
     }
 }

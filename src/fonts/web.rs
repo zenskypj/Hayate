@@ -57,7 +57,7 @@ impl FontFile {
 }
 
 /// Reject malformed headers and compressed expansion bombs before FreeType.
-fn supported_data(data: &[u8]) -> bool {
+pub(super) fn supported_data(data: &[u8]) -> bool {
     if data.len() < 12 || data.len() > FONT_LIMIT {
         return false;
     }
@@ -110,6 +110,7 @@ unsafe extern "C" {
     fn FcPatternDestroy(pattern: *mut c_void);
     fn FcConfigDestroy(config: *mut c_void);
     fn FcConfigAppFontAddFile(config: *const c_void, file: *const c_char) -> c_int;
+    fn FcConfigGetCurrent() -> *mut c_void;
     fn FcConfigGetFonts(config: *mut c_void, set: c_int) -> *mut FontSet;
     fn FcPatternGetString(
         pattern: *mut c_void,
@@ -359,4 +360,32 @@ mod tests {
         assert!(WebFonts::lookup(id).is_none());
         assert!(WebFonts::lookup(second.id).is_some());
     }
+}
+
+pub(crate) fn installed_names() -> &'static [String] {
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        super::initialize();
+        let mut names = std::collections::BTreeSet::new();
+        unsafe {
+            for set in [0, 1] {
+                let fonts = FcConfigGetFonts(FcConfigGetCurrent(), set);
+                if fonts.is_null() {
+                    continue;
+                }
+                for i in 0..(*fonts).count.max(0) as usize {
+                    let pattern = *(*fonts).fonts.add(i);
+                    let mut raw = std::ptr::null_mut();
+                    if FcPatternGetString(pattern, c"family".as_ptr(), 0, &mut raw) == 0
+                        && !raw.is_null()
+                        && let Ok(name) = CStr::from_ptr(raw).to_str()
+                        && super::ui::valid_name(name)
+                    {
+                        names.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    })
 }

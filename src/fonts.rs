@@ -7,7 +7,13 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-const BUNDLED: &[&str] = &["NotoSansJP-Regular.otf", "NotoSansCJK-Chinese-Regular.ttc"];
+const UI_FONT: &str = "NotoSansJP-Regular.otf";
+const BUNDLED: &[&str] = &[
+    UI_FONT,
+    "BIZUDPGothic-Regular.ttf",
+    "LINESeedJP-Regular.ttf",
+    "NotoSansCJK-Chinese-Regular.ttc",
+];
 
 #[cfg_attr(
     not(windows),
@@ -48,6 +54,38 @@ pub fn initialize() {
             }
         }
     });
+}
+
+// GTK can use Pango's Win32 backend instead of fontconfig. Register only the
+// bundled UI faces, privately for the desktop process, before GTK initializes.
+#[cfg(windows)]
+pub(crate) fn register_ui_font() {
+    for name in BUNDLED.iter().take(3) {
+        if let Some(path) = bundled_font(name) {
+            register_windows_face(&path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn register_windows_face(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn AddFontResourceExW(path: *const u16, flags: u32, reserved: *mut c_void) -> c_int;
+    }
+    const FR_PRIVATE: u32 = 0x10;
+    {
+        let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe { AddFontResourceExW(path.as_ptr(), FR_PRIVATE, std::ptr::null_mut()) };
+    }
+}
+
+fn is_registered(path: &Path) -> bool {
+    REGISTERED
+        .get()
+        .and_then(|set| set.lock().ok())
+        .is_some_and(|set| set.contains(path.to_string_lossy().as_ref()))
 }
 
 pub(crate) fn register(path: &Path) -> bool {
@@ -107,5 +145,7 @@ mod tests {
     }
 }
 
+pub mod ui;
+pub(crate) use web::installed_names;
 mod web;
 pub(crate) use web::{DOCUMENT_FONT_LIMIT, FONT_LIMIT, FontFace, FontFile, WebFonts};

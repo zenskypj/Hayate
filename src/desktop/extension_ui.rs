@@ -25,12 +25,10 @@ pub(super) fn request_permission(
 
 unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
     unsafe {
-        let dialog = gtk_dialog_new();
-        gtk_window_set_title(dialog, c"拡張機能の権限".as_ptr());
-        gtk_window_set_transient_for(dialog, parent);
-        gtk_window_set_modal(dialog, 1);
+        let shell = super::modal::Dialog::new(parent, c"拡張機能の権限");
+        let dialog = shell.widget;
         gtk_window_set_default_size(dialog, 520, -1);
-        let content = gtk_dialog_get_content_area(dialog);
+        let content = shell.content;
         gtk_widget_set_margin_start(content, 16);
         gtk_widget_set_margin_end(content, 16);
         gtk_widget_set_margin_top(content, 16);
@@ -50,18 +48,16 @@ unsafe fn show_consent(parent: *mut Widget, consent: Consent) {
         }
         let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
         gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-        gtk_widget_set_size_request(scroll, 480, 300);
+        let width = (gtk_widget_get_allocated_width(parent) - 48).clamp(220, 480);
+        let height = (gtk_widget_get_allocated_height(parent) - 160).clamp(100, 330);
+        gtk_window_set_default_size(dialog, width, height);
+        gtk_scrolled_window_set_min_content_height(scroll, 90);
         gtk_container_add(scroll, label);
         gtk_box_pack_start(content, scroll, 1, 1, 8);
-        gtk_dialog_add_button(dialog, c"キャンセル".as_ptr(), -6);
-        gtk_dialog_add_button(dialog, c"許可して続行".as_ptr(), -3);
-        gtk_dialog_set_default_response(dialog, -6);
-        connect(
-            dialog,
-            c"response",
-            consent_response as *const c_void,
-            Box::into_raw(Box::new(consent)).cast(),
-        );
+        shell.button(c"キャンセル", -6);
+        shell.button(c"許可して続行", -3);
+        shell.default(-6);
+        shell.on_response(consent_response, Box::into_raw(Box::new(consent)).cast());
         gtk_widget_show_all(dialog);
     }
 }
@@ -86,7 +82,7 @@ extern "C" fn consent_response(dialog: *mut Widget, response: i32, data: *mut c_
 }
 
 pub(super) struct Widgets {
-    button: *mut Widget,
+    pub(super) button: *mut Widget,
     pub(super) popover: *mut Widget,
     panel: *mut Widget,
     actions: Vec<(*mut Widget, Entry)>,
@@ -121,7 +117,13 @@ impl Widgets {
         super::close_visible_panel(self.popover)
     }
 
-    unsafe fn show(&mut self, entries: Vec<Entry>, error: Option<&str>, data: *mut c_void) {
+    unsafe fn show(
+        &mut self,
+        window: *mut Widget,
+        entries: Vec<Entry>,
+        error: Option<&str>,
+        data: *mut c_void,
+    ) {
         unsafe {
             self.actions.clear();
             if !self.panel.is_null() {
@@ -133,7 +135,9 @@ impl Widgets {
             connect(manage, c"clicked", manage_extensions as *const c_void, data);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
-            gtk_widget_set_size_request(scroll, 390, 230);
+            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(220, 390);
+            let height = (gtk_widget_get_allocated_height(window) - 180).clamp(90, 230);
+            gtk_widget_set_size_request(scroll, width, height);
             let list = gtk_box_new(BOX_VERTICAL, 4);
             if let Some(error) = error {
                 gtk_box_pack_start(list, gtk_label_new(ctext(error).as_ptr()), 0, 0, 0);
@@ -172,6 +176,7 @@ impl Widgets {
             gtk_container_add(scroll, list);
             gtk_box_pack_start(panel, scroll, 1, 1, 0);
             let hint = gtk_label_new(c"表示中のページには再読み込み後に反映されます。".as_ptr());
+            gtk_label_set_line_wrap(hint, 1);
             gtk_box_pack_start(panel, hint, 0, 0, 0);
             gtk_container_add(self.popover, panel);
             self.panel = panel;
@@ -203,17 +208,17 @@ fn show(state: &mut State, data: *mut c_void, error: Option<String>) {
         Ok(entries) => unsafe {
             state
                 .extension_widgets
-                .show(entries, error.as_deref(), data)
+                .show(state.window, entries, error.as_deref(), data)
         },
         Err(error) => unsafe {
             state
                 .extension_widgets
-                .show(Vec::new(), Some(&error.to_string()), data)
+                .show(state.window, Vec::new(), Some(&error.to_string()), data)
         },
     }
 }
 
-extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
+pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         if !state.extension_widgets.close_if_open() {
             state.dismiss_popovers();

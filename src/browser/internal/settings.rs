@@ -32,7 +32,7 @@ impl Section {
             Self::Appearance => (
                 "appearance",
                 "外観",
-                "ブラウザーの配色と、ページを開いたときの表示倍率を調整します。",
+                "ブラウザーの配色や文字、ページの表示倍率を調整します。",
                 include_str!("../../assets/material-symbols/settings.svg"),
             ),
             Self::Tabs => (
@@ -76,6 +76,12 @@ impl Section {
 pub(in crate::browser) struct SettingsView {
     section: Section,
     search: String,
+    confirm_reset: bool,
+    pub(in crate::browser) setup: bool,
+    pub(in crate::browser) setup_finished: bool,
+    pub(in crate::browser) feedback: Option<&'static str>,
+    pub(in crate::browser) draft: Option<Settings>,
+    pub(in crate::browser) draft_search_url: Option<String>,
 }
 
 impl SettingsView {
@@ -83,6 +89,12 @@ impl SettingsView {
         let mut view = Self {
             section: Section::default(),
             search: String::new(),
+            confirm_reset: false,
+            setup: false,
+            setup_finished: false,
+            feedback: None,
+            draft: None,
+            draft_search_url: None,
         };
         for (key, value) in url.query_pairs() {
             match key.as_ref() {
@@ -94,6 +106,8 @@ impl SettingsView {
                         view.section = section;
                     }
                 }
+                "setup" => view.setup = value == "1",
+                "confirm_reset" => view.confirm_reset = value == "1",
                 "q" => view.search = value.trim().chars().take(120).collect(),
                 _ => {}
             }
@@ -105,15 +119,31 @@ impl SettingsView {
         Self {
             section: Section::Privacy,
             search: String::new(),
+            confirm_reset: false,
+            setup: false,
+            setup_finished: false,
+            feedback: None,
+            draft: None,
+            draft_search_url: None,
         }
     }
 
     pub(in crate::browser) fn set_url(&self, url: &mut Url) {
         url.set_query(None);
-        if self.section != Section::default() || !self.search.is_empty() {
+        if self.section != Section::default()
+            || !self.search.is_empty()
+            || self.confirm_reset
+            || self.setup
+        {
             let mut query = url.query_pairs_mut();
             if self.section != Section::default() {
                 query.append_pair("section", self.section.key());
+            }
+            if self.setup {
+                query.append_pair("setup", "1");
+            }
+            if self.confirm_reset {
+                query.append_pair("confirm_reset", "1");
             }
             if !self.search.is_empty() {
                 query.append_pair("q", &self.search);
@@ -173,32 +203,53 @@ impl SettingsView {
         }
         let query = escape_markup(&self.search);
         let (_, label, description, _) = self.section.details();
-        let (heading, summary) = if searching {
+        let (heading, summary) = if self.setup_finished {
+            (
+                "セットアップ完了",
+                "設定からいつでもセットアップを開き直せます。".into(),
+            )
+        } else if self.setup {
+            (
+                "自分好みのブラウザにしよう",
+                "外観、タブ、検索の順に設定できます。".into(),
+            )
+        } else if self.confirm_reset {
+            ("設定を初期化しますか？", "このプロファイルの配色、検索エンジン、タブなどの設定を既定値に戻します。ブックマークや閲覧履歴は保持します。".into())
+        } else if searching {
             ("設定の検索結果", format!("「{query}」に一致する設定"))
         } else {
             (label, description.to_owned())
         };
-        let groups = groups(settings);
+        let groups = groups(
+            self.draft.as_ref().unwrap_or(settings),
+            self.draft_search_url.as_deref(),
+        );
         let terms = self
             .search
             .split_whitespace()
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
         let mut cards = String::new();
+        let mut editable = false;
         for group in groups.iter().filter(|group| {
+            if self.setup {
+                return setup_step(group.id).is_some();
+            }
             if !searching {
                 return group.section == self.section;
             }
             let haystack = format!(
-                "{} {} {} {}",
+                "{} {} {} {} {}",
                 group.section.details().1,
                 group.title,
                 group.description,
-                group.keywords
+                group.keywords,
+                crate::html::parse(&group.body).text_content(crate::html::Document::ROOT)
             )
             .to_lowercase();
             terms.iter().all(|term| haystack.contains(term))
         }) {
+            editable |= group.body.contains("<select ") || group.body.contains("<input ");
             let mut marker = String::new();
             if searching {
                 let _ = write!(
@@ -208,10 +259,15 @@ impl SettingsView {
                     group.section.details().1
                 );
             }
+            let step = if self.setup {
+                format!(r#" data-setup-step="{}""#, setup_step(group.id).unwrap())
+            } else {
+                String::new()
+            };
             let _ = write!(
                 cards,
-                r#"<section class="setting-card" aria-labelledby="{id}">{marker}
-<h3 id="{id}">{title}</h3><p class="description">{description}</p>{body}</section>"#,
+                r#"<section class="setting-card"{step} aria-labelledby="setting-group-{id}">{marker}
+<h3 id="setting-group-{id}">{title}</h3><p class="description">{description}</p>{body}</section>"#,
                 id = group.id,
                 title = group.title,
                 description = group.description,
@@ -221,15 +277,77 @@ impl SettingsView {
         if cards.is_empty() {
             cards.push_str(r#"<section class="setting-card"><h3>一致する設定がありません</h3><p class="description">別の言葉で検索するか、カテゴリから設定を選んでください。</p><a class="action" href="hayate:settings">外観を表示</a></section>"#);
         }
+        let mut feedback = self.feedback.map_or_else(String::new, |message| {
+            format!(r#"<p class="feedback" role="status">{message}</p>"#)
+        });
+        let draft_marker = if self.draft.is_some() {
+            " data-unsaved"
+        } else {
+            ""
+        };
+        let mut discard_prompt = String::new();
+        if self.setup_finished {
+            cards = r#"<div class="form-actions"><a class="action" href="hayate:home">ブラウジングを始める</a><a class="action" href="hayate:settings">設定を開く</a></div>"#.into();
+        } else if self.confirm_reset {
+            cards = r#"<section class="setting-card reset-actions">
+<a class="action" href="hayate:settings?section=browser">キャンセル</a>
+<a class="action reset" href="hayate:settings?section=browser&amp;reset=1&amp;confirmed=1">設定を初期化する</a>
+</section>"#.into();
+        } else if editable {
+            discard_prompt = format!(
+                r#"<dialog id="settings-discard" aria-labelledby="settings-discard-title">
+<h2 id="settings-discard-title">変更を破棄しますか？</h2>
+<p>この画面で変更した設定はまだ保存されていません。</p>
+<div class="reset-actions"><button type="button" id="settings-stay">編集を続ける</button>
+<a class="action" id="settings-leave" href="hayate:settings">破棄して移動</a></div>
+</dialog><script>{}</script>"#,
+                include_str!("settings-navigation.js")
+            );
+            let setup_fields = if self.setup {
+                r#"<input type="hidden" name="setup" value="1"><input type="hidden" name="setup_done" value="1"><p id="setup-progress" role="status"></p>"#
+            } else {
+                ""
+            };
+            let actions = if self.setup {
+                r#"<button type="button" id="setup-back" style="display:none">戻る</button><button type="button" id="setup-next" style="display:none">次へ</button><button type="submit" id="setup-save">完了</button><a class="action" href="hayate:settings?setup=1&amp;setup_done=1">変更せずに終了</a>"#
+            } else {
+                r#"<button type="submit">変更を保存</button>"#
+            };
+            cards = format!(
+                r#"<form id="settings-edit" class="setting-form" action="hayate:settings" method="get"{draft_marker}>
+<input type="hidden" name="section" value="{}">
+<input type="hidden" name="q" value="{query}">
+<input type="hidden" name="save" value="1">
+{setup_fields}{cards}<div class="form-actions">{actions}{}</div></form>"#,
+                self.section.key(),
+                std::mem::take(&mut feedback)
+            );
+        }
         let icon = decorative_symbol(include_str!("../../assets/material-symbols/search.svg"));
         let stylesheet = include_str!("settings.css");
+        let ui_font = settings.ui_font.css(false);
+        if cards.contains("id=\"ui_font\"") {
+            let local = serde_json::to_string(crate::fonts::installed_names()).unwrap();
+            let google = serde_json::to_string(&crate::fonts::ui::google_names()).unwrap();
+            let script = include_str!("font-picker.js");
+            let _ = write!(cards, "<script>({script})({local},{google})</script>");
+        }
+        if self.setup && !self.setup_finished {
+            let steps = include_str!("setup-navigation.js");
+            let _ = write!(cards, "<script>{steps}</script>");
+        }
+        let setup_class = if self.setup || self.setup_finished {
+            "setup"
+        } else {
+            ""
+        };
         format!(
             r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>設定</title>
 <style>
-html {{ --background:{background}; --text:{text}; --muted:{muted}; --panel:{panel}; --line:{line}; --field:{field};
+html {{ --ui-font:{ui_font}; --background:{background}; --text:{text}; --muted:{muted}; --panel:{panel}; --line:{line}; --field:{field};
         --accent:{accent}; --on-accent:{on_accent}; --link:{link}; --selected:{selected}; --hover:{hover} }}
 {stylesheet}
-</style></head><body>
+</style></head><body class="{setup_class}">
 <header class="settings-header">
   <div class="header-inner">
     <h1>設定</h1>
@@ -246,10 +364,20 @@ html {{ --background:{background}; --text:{text}; --muted:{muted}; --panel:{pane
   </aside>
   <main>
     <header class="category-header"><h2>{heading}</h2><p>{summary}</p></header>
+    {feedback}
     {cards}
   </main>
-</div></body></html>"#
+</div>{discard_prompt}</body></html>"#
         )
+    }
+}
+
+fn setup_step(group: &str) -> Option<usize> {
+    match group {
+        "theme" | "ui-font" | "zoom" => Some(0),
+        "tab-position" | "address" | "bookmarks" => Some(1),
+        "engine" => Some(2),
+        _ => None,
     }
 }
 
@@ -262,33 +390,6 @@ struct Group {
     body: String,
 }
 
-fn options(
-    section: Section,
-    name: &str,
-    choices: impl IntoIterator<Item = (&'static str, &'static str, bool)>,
-) -> String {
-    let mut html = String::from(r#"<div class="options">"#);
-    for (value, label, selected) in choices {
-        let state = if selected {
-            r#" class="selected" aria-current="true""#
-        } else {
-            ""
-        };
-        let check = if selected {
-            r#"<span class="check" aria-hidden="true">✓</span>"#
-        } else {
-            ""
-        };
-        let _ = write!(
-            html,
-            r#"<a{state} href="hayate:settings?section={}&amp;{name}={value}">{check}{label}</a>"#,
-            section.key()
-        );
-    }
-    html.push_str("</div>");
-    html
-}
-
 fn choices(
     options: impl IntoIterator<Item = (impl std::fmt::Display, impl std::fmt::Display, bool)>,
 ) -> String {
@@ -297,7 +398,7 @@ fn choices(
         let selected = if selected { " selected" } else { "" };
         let _ = write!(
             html,
-            r#"<option value="{value}"{selected}>{label}</option>"#
+            "<option value=\"{value}\"{selected}>{label}</option>\n"
         );
     }
     html
@@ -318,28 +419,40 @@ fn input(name: &str, label: &str, value: &str, placeholder: &str, limit: u16) ->
     )
 }
 
-fn form(section: Section, fields: &str) -> String {
-    format!(
-        r#"<form class="setting-form" action="hayate:settings" method="get"><input type="hidden" name="section" value="{}">
-{fields}<div class="form-actions"><button type="submit">保存</button></div></form>"#,
-        section.key()
-    )
-}
-
-fn groups(settings: &Settings) -> Vec<Group> {
+fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
     use Section::*;
-    let theme = options(
-        Appearance,
+    let source = settings.ui_font.key();
+    let font = select(
+        "ui_font",
+        "UI フォント",
+        &choices([
+            ("noto", "Noto Sans JP（既定）", source == "noto"),
+            ("biz", "BIZ UDPGothic", source == "biz"),
+            ("line", "LINE Seed JP", source == "line"),
+            ("system", "OS の標準フォント", source == "system"),
+            ("local", "端末のフォントから選ぶ", source == "local"),
+            ("google", "Google Fonts から取得", source == "google"),
+        ]),
+    );
+    let family = input(
+        "ui_font_family",
+        "フォント名",
+        &settings.ui_font.family,
+        "書体名を入力して検索",
+        96,
+    );
+    let theme = select(
         "theme",
-        [
+        "配色モード",
+        &choices([
             ("light", "ライト", settings.theme == Theme::Light),
             ("dark", "ダーク", settings.theme == Theme::Dark),
-        ],
+        ]),
     );
-    let style = options(
-        Appearance,
+    let style = select(
         "appearance_style",
-        [
+        "外観スタイル",
+        &choices([
             (
                 "modern",
                 "標準",
@@ -350,62 +463,59 @@ fn groups(settings: &Settings) -> Vec<Group> {
                 "従来",
                 settings.appearance_style == AppearanceStyle::Classic,
             ),
-        ],
+        ]),
     );
-    let address = options(
-        Appearance,
+    let address = select(
         "show_full_url",
-        [
+        "URL の表示範囲",
+        &choices([
             ("0", "ホスト名のみ", !settings.show_full_url),
             ("1", "常に URL 全体", settings.show_full_url),
-        ],
+        ]),
     );
-    let mut zoom = String::from(r#"<div class="options">"#);
-    for step in ZOOM_STEPS {
-        let (state, check) = if step == settings.zoom {
-            (
-                r#" class="selected" aria-current="true""#,
-                r#"<span class="check" aria-hidden="true">✓</span>"#,
-            )
-        } else {
-            ("", "")
-        };
-        let _ = write!(
-            zoom,
-            r#"<a{state} href="hayate:settings?section=appearance&amp;zoom={step}">{check}{step}%</a>"#
-        );
-    }
-    zoom.push_str("</div>");
-    let tabs = options(
-        Tabs,
+    let zoom = select(
+        "zoom",
+        "既定のズーム",
+        &choices(
+            ZOOM_STEPS
+                .into_iter()
+                .map(|step| (step, format!("{step}%"), step == settings.zoom)),
+        ),
+    );
+    let tabs = select(
         "tab_bar_position",
-        TabBarPosition::OPTIONS
-            .iter()
-            .map(|&(position, key, label)| (key, label, settings.tab_bar_position == position)),
+        "タブバーの位置",
+        &choices(
+            TabBarPosition::OPTIONS
+                .iter()
+                .map(|&(position, key, label)| (key, label, settings.tab_bar_position == position)),
+        ),
     );
-    let bookmark_bar = options(
-        Tabs,
+    let bookmark_bar = select(
         "bookmarks_bar",
-        BookmarksBar::OPTIONS
-            .iter()
-            .map(|&(mode, key, label)| (key, label, settings.bookmarks_bar == mode)),
+        "表示する場所",
+        &choices(
+            BookmarksBar::OPTIONS
+                .iter()
+                .map(|&(mode, key, label)| (key, label, settings.bookmarks_bar == mode)),
+        ),
     );
-    let bookmark_density = options(
-        Tabs,
+    let bookmark_density = select(
         "bookmark_bar_compact",
-        [
+        "表示密度",
+        &choices([
             ("0", "標準", !settings.bookmark_bar_compact),
             ("1", "コンパクト", settings.bookmark_bar_compact),
-        ],
+        ]),
     );
-    let bookmark_width = options(
-        Tabs,
+    let bookmark_width = select(
         "bookmark_label_width",
-        [
+        "タイトルの幅",
+        &choices([
             ("16", "短め", settings.bookmark_label_width == 16),
             ("24", "標準", settings.bookmark_label_width == 24),
             ("36", "長め", settings.bookmark_label_width == 36),
-        ],
+        ]),
     );
     let discard = select(
         "discard_after_minutes",
@@ -436,7 +546,7 @@ fn groups(settings: &Settings) -> Vec<Group> {
     );
     let https = select(
         "https_only",
-        "HTTPS のみモード",
+        "暗号化された接続を使う（HTTPS）",
         &choices([
             ("0", "無効", !settings.https_only),
             ("1", "有効", settings.https_only),
@@ -482,35 +592,55 @@ fn groups(settings: &Settings) -> Vec<Group> {
                 .map(|&(engine, value, label)| (value, label, settings.search_engine == engine)),
         ),
     );
+    let method = select(
+        "hesearch_method",
+        "HeSearch の検索方式",
+        &choices([
+            (
+                "get",
+                "GET（公式の検索結果ページ）",
+                !settings.hesearch_post,
+            ),
+            (
+                "post",
+                "POST（検索語を URL に含めない）",
+                settings.hesearch_post,
+            ),
+        ]),
+    );
     let custom = input(
         "custom_search_url",
         "カスタム検索 URL",
-        settings.custom_search_url.as_deref().unwrap_or(""),
+        draft_search_url
+            .or(settings.custom_search_url.as_deref())
+            .unwrap_or(""),
         "https://example.com/search?q=%s",
         4096,
     );
-    let ai = options(
-        Browser,
+    let ai = select(
         "ai_sidebar",
-        [
+        "AI サイドバー",
+        &choices([
             ("0", "表示しない", !settings.ai_sidebar),
             ("1", "表示する", settings.ai_sidebar),
-        ],
+        ]),
     );
 
     vec![
-        Group { section: Appearance, id: "theme", title: "カラーテーマ", description: "ツールバー、タブ、設定ページの配色を切り替えます。", keywords: "ライト ダーク 従来 旧テーマ classic 明るい 暗い コントラスト theme dark light", body: format!("<h4>配色モード</h4>{theme}<h4>外観スタイル</h4>{style}") },
+        Group { section: Appearance, id: "theme", title: "カラーテーマ", description: "ツールバー、タブ、設定ページの配色を切り替えます。", keywords: "ライト ダーク 従来 旧テーマ classic 明るい 暗い コントラスト theme dark light", body: format!("{theme}{style}") },
+        Group { section: Appearance, id: "ui-font", title: "ブラウザーの文字", description: "タブ、メニュー、設定画面などに使うフォントです。ウェブサイトの書体は変更しません。", keywords: "フォント ゴシック 書体 日本語 OS Google Fonts", body: format!(r#"{font}<div id="font-picker">{family}<div id="font-options"></div><p class="note" id="font-note"></p></div><p class="font-preview" id="font-preview">表示サンプル　あいうえお 漢字 Aa 123</p>"#) },
         Group { section: Appearance, id: "address", title: "アドレスバーの表示", description: "通常時の URL 欄に表示する範囲を選びます。入力時は URL 全体が表示されます。", keywords: "URL ホスト名 アドレスバー フル表示", body: address },
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
         Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
-        Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("<h4>表示する場所</h4>{bookmark_bar}<h4>表示密度</h4>{bookmark_density}<h4>タイトル幅</h4>{bookmark_width}") },
-        Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。フォーム編集中、音声再生中、通信中、POST で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 新規タブ 事前起動 discard memory prewarm", body: form(Tabs, &format!("{discard}{limit}{prewarm}")) },
-        Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "HTTPS 接続を優先し、外部 SNS のコンテンツをページ内に表示するかを選びます。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: form(Privacy, &format!("{https}{embeds}")) },
+        Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("{bookmark_bar}{bookmark_density}{bookmark_width}") },
+        Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。入力中、音声再生中、通信中、フォーム送信で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 新規タブ 事前起動 discard memory prewarm", body: format!("{discard}{limit}{prewarm}") },
+        Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "通信を暗号化する設定と、外部 SNS の投稿をページに表示する設定です。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: format!("{https}{embeds}") },
         Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
-        Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: form(Language, &format!("{language}{zone}{platform}")) },
-        Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing カスタム 検索 URL search engine", body: form(Search, &format!(r#"{engine}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。空欄で保存すると DuckDuckGo に戻ります。</p>"#)) },
+        Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: format!("{language}{zone}{platform}") },
+        Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing HeSearch POST GET カスタム 検索 URL search engine", body: format!(r#"{engine}{method}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。例は入力欄に表示しています。空欄で保存すると DuckDuckGo に戻ります。</p>"#) },
+        Group { section: Browser, id: "setup", title: "セットアップ", description: "保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", keywords: "初回 ウィザード onboarding setup", body: r#"<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#.into() },
         Group { section: Browser, id: "ai", title: "AI サイドバー", description: "ツールバーに AI サイドバーを開くボタンを表示します。", keywords: "AI chatgpt sidebar サイドパネル", body: ai },
         Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
-        Group { section: Browser, id: "reset", title: "設定の初期化", description: "このプロファイルのブラウザー設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;reset=1">設定を初期化</a>"#.into() },
+        Group { section: Browser, id: "reset", title: "設定の初期化", description: "このブラウザーの設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;confirm_reset=1">設定を初期化…</a>"#.into() },
     ]
 }

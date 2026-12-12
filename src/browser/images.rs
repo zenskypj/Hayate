@@ -161,6 +161,39 @@ enum Descriptor {
     Width(f64),
 }
 
+pub(super) fn tab_icon_sources(document: &Document, page: &Url, base: &Url) -> Vec<Url> {
+    if !matches!(page.scheme(), "http" | "https") {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    for (_, node) in document.walk(Document::ROOT) {
+        if node.name() != Some("link")
+            || !node.attribute("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|value| value.eq_ignore_ascii_case("icon"))
+            })
+        {
+            continue;
+        }
+        if let Some(url) = node
+            .attribute("href")
+            .and_then(|href| image_address(base, href))
+            && !candidates.contains(&url)
+        {
+            candidates.push(url);
+            if candidates.len() == 3 {
+                break;
+            }
+        }
+    }
+    if let Ok(fallback) = page.join("/favicon.ico")
+        && !candidates.contains(&fallback)
+    {
+        candidates.push(fallback);
+    }
+    candidates
+}
+
 pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
     let source = source.trim();
     if source.is_empty() {

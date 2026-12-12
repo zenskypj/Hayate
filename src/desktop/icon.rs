@@ -42,6 +42,7 @@ pub(super) enum Icon {
     Previous,
     Refresh,
     Remove,
+    Search,
     Settings,
     Tab,
 }
@@ -75,6 +76,7 @@ impl Icon {
             Self::Previous => include_str!("../assets/material-symbols/keyboard_arrow_up.svg"),
             Self::Refresh => include_str!("../assets/material-symbols/refresh.svg"),
             Self::Remove => include_str!("../assets/material-symbols/remove.svg"),
+            Self::Search => include_str!("../assets/material-symbols/search.svg"),
             Self::Settings => include_str!("../assets/material-symbols/settings.svg"),
             Self::Tab => include_str!("../assets/material-symbols/tab.svg"),
         }

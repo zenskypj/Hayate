@@ -19,6 +19,11 @@ pub(super) struct Page {
     pub title: String,
 }
 
+pub(super) struct RemovedBookmark {
+    page: Page,
+    position: i64,
+}
+
 impl Page {
     pub(super) fn new(address: &str, title: &str) -> Option<Self> {
         let mut url = Url::parse(address).ok()?;
@@ -98,6 +103,17 @@ impl Library {
                 [],
             )?;
         }
+        let has_visit_count: bool = schema.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='visit_count')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_visit_count {
+            schema.execute(
+                "ALTER TABLE history ADD COLUMN visit_count INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
         schema.commit()?;
         Ok(Self(connection))
     }
@@ -107,9 +123,10 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO history(url, title, position, visited_at)
-             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history), CAST(strftime('%s','now') AS INTEGER))
-             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position, visited_at=excluded.visited_at",
+            "INSERT INTO history(url, title, position, visited_at, visit_count)
+             VALUES (?1, ?2, (SELECT ifnull(max(position), 0) + 1 FROM history), CAST(strftime('%s','now') AS INTEGER), 1)
+             ON CONFLICT(url) DO UPDATE SET title=excluded.title, position=excluded.position,
+                visited_at=excluded.visited_at, visit_count=MIN(history.visit_count + 1, 1000000)",
             params![page.url, page.title],
         )?;
         tx.execute(
@@ -121,12 +138,15 @@ impl Library {
         tx.commit()
     }
 
-    pub(super) fn toggle_bookmark(&mut self, page: &Page) -> rusqlite::Result<bool> {
+    pub(super) fn toggle_bookmark(
+        &mut self,
+        page: &Page,
+    ) -> rusqlite::Result<Option<RemovedBookmark>> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let added = tx.execute("DELETE FROM bookmarks WHERE url=?1", [&page.url])? == 0;
-        if added {
+        let removed = Self::take_bookmark(&tx, &page.url)?;
+        if removed.is_none() {
             tx.execute(
                 "INSERT INTO bookmarks(url, title, position)
                  VALUES (?1, ?2, (SELECT COALESCE(MAX(COALESCE(position, id)), 0) + 1 FROM bookmarks))",
@@ -134,7 +154,7 @@ impl Library {
             )?;
         }
         tx.commit()?;
-        Ok(added)
+        Ok(removed)
     }
 
     pub(super) fn bookmark_pages(&mut self, pages: &[Page]) -> rusqlite::Result<()> {
@@ -154,9 +174,37 @@ impl Library {
         tx.commit()
     }
 
-    pub(super) fn remove_bookmark(&self, url: &str) -> rusqlite::Result<()> {
-        self.0
-            .execute("DELETE FROM bookmarks WHERE url=?1", [url])?;
+    pub(super) fn remove_bookmark(&self, url: &str) -> rusqlite::Result<Option<RemovedBookmark>> {
+        Self::take_bookmark(&self.0, url)
+    }
+
+    fn take_bookmark(
+        connection: &Connection,
+        url: &str,
+    ) -> rusqlite::Result<Option<RemovedBookmark>> {
+        connection
+            .query_row(
+                "DELETE FROM bookmarks WHERE url=?1 RETURNING title, COALESCE(position, id)",
+                [url],
+                |row| {
+                    Ok(RemovedBookmark {
+                        page: Page {
+                            url: url.to_owned(),
+                            title: row.get(0)?,
+                        },
+                        position: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub(super) fn restore_bookmark(&self, bookmark: &RemovedBookmark) -> rusqlite::Result<()> {
+        self.0.execute(
+            "INSERT INTO bookmarks(url, title, position) VALUES (?1, ?2, ?3)
+             ON CONFLICT(url) DO NOTHING",
+            params![bookmark.page.url, bookmark.page.title, bookmark.position],
+        )?;
         Ok(())
     }
 
@@ -336,6 +384,39 @@ impl Library {
         Ok(())
     }
 
+    pub(super) fn address_candidates(&self) -> rusqlite::Result<Vec<Page>> {
+        // A recent visit or bookmark can outrank a stale URL with many visits.
+        let mut statement = self.0.prepare_cached(
+            "WITH candidates AS (
+                SELECT history.url, COALESCE(bookmarks.title, history.title) AS title, history.position,
+                       4 * MIN(history.visit_count, 12)
+                       + CASE
+                           WHEN history.visited_at >= unixepoch() - 86400 THEN 24
+                           WHEN history.visited_at >= unixepoch() - 604800 THEN 12
+                           WHEN history.visited_at >= unixepoch() - 2592000 THEN 6
+                           ELSE 0
+                         END
+                       + CASE WHEN bookmarks.id IS NULL THEN 0 ELSE 18 END AS score
+                FROM history LEFT JOIN bookmarks ON bookmarks.url = history.url
+                UNION ALL
+                SELECT bookmarks.url, bookmarks.title, 0, 18
+                FROM bookmarks WHERE NOT EXISTS (SELECT 1 FROM history WHERE history.url = bookmarks.url)
+             )
+             SELECT url, title FROM candidates ORDER BY score DESC, position DESC, url",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Page {
+                url: row.get(0)?,
+                title: row.get(1)?,
+            })
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|page| Page::new(&page.url, &page.title))
+            .collect())
+    }
+
     pub(super) fn entries(&self, bookmarks: bool) -> rusqlite::Result<Vec<Page>> {
         let sql = if bookmarks {
             "SELECT url, title FROM bookmarks ORDER BY COALESCE(position, id) DESC, id DESC"
@@ -360,6 +441,45 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_candidates_use_frequency_recency_and_saved_titles() {
+        let mut library = Library::open(None).unwrap();
+        let frequent = Page::new("https://example.test/frequent", "Frequent").unwrap();
+        let newest = Page::new("https://example.test/newest", "Newest").unwrap();
+        let saved = Page::new(&frequent.url, "Saved title").unwrap();
+        library
+            .bookmark_pages(std::slice::from_ref(&saved))
+            .unwrap();
+        for _ in 0..4 {
+            library.visit(&frequent).unwrap();
+        }
+        library.visit(&newest).unwrap();
+        assert_eq!(
+            library.address_candidates().unwrap(),
+            [saved.clone(), newest.clone()]
+        );
+        assert_eq!(library.entries(false).unwrap()[0], newest);
+        library.clear_history().unwrap();
+        assert_eq!(library.address_candidates().unwrap(), [saved]);
+    }
+
+    #[test]
+    fn undo_bookmark_removal_restores_title_and_position() {
+        let mut library = Library::open(None).unwrap();
+        let pages = [
+            Page::new("https://example.org/one", "One").unwrap(),
+            Page::new("https://example.org/two", "Custom title").unwrap(),
+            Page::new("https://example.org/three", "Three").unwrap(),
+        ];
+        library.bookmark_pages(&pages).unwrap();
+        let before = library.entries(true).unwrap();
+        let removed = library.remove_bookmark(&pages[1].url).unwrap().unwrap();
+        assert_eq!(library.entries(true).unwrap().len(), 2);
+        library.restore_bookmark(&removed).unwrap();
+        library.restore_bookmark(&removed).unwrap();
+        assert_eq!(library.entries(true).unwrap(), before);
+    }
 
     #[test]
     fn old_bookmarks_are_migrated_and_keep_drag_order_after_reopening() {
@@ -408,7 +528,7 @@ mod tests {
         let entries = library.entries(false).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].url, first.url);
-        assert!(library.toggle_bookmark(&last).unwrap());
+        assert!(library.toggle_bookmark(&last).unwrap().is_none());
         let renamed = Page::new(&last.url, "Saved title").unwrap();
         library.rename_bookmark(&renamed).unwrap();
         library.remove_history(&last.url).unwrap();
@@ -417,7 +537,7 @@ mod tests {
         library.clear_history().unwrap();
         assert!(library.entries(false).unwrap().is_empty());
         assert_eq!(library.entries(true).unwrap()[0].url, last.url);
-        assert!(!library.toggle_bookmark(&last).unwrap());
+        assert!(library.toggle_bookmark(&last).unwrap().is_some());
         assert!(library.entries(true).unwrap().is_empty());
     }
 
@@ -427,7 +547,7 @@ mod tests {
         let saved = Page::new("https://example.test/", "Saved title").unwrap();
         let duplicate = Page::new(&saved.url, "Current tab title").unwrap();
         let new = Page::new("https://example.test/other", "Other").unwrap();
-        assert!(library.toggle_bookmark(&saved).unwrap());
+        assert!(library.toggle_bookmark(&saved).unwrap().is_none());
         library.bookmark_pages(&[duplicate, new.clone()]).unwrap();
         assert_eq!(library.entries(true).unwrap(), [new, saved]);
     }

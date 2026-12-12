@@ -201,6 +201,8 @@ pub(super) fn prepare_installed_worker(bin: &Path, root: &Path, exe: &Path) -> i
     for name in [
         "fonts.conf",
         "NotoSansJP-Regular.otf",
+        "BIZUDPGothic-Regular.ttf",
+        "LINESeedJP-Regular.ttf",
         "NotoSansCJK-Chinese-Regular.ttc",
     ] {
         grant_worker_access(&fonts.join(name), &profile, FILE_GENERIC_READ)?;

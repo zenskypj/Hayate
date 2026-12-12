@@ -1,7 +1,7 @@
 html {
     background: var(--background);
     color: var(--text);
-    font-family: "Noto Sans JP", system-ui, sans-serif;
+    font-family: var(--ui-font);
     font-size: 15px;
     line-height: 1.65;
 }
@@ -116,17 +116,6 @@ h2 { margin: 0; font-size: 30px; line-height: 1.3; font-weight: 700; }
 .category-link { display: inline-block; margin-bottom: 6px; font-size: 13px; }
 .options { display: flex; gap: 8px; flex-wrap: wrap; }
 .options a, .action { display: inline-flex; align-items: center; gap: 6px; }
-.options a {
-    padding: 7px 13px;
-    border: 1px solid var(--field);
-    border-radius: 8px;
-    color: var(--text);
-    text-decoration: none;
-    white-space: nowrap;
-}
-.options a:hover { background: var(--hover); }
-.options .selected { border-color: var(--link); background: var(--selected); font-weight: 700; }
-.check { color: var(--link); }
 .field {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
@@ -166,3 +155,33 @@ h2 { margin: 0; font-size: 30px; line-height: 1.3; font-weight: 700; }
     .setting-card { padding: 15px; }
     .field { grid-template-columns: minmax(0, 1fr); }
 }
+
+.feedback { padding: 12px 16px; background: var(--selected); border: 1px solid var(--line); border-radius: 8px; }
+.reset-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.reset-actions .reset { font-weight: 700; }
+
+#settings-discard {
+    box-sizing: border-box;
+    position: fixed;
+    top: 12vh;
+    bottom: auto;
+    width: min(400px, 90vw);
+    height: 230px;
+    max-height: 75vh;
+    overflow: auto;
+    border: 1px solid var(--field);
+    border-radius: 14px;
+    padding: 20px;
+    color: var(--text);
+    background: var(--panel);
+}
+#settings-discard::backdrop { background: rgba(15, 25, 22, 0.52); }
+#settings-discard h2 { font-size: 22px; }
+#font-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#font-options button { background: var(--panel); color: var(--link); border-color: var(--line); padding: 5px 10px; }
+#font-options button:hover { background: var(--hover); }
+.font-preview { margin: 12px 0 0; background: var(--background); border-radius: 8px; padding: 12px; font-size: 18px; }
+
+.setup .workspace { display: block; max-width: 880px; }
+.setup aside, .setup .settings-header .search { display: none; }
+.setup #setup-progress { margin: 0; color: var(--muted); font-weight: 600; }

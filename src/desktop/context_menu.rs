@@ -281,8 +281,7 @@ extern "C" fn search_selected(_: *mut Widget, data: *mut c_void) {
             && !tab.selection.text.trim().is_empty()
         {
             let query: String = tab.selection.text.trim().chars().take(2048).collect();
-            let settings = crate::browser::settings::Settings::load();
-            state.create(settings.search_url(&query).into());
+            state.create(format!("?{query}"));
         }
         0
     });

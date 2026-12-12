@@ -385,6 +385,11 @@ impl Realm {
             ObjectKind::MutationObserver(value) | ObjectKind::PerformanceObserver(value) => {
                 mark.value(value)
             }
+            ObjectKind::PerformanceObserverEntryList(entries) => {
+                for entry in entries {
+                    mark.object(*entry);
+                }
+            }
             ObjectKind::MutationRecord(values) => {
                 for value in values.iter() {
                     mark.value(value);

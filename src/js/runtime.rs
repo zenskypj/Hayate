@@ -423,6 +423,7 @@ enum ObjectKind {
     FileReader(form::FileReader),
     FileReaderSync,
     PerformanceObserver(Value),
+    PerformanceObserverEntryList(Vec<ObjectId>),
     Notification,
     Capture(Box<media_capture::Object>),
     BroadcastChannel {

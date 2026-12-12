@@ -70,6 +70,14 @@ struct Timer {
 enum HostTask {
     AbortTimeout(ObjectId),
     FileRead(FileRead),
+    PerformanceObservers,
+}
+
+#[derive(Default)]
+pub(super) struct Observation {
+    pub(super) types: Vec<String>,
+    pub(super) records: Vec<(f64, ObjectId)>,
+    pub(super) single_type: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +89,8 @@ pub(super) struct Timers {
     nesting: u32,
     origin: Option<Instant>,
     marks: Vec<PerformanceEntry>,
+    pub(super) observers: BTreeMap<ObjectId, Observation>,
+    observer_task: bool,
     performance: Option<ObjectId>,
     legacy_timing: Option<ObjectId>,
     live_navigation: bool,
@@ -104,6 +114,7 @@ impl Timers {
         for task in self.host.values() {
             match task {
                 HostTask::AbortTimeout(signal) => mark.object(*signal),
+                HostTask::PerformanceObservers => {}
                 HostTask::FileRead(read) => {
                     mark.object(read.reader);
                     mark.value(&read.result);
@@ -112,6 +123,12 @@ impl Timers {
         }
         for id in [self.performance, self.legacy_timing].into_iter().flatten() {
             mark.object(id);
+        }
+        for (id, observation) in &self.observers {
+            mark.object(*id);
+            for (_, record) in &observation.records {
+                mark.object(*record);
+            }
         }
         for entry in &self.marks {
             mark.object(entry.object);
@@ -451,6 +468,7 @@ impl Realm {
                     start: time,
                     object,
                 });
+                self.queue_performance_entry("mark", time, object);
                 Ok(Value::Object(object))
             }
             PerformanceMethod::Measure => {
@@ -567,6 +585,7 @@ impl Realm {
                     start,
                     object,
                 });
+                self.queue_performance_entry("measure", start, object);
                 Ok(Value::Object(object))
             }
             PerformanceMethod::ToJson => {
@@ -617,6 +636,68 @@ impl Realm {
                     .collect::<Vec<_>>();
                 entries.sort_by(|left, right| left.0.total_cmp(&right.0));
                 self.array_values(entries.into_iter().map(|(_, object)| Value::Object(object)))
+            }
+        }
+    }
+
+    pub(super) fn buffered_performance_entries(&self, kind: &str) -> Vec<(f64, ObjectId)> {
+        self.timers
+            .marks
+            .iter()
+            .filter(|entry| entry.entry_type == kind)
+            .map(|entry| (entry.start, entry.object))
+            .collect()
+    }
+
+    fn queue_performance_entry(&mut self, kind: &str, start: f64, object: ObjectId) {
+        for observer in self.timers.observers.values_mut() {
+            if observer.types.iter().any(|entry| entry == kind) && observer.records.len() < 1024 {
+                observer.records.push((start, object));
+            }
+        }
+        self.schedule_performance_observers();
+    }
+
+    pub(super) fn schedule_performance_observers(&mut self) {
+        if !self.timers.observer_task
+            && self
+                .timers
+                .observers
+                .values()
+                .any(|observer| !observer.records.is_empty())
+        {
+            self.timers.observer_task = true;
+            self.timers.order = self.timers.order.wrapping_add(1);
+            self.timers.host.insert(
+                (Instant::now(), self.timers.order),
+                HostTask::PerformanceObservers,
+            );
+        }
+    }
+
+    fn deliver_performance_observers(&mut self) {
+        self.timers.observer_task = false;
+        let observers: Vec<_> = self.timers.observers.keys().copied().collect();
+        for observer in observers {
+            let Some(observation) = self.timers.observers.get_mut(&observer) else {
+                continue;
+            };
+            if observation.records.is_empty() {
+                continue;
+            }
+            let records = std::mem::take(&mut observation.records);
+            self.gc_protect(Value::Object(observer));
+            for (_, record) in &records {
+                self.gc_protect(Value::Object(*record));
+            }
+            let outcome = self.deliver_performance_observer(observer, records);
+            if let Err(fault) = outcome {
+                let error = self.public_error(fault);
+                if let Some(dom) = &mut self.dom {
+                    dom.errors.push(error);
+                } else {
+                    self.workers.report_errors(vec![error]);
+                }
             }
         }
     }
@@ -766,6 +847,10 @@ impl Realm {
             let root = self.gc_root_mark();
             self.reset_budget();
             let outcome = match task {
+                HostTask::PerformanceObservers => {
+                    self.deliver_performance_observers();
+                    Ok(())
+                }
                 HostTask::AbortTimeout(signal) => {
                     self.gc_protect(Value::Object(signal));
                     self.abort_timeout(signal)

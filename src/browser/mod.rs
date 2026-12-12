@@ -11,6 +11,7 @@ mod embed_policy;
 mod encoding;
 pub(crate) mod fetch;
 mod frames;
+pub(crate) mod hesearch;
 mod https;
 mod images;
 mod inline_frames;
@@ -163,25 +164,36 @@ pub fn address(input: &str) -> Result<Url, LoadError> {
 }
 
 pub(crate) fn address_with_search(input: &str, preferences: &Settings) -> Result<Url, LoadError> {
+    resolve_address(input, |query| preferences.search_url(query)).map(|(url, _)| url)
+}
+
+pub(crate) fn resolve_address(
+    input: &str,
+    search: impl FnOnce(&str) -> Url,
+) -> Result<(Url, Option<&str>), LoadError> {
     let input = input.trim();
     if input.is_empty() || input == HOME {
-        return Ok(home_url());
+        return Ok((home_url(), None));
     }
     if let Some(query) = input.strip_prefix('?') {
-        return Ok(preferences.search_url(query.trim()));
+        let query = query.trim();
+        return Ok((search(query), Some(query)));
     }
     let lower = input.to_ascii_lowercase();
     // Normalize legacy browser addresses only at the address input boundary.
     // The existing allowlist still validates the resulting internal URL.
     if lower.starts_with("kaze:") {
         let input = format!("hayate:{}", &input[5..]);
-        return validate(Url::parse(&input).map_err(|_| LoadError::InvalidAddress)?);
+        return validate(Url::parse(&input).map_err(|_| LoadError::InvalidAddress)?)
+            .map(|url| (url, None));
     }
     if lower.starts_with("hayate:") {
-        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
+        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?)
+            .map(|url| (url, None));
     }
     if lower.starts_with("http:") || lower.starts_with("https:") {
-        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?);
+        return validate(Url::parse(input).map_err(|_| LoadError::InvalidAddress)?)
+            .map(|url| (url, None));
     }
     let candidate = input.split(['/', '?', '#']).next().unwrap_or("");
     let host_label = candidate
@@ -196,13 +208,13 @@ pub(crate) fn address_with_search(input: &str, preferences: &Settings) -> Result
     {
         let scheme = if looks_local { "http" } else { "https" };
         if let Ok(url) = Url::parse(&format!("{scheme}://{input}")) {
-            return validate(url);
+            return validate(url).map(|url| (url, None));
         }
     }
     if let Ok(url) = Url::parse(input) {
-        return validate(url);
+        return validate(url).map(|url| (url, None));
     }
-    Ok(preferences.search_url(input))
+    Ok((search(input), Some(input)))
 }
 
 fn home_url() -> Url {
@@ -327,13 +339,114 @@ impl Page {
     }
 
     fn settings(mut url: Url, trusted: bool) -> Self {
-        let view = internal::SettingsView::from_url(&url);
+        let mut view = internal::SettingsView::from_url(&url);
         let mut settings = Settings::load();
-        if trusted && url.query().is_some_and(|query| settings.apply_query(query)) {
-            settings.save();
+        if trusted {
+            let reset = url.query_pairs().any(|(key, _)| key == "reset");
+            let confirmed = url
+                .query_pairs()
+                .any(|(key, value)| key == "confirmed" && value == "1");
+            let submitted = url
+                .query_pairs()
+                .any(|(key, value)| key == "save" && value == "1");
+            let invalid_search = url.query_pairs().find_map(|(key, value)| {
+                (key == "custom_search_url"
+                    && !value.trim().is_empty()
+                    && settings::custom_search_template(value.trim()).is_none())
+                .then(|| value.chars().take(4096).collect::<String>())
+            });
+            if (!reset || confirmed)
+                && let Some(query) = url.query()
+            {
+                let mut updated = settings.clone();
+                let changed = updated.apply_query(query);
+                if let Some(invalid_search) = invalid_search {
+                    if url
+                        .query_pairs()
+                        .any(|(key, value)| key == "search_engine" && value == "custom")
+                    {
+                        updated.search_engine = settings::SearchEngine::Custom;
+                    }
+                    view.draft = Some(updated);
+                    view.draft_search_url = Some(invalid_search);
+                    view.feedback = Some(
+                        "カスタム検索 URL の形式を確認してください。入力した設定は未保存です。",
+                    );
+                } else if (updated.ui_font != settings.ui_font
+                    || (submitted && url.query_pairs().any(|(k, _)| k == "ui_font")))
+                    && let Err(message) = updated.ui_font.prepare()
+                {
+                    view.draft = Some(updated);
+                    view.feedback = Some(message);
+                } else if changed {
+                    match updated.try_save() {
+                        Ok(()) => {
+                            settings = updated;
+                            view.feedback = Some(if reset {
+                                "設定を初期化しました。"
+                            } else {
+                                "変更を保存しました。"
+                            });
+                        }
+                        Err(_) => {
+                            if submitted {
+                                view.draft = Some(updated);
+                            }
+                            view.feedback = Some("設定を保存できませんでした。");
+                        }
+                    }
+                } else if reset {
+                    view.feedback = Some("設定はすでに既定値です。");
+                } else if submitted {
+                    view.feedback = Some("保存する変更はありません。");
+                }
+            }
         }
+        view.setup_finished = trusted
+            && url
+                .query_pairs()
+                .any(|(k, v)| k == "setup_done" && v == "1")
+            && view.setup
+            && view.draft.is_none()
+            && settings.setup_complete;
         view.set_url(&mut url);
         Self::internal(url, view.html(&settings))
+    }
+
+    pub(crate) fn settings_changed(&self) -> bool {
+        use crate::html::forms;
+        if !is_settings(&self.url) {
+            return false;
+        }
+        let doc = self.document();
+        let Some(form) = doc.element_by_id("settings-edit") else {
+            return false;
+        };
+        if doc.node(form).attribute("data-unsaved").is_some() {
+            return true;
+        }
+        if !self.forms().has_unsaved_changes() {
+            return false;
+        }
+        forms::listed_controls(doc, form).any(|id| {
+            let node = doc.node(id);
+            if forms::is_html(node, "select") {
+                let options = forms::select_options(doc, id);
+                self.forms().selection(doc, id, &options)
+                    != forms::initially_selected(doc, id, &options)
+            } else {
+                forms::input(node) == Some(forms::Input::Text)
+                    && self.forms().value(doc, id) != node.attribute("value").unwrap_or("")
+            }
+        })
+    }
+
+    pub(crate) fn settings_discards_dialog_open(&self) -> bool {
+        is_settings(&self.url)
+            && self
+                .document()
+                .element_by_id("settings-discard")
+                .is_some_and(|id| self.document().node(id).attribute("open").is_some())
     }
 
     fn internal(url: Url, source: String) -> Self {
@@ -621,6 +734,10 @@ impl Page {
 
     pub(crate) fn has_click_handler(&self, id: NodeId) -> bool {
         self.document.has_click_handler(id)
+    }
+
+    pub(crate) fn tab_icon(&self) -> Option<Vec<u8>> {
+        self.resources.images.get(&Document::ROOT)?.tab_icon_rgba()
     }
 
     pub(crate) fn image_url(&self, id: NodeId) -> Option<Url> {
@@ -1111,6 +1228,7 @@ impl Network {
         } else {
             Kind::Document
         };
+        let he_results = hesearch::matches_post(&url, post.as_ref());
         let attempted = url.clone();
         let fetch_started = Instant::now();
         let opened = match loading.open(url, kind, secure, post, allow_downloads, None) {
@@ -1165,6 +1283,7 @@ impl Network {
         // The policy applies to the frame navigation, not to its own resources.
         loading.frame = None;
         if allow_downloads
+            && !he_results
             && (200..300).contains(&opened.status)
             && !matches!(opened.status, 204..=206)
         {
@@ -1187,6 +1306,15 @@ impl Network {
             }
         }
         let response = loading.read(opened)?;
+        if he_results {
+            let settings = self.preferences();
+            let markup = hesearch::results(&response, &settings);
+            let mut page = Page::internal(response.url, markup);
+            page.status = Some(response.status);
+            page.posted = true;
+            page.preferences = settings;
+            return Ok(BrowseResult::Page(page));
+        }
         let timing = crate::js::NavigationTiming {
             origin: navigation_started,
             fetch_start: fetch_started,
@@ -2127,7 +2255,7 @@ impl<'a> Load<'a> {
             if matches!(status, 301 | 302 | 303 | 307 | 308)
                 && let Some(location) = response.headers().get("Location")
             {
-                if redirects == 8 {
+                if redirects == 8 || hesearch::matches_post(&url, post.as_ref()) {
                     return Err(LoadError::Redirect);
                 }
                 let location = location.to_str().map_err(|_| LoadError::Redirect)?;
@@ -2313,6 +2441,18 @@ impl<'a> Load<'a> {
                 Some((id, source))
             })
             .collect::<Vec<_>>();
+        if load_images && self.network.progressive_images {
+            let icons = images::tab_icon_sources(document, url, &base)
+                .into_iter()
+                .filter(|icon| self.request_allowed(icon, "image", "GET"))
+                .collect::<Vec<_>>();
+            if !icons.is_empty() {
+                pending.push((
+                    Document::ROOT,
+                    AssetSource::Image(icons, referrer::Policy::None),
+                ));
+            }
+        }
         // The cascade still follows document order. Reserve the request budget
         // for stylesheets before fetching images that precede them in the DOM.
         pending.sort_by_key(|(_, source)| {
@@ -2683,7 +2823,10 @@ mod loading_tests {
                 .unwrap();
             stream.read(&mut [0; 4096]).unwrap();
             let body = concat!(
-                r#"<!doctype html><img id="photo" src="data:image/svg+xml,"#,
+                r#"<!doctype html><link rel="shortcut icon" href="data:image/svg+xml,"#,
+                "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%3E",
+                "%3Crect%20width='16'%20height='16'%20fill='red'/%3E%3C/svg%3E",
+                r#""><img id="photo" src="data:image/svg+xml,"#,
                 "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/%3E",
                 r#"">"#,
             );
@@ -2712,6 +2855,9 @@ mod loading_tests {
         assert!(!page.has_pending_images());
         let image = &page.resources.images[&photo];
         assert_eq!((image.width, image.height), (20, 10));
+        let icon = page.tab_icon().expect("declared favicon");
+        assert_eq!(icon.len(), 16 * 16 * 4);
+        assert_eq!(&icon[..4], &[255, 0, 0, 255]);
     }
 
     #[test]

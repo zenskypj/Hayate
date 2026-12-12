@@ -28,15 +28,15 @@ impl Widgets {
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             let strip = gtk_box_new(BOX_HORIZONTAL, 0);
             let add_button = Icon::Add.button(c"新しいタブ (Ctrl+T)");
-            let search_button = Icon::Next.button(c"タブを検索 (Ctrl+Shift+A)");
+            let search_button = Icon::Search.button(c"タブを検索 (Ctrl+Shift+A)");
             gtk_widget_set_name(bar, c"hayate-tabs".as_ptr());
             gtk_widget_set_name(scroll, c"hayate-tab-strip".as_ptr());
             gtk_widget_set_name(add_button, c"hayate-new-tab".as_ptr());
             style_class(search_button, c"hayate-tool-button");
             gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
-            gtk_box_pack_start(strip, add_button, 0, 0, 0);
             gtk_container_add(scroll, strip);
             gtk_box_pack_start(bar, scroll, 1, 1, 0);
+            gtk_box_pack_start(bar, add_button, 0, 0, 0);
             gtk_box_pack_start(bar, search_button, 0, 0, 0);
             gtk_box_pack_start(title_slot, bar, 1, 1, 0);
             gtk_box_pack_start(title_slot, drag_space, 0, 0, 0);
@@ -75,12 +75,9 @@ impl Widgets {
                 let style = gtk_widget_get_style_context(self.bar);
                 if vertical {
                     gtk_style_context_add_class(style, c"vertical-tabs".as_ptr());
-                    // Keep the button below the scrolling tabs and above tab search.
-                    move_to(self.add_button, self.bar, 0, 1);
                     move_to(self.bar, self.content, 0, 0);
                 } else {
                     gtk_style_context_remove_class(style, c"vertical-tabs".as_ptr());
-                    move_to(self.add_button, self.strip, 0, -1);
                     move_to(self.bar, self.title_slot, 1, 0);
                 }
             }

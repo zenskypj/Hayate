@@ -1,4 +1,4 @@
-//! Native dialogs keep the decrypted vault scoped to one visit to the manager.
+//! Hayate dialogs keep the decrypted vault scoped to one visit to the manager.
 
 use std::{
     cell::RefCell,
@@ -556,7 +556,7 @@ fn read_import_clipboard(window: *mut Widget) -> Result<Zeroizing<String>> {
 }
 
 extern "C" fn activate_row(_list: *mut Widget, _row: *mut Widget, dialog: *mut Widget) {
-    unsafe { gtk_dialog_response(dialog, EDIT) };
+    unsafe { super::modal::respond(dialog, EDIT) };
 }
 
 fn prompt_device(parent: *mut Widget, registering: bool) -> Option<Zeroizing<String>> {
@@ -698,7 +698,7 @@ fn item_actions(
         &credential.login
     });
     dialog.button(c"戻る", CLOSE);
-    dialog.button(c"削除", DELETE);
+    dialog.destructive(c"削除", DELETE);
     dialog.button(c"編集・表示", EDIT);
     if !credential.login.is_empty() {
         dialog.button(c"ID をコピー", COPY_LOGIN);
@@ -741,7 +741,7 @@ fn item_actions(
             let confirm = Dialog::new(parent.widget, c"保存項目を削除");
             confirm.label("このログイン情報を保管庫から削除します。");
             confirm.button(c"キャンセル", CLOSE);
-            confirm.button(c"削除", OK);
+            confirm.destructive(c"削除", OK);
             if confirm.run() == OK
                 && let Err(error) = vault.delete(item)
             {
@@ -845,30 +845,31 @@ fn message(parent: *mut Widget, message: &str) {
     dialog.run();
 }
 
-struct Dialog {
-    widget: *mut Widget,
-    content: *mut Widget,
+struct Dialog(super::modal::Dialog);
+
+impl std::ops::Deref for Dialog {
+    type Target = super::modal::Dialog;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Dialog {
     fn new(parent: *mut Widget, title: &CStr) -> Self {
+        let dialog = Self(super::modal::Dialog::new(parent, title));
         unsafe {
-            let widget = gtk_dialog_new();
-            gtk_window_set_title(widget, title.as_ptr());
-            gtk_window_set_transient_for(widget, parent);
-            gtk_window_set_modal(widget, 1);
-            gtk_window_set_default_size(widget, 440, -1);
-            let content = gtk_dialog_get_content_area(widget);
-            gtk_widget_set_margin_start(content, 14);
-            gtk_widget_set_margin_end(content, 14);
-            gtk_widget_set_margin_top(content, 12);
-            Self { widget, content }
+            gtk_widget_set_margin_start(dialog.content, 16);
+            gtk_widget_set_margin_end(dialog.content, 16);
+            gtk_widget_set_margin_top(dialog.content, 12);
+            gtk_widget_set_margin_bottom(dialog.content, 12);
         }
+        dialog
     }
 
     fn label(&self, value: &str) -> *mut Widget {
         unsafe {
             let widget = gtk_label_new(ctext(value).as_ptr());
+            gtk_label_set_max_width_chars(widget, 48);
             gtk_label_set_xalign(widget, 0.0);
             gtk_label_set_line_wrap(widget, 1);
             gtk_box_pack_start(self.content, widget, 0, 0, 4);
@@ -892,21 +893,6 @@ impl Dialog {
             gtk_entry_set_text(widget, terminated.as_ptr().cast());
             gtk_box_pack_start(self.content, widget, 0, 0, 3);
             widget
-        }
-    }
-
-    fn button(&self, label: &CStr, response: c_int) -> *mut Widget {
-        unsafe { gtk_dialog_add_button(self.widget, label.as_ptr(), response) }
-    }
-
-    fn default(&self, response: c_int) {
-        unsafe { gtk_dialog_set_default_response(self.widget, response) };
-    }
-
-    fn run(&self) -> c_int {
-        unsafe {
-            gtk_widget_show_all(self.widget);
-            gtk_dialog_run(self.widget)
         }
     }
 }

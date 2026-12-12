@@ -24,6 +24,7 @@ pub enum AppearanceStyle {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub ui_font: crate::fonts::ui::UiFont,
     pub appearance_style: AppearanceStyle,
     pub show_full_url: bool,
     pub tab_bar_position: TabBarPosition,
@@ -41,6 +42,8 @@ pub struct Settings {
     pub bookmark_bar_compact: bool,
     pub bookmark_label_width: u16,
     pub search_engine: SearchEngine,
+    pub hesearch_post: bool,
+    pub setup_complete: bool,
     pub custom_search_url: Option<String>,
 }
 
@@ -120,11 +123,12 @@ pub enum SearchEngine {
     Brave,
     Ecosia,
     Wikipedia,
+    HeSearch,
     Custom,
 }
 
 impl SearchEngine {
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 8] = [
+    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 9] = [
         (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
         (Self::Google, "google", "Google"),
         (Self::Bing, "bing", "Bing"),
@@ -132,6 +136,7 @@ impl SearchEngine {
         (Self::Brave, "brave", "Brave Search"),
         (Self::Ecosia, "ecosia", "Ecosia"),
         (Self::Wikipedia, "wikipedia", "Wikipedia（日本語）"),
+        (Self::HeSearch, "hesearch", "HeSearch"),
         (Self::Custom, "custom", "カスタム"),
     ];
 
@@ -143,6 +148,7 @@ impl SearchEngine {
             Self::YahooJapan => ("https://search.yahoo.co.jp/search", "p"),
             Self::Brave => ("https://search.brave.com/search", "q"),
             Self::Ecosia => ("https://www.ecosia.org/search", "q"),
+            Self::HeSearch => ("https://makingsquare.com/", "q"),
             Self::Wikipedia => ("https://ja.wikipedia.org/w/index.php", "search"),
         };
         let mut url = url::Url::parse(endpoint).unwrap();
@@ -153,7 +159,7 @@ impl SearchEngine {
 
 // A placeholder is supported only inside a query parameter value, so search
 // terms cannot change the scheme, authority, path, fragment, or parameter names.
-fn custom_search_template(value: &str) -> Option<String> {
+pub(super) fn custom_search_template(value: &str) -> Option<String> {
     let value = value.trim();
     if value.len() > 4096
         || value.matches("%s").count() != 1
@@ -342,6 +348,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Light,
+            ui_font: Default::default(),
             appearance_style: AppearanceStyle::Modern,
             show_full_url: false,
             tab_bar_position: TabBarPosition::Top,
@@ -359,6 +366,8 @@ impl Default for Settings {
             bookmark_bar_compact: false,
             bookmark_label_width: 24,
             search_engine: SearchEngine::default(),
+            hesearch_post: false,
+            setup_complete: false,
             custom_search_url: None,
         }
     }
@@ -381,16 +390,23 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let Some(path) = Self::path() else { return };
+        let _ = self.try_save();
+    }
+
+    pub(super) fn try_save(&self) -> std::io::Result<()> {
+        let path =
+            Self::path().ok_or_else(|| std::io::Error::other("settings path unavailable"))?;
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
-            let temporary = path.with_extension("json.tmp");
-            if fs::write(&temporary, bytes).is_ok() {
-                let _ = fs::rename(&temporary, &path);
-            }
-        }
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("settings directory unavailable"))?;
+        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+        std::io::Write::write_all(&mut temporary, &bytes)?;
+        temporary.persist(path).map_err(|error| error.error)?;
+        Ok(())
     }
 
     pub fn path() -> Option<PathBuf> {
@@ -401,6 +417,19 @@ impl Settings {
         let previous = self.clone();
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             match key.as_ref() {
+                "ui_font"
+                    if matches!(
+                        value.as_ref(),
+                        "noto" | "system" | "local" | "google" | "biz" | "line"
+                    ) =>
+                {
+                    self.ui_font.source = if value == "noto" {
+                        String::new()
+                    } else {
+                        value.into_owned()
+                    };
+                }
+                "ui_font_family" => self.ui_font.family = value.trim().chars().take(96).collect(),
                 "theme" => {
                     let theme = match value.as_ref() {
                         "light" => Theme::Light,
@@ -495,6 +524,10 @@ impl Settings {
                         self.bookmark_label_width = width;
                     }
                 }
+                "hesearch_method" if matches!(value.as_ref(), "get" | "post") => {
+                    self.hesearch_post = value == "post"
+                }
+                "setup_done" if value == "1" => self.setup_complete = true,
                 "search_engine" => {
                     if let Some((engine, _, _)) = SearchEngine::OPTIONS
                         .iter()
@@ -511,7 +544,10 @@ impl Settings {
                     }
                 }
                 "reset" if value == "1" => {
-                    let defaults = Self::default();
+                    let defaults = Self {
+                        setup_complete: self.setup_complete,
+                        ..Self::default()
+                    };
                     *self = defaults;
                 }
                 _ => {}
@@ -524,6 +560,9 @@ impl Settings {
     }
 
     fn normalize(&mut self) {
+        if !matches!(self.ui_font.key(), "local" | "google") {
+            self.ui_font.family.clear();
+        }
         self.tab_limit = self.tab_limit.clamp(12, 256);
         if !matches!(self.discard_after_minutes, 0 | 5 | 15 | 30 | 60) {
             self.discard_after_minutes = 0;

@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 11;
+const PROTOCOL: u32 = 12;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -103,10 +103,10 @@ enum Reply {
     TabClosed {
         tab: u64,
     },
-    Paint {
+    PaintError {
         tab: u64,
         sequence: u64,
-        tile: Result<Tile, String>,
+        error: String,
     },
     Download {
         id: u64,
@@ -135,13 +135,26 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn read_packet<T: DeserializeOwned>(input: &mut impl Read, limit: usize) -> io::Result<Option<T>> {
+fn packet_size(input: &mut impl Read) -> io::Result<Option<usize>> {
     let mut header = [0; 4];
     if input.read(&mut header[..1])? == 0 {
         return Ok(None);
     }
     input.read_exact(&mut header[1..])?;
-    let bytes = u32::from_le_bytes(header) as usize;
+    Ok(Some(u32::from_le_bytes(header) as usize))
+}
+
+fn read_packet<T: DeserializeOwned>(input: &mut impl Read, limit: usize) -> io::Result<Option<T>> {
+    packet_size(input)?
+        .map(|size| read_json(input, size, limit))
+        .transpose()
+}
+
+fn read_json<T: DeserializeOwned>(
+    input: &mut impl Read,
+    bytes: usize,
+    limit: usize,
+) -> io::Result<T> {
     if bytes == 0 || bytes > limit {
         return Err(invalid("invalid engine message size"));
     }
@@ -151,9 +164,7 @@ fn read_packet<T: DeserializeOwned>(input: &mut impl Read, limit: usize) -> io::
     if packet.len() != bytes {
         return Err(invalid("truncated engine message"));
     }
-    serde_json::from_slice(&packet)
-        .map(Some)
-        .map_err(io::Error::other)
+    serde_json::from_slice(&packet).map_err(io::Error::other)
 }
 
 fn write_packet<T: Serialize>(output: &mut impl Write, value: &T, limit: usize) -> io::Result<()> {
@@ -164,6 +175,78 @@ fn write_packet<T: Serialize>(output: &mut impl Write, value: &T, limit: usize) 
     output.write_all(&(packet.len() as u32).to_le_bytes())?;
     output.write_all(&packet)?;
     output.flush()
+}
+
+// A zero-length JSON prefix selects a binary viewport packet. The byte
+// count is derived from bounded dimensions before we allocate the buffer.
+fn read_view(input: &mut impl Read) -> io::Result<Option<IncomingView>> {
+    let Some(size) = packet_size(input)? else {
+        return Ok(None);
+    };
+    if size != 0 {
+        return read_json(input, size, VIEW_LIMIT)
+            .map(IncomingView::Json)
+            .map(Some);
+    }
+    let mut header = [0u8; 32];
+    input.read_exact(&mut header)?;
+    let number = |index| u64::from_le_bytes(header[index..index + 8].try_into().unwrap());
+    let tab = number(0);
+    let sequence = number(8);
+    let width = i32::from_le_bytes(header[16..20].try_into().unwrap());
+    let height = i32::from_le_bytes(header[20..24].try_into().unwrap());
+    let top = f64::from_bits(number(24));
+    let size = tile_size(width, height, top)?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(size).map_err(io::Error::other)?;
+    pixels.resize(size, 0);
+    input.read_exact(&mut pixels)?;
+    Ok(Some(IncomingView::Paint {
+        tab,
+        sequence,
+        tile: Tile {
+            width,
+            height,
+            top,
+            pixels,
+        },
+    }))
+}
+
+fn tile_size(width: i32, height: i32, top: f64) -> io::Result<usize> {
+    if width <= 0 || height <= 0 || !top.is_finite() || top < 0.0 {
+        return Err(invalid("invalid viewport tile geometry"));
+    }
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if pixels > crate::raster::MAX_TILE_PIXELS {
+        return Err(invalid("viewport tile exceeds its limit"));
+    }
+    Ok(pixels * 4)
+}
+
+fn write_view_tile(
+    output: &mut impl Write,
+    tab: u64,
+    sequence: u64,
+    tile: &Tile,
+) -> io::Result<()> {
+    if tile_size(tile.width, tile.height, tile.top)? != tile.pixels.len() {
+        return Err(invalid("invalid viewport tile byte count"));
+    }
+    let mut header = [0u8; 36];
+    header[4..12].copy_from_slice(&tab.to_le_bytes());
+    header[12..20].copy_from_slice(&sequence.to_le_bytes());
+    header[20..24].copy_from_slice(&tile.width.to_le_bytes());
+    header[24..28].copy_from_slice(&tile.height.to_le_bytes());
+    header[28..36].copy_from_slice(&tile.top.to_le_bytes());
+    output.write_all(&header)?;
+    output.write_all(&tile.pixels)?;
+    output.flush()
+}
+
+enum IncomingView {
+    Json(Reply),
+    Paint { tab: u64, sequence: u64, tile: Tile },
 }
 
 #[derive(Default)]
@@ -359,8 +442,17 @@ impl Client {
                 );
                 let _ = ready.send(reply);
                 if online {
-                    while let Ok(Some(message)) = read_packet(&mut input, VIEW_LIMIT) {
-                        dispatch(&receiver, &process, message);
+                    while let Ok(Some(message)) = read_view(&mut input) {
+                        match message {
+                            IncomingView::Json(reply) => dispatch(&receiver, &process, reply),
+                            IncomingView::Paint {
+                                tab,
+                                sequence,
+                                tile,
+                            } => {
+                                deliver_paint(&receiver, tab, sequence, Ok(tile));
+                            }
+                        }
                     }
                 }
                 receiver.close();
@@ -501,6 +593,17 @@ impl Drop for Tab {
     }
 }
 
+fn deliver_paint(connection: &Connection, tab: u64, sequence: u64, tile: Result<Tile, String>) {
+    let sender = connection
+        .mail
+        .lock()
+        .ok()
+        .and_then(|mail| mail.tabs.get(&tab).cloned());
+    if let Some(sender) = sender {
+        let _ = sender.send(Update::Paint { sequence, tile });
+    }
+}
+
 fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply: Reply) {
     match reply {
         Reply::Storage {
@@ -550,19 +653,12 @@ fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply
                 let _ = connection.send(Request::DropDownload { id });
             }
         }
-        Reply::Paint {
+        Reply::PaintError {
             tab,
             sequence,
-            tile,
+            error,
         } => {
-            let sender = connection
-                .mail
-                .lock()
-                .ok()
-                .and_then(|mail| mail.tabs.get(&tab).cloned());
-            if let Some(sender) = sender {
-                let _ = sender.send(Update::Paint { sequence, tile });
-            }
+            deliver_paint(connection, tab, sequence, Err(error));
         }
         Reply::TabClosed { tab } => {
             if let Ok(mut mail) = connection.mail.lock() {
@@ -921,17 +1017,24 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                         )
                                         .map_err(|error| error.to_string())
                                 });
-                            if reply(
-                                &paint_output,
-                                Reply::Paint {
-                                    tab,
-                                    sequence: request.sequence,
-                                    tile,
-                                },
-                                VIEW_LIMIT,
-                            )
-                            .is_err()
-                            {
+                            let sent = match tile {
+                                Ok(tile) => paint_output
+                                    .lock()
+                                    .map_err(|_| unavailable())
+                                    .and_then(|mut output| {
+                                        write_view_tile(&mut *output, tab, request.sequence, &tile)
+                                    }),
+                                Err(error) => reply(
+                                    &paint_output,
+                                    Reply::PaintError {
+                                        tab,
+                                        sequence: request.sequence,
+                                        error,
+                                    },
+                                    VIEW_LIMIT,
+                                ),
+                            };
+                            if sent.is_err() {
                                 break;
                             }
                         }
@@ -1316,5 +1419,46 @@ with open(received,'wb') as output:
 
         tab.cancel();
         assert!(next.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod viewport_wire_tests {
+    use super::*;
+
+    #[test]
+    fn binary_viewport_preserves_pixels_and_packet_boundaries() {
+        let tile = Tile {
+            width: 2,
+            height: 1,
+            top: 31.5,
+            pixels: vec![0, 1, 2, 255, 0, 255, 2, 253],
+        };
+        let mut bytes = Vec::new();
+        write_view_tile(&mut bytes, 8, 17, &tile).unwrap();
+        assert_eq!(bytes.len(), 36 + tile.pixels.len());
+        write_packet(&mut bytes, &Reply::TabClosed { tab: 8 }, VIEW_LIMIT).unwrap();
+        let mut input = bytes.as_slice();
+        let Some(IncomingView::Paint {
+            tab: 8,
+            sequence: 17,
+            tile: decoded,
+        }) = read_view(&mut input).unwrap()
+        else {
+            panic!("missing viewport packet")
+        };
+        assert_eq!((decoded.width, decoded.height, decoded.top), (2, 1, 31.5));
+        assert_eq!(decoded.pixels, tile.pixels);
+        assert!(matches!(
+            read_view(&mut input).unwrap(),
+            Some(IncomingView::Json(Reply::TabClosed { tab: 8 }))
+        ));
+        assert!(read_view(&mut input).unwrap().is_none());
+        assert!(read_view(&mut &bytes[..40]).is_err());
+        bytes[20..24].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert_eq!(
+            read_view(&mut bytes.as_slice()).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

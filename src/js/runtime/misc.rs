@@ -13,6 +13,9 @@ pub(super) enum Method {
     Observe,
     Disconnect,
     TakeRecords,
+    GetObserverEntries,
+    GetObserverEntriesByName,
+    GetObserverEntriesByType,
     Notification,
     RequestPermission,
     NotificationPermission,
@@ -50,6 +53,14 @@ impl Realm {
         ] {
             let function = self.function_builtin(name, 1, Native::Misc(method));
             self.install_builtin_method(prototype, name, function);
+        }
+
+        let types = ["mark", "measure", "navigation"];
+        let supported = self.array_values(types.into_iter().map(|kind| Value::String(kind.into())));
+        if let Ok(supported) = supported {
+            self.objects[constructor.0]
+                .properties
+                .insert("supportedEntryTypes".into(), supported);
         }
 
         // Notification
@@ -157,61 +168,133 @@ impl Realm {
                 Ok(Value::Object(object))
             }
             Method::Observe => {
-                let Value::Object(id) = &receiver else {
+                let id = self.performance_observer(&receiver)?;
+                let init = argument(0);
+                let single = self.read_property(&init, &"type".into())?;
+                let multiple = self.read_property(&init, &"entryTypes".into())?;
+                let buffered = self.read_property(&init, &"buffered".into())?;
+                if single == Value::Undefined && multiple == Value::Undefined
+                    || single != Value::Undefined && multiple != Value::Undefined
+                    || multiple != Value::Undefined && buffered != Value::Undefined
+                {
+                    return Err(
+                        Error::new(ErrorKind::Type, "Invalid PerformanceObserver options").into(),
+                    );
+                }
+                let single_type = single != Value::Undefined;
+                let mut types = Vec::new();
+                if single_type {
+                    types.push(self.as_string(single)?.to_string_lossy());
+                } else if let Value::Object(list) = multiple {
+                    let length = self.array_like_length(list)?;
+                    for index in 0..length.min(64) {
+                        let item =
+                            self.read_property(&multiple, &index.to_string().as_str().into())?;
+                        types.push(self.as_string(item)?.to_string_lossy());
+                    }
+                } else {
+                    return Err(Error::new(ErrorKind::Type, "entryTypes must be a sequence").into());
+                }
+                types.retain(|kind| matches!(kind.as_str(), "navigation" | "mark" | "measure"));
+                if types.is_empty() {
+                    return Ok(Value::Undefined);
+                }
+                if self
+                    .timers
+                    .observers
+                    .get(&id)
+                    .is_some_and(|current| current.single_type != single_type)
+                {
                     return Err(Error::new(
                         ErrorKind::Type,
-                        "PerformanceObserver receiver required",
+                        "Cannot change PerformanceObserver mode",
                     )
                     .into());
-                };
-                let callback = match &self.objects[id.0].kind {
-                    ObjectKind::PerformanceObserver(callback) => callback.clone(),
-                    _ => {
-                        return Err(Error::new(
-                            ErrorKind::Type,
-                            "PerformanceObserver receiver required",
-                        )
-                        .into());
-                    }
-                };
-                let mut types = Vec::new();
-                let init = argument(0);
-                if matches!(init, Value::Object(_)) {
-                    let single = self.read_property(&init, &"type".into())?;
-                    if !single.nullish() {
-                        types.push(self.as_string(single)?.to_string_lossy());
-                    }
-                    let list = self.read_property(&init, &"entryTypes".into())?;
-                    if let Value::Object(list_id) = list {
-                        let length = self.array_like_length(list_id)?;
-                        for index in 0..length.min(64) {
-                            let item =
-                                self.read_property(&list, &index.to_string().as_str().into())?;
-                            types.push(self.as_string(item)?.to_string_lossy());
-                        }
+                }
+                if !self.timers.observers.contains_key(&id) && self.timers.observers.len() >= 128 {
+                    return Err(
+                        Error::new(ErrorKind::Range, "Too many PerformanceObservers").into(),
+                    );
+                }
+                let mut records = Vec::new();
+                if single_type && buffered.truthy() {
+                    records = self.buffered_performance_entries(&types[0]);
+                    records.truncate(1024);
+                }
+                let observation = self.timers.observers.entry(id).or_default();
+                observation.single_type = single_type;
+                if !single_type {
+                    observation.types.clear();
+                }
+                for kind in types {
+                    if !observation.types.contains(&kind) {
+                        observation.types.push(kind);
                     }
                 }
-                if types.is_empty() {
-                    types.push("navigation".into());
-                }
-                // Deliver the buffered entries a task later.
-                let mut entries = Vec::new();
-                for kind in &types {
-                    entries.extend(self.performance_entries(kind));
-                }
-                let entries = self.array_values(entries.into_iter())?;
-                self.host_promise_then(entries, callback)?;
+                let remaining = 1024usize.saturating_sub(observation.records.len());
+                observation
+                    .records
+                    .extend(records.into_iter().take(remaining));
+                self.schedule_performance_observers();
                 Ok(Value::Undefined)
             }
             Method::Disconnect => {
-                if let Value::Object(id) = &receiver
-                    && matches!(self.objects[id.0].kind, ObjectKind::PerformanceObserver(_))
-                {
-                    self.objects[id.0].kind = ObjectKind::PerformanceObserver(Value::Undefined);
-                }
+                let id = self.performance_observer(&receiver)?;
+                self.timers.observers.remove(&id);
                 Ok(Value::Undefined)
             }
-            Method::TakeRecords => self.array_values(std::iter::empty()),
+            Method::TakeRecords => {
+                let id = self.performance_observer(&receiver)?;
+                let entries = self
+                    .timers
+                    .observers
+                    .get_mut(&id)
+                    .map(|observation| std::mem::take(&mut observation.records))
+                    .unwrap_or_default();
+                self.array_values(entries.into_iter().map(|(_, object)| Value::Object(object)))
+            }
+            Method::GetObserverEntries
+            | Method::GetObserverEntriesByName
+            | Method::GetObserverEntriesByType => {
+                let Value::Object(list) = receiver else {
+                    return Err(Error::new(ErrorKind::Type, "Invalid observer entry list").into());
+                };
+                let ObjectKind::PerformanceObserverEntryList(entries) = &self.objects[list.0].kind
+                else {
+                    return Err(Error::new(ErrorKind::Type, "Invalid observer entry list").into());
+                };
+                let entries = entries.clone();
+                let name = if matches!(method, Method::GetObserverEntriesByName) {
+                    Some(self.as_string(argument(0))?)
+                } else {
+                    None
+                };
+                let kind = if matches!(method, Method::GetObserverEntriesByType) {
+                    Some(self.as_string(argument(0))?)
+                } else if name.is_some() && argument(1) != Value::Undefined {
+                    Some(self.as_string(argument(1))?)
+                } else {
+                    None
+                };
+                let mut selected = Vec::new();
+                for entry in entries {
+                    let entry = Value::Object(entry);
+                    if let Some(ref name) = name
+                        && self.read_property(&entry, &"name".into())?
+                            != Value::String(name.clone())
+                    {
+                        continue;
+                    }
+                    if let Some(ref kind) = kind
+                        && self.read_property(&entry, &"entryType".into())?
+                            != Value::String(kind.clone())
+                    {
+                        continue;
+                    }
+                    selected.push(entry);
+                }
+                self.array_values(selected.into_iter())
+            }
             Method::Notification => {
                 let object = self.object(ObjectKind::Notification)?;
                 if let Value::Object(id) = &receiver
@@ -347,23 +430,46 @@ impl Realm {
         }
     }
 
-    fn performance_entries(&mut self, kind: &str) -> Vec<Value> {
-        let name = match kind {
-            "navigation" => "navigation",
-            "paint" => "first-contentful-paint",
-            other => other,
-        };
-        let Ok(entry) = self.object(ObjectKind::Ordinary) else {
-            return Vec::new();
-        };
-        for (property, value) in [
-            ("name", Value::String(name.into())),
-            ("entryType", Value::String(kind.into())),
-            ("startTime", Value::Number(0.0)),
-            ("duration", Value::Number(0.0)),
-        ] {
-            let _ = self.set_property(entry, property.into(), value);
+    fn performance_observer(&self, value: &Value) -> RuntimeResult<ObjectId> {
+        if let Value::Object(id) = value
+            && matches!(self.objects[id.0].kind, ObjectKind::PerformanceObserver(_))
+        {
+            return Ok(*id);
         }
-        vec![Value::Object(entry)]
+        Err(Error::new(ErrorKind::Type, "PerformanceObserver receiver required").into())
+    }
+
+    pub(super) fn deliver_performance_observer(
+        &mut self,
+        id: ObjectId,
+        mut records: Vec<(f64, ObjectId)>,
+    ) -> RuntimeResult<()> {
+        let ObjectKind::PerformanceObserver(callback) = &self.objects[id.0].kind else {
+            return Ok(());
+        };
+        let callback = callback.clone();
+        records.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let list = self.object(ObjectKind::PerformanceObserverEntryList(
+            records.into_iter().map(|(_, id)| id).collect(),
+        ))?;
+        self.gc_protect(Value::Object(list));
+        for (name, method) in [
+            ("getEntries", Method::GetObserverEntries),
+            ("getEntriesByName", Method::GetObserverEntriesByName),
+            ("getEntriesByType", Method::GetObserverEntriesByType),
+        ] {
+            let function = self.function_builtin(
+                name,
+                if name == "getEntries" { 0 } else { 1 },
+                Native::Misc(method),
+            );
+            self.install_builtin_method(list, name, function);
+        }
+        self.call(
+            callback,
+            Value::Object(id),
+            vec![Value::Object(list), Value::Object(id)],
+        )
+        .map(|_| ())
     }
 }

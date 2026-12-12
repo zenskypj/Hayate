@@ -19,6 +19,8 @@ ASSETS = (
     ("Unicode character data", "Unicode-3.0", "LICENSES/Unicode-v3.txt"),
     ("WHATWG HTML named character references", "BSD-3-Clause", "LICENSES/WHATWG-BSD-3-Clause.txt"),
     ("Noto Sans JP / Noto Sans CJK", "OFL-1.1", "packaging/fonts/OFL.txt"),
+    ("BIZ UDPGothic", "OFL-1.1", "packaging/fonts/bizudpgothic-OFL.txt"),
+    ("LINE Seed JP", "OFL-1.1", "packaging/fonts/lineseedjp-OFL.txt"),
 )
 
 # cargo-about otherwise substitutes generic SPDX text for these crate versions.

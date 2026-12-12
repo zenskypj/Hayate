@@ -50,6 +50,19 @@ fn read_worker_input(input: &mut impl Read, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn straight_rgba(pixel: &[u8]) -> [u8; 4] {
+    let [alpha, red, green, blue] =
+        u32::from_ne_bytes(pixel.try_into().expect("ARGB32 pixel")).to_be_bytes();
+    let straight = |channel| {
+        if alpha == 0 {
+            0
+        } else {
+            ((u16::from(channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha)).min(255) as u8
+        }
+    };
+    [straight(red), straight(green), straight(blue), alpha]
+}
+
 #[derive(Clone, Debug)]
 pub struct RasterImage {
     pub width: u32,
@@ -72,18 +85,38 @@ impl RasterImage {
         self.animation.as_ref()?.frame(time).1
     }
 
+    pub(crate) fn tab_icon_rgba(&self) -> Option<Vec<u8>> {
+        let side = 16;
+        let width = self.pixel_width as usize;
+        let height = self.pixel_height as usize;
+        if width == 0
+            || height == 0
+            || width.checked_mul(height)?.checked_mul(4)? != self.pixels.len()
+        {
+            return None;
+        }
+        let longest = width.max(height);
+        let scaled_width = (width * side / longest).max(1);
+        let scaled_height = (height * side / longest).max(1);
+        let mut rgba = vec![0; side * side * 4];
+        for y in 0..scaled_height {
+            for x in 0..scaled_width {
+                let source_x = (2 * x + 1) * width / (2 * scaled_width);
+                let source_y = (2 * y + 1) * height / (2 * scaled_height);
+                let source = (source_y * width + source_x) * 4;
+                let destination =
+                    ((y + (side - scaled_height) / 2) * side + x + (side - scaled_width) / 2) * 4;
+                rgba[destination..destination + 4]
+                    .copy_from_slice(&straight_rgba(&self.pixels[source..source + 4]));
+            }
+        }
+        Some(rgba)
+    }
+
     pub(crate) fn clipboard_png(&self) -> Option<Vec<u8>> {
         let mut rgba = Vec::with_capacity(self.pixels.len());
         for source in self.pixels.chunks_exact(4) {
-            let [a, r, g, b] = u32::from_ne_bytes(source.try_into().ok()?).to_be_bytes();
-            let straight = |channel| {
-                if a == 0 {
-                    0
-                } else {
-                    ((u16::from(channel) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8
-                }
-            };
-            rgba.extend_from_slice(&[straight(r), straight(g), straight(b), a]);
+            rgba.extend_from_slice(&straight_rgba(source));
         }
         let mut bytes = Vec::new();
         {

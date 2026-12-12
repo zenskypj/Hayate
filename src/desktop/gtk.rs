@@ -24,6 +24,25 @@ pub(super) struct GdkCursor {
 }
 
 #[repr(C)]
+pub(super) struct PangoAttribute {
+    klass: *const c_void,
+    pub start_index: c_uint,
+    pub end_index: c_uint,
+}
+
+#[cfg_attr(
+    not(windows),
+    link(name = "libpango-1.0.so.0", kind = "dylib", modifiers = "+verbatim")
+)]
+#[cfg_attr(windows, link(name = "libpango-1.0-0", kind = "raw-dylib"))]
+unsafe extern "C" {
+    pub(super) fn pango_attr_list_new() -> *mut c_void;
+    pub(super) fn pango_attr_list_unref(attrs: *mut c_void);
+    pub(super) fn pango_attr_list_insert(attrs: *mut c_void, attribute: *mut PangoAttribute);
+    pub(super) fn pango_attr_weight_new(weight: c_int) -> *mut PangoAttribute;
+}
+
+#[repr(C)]
 pub(super) struct TreeIter {
     stamp: c_int,
     data: [*mut c_void; 3],
@@ -116,28 +135,28 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_set_visible(widget: *mut Widget, visible: c_int);
     pub(super) fn gtk_widget_set_no_show_all(widget: *mut Widget, no_show_all: c_int);
     pub(super) fn gtk_button_new() -> *mut Widget;
-    pub(super) fn gtk_button_new_from_icon_name(name: *const c_char, size: c_int) -> *mut Widget;
     pub(super) fn gtk_check_button_new_with_label(label: *const c_char) -> *mut Widget;
     pub(super) fn gtk_toggle_button_get_active(button: *mut Widget) -> c_int;
-    pub(super) fn gtk_dialog_new() -> *mut Widget;
-    pub(super) fn gtk_dialog_add_button(
-        dialog: *mut Widget,
-        label: *const c_char,
-        response: c_int,
-    ) -> *mut Widget;
-    pub(super) fn gtk_dialog_get_content_area(dialog: *mut Widget) -> *mut Widget;
-    pub(super) fn gtk_dialog_set_default_response(dialog: *mut Widget, response: c_int);
-    pub(super) fn gtk_dialog_response(dialog: *mut Widget, response: c_int);
+    pub(super) fn gtk_flow_box_new() -> *mut Widget;
+    pub(super) fn gtk_flow_box_set_selection_mode(widget: *mut Widget, mode: c_int);
+    pub(super) fn gtk_flow_box_set_min_children_per_line(widget: *mut Widget, count: c_uint);
+    pub(super) fn gtk_flow_box_set_max_children_per_line(widget: *mut Widget, count: c_uint);
+    pub(super) fn gtk_flow_box_insert(widget: *mut Widget, child: *mut Widget, position: c_int);
+    pub(super) fn gtk_window_set_position(window: *mut Widget, position: c_int);
+    pub(super) fn gtk_widget_set_can_default(widget: *mut Widget, value: c_int);
+    pub(super) fn gtk_widget_grab_default(widget: *mut Widget);
     pub(super) fn gtk_label_set_mnemonic_widget(label: *mut Widget, widget: *mut Widget);
-    pub(super) fn gtk_dialog_run(dialog: *mut Widget) -> c_int;
+    pub(super) fn gtk_window_set_destroy_with_parent(window: *mut Widget, setting: c_int);
     pub(super) fn gtk_window_set_modal(window: *mut Widget, modal: c_int);
     pub(super) fn gtk_window_set_transient_for(window: *mut Widget, parent: *mut Widget);
     pub(super) fn gtk_window_get_transient_for(window: *mut Widget) -> *mut Widget;
     pub(super) fn gtk_entry_set_activates_default(entry: *mut Widget, setting: c_int);
     pub(super) fn gtk_entry_set_input_purpose(entry: *mut Widget, purpose: c_int);
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
+    pub(super) fn gtk_label_set_line_wrap_mode(label: *mut Widget, mode: c_int);
     pub(super) fn gtk_button_set_label(widget: *mut Widget, text: *const c_char);
     pub(super) fn gtk_box_reorder_child(parent: *mut Widget, child: *mut Widget, position: c_int);
+    pub(super) fn gtk_label_set_width_chars(label: *mut Widget, width: c_int);
     pub(super) fn gtk_label_set_max_width_chars(label: *mut Widget, width: c_int);
     pub(super) fn gtk_notebook_set_show_tabs(notebook: *mut Widget, show: c_int);
     pub(super) fn gtk_notebook_reorder_child(
@@ -353,6 +372,7 @@ unsafe extern "C" {
     pub(super) fn gtk_entry_new() -> *mut Widget;
     pub(super) fn gtk_entry_set_placeholder_text(entry: *mut Widget, text: *const c_char);
     pub(super) fn gtk_entry_set_text(entry: *mut Widget, text: *const c_char);
+    pub(super) fn gtk_label_get_text(label: *mut Widget) -> *const c_char;
     pub(super) fn gtk_entry_get_text(entry: *mut Widget) -> *const c_char;
     pub(super) fn gtk_entry_set_visibility(entry: *mut Widget, visible: c_int);
     pub(super) fn gtk_list_box_get_row_at_index(list: *mut Widget, index: c_int) -> *mut Widget;
@@ -367,6 +387,7 @@ unsafe extern "C" {
         dest_x: *mut c_int,
         dest_y: *mut c_int,
     ) -> c_int;
+    pub(super) fn gtk_entry_set_attributes(entry: *mut Widget, attributes: *mut c_void);
     pub(super) fn gtk_entry_set_width_chars(entry: *mut Widget, width: c_int);
     pub(super) fn gtk_entry_set_max_length(entry: *mut Widget, length: c_int);
     pub(super) fn gtk_editable_select_region(editable: *mut Widget, start: c_int, end: c_int);
@@ -423,6 +444,11 @@ unsafe extern "C" {
     pub(super) fn gtk_adjustment_get_value(adjustment: *mut Adjustment) -> c_double;
     pub(super) fn gtk_adjustment_get_upper(adjustment: *mut Adjustment) -> c_double;
     pub(super) fn gtk_adjustment_get_page_size(adjustment: *mut Adjustment) -> c_double;
+    pub(super) fn gtk_adjustment_clamp_page(
+        adjustment: *mut Adjustment,
+        lower: c_double,
+        upper: c_double,
+    );
     pub(super) fn gtk_adjustment_set_value(adjustment: *mut Adjustment, value: c_double);
     pub(super) fn gtk_drawing_area_new() -> *mut Widget;
     pub(super) fn gtk_widget_set_has_window(widget: *mut Widget, has_window: c_int);
@@ -433,6 +459,8 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_set_sensitive(widget: *mut Widget, sensitive: c_int);
     pub(super) fn gtk_widget_grab_focus(widget: *mut Widget);
     pub(super) fn gtk_widget_has_focus(widget: *mut Widget) -> c_int;
+    pub(super) fn gtk_image_new() -> *mut Widget;
+    pub(super) fn gtk_image_set_from_pixbuf(image: *mut Widget, pixbuf: *mut c_void);
     pub(super) fn gtk_widget_set_tooltip_text(widget: *mut Widget, text: *const c_char);
     pub(super) fn gtk_widget_add_events(widget: *mut Widget, mask: c_int);
     pub(super) fn gtk_widget_get_window(widget: *mut Widget) -> *mut GdkWindow;
@@ -502,6 +530,13 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libgobject-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub(super) fn g_type_from_name(name: *const c_char) -> usize;
+    pub(super) fn g_object_set_data_full(
+        object: *mut Widget,
+        key: *const c_char,
+        data: *mut c_void,
+        destroy: Option<unsafe extern "C" fn(*mut c_void)>,
+    );
+    pub(super) fn g_object_get_data(object: *mut Widget, key: *const c_char) -> *mut c_void;
     pub(super) fn g_object_ref(object: *mut c_void) -> *mut c_void;
     pub(super) fn g_object_unref(object: *mut c_void);
     pub(super) fn g_signal_emit_by_name(instance: *mut Widget, signal: *const c_char, ...);
@@ -523,6 +558,12 @@ unsafe extern "C" {
 )]
 #[cfg_attr(windows, link(name = "libglib-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    pub(super) fn g_main_loop_new(context: *mut c_void, running: c_int) -> *mut c_void;
+    pub(super) fn g_main_loop_run(event_loop: *mut c_void);
+    pub(super) fn g_main_loop_quit(event_loop: *mut c_void);
+    pub(super) fn g_main_loop_unref(event_loop: *mut c_void);
+    pub(super) fn g_bytes_new(data: *const u8, size: usize) -> *mut c_void;
+    pub(super) fn g_bytes_unref(bytes: *mut c_void);
     pub(super) fn g_set_application_name(application_name: *const c_char);
     pub(super) fn g_free(data: *mut c_void);
     pub(super) fn g_slist_free(list: *mut SList);
@@ -579,6 +620,15 @@ unsafe extern "C" {
 )]
 #[cfg_attr(windows, link(name = "libgdk_pixbuf-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    pub(super) fn gdk_pixbuf_new_from_bytes(
+        bytes: *mut c_void,
+        colorspace: c_int,
+        has_alpha: c_int,
+        bits_per_sample: c_int,
+        width: c_int,
+        height: c_int,
+        rowstride: c_int,
+    ) -> *mut c_void;
     pub(super) fn gdk_pixbuf_new_from_stream(
         stream: *mut c_void,
         cancellable: *mut c_void,

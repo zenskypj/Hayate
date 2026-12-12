@@ -11,8 +11,7 @@ use url::Url;
 
 use crate::{
     browser::{
-        Browse, BrowseResult, FrameNavigation, Network, Page, Submission, address_with_search,
-        download::Download,
+        Browse, BrowseResult, FrameNavigation, Network, Page, Submission, download::Download,
     },
     css::{Cursor, Viewport},
     html::{
@@ -219,6 +218,7 @@ pub(super) enum Command {
         cancel: Arc<AtomicBool>,
     },
     Find(String, find::Direction),
+    DismissSettingsDialog(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -247,6 +247,12 @@ pub(super) struct View {
     pub version: u64,
     pub url: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_icon: Option<Vec<u8>>,
+    #[serde(default)]
+    pub settings_changed: bool,
+    #[serde(default)]
+    pub settings_dialog_open: bool,
     pub status: String,
     pub back: bool,
     pub forward: bool,
@@ -1120,6 +1126,19 @@ impl Session {
             }
 
             Command::Find(query, direction) => session.find_text(query, direction),
+            Command::DismissSettingsDialog(version) => {
+                if version == session.version
+                    && let Some(page) = session
+                        .page
+                        .as_mut()
+                        .filter(|page| page.settings_discards_dialog_open())
+                {
+                    let _ = page
+                        .scripts()
+                        .evaluate("document.getElementById('settings-discard').close()");
+                    session.render(None, true);
+                }
+            }
         }
     }
 }
@@ -1233,6 +1252,7 @@ impl Session {
             && self.pending_file_picker.is_none()
             && self.page.as_mut().is_some_and(|page| {
                 !page.was_posted()
+                    && !page.settings_changed()
                     && !page.has_pending_images()
                     && !page.forms().has_unsaved_changes()
                     && !page
@@ -1386,8 +1406,23 @@ impl Session {
                 return;
             }
             Action::Address(input, offset) => {
-                match address_with_search(&input, &self.network.preferences()) {
-                    Ok(url) => (url, HistoryAction::Push(offset)),
+                let settings = self.network.preferences();
+                match crate::browser::resolve_address(&input, |term| settings.search_url(term)) {
+                    Ok((url, term)) => {
+                        if let Some(post) = term
+                            .and_then(|term| crate::browser::hesearch::submission(&settings, term))
+                        {
+                            self.load_target(
+                                post.url().clone(),
+                                Navigation::Form(post),
+                                HistoryAction::Push(offset),
+                                scroll,
+                                cancel,
+                            );
+                            return;
+                        }
+                        (url, HistoryAction::Push(offset))
+                    }
                     Err(error) => {
                         self.status = error.to_string();
                         self.emit(None, None, true);
@@ -2491,10 +2526,16 @@ impl Session {
         let settings = self.network.preferences();
         match page.form_submission_with_search(form, submitter, &settings) {
             Ok(Some(submission)) => {
+                let retain_scroll = submission.url().scheme() == "hayate"
+                    && submission.url().path() == "settings"
+                    && submission
+                        .url()
+                        .query_pairs()
+                        .any(|(key, value)| key == "save" && value == "1");
                 self.load_target(
                     submission.url().clone(),
                     Navigation::Form(submission),
-                    HistoryAction::Push(None),
+                    HistoryAction::Push(retain_scroll.then_some(scroll)),
                     scroll,
                     cancel,
                 );
@@ -2663,6 +2704,12 @@ impl Session {
                 .page
                 .as_ref()
                 .map_or_else(|| "Hayate".to_owned(), Page::title),
+            tab_icon: self.page.as_ref().and_then(Page::tab_icon),
+            settings_changed: self.page.as_ref().is_some_and(Page::settings_changed),
+            settings_dialog_open: self
+                .page
+                .as_ref()
+                .is_some_and(Page::settings_discards_dialog_open),
             status: self.status.clone(),
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),

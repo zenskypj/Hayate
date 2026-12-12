@@ -1,6 +1,6 @@
 [package]
 name = "hayate"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
@@ -23,7 +23,7 @@ getrandom = "=0.2.17"
 gif = "=0.14.2"
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_locale = "=2.4.0"
-image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { version = "=0.25.10", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 indexmap = "=2.14.2"
 jiff = { version = "=0.2.29", features = ["tzdb-bundle-always"] }
 png = "=0.18.1"

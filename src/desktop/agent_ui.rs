@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ffi::c_void,
+    ffi::{c_int, c_void},
     ptr,
     sync::{
         Arc,
@@ -117,6 +117,10 @@ impl Run {
 pub(super) struct Sidebar {
     pub button: *mut Widget,
     pub root: *mut Widget,
+    close: *mut Widget,
+    narrower: *mut Widget,
+    wider: *mut Widget,
+    preferred_width: c_int,
     enabled: bool,
     provider_control: *mut Widget,
     model_control: *mut Widget,
@@ -170,6 +174,21 @@ impl Sidebar {
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
             let root = gtk_box_new(BOX_VERTICAL, 7);
             gtk_widget_set_name(root, c"hayate-agent-sidebar".as_ptr());
+            let title_bar = gtk_box_new(BOX_HORIZONTAL, 6);
+            let title = gtk_label_new(c"AI サイドバー".as_ptr());
+            gtk_label_set_xalign(title, 0.0);
+            let close = Icon::Close.button(c"AI サイドバーを閉じる");
+            let narrower = Icon::Remove.button(c"AI サイドバーを狭くする");
+            let wider = Icon::Add.button(c"AI サイドバーを広くする");
+            for button in [narrower, wider] {
+                style_class(button, c"hayate-tool-button");
+            }
+            style_class(close, c"hayate-tool-button");
+            gtk_box_pack_start(title_bar, title, 1, 1, 0);
+            gtk_box_pack_start(title_bar, narrower, 0, 0, 0);
+            gtk_box_pack_start(title_bar, wider, 0, 0, 0);
+            gtk_box_pack_start(title_bar, close, 0, 0, 0);
+            gtk_box_pack_start(root, title_bar, 0, 0, 0);
             gtk_widget_set_size_request(root, 340, -1);
             let header = gtk_box_new(BOX_HORIZONTAL, 5);
             let provider_control = gtk_combo_box_text_new();
@@ -288,6 +307,10 @@ impl Sidebar {
             let mut sidebar = Self {
                 button,
                 root,
+                close,
+                narrower,
+                wider,
+                preferred_width: 340,
                 enabled: false,
                 provider_control,
                 model_control,
@@ -343,6 +366,9 @@ impl Sidebar {
     pub unsafe fn connect(&self, data: *mut c_void) {
         for (widget, signal, handler) in [
             (self.button, c"clicked", toggle as *const c_void),
+            (self.close, c"clicked", toggle as *const c_void),
+            (self.narrower, c"clicked", change_width as *const c_void),
+            (self.wider, c"clicked", change_width as *const c_void),
             (
                 self.provider_control,
                 c"changed",
@@ -384,6 +410,16 @@ impl Sidebar {
             (self.reject, c"clicked", reject as *const c_void),
         ] {
             unsafe { connect(widget, signal, handler, data) };
+        }
+    }
+
+    pub(super) fn resize(&self, window_width: c_int, overlay: bool) {
+        let available = (window_width - if overlay { 48 } else { 320 }).max(230);
+        let width = self.preferred_width.min(available);
+        unsafe {
+            gtk_widget_set_size_request(self.root, width, -1);
+            gtk_widget_set_sensitive(self.narrower, (width > 290).into());
+            gtk_widget_set_sensitive(self.wider, (width < available.min(520)).into());
         }
     }
 
@@ -1243,6 +1279,23 @@ fn ready<T, R>(
         Err(TryRecvError::Empty) => None,
         Err(TryRecvError::Disconnected) => Some(Err("AI の処理が途中で終了しました。".into())),
     }
+}
+
+extern "C" fn change_width(button: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        let width = unsafe { gtk_widget_get_allocated_width(state.window) };
+        let overlay = width < 850;
+        let available = (width - if overlay { 48 } else { 320 }).max(230);
+        let current = state.agent.preferred_width.min(available);
+        let step = if button == state.agent.narrower {
+            -40
+        } else {
+            40
+        };
+        state.agent.preferred_width = (current + step).clamp(290, 520);
+        state.agent.resize(width, overlay);
+        0
+    });
 }
 
 extern "C" fn toggle(_: *mut Widget, data: *mut c_void) {

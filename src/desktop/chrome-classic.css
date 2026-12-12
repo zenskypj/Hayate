@@ -3,7 +3,7 @@
 .hayate-tab { border-radius: 8px 8px 0 0; }
 .vertical-tabs .hayate-tab { border-radius: 8px; }
 .hayate-tab:hover { background: #d0d4d9; }
-.hayate-tab.active { background: #ffffff; border-color: transparent; box-shadow: none; }
+.hayate-tab.active { background: #ffffff; border-color: transparent; box-shadow: inset 0 -3px #1a73e8; }
 .hayate-tab-button, .hayate-tab-close, .hayate-tool-button, #hayate-new-tab { color: #5f6368; border-radius: 999px; }
 .active .hayate-tab-button { color: #202124; }
 .hayate-tool-button:disabled { color: #72777e; }
@@ -18,3 +18,8 @@
     background: #ffffff;
     color: #202124;
 }
+@define-color hayate_surface #ffffff;
+@define-color hayate_bar #edf1f7;
+@define-color hayate_text #202124;
+@define-color hayate_edge #c9d1dc;
+@define-color hayate_accent #1a5ebc;

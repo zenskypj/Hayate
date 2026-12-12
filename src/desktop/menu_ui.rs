@@ -57,7 +57,6 @@ impl Widgets {
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
-            gtk_widget_set_size_request(scroll, 312, -1);
             gtk_container_add(popover, scroll);
             let stack = gtk_stack_new();
             gtk_stack_set_homogeneous(stack, 0);
@@ -136,6 +135,13 @@ impl Widgets {
                 "Ctrl+Shift+Delete",
                 menu_clear_data as Handler,
             );
+            add_action(
+                main,
+                Icon::Extension,
+                "拡張機能",
+                "",
+                super::extension_ui::open as Handler,
+            );
             add_action(main, Icon::Settings, "設定", "", menu_settings as Handler);
             add_action(main, Icon::Logout, "終了", "", menu_quit as Handler);
 
@@ -153,6 +159,14 @@ impl Widgets {
                 "閉じたタブを開き直す",
                 "Ctrl+Shift+T",
                 menu_reopen_tab as Handler,
+            );
+
+            add_action(
+                tab_panel,
+                Icon::Tab,
+                "タスクマネージャー",
+                "",
+                menu_task_manager as Handler,
             );
 
             let (bookmark_panel, bookmark_back) = subpanel(stack, Panel::Bookmarks, "ブックマーク");
@@ -295,7 +309,9 @@ impl Widgets {
                 gtk_widget_get_accessible(self.bookmarks_bar_row),
                 label.as_ptr(),
             );
-            let height = (gtk_widget_get_allocated_height(window) - 90).clamp(140, 580);
+            let width = (gtk_widget_get_allocated_width(window) - 44).clamp(215, 312);
+            gtk_widget_set_size_request(self.scroll, width, -1);
+            let height = (gtk_widget_get_allocated_height(window) - 100).clamp(100, 580);
             gtk_scrolled_window_set_max_content_height(self.scroll, height);
             self.panel.set(Panel::Main);
             gtk_stack_set_visible_child_name(self.stack, Panel::Main.name().as_ptr());
@@ -550,6 +566,13 @@ extern "C" fn menu_apps(_item: *mut Widget, data: *mut c_void) {
     });
 }
 
+extern "C" fn menu_task_manager(_item: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.open_task_manager();
+        0
+    });
+}
+
 extern "C" fn menu_developer_console(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.open_developer_console();
@@ -580,8 +603,10 @@ extern "C" fn menu_fullscreen(_item: *mut Widget, data: *mut c_void) {
 extern "C" fn menu_quit(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
-        state.save_session();
-        unsafe { gtk_main_quit() };
+        if state.may_close_window() {
+            state.save_session();
+            unsafe { gtk_main_quit() };
+        }
         0
     });
 }

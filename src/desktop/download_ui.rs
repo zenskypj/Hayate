@@ -21,7 +21,8 @@ const SAVE: c_int = 1;
 const ACCEPT: c_int = -3;
 
 pub(super) struct Downloads {
-    button: *mut Widget,
+    pub(super) button: *mut Widget,
+    scroll: *mut Widget,
     pub(super) panel: *mut Widget,
     list: *mut Widget,
     notice: *mut Widget,
@@ -71,7 +72,6 @@ impl Downloads {
             let notice = gtk_label_new(c"ダウンロードはまだありません".as_ptr());
             gtk_box_pack_start(content, notice, 0, 0, 0);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-            gtk_widget_set_size_request(scroll, 350, 210);
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
             let list = gtk_box_new(BOX_VERTICAL, 4);
             gtk_container_add(scroll, list);
@@ -80,6 +80,7 @@ impl Downloads {
             Self {
                 button,
                 panel,
+                scroll,
                 list,
                 notice,
                 items: VecDeque::new(),
@@ -96,6 +97,10 @@ impl Downloads {
 
     pub fn show(&self) {
         unsafe {
+            let window = gtk_widget_get_toplevel(self.button);
+            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(210, 380);
+            let height = (gtk_widget_get_allocated_height(window) - 165).clamp(84, 225);
+            gtk_widget_set_size_request(self.scroll, width, height);
             gtk_widget_show_all(self.panel);
             for item in &self.items {
                 item.show_controls();

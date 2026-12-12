@@ -3,11 +3,13 @@ use std::{
     ptr,
 };
 
-use super::{MAX_TABS, Tab, callback, connect, ctext, gtk::*, read_c_string};
+use super::{MAX_TABS, Tab, callback, connect, ctext, gtk::*, read_c_string, style_class};
 
 struct Row {
     widget: *mut Widget,
-    label: *mut Widget,
+    favicon: *mut Widget,
+    title: *mut Widget,
+    address: *mut Widget,
     tab: Option<u64>,
 }
 
@@ -15,6 +17,9 @@ pub(super) struct Widgets {
     pub(super) popover: *mut Widget,
     entry: *mut Widget,
     list: *mut Widget,
+    scroll: *mut Widget,
+    count: *mut Widget,
+    active: Option<u64>,
     empty: *mut Widget,
     rows: Vec<Row>,
 }
@@ -26,28 +31,50 @@ impl Widgets {
             gtk_popover_set_modal(popover, 0);
             gtk_widget_set_name(popover, c"hayate-menu".as_ptr());
             let panel = gtk_box_new(BOX_VERTICAL, 6);
-            gtk_widget_set_size_request(panel, 420, -1);
             gtk_container_add(popover, panel);
             let entry = gtk_entry_new();
             gtk_entry_set_placeholder_text(entry, c"タブのタイトルやアドレスを検索".as_ptr());
             gtk_entry_set_max_length(entry, 256);
+            gtk_entry_set_width_chars(entry, 18);
+            atk_object_set_name(gtk_widget_get_accessible(entry), c"タブを検索".as_ptr());
             gtk_box_pack_start(panel, entry, 0, 0, 0);
             let list = gtk_list_box_new();
-            gtk_box_pack_start(panel, list, 0, 0, 0);
+            let count = gtk_label_new(c"".as_ptr());
+            gtk_label_set_xalign(count, 0.0);
+            gtk_box_pack_start(panel, count, 0, 0, 0);
+            let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_propagate_natural_height(scroll, 1);
+            gtk_container_add(scroll, list);
+            gtk_list_box_set_adjustment(list, gtk_scrolled_window_get_vadjustment(scroll));
+            gtk_box_pack_start(panel, scroll, 0, 0, 0);
             let empty = gtk_label_new(c"一致するタブがありません。".as_ptr());
             gtk_box_pack_start(panel, empty, 0, 0, 4);
             let rows = (0..MAX_TABS)
                 .map(|_| {
                     let widget = gtk_list_box_row_new();
-                    let label = gtk_label_new(c"".as_ptr());
-                    gtk_label_set_xalign(label, 0.0);
-                    gtk_label_set_ellipsize(label, 3);
-                    gtk_widget_set_size_request(label, -1, 28);
-                    gtk_container_add(widget, label);
+                    let details = gtk_box_new(BOX_VERTICAL, 2);
+                    let title = gtk_label_new(c"".as_ptr());
+                    let address = gtk_label_new(c"".as_ptr());
+                    style_class(title, c"hayate-search-title");
+                    style_class(address, c"hayate-search-address");
+                    for label in [title, address] {
+                        gtk_label_set_xalign(label, 0.0);
+                        gtk_label_set_ellipsize(label, 3);
+                        gtk_box_pack_start(details, label, 0, 0, 0);
+                    }
+                    let content = gtk_box_new(BOX_HORIZONTAL, 8);
+                    let favicon = gtk_image_new();
+                    gtk_widget_set_size_request(favicon, 16, 16);
+                    gtk_box_pack_start(content, favicon, 0, 0, 0);
+                    gtk_box_pack_start(content, details, 1, 1, 0);
+                    gtk_container_add(widget, content);
                     gtk_list_box_insert(list, widget, -1);
                     Row {
                         widget,
-                        label,
+                        favicon,
+                        title,
+                        address,
                         tab: None,
                     }
                 })
@@ -57,6 +84,9 @@ impl Widgets {
                 popover,
                 entry,
                 list,
+                scroll,
+                count,
+                active: None,
                 empty,
                 rows,
             }
@@ -82,7 +112,20 @@ impl Widgets {
         }
     }
 
-    pub(super) fn show(&mut self, tabs: &[Tab], query: &str) {
+    pub(super) fn show(
+        &mut self,
+        window: *mut Widget,
+        tabs: &[Tab],
+        active: Option<u64>,
+        query: &str,
+    ) {
+        self.active = active;
+        unsafe {
+            let width = (gtk_widget_get_allocated_width(window) - 48).clamp(180, 460);
+            let height = (gtk_widget_get_allocated_height(window) - 180).clamp(72, 460);
+            gtk_scrolled_window_set_max_content_height(self.scroll, height);
+            gtk_widget_set_size_request(self.scroll, width, -1);
+        }
         unsafe { gtk_entry_set_text(self.entry, ctext(query).as_ptr()) };
         self.filter(tabs, None);
         unsafe {
@@ -114,6 +157,12 @@ impl Widgets {
 
     fn filter(&mut self, tabs: &[Tab], selected: Option<u64>) {
         let query = unsafe { read_c_string(gtk_entry_get_text(self.entry)) }.to_lowercase();
+        let active = self.active;
+        if selected.is_none() {
+            unsafe {
+                gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(self.scroll), 0.0)
+            };
+        }
         let mut matches = tabs.iter().filter_map(|tab| {
             let title = if tab.address.is_empty() {
                 "新しいタブ"
@@ -130,17 +179,36 @@ impl Widgets {
                 None => format!("{title}  ·  {address}"),
             };
             let haystack = text.to_lowercase();
+            let heading = if active == Some(tab.id) {
+                format!("現在のタブ · {title}")
+            } else {
+                title.to_owned()
+            };
+            let subtitle = match &tab.organization.group {
+                Some(group) => format!("{group} · {address}"),
+                None => address.to_owned(),
+            };
             query
                 .split_whitespace()
                 .all(|word| haystack.contains(word))
-                .then_some((tab.id, text))
+                .then_some((tab, heading, subtitle, text))
         });
         unsafe {
+            let mut count = 0;
             for row in &mut self.rows {
-                if let Some((id, text)) = matches.next() {
-                    row.tab = Some(id);
+                if let Some((tab, title, address, text)) = matches.next() {
+                    row.tab = Some(tab.id);
+                    if !tab
+                        .icon_rgba
+                        .as_ref()
+                        .is_some_and(|rgba| super::set_rgba_image(row.favicon, rgba, 16, 16))
+                    {
+                        gtk_image_set_from_pixbuf(row.favicon, ptr::null_mut());
+                    }
+                    count += 1;
                     let label = ctext(&text);
-                    gtk_label_set_text(row.label, label.as_ptr());
+                    gtk_label_set_text(row.title, ctext(&title).as_ptr());
+                    gtk_label_set_text(row.address, ctext(&address).as_ptr());
                     gtk_widget_set_tooltip_text(row.widget, label.as_ptr());
                     gtk_widget_set_visible(row.widget, 1);
                 } else {
@@ -153,6 +221,11 @@ impl Widgets {
                 .and_then(|id| self.rows.iter().find(|row| row.tab == Some(id)))
                 .or(first);
             gtk_widget_set_visible(self.empty, first.is_none().into());
+            gtk_widget_set_visible(self.scroll, (count > 0).into());
+            gtk_label_set_text(
+                self.count,
+                ctext(&format!("タブ検索 · {count} 件")).as_ptr(),
+            );
             gtk_list_box_select_row(
                 self.list,
                 preferred.map_or(ptr::null_mut(), |row| row.widget),
@@ -172,7 +245,18 @@ impl Widgets {
             .position(|row| row.widget == selected)
             .unwrap_or(0);
         let next = (index + if reverse { count - 1 } else { 1 }) % count;
-        unsafe { gtk_list_box_select_row(self.list, self.rows[next].widget) };
+        unsafe {
+            let row = self.rows[next].widget;
+            gtk_list_box_select_row(self.list, row);
+            let (mut x, mut y) = (0, 0);
+            if gtk_widget_translate_coordinates(row, self.list, 0, 0, &mut x, &mut y) != 0 {
+                gtk_adjustment_clamp_page(
+                    gtk_scrolled_window_get_vadjustment(self.scroll),
+                    f64::from(y),
+                    f64::from(y + gtk_widget_get_allocated_height(row)),
+                );
+            }
+        }
     }
 }
 
@@ -217,6 +301,7 @@ impl super::State {
         if let Some(id) = self.tab_search.tab_at(row)
             && let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
         {
+            self.tab_search.popdown();
             self.select_tab(index);
             unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
         }

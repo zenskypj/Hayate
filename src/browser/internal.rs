@@ -8,15 +8,15 @@ pub(super) use settings::SettingsView;
 use std::{fmt::Write, path::Path};
 use url::Url;
 
-struct Palette {
-    text: &'static str,
+pub(super) struct Palette {
+    pub(super) text: &'static str,
     muted: &'static str,
-    background: &'static str,
+    pub(super) background: &'static str,
     panel: &'static str,
     pill: &'static str,
-    border: &'static str,
+    pub(super) border: &'static str,
     hover: &'static str,
-    accent: &'static str,
+    pub(super) accent: &'static str,
     selected: &'static str,
 }
 
@@ -47,7 +47,7 @@ fn palette(theme: Theme) -> Palette {
     }
 }
 
-fn appearance_palette(settings: &Settings) -> Palette {
+pub(super) fn appearance_palette(settings: &Settings) -> Palette {
     if settings.appearance_style == AppearanceStyle::Modern {
         return palette(settings.theme);
     }
@@ -76,6 +76,7 @@ fn decorative_symbol(svg: &str) -> String {
 }
 
 pub(super) fn home_html(settings: &Settings) -> String {
+    let ui_font = settings.ui_font.css(false);
     let theme = settings.theme;
     let palette = appearance_palette(settings);
     let Palette {
@@ -100,7 +101,7 @@ pub(super) fn home_html(settings: &Settings) -> String {
     format!(
         r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>新しいタブ</title>
 <style>
-html {{ background:{background}; color:{text}; font-family:"Noto Sans JP",system-ui,sans-serif }}
+html {{ background:{background}; color:{text}; font-family:{ui_font} }}
 body {{ min-height:100vh; margin:0; display:flex; flex-direction:column; align-items:center;
         justify-content:center; gap:26px; padding:48px 24px; box-sizing:border-box }}
 .logo {{ margin:0; font-size:72px; font-weight:700; letter-spacing:-.04em; white-space:nowrap }}
@@ -146,8 +147,9 @@ pub(super) fn licenses_html(settings: &Settings) -> String {
         accent,
         ..
     } = appearance_palette(settings);
+    let ui_font = settings.ui_font.css(false);
     let style = format!(
-        "<style>html {{ background:{background}; color:{text} }} a {{ color:{accent} }}</style>"
+        "<style>html {{ font-family:{ui_font}; background:{background}; color:{text} }} a {{ color:{accent} }}</style>"
     );
     include_str!(concat!(env!("OUT_DIR"), "/open-source-licenses.html"))
         .replace("</head>", &format!("{style}</head>"))
@@ -226,7 +228,9 @@ pub(super) fn extensions_page(
         Err(error) => notice = error,
     }
     url.set_query(None);
-    let palette = appearance_palette(&Settings::load());
+    let settings = Settings::load();
+    let ui_font = settings.ui_font.css(false);
+    let palette = appearance_palette(&settings);
     let notice = if notice.is_empty() {
         String::new()
     } else {
@@ -237,7 +241,7 @@ pub(super) fn extensions_page(
         format!(
             r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>拡張機能</title>
 <style>
-html {{ background:{background}; color:{text}; font:16px/1.5 system-ui,"Noto Sans JP",sans-serif }}
+html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
 body {{ margin:0; padding:32px 20px }}
 main {{ max-width:850px; margin:0 auto }}
 h1 {{ margin:0 0 20px; font-size:28px }}
@@ -348,11 +352,13 @@ pub(crate) fn escape_markup(text: &str) -> String {
 }
 
 pub(super) fn apps_html(entries: &str, notice: &str) -> String {
-    let theme = appearance_palette(&Settings::load());
+    let settings = Settings::load();
+    let ui_font = settings.ui_font.css(false);
+    let theme = appearance_palette(&settings);
     format!(
         r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>サイトアプリ</title>
 <style>
-html {{ background:{background}; color:{text}; font:16px/1.5 system-ui,"Noto Sans JP",sans-serif }}
+html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
 body {{ margin:0; padding:32px 20px }}
 main {{ max-width:850px; margin:0 auto }}
 section {{ background:{panel}; border:1px solid {border}; border-radius:12px; padding:14px; margin:10px 0 }}

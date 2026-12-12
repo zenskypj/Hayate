@@ -204,6 +204,7 @@ struct Matrix {
 )]
 #[cfg_attr(windows, link(name = "libpangocairo-1.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    fn pango_cairo_font_map_get_default() -> *mut c_void;
     fn pango_cairo_create_layout(context: *mut CairoContext) -> *mut PangoLayout;
     fn pango_cairo_show_layout(context: *mut CairoContext, layout: *mut PangoLayout);
     fn pango_cairo_layout_path(context: *mut CairoContext, layout: *mut PangoLayout);
@@ -289,6 +290,8 @@ unsafe extern "C" {
     fn pango_layout_context_changed(layout: *mut PangoLayout);
     fn pango_language_from_string(tag: *const c_char) -> *mut c_void;
     fn pango_context_set_language(context: *mut c_void, language: *mut c_void);
+    #[cfg(windows)]
+    fn pango_font_map_changed(map: *mut c_void);
     #[cfg(windows)]
     fn pango_font_map_create_context(map: *mut c_void) -> *mut c_void;
     fn pango_context_set_font_map(context: *mut c_void, map: *mut c_void);
@@ -754,14 +757,50 @@ impl Drop for FontMap {
     }
 }
 
+#[cfg(windows)]
+thread_local! {
+    static FONT_MAP: Option<FontMap> = NonNull::new(unsafe {
+        pango_cairo_font_map_new_for_font_type(1) // CAIRO_FONT_TYPE_FT
+    }).map(FontMap);
+}
+// Font registration is process-wide, but Pango keeps a map per thread.
+// Settings may be saved on a different thread from measuring and painting.
+static FONT_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static LOCAL_FONT_GENERATION: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn refresh_ui_fonts() {
+    FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    sync_font_map();
+}
+
+fn sync_font_map() {
+    let generation = FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire);
+    if LOCAL_FONT_GENERATION.with(|local| local.replace(generation)) == generation {
+        return;
+    }
+    // Fontconfig caches the sorted fallback set, including negative matches.
+    #[cfg(not(windows))]
+    unsafe {
+        pango_fc_font_map_config_changed(pango_cairo_font_map_get_default())
+    };
+    #[cfg(windows)]
+    unsafe {
+        pango_font_map_changed(pango_cairo_font_map_get_default())
+    };
+    #[cfg(windows)]
+    FONT_MAP.with(|map| {
+        if let Some(map) = map {
+            unsafe { pango_fc_font_map_config_changed(map.0.as_ptr()) };
+        }
+    });
+}
+
 fn create_text_layout(cairo: &Context) -> *mut PangoLayout {
+    sync_font_map();
     #[cfg(windows)]
     {
-        thread_local! {
-            static FONT_MAP: Option<FontMap> = NonNull::new(unsafe {
-                pango_cairo_font_map_new_for_font_type(1) // CAIRO_FONT_TYPE_FT
-            }).map(FontMap);
-        }
         let layout = FONT_MAP.with(|font_map| {
             let map = font_map.as_ref()?;
             unsafe {
@@ -961,15 +1000,84 @@ impl Drop for Shaper {
     }
 }
 
+// Bound the retained text as well as the number of distinct measurements.
+const METRICS_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const METRICS_CACHE_ENTRIES: usize = 16_384;
+
+#[derive(Hash, PartialEq, Eq)]
+struct MetricsKey<F, T> {
+    family: F,
+    size: u64,
+    weight: i32,
+    italic: bool,
+    language: Option<F>,
+    web_context: Option<u64>,
+    text: T,
+}
+
+type OwnedMetricsKey = MetricsKey<Box<str>, Box<str>>;
+
+impl<'a> MetricsKey<&'a str, &'a str> {
+    fn new(font: &'a Font, text: &'a str) -> Self {
+        Self {
+            family: &font.family,
+            size: font.size.to_bits(),
+            weight: font.weight,
+            italic: font.italic,
+            language: font.language.as_deref(),
+            web_context: font.web_context,
+            text,
+        }
+    }
+
+    fn owned(&self) -> OwnedMetricsKey {
+        OwnedMetricsKey {
+            family: self.family.into(),
+            size: self.size,
+            weight: self.weight,
+            italic: self.italic,
+            language: self.language.map(Into::into),
+            web_context: self.web_context,
+            text: self.text.into(),
+        }
+    }
+
+    fn cost(&self) -> usize {
+        std::mem::size_of::<OwnedMetricsKey>()
+            + std::mem::size_of::<TextMetrics>()
+            + self.family.len()
+            + self.language.map_or(0, str::len)
+            + self.text.len()
+    }
+}
+
+impl indexmap::Equivalent<OwnedMetricsKey> for MetricsKey<&str, &str> {
+    fn equivalent(&self, key: &OwnedMetricsKey) -> bool {
+        self == &MetricsKey {
+            family: key.family.as_ref(),
+            size: key.size,
+            weight: key.weight,
+            italic: key.italic,
+            language: key.language.as_deref(),
+            web_context: key.web_context,
+            text: key.text.as_ref(),
+        }
+    }
+}
+
 pub struct RasterMeasurer {
     shaper: Shaper,
     _context: Context,
-    /// Text metrics are pure functions of the font and string, and layout
-    /// measures the same runs many times while resolving intrinsic sizes.
-    metrics_cache: std::collections::HashMap<
-        (String, u64, i32, bool, Option<String>, Option<u64>, String),
-        crate::layout::TextMetrics,
-    >,
+    metrics_cache: indexmap::IndexMap<Arc<OwnedMetricsKey>, (TextMetrics, usize, bool)>,
+    metrics_order: std::collections::VecDeque<Arc<OwnedMetricsKey>>,
+    metrics_bytes: usize,
+    font_generation: usize,
+}
+
+impl indexmap::Equivalent<Arc<OwnedMetricsKey>> for MetricsKey<&str, &str> {
+    fn equivalent(&self, key: &Arc<OwnedMetricsKey>) -> bool {
+        indexmap::Equivalent::equivalent(self, key.as_ref())
+    }
 }
 
 impl RasterMeasurer {
@@ -980,7 +1088,10 @@ impl RasterMeasurer {
         Ok(Self {
             shaper,
             _context: context,
-            metrics_cache: std::collections::HashMap::new(),
+            metrics_cache: indexmap::IndexMap::new(),
+            metrics_order: std::collections::VecDeque::new(),
+            metrics_bytes: 0,
+            font_generation: FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire),
         })
     }
 }
@@ -1182,26 +1293,47 @@ impl TextMeasurer for RasterMeasurer {
             return TextMetrics::default();
         }
         MEASURE_CALLS.with(|calls| calls.set(calls.get() + 1));
-        let key = (
-            font.family.clone(),
-            font.size.to_bits(),
-            font.weight,
-            font.italic,
-            font.language.clone(),
-            font.web_context,
-            text.to_string(),
-        );
-        if let Some(metrics) = self.metrics_cache.get(&key) {
+        let generation = FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire);
+        if generation != self.font_generation {
+            let shaper = Shaper::new(&self._context);
+            if let Ok(shaper) = shaper {
+                self.shaper = shaper;
+                self.metrics_cache.clear();
+                self.metrics_order.clear();
+                self.metrics_bytes = 0;
+                self.font_generation = generation;
+            }
+        }
+        let key = MetricsKey::new(font, text);
+        if let Some((metrics, _, recently_used)) = self.metrics_cache.get_mut(&key) {
+            *recently_used = true;
             return *metrics;
         }
         let started = std::time::Instant::now();
         self.shaper.configure(font, text);
         let metrics = self.shaper.metrics();
         MEASURE_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
-        if self.metrics_cache.len() >= 16384 {
-            self.metrics_cache.clear();
+        let cost = key.cost();
+        if cost <= METRICS_CACHE_BYTES {
+            while self.metrics_bytes + cost > METRICS_CACHE_BYTES
+                || self.metrics_cache.len() >= METRICS_CACHE_ENTRIES
+            {
+                let oldest = self.metrics_order.pop_front().expect("cache has entries");
+                if let Some((_, _, recently_used)) = self.metrics_cache.get_mut(&oldest)
+                    && *recently_used
+                {
+                    *recently_used = false;
+                    self.metrics_order.push_back(oldest);
+                } else if let Some((_, cost, _)) = self.metrics_cache.swap_remove(&oldest) {
+                    self.metrics_bytes -= cost;
+                }
+            }
+            let key = Arc::new(key.owned());
+            self.metrics_cache
+                .insert(Arc::clone(&key), (metrics, cost, false));
+            self.metrics_order.push_back(key);
+            self.metrics_bytes += cost;
         }
-        self.metrics_cache.insert(key, metrics);
         metrics
     }
 }
@@ -1500,13 +1632,11 @@ impl Frame {
 }
 
 /// A bounded ARGB32 snapshot of the viewport, rendered by the engine.
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tile {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) top: f64,
-    #[serde(with = "tile_bytes")]
-    pixels: Vec<u8>,
+    pub(crate) pixels: Vec<u8>,
 }
 
 pub(crate) const MAX_TILE_PIXELS: usize = 16 * 1024 * 1024;
@@ -1593,11 +1723,57 @@ impl Frame {
     }
 }
 
+pub(crate) struct Thumbnail {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) rgba: Vec<u8>,
+}
+
 impl Tile {
     pub(crate) fn overlap(&self, viewport: Rect, scroll: f64) -> f64 {
         let height = (self.top + f64::from(self.height)).min(scroll + viewport.height)
             - self.top.max(scroll);
         height.max(0.0) * f64::from(self.width).min(viewport.width)
+    }
+
+    pub(crate) fn thumbnail(&self, viewport: Rect, scroll: f64) -> Option<Thumbnail> {
+        let width = usize::try_from(self.width).ok()?;
+        let height = usize::try_from(self.height).ok()?;
+        if width == 0
+            || height == 0
+            || width.checked_mul(height)?.checked_mul(4)? != self.pixels.len()
+            || !scroll.is_finite()
+            || !self.top.is_finite()
+        {
+            return None;
+        }
+        let top = (scroll - self.top).round().max(0.0) as usize;
+        let visible_width = (viewport.width as usize).min(width);
+        let visible_height = (viewport.height as usize).min(height.saturating_sub(top));
+        if visible_width == 0 || visible_height == 0 {
+            return None;
+        }
+        let scale = (192.0 / visible_width as f64)
+            .min(120.0 / visible_height as f64)
+            .min(1.0);
+        let preview_width = ((visible_width as f64 * scale).floor() as usize).max(1);
+        let preview_height = ((visible_height as f64 * scale).floor() as usize).max(1);
+        let mut rgba = Vec::with_capacity(preview_width * preview_height * 4);
+        for y in 0..preview_height {
+            let source_y = top + (2 * y + 1) * visible_height / (2 * preview_height);
+            for x in 0..preview_width {
+                let source_x = (2 * x + 1) * visible_width / (2 * preview_width);
+                let pixel = (source_y * width + source_x) * 4;
+                rgba.extend_from_slice(&crate::resources::straight_rgba(
+                    &self.pixels[pixel..pixel + 4],
+                ));
+            }
+        }
+        Some(Thumbnail {
+            width: preview_width as i32,
+            height: preview_height as i32,
+            rgba,
+        })
     }
 
     /// Composites already-rendered pixels into GTK's draw context.
@@ -1662,25 +1838,6 @@ pub(crate) unsafe fn draw_canvas_background(cairo: *mut c_void, viewport: Rect, 
         unsafe { cairo_paint(cairo) };
     }
     unsafe { cairo_restore(cairo) };
-}
-
-mod tile_bytes {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub(super) fn serialize<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(value))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<u8>, D::Error> {
-        let text = <&str>::deserialize(deserializer)?;
-        if text.len() > (super::MAX_TILE_PIXELS * 4).div_ceil(3) * 4 {
-            return Err(D::Error::custom("viewport pixel buffer exceeds its limit"));
-        }
-        STANDARD.decode(text).map_err(D::Error::custom)
-    }
 }
 
 fn rendered_surface(page: &LayoutPage, scale: f64) -> Result<(Surface, i32, i32), RasterError> {
@@ -2542,5 +2699,36 @@ mod viewport_tests {
 )]
 #[cfg_attr(windows, link(name = "libpangoft2-1.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    fn pango_fc_font_map_config_changed(map: *mut c_void);
     fn pango_fc_font_map_set_config(map: *mut c_void, config: *mut c_void);
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_uses_visible_rows_and_converts_cairo_pixels() {
+        let tile = Tile {
+            width: 1,
+            height: 3,
+            top: 4.0,
+            pixels: [0xff000000_u32, 0x80800000, 0xff000000]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect(),
+        };
+        let preview = tile
+            .thumbnail(
+                Rect {
+                    width: 1.0,
+                    height: 1.0,
+                    ..Rect::default()
+                },
+                5.0,
+            )
+            .unwrap();
+        assert_eq!((preview.width, preview.height), (1, 1));
+        assert_eq!(preview.rgba, [255, 0, 0, 128]);
+    }
 }

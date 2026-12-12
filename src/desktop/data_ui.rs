@@ -1,5 +1,5 @@
 //! Browser-owned confirmation UI; pages cannot delete profile data directly.
-use super::{State, callback, connect, ctext, gtk::*, session::Command};
+use super::{State, callback, ctext, gtk::*, session::Command};
 use std::{
     collections::HashSet,
     ffi::{c_int, c_void},
@@ -75,20 +75,18 @@ impl State {
             return;
         }
         unsafe {
-            let widget = gtk_dialog_new();
             let title = if site.is_some() {
                 c"サイトデータを消去"
             } else {
                 c"閲覧データを消去"
             };
-            gtk_window_set_title(widget, title.as_ptr());
-            gtk_window_set_transient_for(widget, self.window);
-            gtk_window_set_modal(widget, 1);
+            let shell = super::modal::Dialog::new(self.window, title);
+            let widget = shell.widget;
             gtk_window_set_default_size(widget, 440, -1);
-            gtk_dialog_add_button(widget, c"閉じる".as_ptr(), -6);
-            let clear = gtk_dialog_add_button(widget, c"消去".as_ptr(), -5);
-            gtk_dialog_set_default_response(widget, -6);
-            let content = gtk_dialog_get_content_area(widget);
+            shell.button(c"閉じる", -6);
+            let clear = shell.destructive(c"消去", -5);
+            shell.default(-6);
+            let content = shell.content;
             gtk_widget_set_margin_start(content, 12);
             gtk_widget_set_margin_end(content, 12);
             let scope = site.as_ref().map(|url| format!(
@@ -121,12 +119,7 @@ impl State {
                 gtk_box_pack_start(content, button, 0, 0, 4);
                 button
             });
-            connect(
-                widget,
-                c"response",
-                response as *const c_void,
-                self.callbacks,
-            );
+            shell.on_response(response, self.callbacks);
             if site.is_some() {
                 gtk_widget_set_no_show_all(period, 1);
                 gtk_widget_set_no_show_all(categories[1], 1);
