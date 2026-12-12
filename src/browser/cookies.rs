@@ -259,7 +259,9 @@ impl CookieJar {
 
     pub(crate) fn clear_since(&self, since: i64) -> std::io::Result<()> {
         if let Some(shared) = &self.shared {
-            return shared.request(service::Request::ClearSince(since)).map(drop);
+            return shared
+                .request(service::Request::ClearSince(since))
+                .map(drop);
         }
         // The jar lock serializes clear with network and document.cookie writes.
         let mut contents = self.contents();
@@ -290,7 +292,9 @@ impl CookieJar {
 
 impl Drop for CookieJar {
     fn drop(&mut self) {
-        if self.persistence.is_some() && let Err(error) = self.flush() {
+        if self.persistence.is_some()
+            && let Err(error) = self.flush()
+        {
             eprintln!("Hayate Cookie save: {error}");
         }
     }

@@ -875,13 +875,17 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
             }
         };
     }
-    if arguments.first().is_some_and(|flag| flag == "--bench-navigation") {
+    if arguments
+        .first()
+        .is_some_and(|flag| flag == "--bench-navigation")
+    {
         let [_, source, destination] = arguments else {
             eprintln!("Usage: hayate --bench-navigation SOURCE_URL ARTICLE_URL");
             return ExitCode::FAILURE;
         };
         return match hayate::desktop::benchmark_navigation(
-            &source.to_string_lossy(), &destination.to_string_lossy(),
+            &source.to_string_lossy(),
+            &destination.to_string_lossy(),
         ) {
             Ok(result) => {
                 println!("{result}");

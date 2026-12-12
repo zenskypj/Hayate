@@ -1496,7 +1496,12 @@ pub(crate) fn word_at(text: &str, byte: usize) -> Option<Range<usize>> {
     let mut word_start = None;
     let mut cursor = 0;
     let mut grapheme = None;
-    for (offset, attr) in text.char_indices().map(|(i, _)| i).chain([text.len()]).zip(attrs) {
+    for (offset, attr) in text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .zip(attrs)
+    {
         if log_flag(attr, 6)
             && let Some(start) = word_start.take()
             && (start..offset).contains(&byte)
@@ -1518,7 +1523,11 @@ pub(crate) fn word_at(text: &str, byte: usize) -> Option<Range<usize>> {
 
 fn log_flag(bits: c_uint, index: u32) -> bool {
     // PangoLogAttr uses an unsigned C bitfield.
-    let shift = if cfg!(target_endian = "little") { index } else { 31 - index };
+    let shift = if cfg!(target_endian = "little") {
+        index
+    } else {
+        31 - index
+    };
     bits & (1 << shift) != 0
 }
 
