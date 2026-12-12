@@ -876,7 +876,7 @@ fn run(arguments: &[std::ffi::OsString]) -> ExitCode {
         };
     }
     if arguments.first().is_some_and(|flag| flag == "--bench-navigation") {
-        let [_, source, destination] = arguments.as_slice() else {
+        let [_, source, destination] = arguments else {
             eprintln!("Usage: hayate --bench-navigation SOURCE_URL ARTICLE_URL");
             return ExitCode::FAILURE;
         };
