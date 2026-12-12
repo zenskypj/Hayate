@@ -280,6 +280,7 @@ pub(crate) fn layout_with_cascade(
     crate::raster::MEASURE_CALLS.with(|value| value.set(0));
     let mut result = None;
     let mut passes = 0;
+    cascade.index_ancestors(document);
     // Each pass evaluates query rules against the prior pass's content boxes.
     for _ in 0..=if cascade.has_container_queries { 8 } else { 0 } {
         passes += 1;
@@ -307,6 +308,7 @@ pub(crate) fn layout_with_cascade(
         }
         cascade.containers = boxes;
     }
+    cascade.clear_ancestors();
     let page = result.unwrap();
     if std::env::var_os("KAZE_TRACE").is_some() {
         eprintln!(

@@ -554,10 +554,18 @@ impl Page {
     }
 
     pub(crate) fn has_pending_images(&self) -> bool {
-        self.pending_images.is_some() || self.pending_fonts.is_some()
+        self.pending_images.is_some()
+            || self.pending_fonts.is_some()
+            || self
+                .paint_resources
+                .as_ref()
+                .is_some_and(|paint| paint.pending())
     }
 
     pub(crate) fn cancel_images(&mut self) {
+        if let Some(paint) = &self.paint_resources {
+            paint.cancel();
+        }
         self.pending_images = None;
         if self.pending_fonts.take().is_some() {
             self.resources
@@ -566,7 +574,7 @@ impl Page {
         }
     }
 
-    pub(crate) fn poll_images(&mut self) -> (bool, bool) {
+    pub(crate) fn poll_images(&mut self) -> (bool, bool, bool) {
         let (images_changed, images_finished) = self
             .pending_images
             .as_mut()
@@ -588,7 +596,24 @@ impl Page {
         if changed || finished {
             self.document.set_resources(&self.resources);
         }
-        (changed, finished)
+        let painted = self
+            .paint_resources
+            .as_ref()
+            .is_some_and(|paint| paint.poll());
+        (changed, finished, painted)
+    }
+
+    // Background and mask bitmaps do not change box sizes. Nested scenes
+    // need their own base URLs, so use the full frame compositor for them.
+    pub(crate) fn repaint_bitmaps(&self, layout: &mut Arc<crate::layout::LayoutPage>) -> bool {
+        if self.frames.is_some() || !self.inline_frames.is_empty() {
+            return false;
+        }
+        let Some(paint) = &self.paint_resources else {
+            return false;
+        };
+        paint.resolve(self.document(), &self.url, Arc::make_mut(layout));
+        true
     }
 
     pub(crate) fn has_history_changes(&self) -> bool {
@@ -1453,6 +1478,7 @@ impl Network {
                     encoding,
                     assets: &mut resources,
                     sources: &mut asset_sources,
+                    pending_fonts: &mut pending_fonts,
                     history: history.as_ref(),
                     frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
                     permissions_blocked: permissions::blocked_by_policy(&response.headers, &url),
@@ -1554,6 +1580,7 @@ impl Network {
                 encoding: page.encoding,
                 assets: &mut page.resources,
                 sources: &mut page.asset_sources,
+                pending_fonts: &mut page.pending_fonts,
                 history: None,
                 frame: None,
                 permissions_blocked: Vec::new(),
@@ -1636,6 +1663,7 @@ struct PageResources<'a, 'b> {
     encoding: &'static Encoding,
     assets: &'a mut Resources,
     sources: &'a mut HashMap<NodeId, AssetSource>,
+    pending_fonts: &'a mut Option<web_fonts::PendingFonts>,
 }
 
 impl ParserResources for PageResources<'_, '_> {
@@ -1767,7 +1795,7 @@ impl ParserResources for PageResources<'_, '_> {
             self.sources,
             false,
             &mut None,
-            &mut None,
+            self.pending_fonts,
         );
         self.assets.clone()
     }
@@ -2282,6 +2310,11 @@ impl<'a> Load<'a> {
                     image_referrer = policy;
                 }
                 let mut next = resource_address(&url, location).ok_or(LoadError::Redirect)?;
+                if navigation && !from_cache && matches!(status, 301 | 308) {
+                    self.network
+                        .cache
+                        .store(&cache_request, status, response.headers(), &[]);
+                }
                 if mask_origin.is_some() && url.origin() != next.origin() {
                     mask_origin = Some("null".to_owned());
                 }
@@ -2536,7 +2569,11 @@ impl<'a> Load<'a> {
                 _ => {}
             }
         }
-        let progressive = (load_images && self.network.progressive_images).then_some(pending_fonts);
+        // A parser stylesheet flush must not turn font-display: swap into
+        // blocking I/O. Keep its worker alive through the final asset pass.
+        let progressive = (self.network.progressive_images
+            && self.filter.as_ref().is_none_or(|filter| filter.is_empty()))
+        .then_some(pending_fonts);
         self.font_assets(document, url, assets, progressive);
         if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
             *pending_images = None;
@@ -2878,6 +2915,70 @@ mod loading_tests {
             .filter(|(_, node)| node.name() == Some("link"))
             .map(|(id, _)| &page.resources.styles[&id].sheet);
         assert!(Arc::ptr_eq(sheets.next().unwrap(), sheets.last().unwrap()));
+    }
+
+    #[test]
+    fn repeated_link_uses_fresh_redirect_and_resolves_each_fragment() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for path in ["/go", "/target", "/target"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut input = [0; 4096];
+                let n = stream.read(&mut input).unwrap();
+                assert!(String::from_utf8_lossy(&input[..n]).starts_with(&format!("GET {path} ")));
+                let headers = if path == "/go" {
+                    "301 Moved Permanently\r\nLocation: /target\r\nCache-Control: max-age=60"
+                } else {
+                    "200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {headers}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
+                .unwrap();
+            }
+        });
+        let network = Network::default();
+        for fragment in ["first", "second"] {
+            let link = base.join(&format!("go#{fragment}")).unwrap();
+            let page = network
+                .browse(
+                    Browse::Link(link, &base, None),
+                    None,
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+                .page();
+            assert_eq!(page.url().path(), "/target");
+            assert_eq!(page.url().fragment(), Some(fragment));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn parser_style_flush_keeps_swap_fonts_asynchronous() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            let body = r#"<!doctype html><style>
+                @font-face {font-family:Probe;src:url(data:font/otf;base64,AA==);font-display:swap}
+                p {font-family:Probe}
+                </style><p>visible text</p><script>document.title='ready'</script>"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let page = Network::default()
+            .with_interactive_loading()
+            .load(url, &AtomicBool::new(false))
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(page.title(), "ready");
+        assert!(page.pending_fonts.is_some());
+        assert_eq!(page.resources.attempted_fonts.len(), 1);
     }
 
     #[test]

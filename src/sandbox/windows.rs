@@ -720,7 +720,16 @@ pub(super) fn launch(
             "page decoders require the broker",
         ));
     }
-    let profile = Profile::open(PROFILE)?;
+    // Only create the decoder profile on the first successful launch setup.
+    // Each request still gets its own isolated process and owned SID.
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let profile = if READY.load(std::sync::atomic::Ordering::Acquire) {
+        Profile::derive(PROFILE)?
+    } else {
+        let profile = Profile::open(PROFILE)?;
+        READY.store(true, std::sync::atomic::Ordering::Release);
+        profile
+    };
     let Spawned {
         child,
         mut stdin,

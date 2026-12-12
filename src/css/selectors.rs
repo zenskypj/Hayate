@@ -587,7 +587,34 @@ pub(super) fn html_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n' | '\x0c')
 }
 
+// Collisions only admit extra candidates. The full selector still decides
+// matches, including case sensitivity in standards and quirks modes.
+pub(super) fn class_bit(class: &str) -> u64 {
+    let hash = class.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31)
+            .wrapping_add(u32::from(byte.to_ascii_lowercase()))
+    });
+    1 << (hash.wrapping_mul(0x9e3779b9) >> 26)
+}
+
 impl Selector {
+    pub(super) fn required_ancestor_classes(&self) -> u64 {
+        // A sibling combinator stays at the same depth. Only compounds
+        // beyond a child/descendant step can require classes on ancestors.
+        // Siblings of an ancestor need not themselves be ancestors.
+        let mut bits = 0;
+        for (compound, step) in self.compounds.iter().zip(&self.combinators) {
+            if matches!(step, Combinator::Child | Combinator::Descendant) {
+                for simple in compound {
+                    if let Simple::Class(class) = simple {
+                        bits |= class_bit(class);
+                    }
+                }
+            }
+        }
+        bits
+    }
+
     pub(super) fn subject(&self) -> Option<Subject<'_>> {
         let compound = self.compounds.last()?;
         compound
@@ -635,6 +662,19 @@ impl Selector {
         }
         if rightmost == 0 {
             return true;
+        }
+        if rightmost == 1 {
+            let matches = |id| {
+                document.node(id).name().is_some()
+                    && self.compounds[0]
+                        .iter()
+                        .all(|simple| simple.matches(document, id, forms))
+            };
+            match self.combinators[0] {
+                Combinator::Descendant => return ancestors(document, node).any(matches),
+                Combinator::Child => return document.node(node).parent.is_some_and(matches),
+                _ => {}
+            }
         }
         let mut pending = vec![(self.compounds.len() - 1, node)];
         let mut seen = HashSet::new();
@@ -788,9 +828,11 @@ impl Simple {
             Self::Id(expected) => node
                 .attribute("id")
                 .is_some_and(|value| eq(value, expected)),
-            Self::Class(expected) => node
-                .attribute("class")
-                .is_some_and(|value| value.split(html_space).any(|class| eq(class, expected))),
+            Self::Class(expected) => node.attribute("class").is_some_and(|value| {
+                value
+                    .split_ascii_whitespace()
+                    .any(|class| eq(class, expected))
+            }),
             Self::Attribute(attribute) => node
                 .attribute(&if html {
                     attribute.name.to_ascii_lowercase()

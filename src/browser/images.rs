@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -32,7 +32,6 @@ pub(super) struct PendingImages {
     bounds: Vec<(usize, Rect)>,
     results: mpsc::Receiver<ImageResult>,
     cancel: Arc<AtomicBool>,
-    pixels: u64,
 }
 
 impl PendingImages {
@@ -46,7 +45,7 @@ impl PendingImages {
             return None;
         }
         let mut seen = HashSet::new();
-        let pixels = assets
+        let pixels: u64 = assets
             .images
             .values()
             .chain(assets.backgrounds.values())
@@ -56,10 +55,17 @@ impl PendingImages {
         let jobs = Arc::new(jobs);
         let cancel = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(Mutex::new((0..jobs.len()).rev().collect::<Vec<_>>()));
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let (sender, results) = mpsc::sync_channel(WORKERS);
+        // Interactive pages may be busy laying out an article while images
+        // arrive. Only synchronous callers need a deadline for the entire batch.
+        let deadline =
+            (!load.network.progressive_images).then(|| Instant::now() + Duration::from_secs(15));
+        // Reserve pixels before enqueueing. This bounds queued and displayed
+        // images together without blocking downloads after four thumbnails.
+        let remaining = Arc::new(AtomicU64::new(PAGE_PIXELS.saturating_sub(pixels)));
+        let (sender, results) = mpsc::channel();
         for _ in 0..WORKERS.min(jobs.len()) {
             let sender = sender.clone();
+            let remaining = Arc::clone(&remaining);
             let (jobs, cancel, queue) =
                 (Arc::clone(&jobs), Arc::clone(&cancel), Arc::clone(&queue));
             let (network, initiator, rules) = (
@@ -70,7 +76,9 @@ impl PendingImages {
             let _ = std::thread::Builder::new()
                 .name("hayate-image".into())
                 .spawn(move || {
-                    while !cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    while !cancel.load(Ordering::Relaxed)
+                        && deadline.is_none_or(|end| Instant::now() < end)
+                    {
                         let Some(index) = queue.lock().unwrap().pop() else {
                             break;
                         };
@@ -78,7 +86,8 @@ impl PendingImages {
                         let mut loading = Load::new(&network, &cancel, initiator.clone(), false);
                         loading.image_referrer = *referrer;
                         loading.rules = Arc::clone(&rules);
-                        loading.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
+                        let job_end = Instant::now() + Duration::from_secs(5);
+                        loading.deadline = deadline.map_or(job_end, |end| end.min(job_end));
                         loading.requests_left.store(12, Ordering::Relaxed);
                         let image = urls.iter().find_map(|url| {
                             if cancel.load(Ordering::Relaxed) || Instant::now() >= loading.deadline
@@ -90,6 +99,13 @@ impl PendingImages {
                             }
                             let response = loading.fetch(url.clone(), Kind::Image, secure).ok()?;
                             network.decode_image(&response.data)
+                        });
+                        let image = image.filter(|image| {
+                            remaining
+                                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                                    left.checked_sub(image.pixel_count())
+                                })
+                                .is_ok()
                         });
                         if sender.send((index, image)).is_err() {
                             break;
@@ -103,7 +119,6 @@ impl PendingImages {
             bounds: Vec::new(),
             results,
             cancel,
-            pixels,
         })
     }
 
@@ -158,11 +173,6 @@ impl PendingImages {
             }
             return false;
         };
-        let count = image.pixel_count();
-        if self.pixels + count > PAGE_PIXELS {
-            return false;
-        }
-        self.pixels += count;
         let image = Arc::new(image);
         for &(id, background) in &self.jobs[index].1 {
             let destination = if background {
@@ -425,6 +435,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thumbnails_finish_while_layout_is_busy() {
+        let network = super::super::Network::default().with_interactive_loading();
+        let cancel = AtomicBool::new(false);
+        let load = Load::new(&network, &cancel, None, false);
+        let url = Url::parse("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='8'%20height='8'/%3E").unwrap();
+        let jobs = vec![((vec![url], Policy::None), vec![(Document::ROOT, false)]); 32];
+        let mut assets = Resources::default();
+        let mut batch = PendingImages::start(&load, jobs, &assets, false).unwrap();
+        let limit = Instant::now() + Duration::from_secs(3);
+        while !batch.queue.lock().unwrap().is_empty() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(batch.queue.lock().unwrap().is_empty());
+        let mut completed = 0;
+        while let Ok(result) = batch.results.recv_timeout(Duration::from_secs(3)) {
+            assert!(batch.apply(&mut assets, result));
+            completed += 1;
+        }
+        assert_eq!(completed, 32);
+    }
+
+    #[test]
     fn scroll_prioritizes_visible_images_without_requeueing_started_jobs() {
         let doc = crate::html::parse(
             "<style>img{display:block;width:40px;height:200px}</style><img id=a><img id=b><img id=c>",
@@ -441,7 +473,6 @@ mod tests {
             bounds: Vec::new(),
             results: mpsc::channel().1,
             cancel: Arc::default(),
-            pixels: 0,
         };
         let size = Viewport {
             width: 320.0,

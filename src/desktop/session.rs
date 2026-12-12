@@ -463,6 +463,14 @@ pub(super) fn start(
                             let Ok(command) = commands.try_recv() else {
                                 break;
                             };
+                            if matches!(
+                                (&pending, &command),
+                                (Command::Hover(_), Command::Hover(_))
+                            ) && session.scrollbar_drag.is_none()
+                            {
+                                pending = command;
+                                continue;
+                            }
                             // Absolute offsets supersede one another. Keep relative
                             // wheel deltas and all other commands in their original order.
                             if !matches!((&pending, &command),
@@ -521,6 +529,8 @@ impl Session {
                 .flatten(),
             self.script_redraw
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            self.hover_redraw
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
             self.resize_assets_due
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
         ]
@@ -541,7 +551,7 @@ impl Session {
             .last_image_frame
             .and_then(|painted| page.next_image_frame(painted))
             .is_some_and(|next| next <= Instant::now());
-        let (images_changed, images_finished) = page.poll_images();
+        let (images_changed, images_finished, painted) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
         changed |= page.poll_embedded_tasks(&cancel);
         if page.intersection_sample_delay() == Some(Duration::ZERO) {
@@ -572,8 +582,21 @@ impl Session {
                 self.network.refresh_assets(page, &cancel);
                 self.render(None, images_finished);
             }
-        } else if images_changed || images_finished || animation_due {
+        } else if images_changed
+            || images_finished
+            || animation_due
+            || self.hover_redraw.is_some_and(|deadline| deadline <= now)
+        {
             self.render(None, images_finished);
+        } else if painted {
+            if let (Some(page), Some(layout)) = (&self.page, &mut self.layout)
+                && page.repaint_bitmaps(layout)
+            {
+                let frame = Frame::new(Arc::clone(layout));
+                self.emit(Some(frame), None, false);
+            } else {
+                self.render(None, false);
+            }
         } else if image_due && let Some(layout) = &self.layout {
             self.emit(Some(Frame::new(Arc::clone(layout))), None, false);
         }
@@ -1221,6 +1244,12 @@ enum Navigation {
     Form(Submission),
 }
 
+#[derive(Clone, Copy)]
+enum SelectionStart {
+    Point((f64, f64)),
+    Position(find::TextPosition),
+}
+
 struct Session {
     network: Network,
     sender: mpsc::Sender<View>,
@@ -1249,12 +1278,13 @@ struct Session {
     credential_editor_changed: bool,
     script_redraw: Option<Instant>,
     resize_assets_due: Option<Instant>,
+    hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
     last_frame: Option<Instant>,
     last_image_frame: Option<Instant>,
     hovered_link: Option<String>,
     cursor: Option<String>,
-    selection_start: Option<find::TextPosition>,
+    selection_start: Option<SelectionStart>,
     selection_update: Option<find::TextSelection>,
     selected_text: String,
     clipboard: Option<String>,
@@ -1358,6 +1388,7 @@ impl Session {
             credential_editor_changed: false,
             script_redraw: None,
             resize_assets_due: None,
+            hover_redraw: None,
             initial_script_navigation: false,
             last_frame: None,
             last_image_frame: None,
@@ -1804,10 +1835,11 @@ impl Session {
                 let _ = page.scripts().focus_element(None);
             }
         }
-        self.selection_start = self
-            .layout
-            .as_ref()
-            .and_then(|layout| find::TextPosition::hit(layout, point, true));
+        // A plain click never needs the full text selection index.
+        self.selection_start = Some(SelectionStart::Point(point));
+        if self.hover_redraw.is_some() {
+            self.hover_redraw = Some(Instant::now() + Duration::from_millis(180));
+        }
         let uri = self
             .page
             .as_ref()
@@ -1860,7 +1892,7 @@ impl Session {
             .and_then(|layout| find::TextSelection::unit_at(layout, point, unit))
         {
             self.drag_target = None;
-            self.selection_start = Some(start);
+            self.selection_start = Some(SelectionStart::Position(start));
             self.update_selection(selection);
             self.emit(None, None, false);
         }
@@ -1870,9 +1902,20 @@ impl Session {
         let (Some(start), Some(layout)) = (self.selection_start, &self.layout) else {
             return;
         };
-        if self.scrollbar_drag.is_none()
-            && let Some(end) = find::TextPosition::hit(layout, point, false)
-        {
+        if self.scrollbar_drag.is_some() {
+            return;
+        }
+        let start = match start {
+            SelectionStart::Position(start) => start,
+            SelectionStart::Point(origin) => {
+                let Some(start) = find::TextPosition::hit(layout, origin, true) else {
+                    return;
+                };
+                self.selection_start = Some(SelectionStart::Position(start));
+                start
+            }
+        };
+        if let Some(end) = find::TextPosition::hit(layout, point, false) {
             self.update_selection(find::TextSelection::between(layout, start, end));
             self.emit(None, None, false);
         }
@@ -2280,9 +2323,12 @@ impl Session {
         let chrome_changed = link != self.hovered_link || cursor != self.cursor;
         self.hovered_link = link;
         self.cursor = cursor;
+        // Keep the link preview and DOM state current, but avoid a full
+        // layout for every element crossed on the way to a click.
         if restyle {
-            self.render(None, false);
-        } else if chrome_changed {
+            self.hover_redraw = Some(Instant::now() + Duration::from_millis(40));
+        }
+        if chrome_changed {
             self.emit(None, None, false);
         }
     }
@@ -2635,6 +2681,7 @@ impl Session {
 
     fn render(&mut self, jump: Option<Jump>, done: bool) {
         self.script_redraw = None;
+        self.hover_redraw = None;
         self.last_frame = Some(Instant::now());
         if jump.is_some() {
             self.pending_jump = jump;
@@ -3448,8 +3495,21 @@ mod history_tests {
             session.hovered_link.as_deref(),
             Some("https://example.test/")
         );
+        assert_eq!(paint(&session).1, background);
+        session.begin_selection((rect.x + 1.0, rect.y + 2.0));
+        assert!(matches!(
+            session.selection_start,
+            Some(SelectionStart::Point(_))
+        ));
+        session.extend_selection((rect.right() - 1.0, rect.y + 2.0));
+        assert!(session.selected_text.contains("Manual"));
+        assert!(session.hover_redraw.is_some());
+        session.hover_redraw = Some(Instant::now());
+        session.poll_scripts();
         assert_eq!(paint(&session).1, crate::css::Color::BLACK);
         session.hover(None);
+        session.hover_redraw = Some(Instant::now());
+        session.poll_scripts();
         assert_eq!(paint(&session).1, background);
     }
 

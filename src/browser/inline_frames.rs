@@ -476,7 +476,7 @@ impl Page {
         let mut navigations = Vec::new();
         for (&id, slot) in &mut self.inline_frames.slots {
             let Some(page) = &mut slot.page else { continue };
-            let (images_changed, images_finished) = page.poll_images();
+            let (images_changed, images_finished, painted) = page.poll_images();
             let mut child_changed = page.scripts().poll_fetch();
             for _ in 0..8 {
                 if !page.scripts().poll_timer() {
@@ -492,6 +492,7 @@ impl Page {
             changed |= child_changed
                 | images_changed
                 | images_finished
+                | painted
                 | sample_due
                 | page.poll_frame_tasks(cancel, remaining);
             let target = page.scripts().take_navigation();

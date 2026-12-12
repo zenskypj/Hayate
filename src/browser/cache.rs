@@ -52,6 +52,7 @@ impl Request {
 
 #[derive(Clone)]
 pub(super) struct Cached {
+    status: ureq::http::StatusCode,
     headers: HeaderMap,
     body: Arc<[u8]>,
     vary: Vec<(String, Vec<Vec<u8>>)>,
@@ -63,6 +64,7 @@ pub(super) struct Cached {
 impl Cached {
     pub(super) fn response(&self) -> Response<ureq::Body> {
         let mut response = Response::new(ureq::Body::builder().data(self.body.to_vec()));
+        *response.status_mut() = self.status;
         *response.headers_mut() = self.headers.clone();
         response
     }
@@ -228,14 +230,18 @@ impl HttpCache {
     }
 
     pub(super) fn store(&self, request: &Request, status: u16, headers: &HeaderMap, body: &[u8]) {
-        if !request.eligible || status != 200 {
+        if !request.eligible || !matches!(status, 200 | 301 | 308) {
             return;
         }
         let mut entries = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if directives(headers).contains_key("no-store")
+        // Only reuse permanent redirects with explicit, unexpired freshness.
+        // The caller still resolves Location and checks each hop on every hit.
+        let lifetime = freshness(headers);
+        if (status != 200 && (!headers.contains_key("location") || lifetime.is_zero()))
+            || directives(headers).contains_key("no-store")
             || headers.contains_key("set-cookie")
             || headers
                 .get_all("vary")
@@ -284,7 +290,8 @@ impl HttpCache {
         headers.insert("content-length", body.len().to_string().parse().unwrap());
         entries.sequence = entries.sequence.wrapping_add(1);
         let row = Cached {
-            fresh_until: Instant::now() + freshness(&headers),
+            status: ureq::http::StatusCode::from_u16(status).expect("supported cache status"),
+            fresh_until: Instant::now() + lifetime,
             headers,
             body: Arc::from(body),
             vary,
@@ -347,7 +354,7 @@ impl HttpCache {
                 }
             }
         }
-        self.store(request, 200, &merged, &cached.body);
+        self.store(request, cached.status.as_u16(), &merged, &cached.body);
         let mut response = cached.response();
         *response.headers_mut() = merged;
         response
@@ -387,6 +394,31 @@ mod tests {
         cache.store(&request(false, "ja"), 200, &headers, b"secret");
         assert!(matches!(cache.lookup(&request(false, "ja")), Lookup::Miss));
     }
+    #[test]
+    fn permanent_redirects_preserve_status_vary_and_expiry() {
+        let cache = HttpCache::default();
+        let mut headers = HeaderMap::new();
+        headers.insert("location", "/article".parse().unwrap());
+        headers.insert("vary", "Accept-Language".parse().unwrap());
+        let ja = request(false, "ja");
+        cache.store(&ja, 301, &headers, b"");
+        assert!(matches!(cache.lookup(&ja), Lookup::Miss));
+        headers.insert("cache-control", "max-age=60".parse().unwrap());
+        for code in [301, 308] {
+            cache.store(&ja, code, &headers, b"");
+            let Lookup::Fresh(row) = cache.lookup(&ja) else {
+                panic!("missing redirect")
+            };
+            assert_eq!(row.response().status().as_u16(), code);
+            assert_eq!(row.response().headers()["location"], "/article");
+            assert!(matches!(cache.lookup(&request(false, "en")), Lookup::Miss));
+            assert!(matches!(cache.lookup(&request(true, "ja")), Lookup::Miss));
+        }
+        headers.insert("set-cookie", "session=value".parse().unwrap());
+        cache.store(&ja, 301, &headers, b"");
+        assert!(matches!(cache.lookup(&ja), Lookup::Miss));
+    }
+
     #[test]
     fn revalidation_reuses_body_and_updates_policy() {
         let cache = HttpCache::default();

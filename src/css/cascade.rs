@@ -9,7 +9,7 @@ use super::{
     layers::{LayerId, Layers, layer_block, layer_statement},
     media::media_matches,
     parse_declarations, parse_stylesheet,
-    selectors::{Selector, Specificity, Subject, html_space, parse_selector_list},
+    selectors::{Selector, Specificity, Subject, class_bit, parse_selector_list},
     syntax::{group, rules_from_components},
 };
 use crate::html::{Document, Namespace, NodeId, forms::FormState};
@@ -43,7 +43,8 @@ thread_local! {
 #[derive(Default, Debug)]
 pub struct Cascade {
     rules: Vec<StyleRule>,
-    subjects: Subjects,
+    subjects: HashMap<Option<super::PseudoElement>, Subjects>,
+    ancestor_classes: HashMap<NodeId, u64>,
     building_queries: Vec<ContainerQuery>,
     pub(crate) has_container_queries: bool,
     pub(crate) containers: HashMap<NodeId, QueryContainer>,
@@ -70,6 +71,32 @@ pub struct Cascade {
 }
 
 impl Cascade {
+    // Valid only while layout holds the document immutably. A Cascade can
+    // also be used outside layout, where we fall back to full matching.
+    pub(crate) fn index_ancestors(&mut self, document: &Document) {
+        self.ancestor_classes.clear();
+        for (id, node) in document.walk(Document::ROOT) {
+            if node.children.is_empty() {
+                continue;
+            }
+            let mut bits = node
+                .parent
+                .and_then(|parent| self.ancestor_classes.get(&parent))
+                .copied()
+                .unwrap_or(0);
+            if let Some(classes) = node.attribute("class") {
+                for class in classes.split_ascii_whitespace() {
+                    bits |= class_bit(class);
+                }
+            }
+            self.ancestor_classes.insert(id, bits);
+        }
+    }
+
+    pub(crate) fn clear_ancestors(&mut self) {
+        self.ancestor_classes.clear();
+    }
+
     /// Drops shared computed styles. Container query units depend on sizes
     /// measured in the previous layout pass, so their styles must be rebuilt.
     pub(crate) fn clear_style_cache(&mut self) {
@@ -221,6 +248,7 @@ fn map_container_axes(parts: &mut [Component], vertical: bool, needs_block: &mut
 struct SelectorIndex {
     rule: usize,
     selector: usize,
+    required: u64,
 }
 
 #[derive(Default, Debug)]
@@ -232,29 +260,28 @@ struct Subjects {
 }
 
 impl Subjects {
-    fn add(&mut self, selectors: &[Selector], rule: usize) {
-        for (ordinal, selector) in selectors.iter().enumerate() {
-            let index = SelectorIndex {
-                rule,
-                selector: ordinal,
-            };
-            let (keys, key) = match selector.subject() {
-                Some(Subject::Id(key)) => (&mut self.ids, key),
-                Some(Subject::Class(key)) => (&mut self.classes, key),
-                Some(Subject::Tag(key)) => (&mut self.tags, key),
-                None => {
-                    self.other.push(index);
-                    continue;
-                }
-            };
-            // Matching still checks the original casing, including quirks-mode exceptions.
-            keys.entry(key.to_ascii_lowercase())
-                .or_default()
-                .push(index);
-        }
+    fn add(&mut self, selector: &Selector, rule: usize, ordinal: usize) {
+        let index = SelectorIndex {
+            rule,
+            selector: ordinal,
+            required: selector.required_ancestor_classes(),
+        };
+        let (keys, key) = match selector.subject() {
+            Some(Subject::Id(key)) => (&mut self.ids, key),
+            Some(Subject::Class(key)) => (&mut self.classes, key),
+            Some(Subject::Tag(key)) => (&mut self.tags, key),
+            None => {
+                self.other.push(index);
+                return;
+            }
+        };
+        // Matching still checks the original casing, including quirks-mode exceptions.
+        keys.entry(key.to_ascii_lowercase())
+            .or_default()
+            .push(index);
     }
 
-    fn for_node(&self, node: &crate::html::Node) -> Vec<SelectorIndex> {
+    fn for_node(&self, node: &crate::html::Node, ancestors: u64) -> Vec<SelectorIndex> {
         let Some(tag) = node.name() else {
             return Vec::new();
         };
@@ -271,13 +298,13 @@ impl Subjects {
         for class in node
             .attribute("class")
             .unwrap_or_default()
-            .split(html_space)
-            .filter(|class| !class.is_empty())
+            .split_ascii_whitespace()
         {
             if let Some(matches) = self.classes.get(&class.to_ascii_lowercase()) {
                 rules.extend(matches);
             }
         }
+        rules.retain(|index| index.required & !ancestors == 0);
         rules.sort_unstable();
         rules.dedup();
         rules
@@ -518,7 +545,12 @@ impl Cascade {
                 }
                 Rule::Qualified { prelude, block } => {
                     if let Some(selectors) = parse_selector_list(prelude) {
-                        for selector in &selectors {
+                        for (ordinal, selector) in selectors.iter().enumerate() {
+                            self.subjects.entry(selector.pseudo).or_default().add(
+                                selector,
+                                self.rules.len(),
+                                ordinal,
+                            );
                             match selector.pseudo {
                                 Some(super::PseudoElement::Placeholder) => {
                                     self.has_placeholder_rules = true
@@ -532,7 +564,6 @@ impl Cascade {
                         self.has_container_queries |= declarations
                             .iter()
                             .any(|item| uses_container_units(&item.value));
-                        self.subjects.add(&selectors, self.rules.len());
                         self.rules.push(StyleRule {
                             queries: self.building_queries.clone(),
                             origin,
@@ -816,7 +847,17 @@ impl Cascade {
             }
         }
         let match_started = self.trace.then(std::time::Instant::now);
-        let matching_subjects = self.subjects.for_node(document.node(node));
+        let matching_subjects = self
+            .subjects
+            .get(&pseudo)
+            .map_or_else(Vec::new, |subjects| {
+                let ancestors = element
+                    .parent
+                    .and_then(|id| self.ancestor_classes.get(&id))
+                    .copied()
+                    .unwrap_or(u64::MAX);
+                subjects.for_node(element, ancestors)
+            });
         // Sorted rule indices preserve stylesheet order. Grouping also makes
         // one rule contribute its declarations only once, with the highest
         // specificity among its matching selectors (Selectors 4, specificity).
@@ -835,8 +876,7 @@ impl Cascade {
             }
             let selectors = subjects
                 .iter()
-                .map(|subject| &rule.selectors[subject.selector])
-                .filter(|selector| selector.pseudo == pseudo);
+                .map(|subject| &rule.selectors[subject.selector]);
             if let Some(specificity) = selectors
                 .filter(|selector| {
                     if self.trace {
@@ -924,6 +964,46 @@ impl Cascade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ancestor_filter_preserves_sibling_and_conditional_selectors() {
+        for doctype in ["", "<!doctype html>"] {
+            let document = crate::html::parse(&format!(
+                "{doctype}<style>
+                    .outer .container > .row {{ color: red }}
+                    .outer > .peer + .container .row {{ width: 10px }}
+                    .peer ~ .container > .row {{ height: 11px }}
+                    .missing .row, .container .row {{ top: 2px }}
+                    :is(.missing, .container) > .row {{ left: 3px }}
+                    :not(.missing) > .row {{ right: 4px }}
+                    .OUTER .row {{ bottom: 5px }}
+                    .missing .row {{ padding: 0 }}
+                    .container > .row::before {{ content: 'ok' }}
+                 </style><section class='outer'><i class=peer></i>
+                 <div class='first\tcontainer\u{000c}last'><p id=target class=row></p></div></section>"
+            ));
+            let mut cascade = Cascade::from_document(&document);
+            let node = document.element_by_id("target").unwrap();
+            let expected = cascade.declarations(&document, node);
+            cascade.index_ancestors(&document);
+            let actual = cascade.declarations(&document, node);
+            assert_eq!(actual, expected);
+            assert!(actual.contains_key("width") && actual.contains_key("height"));
+            assert_eq!(actual.contains_key("bottom"), doctype.is_empty());
+            assert!(!actual.contains_key("padding"));
+            assert_eq!(
+                cascade
+                    .ordered_for(
+                        &document,
+                        node,
+                        None,
+                        Some(super::super::PseudoElement::Before)
+                    )
+                    .len(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn grouped_selector_work_scales_with_candidates_not_the_entire_list() {

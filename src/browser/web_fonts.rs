@@ -191,7 +191,18 @@ impl Load<'_> {
             assets.web_fonts = None;
             return;
         }
-        let cascade = Cascade::for_viewport_with_styles(document, self.network.viewport, assets);
+        // Scripts can request the same styles repeatedly as parsing proceeds.
+        // Once every current face is loaded or queued, there is no need to
+        // recalculate styles for the entire document to discover more fonts.
+        if present.is_subset(&assets.attempted_fonts) {
+            if changed {
+                update_web_fonts(assets);
+            }
+            return;
+        }
+        let mut cascade =
+            Cascade::for_viewport_with_styles(document, self.network.viewport, assets);
+        cascade.index_ancestors(document);
         let mut styles = HashMap::from([(Document::ROOT, Rc::new(ComputedStyle::default()))]);
         let mut used: HashMap<String, HashSet<u32>> = HashMap::new();
         let mut hidden = HashSet::new();
