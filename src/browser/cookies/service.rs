@@ -122,7 +122,7 @@ fn connect(profile: &Path) -> io::Result<TcpStream> {
     let endpoint: Endpoint = serde_json::from_reader(descriptor.take(512))?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
     let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)?;
-    set_timeouts(&stream)?;
+    configure_stream(&stream)?;
     let nonce = random_bytes()?;
     stream.write_all(&nonce)?;
     let mut proof = [0; 64];
@@ -232,7 +232,7 @@ impl Drop for Lease {
 }
 
 fn serve_client(mut stream: TcpStream, key: &hmac::Key, jar: &CookieJar) -> io::Result<()> {
-    set_timeouts(&stream)?;
+    configure_stream(&stream)?;
     let mut client_nonce = [0; 32];
     stream.read_exact(&mut client_nonce)?;
     let nonce = random_bytes()?;
@@ -256,7 +256,11 @@ fn serve_client(mut stream: TcpStream, key: &hmac::Key, jar: &CookieJar) -> io::
     }
 }
 
-fn set_timeouts(stream: &TcpStream) -> io::Result<()> {
+fn configure_stream(stream: &TcpStream) -> io::Result<()> {
+    // Winsock passes the listener's nonblocking mode to accepted sockets.
+    // Only accept is polled. The handshake and subsequent framed reads must
+    // wait for the peer, including between two requests on an idle connection.
+    stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))
@@ -321,6 +325,24 @@ fn write_message(stream: &mut TcpStream, message: &impl Serialize) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_nonblocking_socket_waits_for_the_next_cookie_request() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = listener.accept().unwrap();
+        // Model Winsock inheritance on hosts where accept resets the flag.
+        accepted.set_nonblocking(true).unwrap();
+        configure_stream(&accepted).unwrap();
+        accepted.set_read_timeout(None).unwrap();
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            write_message(&mut client, &Request::Flush).unwrap();
+        });
+        let received = read_message::<Request>(&mut accepted);
+        sender.join().unwrap();
+        assert!(matches!(received.unwrap(), Request::Flush));
+    }
 
     #[test]
     fn desktop_clients_share_sessions_without_saving_them_to_disk() {

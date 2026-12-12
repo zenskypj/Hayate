@@ -164,12 +164,18 @@ impl CookieJar {
         same_site: bool,
         navigation: bool,
     ) {
+        // Most responses have no Set-Cookie. Avoid a synchronous round trip
+        // through both the desktop and the shared profile service in that case.
+        let values: Vec<_> = values
+            .take(256)
+            .map(|value| value.as_ref().to_owned())
+            .collect();
+        if values.is_empty() {
+            return;
+        }
         self.execute(Operation::Set {
             url: url.clone(),
-            values: values
-                .take(256)
-                .map(|value| value.as_ref().to_owned())
-                .collect(),
+            values,
             script: false,
             first_party: same_site || navigation,
         });

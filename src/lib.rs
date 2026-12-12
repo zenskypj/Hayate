@@ -1,5 +1,6 @@
 mod audio;
 pub mod browser;
+mod console_log;
 pub mod css;
 pub mod desktop;
 pub mod diagnostics;

@@ -52,6 +52,10 @@ impl PendingImages {
             .filter(|image| seen.insert(Arc::as_ptr(image)))
             .map(|image| image.pixel_count())
             .sum();
+        crate::console_log::event(
+            "images",
+            format_args!("queued={} workers={}", jobs.len(), WORKERS.min(jobs.len())),
+        );
         let jobs = Arc::new(jobs);
         let cancel = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(Mutex::new((0..jobs.len()).rev().collect::<Vec<_>>()));
@@ -86,7 +90,8 @@ impl PendingImages {
                         let mut loading = Load::new(&network, &cancel, initiator.clone(), false);
                         loading.image_referrer = *referrer;
                         loading.rules = Arc::clone(&rules);
-                        let job_end = Instant::now() + Duration::from_secs(5);
+                        let started = Instant::now();
+                        let job_end = started + Duration::from_secs(5);
                         loading.deadline = deadline.map_or(job_end, |end| end.min(job_end));
                         loading.requests_left.store(12, Ordering::Relaxed);
                         let image = urls.iter().find_map(|url| {
@@ -94,12 +99,17 @@ impl PendingImages {
                             {
                                 return None;
                             }
+                            crate::console_log::event(
+                                "image",
+                                format_args!("job={index} {}", crate::console_log::target(url)),
+                            );
                             if url.scheme() == "data" {
                                 return network.decode_image(&data_image(url.as_str())?);
                             }
                             let response = loading.fetch(url.clone(), Kind::Image, secure).ok()?;
                             network.decode_image(&response.data)
                         });
+                        let decoded = image.is_some();
                         let image = image.filter(|image| {
                             remaining
                                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
@@ -107,6 +117,14 @@ impl PendingImages {
                                 })
                                 .is_ok()
                         });
+                        crate::console_log::event(
+                            "image",
+                            format_args!(
+                                "job={index} decoded={decoded} accepted={} {}ms",
+                                image.is_some(),
+                                started.elapsed().as_millis()
+                            ),
+                        );
                         if sender.send((index, image)).is_err() {
                             break;
                         }
@@ -167,6 +185,10 @@ impl PendingImages {
     }
 
     fn apply(&mut self, assets: &mut Resources, (index, image): ImageResult) -> bool {
+        crate::console_log::event(
+            "image apply",
+            format_args!("job={index} ok={}", image.is_some()),
+        );
         let Some(image) = image else {
             for &(id, _) in &self.jobs[index].1 {
                 assets.failed_images.insert(id, Instant::now());

@@ -498,6 +498,33 @@ impl AttributeNode {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ConsoleErrors(Vec<Error>);
+impl ConsoleErrors {
+    pub(super) fn push(&mut self, error: Error) {
+        crate::console_log::event("exception", &error);
+        self.0.push(error);
+    }
+}
+impl Extend<Error> for ConsoleErrors {
+    fn extend<T: IntoIterator<Item = Error>>(&mut self, errors: T) {
+        for error in errors {
+            self.push(error);
+        }
+    }
+}
+impl std::ops::Deref for ConsoleErrors {
+    type Target = Vec<Error>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for ConsoleErrors {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 pub(super) struct DomState {
     pub(super) document: Document,
     custom_elements: custom_elements::Registry,
@@ -579,7 +606,7 @@ pub(super) struct DomState {
     activating: HashSet<NodeId>,
     pub(super) abort: super::abort::Interfaces,
     ready: ReadyState,
-    pub(super) errors: Vec<Error>,
+    pub(super) errors: ConsoleErrors,
     script_steps: usize,
     write_buffer: Option<String>,
     written_bytes: usize,
@@ -1527,20 +1554,6 @@ impl ScriptPage {
         layout
     }
 
-    pub(crate) fn console_snapshot(&self) -> String {
-        use std::fmt::Write;
-        let mut output = String::new();
-        for (level, message) in &self.realm.console {
-            let _ = writeln!(output, "[{level}] {message}");
-        }
-        let errors = &self.realm.dom.as_ref().unwrap().errors;
-        for error in &errors[errors.len().saturating_sub(64)..] {
-            let message: String = error.to_string().chars().take(1024).collect();
-            let _ = writeln!(output, "[exception] {message}");
-        }
-        output
-    }
-
     pub fn errors(&self) -> &[Error] {
         if std::env::var_os("KAZE_PROFILE_ALLOCATIONS").is_some() {
             eprintln!(
@@ -1888,11 +1901,21 @@ impl Realm {
         }
         let previous = self.dom.as_mut().unwrap().current_script.replace(script);
         self.reset_budget();
+        crate::console_log::event("script", format_args!("start {} bytes", source.len()));
         let started = std::time::Instant::now();
         let result = self.evaluate_parsed(source, || {
             task.and_then(ParseTask::finish)
                 .unwrap_or_else(|| super::parser::parse(source))
         });
+        crate::console_log::event(
+            "script",
+            format_args!(
+                "{} bytes {}ms ok={}",
+                source.len(),
+                started.elapsed().as_millis(),
+                result.is_ok()
+            ),
+        );
         if self.trace_enabled {
             eprintln!(
                 "KAZE_SCRIPT_TIME {:.1}ms {}",
@@ -3062,7 +3085,7 @@ impl Realm {
             activating: HashSet::new(),
             abort,
             ready: ReadyState::Loading,
-            errors: Vec::new(),
+            errors: ConsoleErrors::default(),
             script_steps: self.limits.steps,
             write_buffer: None,
             written_bytes: 0,

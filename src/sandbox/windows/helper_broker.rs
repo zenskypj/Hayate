@@ -66,12 +66,30 @@ pub(super) fn capture(arguments: &[OsString], input: &[u8], limit: usize) -> io:
     if input.len() > MAX_INPUT {
         return Err(invalid());
     }
+    let operation = match kind {
+        1 => "CSS",
+        2 => "image",
+        _ => "PDF",
+    };
+    let start = std::time::Instant::now();
+    crate::console_log::event(
+        "Windows broker",
+        format_args!("{operation} queued bytes={}", input.len()),
+    );
     let limit = limit.min(MAX_OUTPUT);
     let mut client = CLIENT
         .get()
         .ok_or_else(invalid)?
         .lock()
         .map_err(|_| invalid())?;
+    let acquired = std::time::Instant::now();
+    crate::console_log::event(
+        "Windows broker",
+        format_args!(
+            "{operation} acquired after {}ms",
+            start.elapsed().as_millis()
+        ),
+    );
     let mut header = [0; HEADER_BYTES];
     header[0] = kind;
     header[1..5].copy_from_slice(&(input.len() as u32).to_le_bytes());
@@ -82,6 +100,13 @@ pub(super) fn capture(arguments: &[OsString], input: &[u8], limit: usize) -> io:
     client.replies.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length);
     if length == FAILED {
+        crate::console_log::event(
+            "Windows broker",
+            format_args!(
+                "{operation} failed after {}ms",
+                acquired.elapsed().as_millis()
+            ),
+        );
         return Err(io::Error::other("isolated decoder failed"));
     }
     if length as usize > limit {
@@ -89,6 +114,14 @@ pub(super) fn capture(arguments: &[OsString], input: &[u8], limit: usize) -> io:
     }
     let mut output = vec![0; length as usize];
     client.replies.read_exact(&mut output)?;
+    drop(client);
+    crate::console_log::event(
+        "Windows broker",
+        format_args!(
+            "{operation} complete {}ms bytes={length}",
+            acquired.elapsed().as_millis()
+        ),
+    );
     Ok(output)
 }
 

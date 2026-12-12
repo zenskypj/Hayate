@@ -296,7 +296,7 @@ impl PageProcess {
 pub(crate) fn start_page_worker(
     executable: &Path,
     directory: Option<&Path>,
-) -> io::Result<(PageProcess, PipeReader, PipeWriter)> {
+) -> io::Result<(PageProcess, PipeReader, PipeWriter, PipeReader)> {
     let profile = Profile::open(PAGE_PROFILE)?;
     let mut arguments = vec!["--engine-worker".into()];
     arguments.extend(directory.map(|directory| directory.as_os_str().to_os_string()));
@@ -304,14 +304,9 @@ pub(crate) fn start_page_worker(
         child,
         stdout,
         stdin,
-        mut stderr,
+        stderr,
     } = spawn_page(executable, &arguments, &profile)?;
-    std::thread::Builder::new()
-        .name("hayate-engine-errors".into())
-        .spawn(move || {
-            let _ = io::copy(&mut stderr, &mut io::stderr());
-        })?;
-    Ok((PageProcess(child), stdout, stdin))
+    Ok((PageProcess(child), stdout, stdin, stderr))
 }
 
 /// Test the installed worker against real NTFS permissions and process access.

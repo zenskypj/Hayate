@@ -7,6 +7,7 @@ mod agent_oauth;
 mod agent_page;
 mod agent_ui;
 mod autoscroll;
+mod console;
 mod context_menu;
 mod data_ui;
 mod download_ui;
@@ -117,6 +118,7 @@ struct Tab {
     commands: engine::Tab,
     views: mpsc::Receiver<engine::Update>,
     engine: Option<engine::Client>,
+    console: Option<Box<console::Panel>>,
     title: String,
     address: String,
     committed: String,
@@ -769,6 +771,11 @@ impl Tab {
         let incoming = tile.overlap(viewport, scroll);
         if sequence == self.paint_sequence || (incoming > 0.0 && incoming >= previous) {
             self.displayed_paint_sequence = sequence;
+            if self.tile.is_none()
+                && let Some(engine) = &self.engine
+            {
+                engine.console.push("[UI] first paint");
+            }
             self.tile = Some(tile);
             unsafe { gtk_widget_queue_draw(self.canvas) };
         }
@@ -1408,6 +1415,7 @@ impl State {
                 commands,
                 views,
                 engine,
+                console: None,
                 title: if pending_restore {
                     url::Url::parse(&committed)
                         .ok()
@@ -1949,6 +1957,7 @@ impl State {
         tab.permission_document = 0;
         tab.commands = commands;
         tab.views = views;
+        tab.console = None;
         tab.engine = Some(engine);
         tab.engine_online = true;
         tab.discarded = false;
@@ -2215,7 +2224,7 @@ impl State {
         let mut context = None;
         let mut tab_labels_changed = false;
         let mut page_source = None;
-        let mut developer_console = None;
+
         let mut open_clear_data = false;
         let mut site_requests = Vec::new();
         let mut rtc_batch = Vec::new();
@@ -2229,6 +2238,9 @@ impl State {
             self.select_tab(index);
         }
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if let Some(panel) = &tab.console {
+                panel.refresh();
+            }
             if tab.pending_restore {
                 continue;
             }
@@ -2309,12 +2321,6 @@ impl State {
                     && let Some(text) = view.page_source.take()
                 {
                     page_source = Some(text);
-                }
-                if view.version == tab.version
-                    && current == Some(index)
-                    && let Some(text) = view.developer_console.take()
-                {
-                    developer_console = Some(text);
                 }
                 if let Some(signal) = view.agent.take() {
                     self.agent.page_reply(tab.id, signal);
@@ -2546,14 +2552,6 @@ impl State {
         }
         if let Some(source) = page_source {
             self.show_text_dialog(c"ページのソース", &source);
-        }
-        if let Some(console) = developer_console {
-            let text = if console.is_empty() {
-                "このページのコンソール出力はありません。"
-            } else {
-                &console
-            };
-            self.show_text_dialog(c"開発者コンソール", text);
         }
         for index in discard_tabs {
             self.discard_tab(index);
@@ -2850,8 +2848,12 @@ impl State {
 
     fn open_developer_console(&mut self) {
         self.dismiss_popovers();
-        if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
-            let _ = tab.commands.send(Command::DeveloperConsole(tab.version));
+        if let Some(tab) = self.current().and_then(|index| self.tabs.get_mut(index))
+            && let Some(engine) = &tab.engine
+        {
+            tab.console
+                .get_or_insert_with(|| console::Panel::new(self.window, engine.console.clone()))
+                .show(self.window);
         }
     }
 
@@ -2996,6 +2998,11 @@ impl State {
         }
         let scroll = tab.scroll();
         let (version, cancel) = tab.begin();
+        if let Some(engine) = &tab.engine {
+            engine
+                .console
+                .push(&format!("[UI] click sent version={version}"));
+        }
         if input.middle {
             tab.autoscroll = Some(autoscroll::Autoscroll::new((x, y)));
         } else if !(input.control || input.shift || input.alt || input.meta) {

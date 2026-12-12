@@ -138,6 +138,29 @@ impl fmt::Display for LoadError {
 
 impl Error for LoadError {}
 
+impl LoadError {
+    // Transport messages and parser errors can include credentials or page content.
+    pub(crate) fn diagnostic(&self) -> String {
+        match self {
+            Self::Network(ureq::Error::Io(e)) => {
+                format!("IO {:?} os={:?}", e.kind(), e.raw_os_error())
+            }
+            Self::Network(ureq::Error::Timeout(stage)) => format!("timeout {stage:?}"),
+            Self::Network(ureq::Error::HostNotFound) => "DNS host not found".into(),
+            Self::Network(ureq::Error::ConnectionFailed) => "connection failed".into(),
+            Self::Network(ureq::Error::Protocol(_)) => "HTTP protocol error".into(),
+            Self::Network(ureq::Error::Tls(_) | ureq::Error::Rustls(_)) => "TLS error".into(),
+            Self::Network(_) => "transport error".into(),
+            Self::InvalidAddress => "invalid address or rejected response".into(),
+            Self::HttpsOnly(..) => "HTTPS upgrade failed".into(),
+            Self::UnsupportedMedia(_) => "unsupported media".into(),
+            Self::InvalidXhtml(_) => "invalid XHTML".into(),
+            Self::Extension(_) => "extension error".into(),
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl From<ureq::Error> for LoadError {
     fn from(error: ureq::Error) -> Self {
         Self::Network(error)
@@ -991,11 +1014,25 @@ impl Network {
     }
 
     fn decode_image(&self, bytes: &[u8]) -> Option<RasterImage> {
-        if self.isolate_images {
+        let start = Instant::now();
+        crate::console_log::event(
+            "decode",
+            format_args!(
+                "start bytes={} isolated={}",
+                bytes.len(),
+                self.isolate_images
+            ),
+        );
+        let image = if self.isolate_images {
             RasterImage::decode_isolated(bytes)
         } else {
             RasterImage::decode(bytes)
-        }
+        };
+        crate::console_log::event(
+            "decode",
+            format_args!("ok={} {}ms", image.is_some(), start.elapsed().as_millis()),
+        );
+        image
     }
 
     pub fn with_viewport(&self, viewport: crate::css::Viewport) -> Self {
@@ -1453,6 +1490,8 @@ impl Network {
             )
         } else if scripted_html {
             let (source, encoding) = response.media.html(&response.data);
+            let parsing = Instant::now();
+            crate::console_log::event("html", format_args!("parse start {} bytes", source.len()));
             let mut document = ScriptPage::parse_with_loader(
                 &source,
                 Limits::for_browsing(),
@@ -1483,6 +1522,10 @@ impl Network {
                     frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
                     permissions_blocked: permissions::blocked_by_policy(&response.headers, &url),
                 },
+            );
+            crate::console_log::event(
+                "html",
+                format_args!("parsed in {}ms", parsing.elapsed().as_millis()),
             );
             social_embeds::refresh(&mut document, &url, &mut loading, &mut social_posts);
             loading.assets(
@@ -1998,6 +2041,38 @@ impl<'a> Load<'a> {
 
     fn open(
         &mut self,
+        url: Url,
+        kind: Kind,
+        secure: bool,
+        post: Option<submission::Post>,
+        allow_downloads: bool,
+        script: Option<(&Url, &ScriptPolicy, &ScriptAttributes)>,
+    ) -> Result<Opened, LoadError> {
+        let start = Instant::now();
+        let target = crate::console_log::target(&url);
+        let resource = kind.web_request_type();
+        crate::console_log::event(
+            "request",
+            format_args!(
+                "{resource} {} {target}",
+                if post.is_some() { "POST" } else { "GET" }
+            ),
+        );
+        self.open_inner(url, kind, secure, post, allow_downloads, script)
+            .inspect_err(|error| {
+                crate::console_log::event(
+                    "request failed",
+                    format_args!(
+                        "{resource} {target} {}ms {}",
+                        start.elapsed().as_millis(),
+                        error.diagnostic()
+                    ),
+                );
+            })
+    }
+
+    fn open_inner(
+        &mut self,
         mut url: Url,
         kind: Kind,
         secure: bool,
@@ -2181,6 +2256,14 @@ impl<'a> Load<'a> {
             }
             let cache_request =
                 cache::Request::new(&url, self.initiator.as_ref(), method, cache_headers);
+            let started = Instant::now();
+            crate::console_log::event(
+                "http",
+                format_args!(
+                    "{method} {} hop={redirects} timeout={timeout:?}",
+                    crate::console_log::target(&url)
+                ),
+            );
             let cached = self.network.cache.lookup(&cache_request);
             let mut from_cache = matches!(cached, cache::Lookup::Fresh(_));
             let mut response = if let cache::Lookup::Fresh(value) = &cached {
@@ -2270,6 +2353,15 @@ impl<'a> Load<'a> {
                 self.io(kind, move |_| request.call())?
                     .map_err(transport_error)?
             };
+            crate::console_log::event(
+                "headers",
+                format_args!(
+                    "{} {} cache={from_cache} {}ms",
+                    response.status().as_u16(),
+                    crate::console_log::target(&url),
+                    started.elapsed().as_millis()
+                ),
+            );
             if response.status().as_u16() == 304
                 && let cache::Lookup::Stale(value) = &cached
             {
@@ -2350,7 +2442,32 @@ impl<'a> Load<'a> {
         Err(LoadError::Redirect)
     }
 
-    fn read(&self, kind: Kind, mut opened: Opened) -> Result<Response, LoadError> {
+    fn read(&self, kind: Kind, opened: Opened) -> Result<Response, LoadError> {
+        let start = Instant::now();
+        let target = crate::console_log::target(&opened.url);
+        let result = self.read_inner(kind, opened);
+        match &result {
+            Ok(response) => crate::console_log::event(
+                "body",
+                format_args!(
+                    "{target} {} bytes {}ms",
+                    response.data.len(),
+                    start.elapsed().as_millis()
+                ),
+            ),
+            Err(error) => crate::console_log::event(
+                "body failed",
+                format_args!(
+                    "{target} {}ms {}",
+                    start.elapsed().as_millis(),
+                    error.diagnostic()
+                ),
+            ),
+        }
+        result
+    }
+
+    fn read_inner(&self, kind: Kind, mut opened: Opened) -> Result<Response, LoadError> {
         let deadline = self.deadline;
         let (opened, data) = self.io(kind, move |cancel| -> Result<_, LoadError> {
             const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;

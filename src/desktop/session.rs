@@ -189,7 +189,6 @@ pub(super) enum Command {
     SelectAll(u64),
     CopySelection(u64),
     PrintPage(u64),
-    DeveloperConsole(u64),
     PageSource {
         version: u64,
         save: bool,
@@ -297,7 +296,6 @@ pub(super) struct View {
     pub selection: Option<find::TextSelection>,
     pub clipboard: Option<String>,
     pub page_source: Option<String>,
-    pub developer_console: Option<String>,
     pub clipboard_image: Option<Vec<u8>>,
     pub context_menu: Option<ContextMenu>,
     pub drag_target: Option<DragTarget>,
@@ -1073,6 +1071,14 @@ impl Session {
                 cancel,
             } => {
                 session.version = version;
+                crate::console_log::event(
+                    "click",
+                    format_args!(
+                        "version={version} document={document} active={} cancelled={}",
+                        session.document,
+                        cancel.load(Ordering::Relaxed)
+                    ),
+                );
                 if document != session.document {
                     // A commit raced the click. Re-send the current document for the
                     // new command version without activating anything at stale coordinates.
@@ -1103,17 +1109,6 @@ impl Session {
             Command::PrintPage(version) => {
                 if version == session.version {
                     session.print_pdf();
-                }
-            }
-            Command::DeveloperConsole(version) => {
-                if version == session.version {
-                    session.developer_console = Some(
-                        session
-                            .page
-                            .as_mut()
-                            .map_or_else(String::new, |page| page.scripts().console_snapshot()),
-                    );
-                    session.emit(None, None, false);
                 }
             }
             Command::PageSource { version, save } => {
@@ -1289,7 +1284,6 @@ struct Session {
     selected_text: String,
     clipboard: Option<String>,
     page_source: Option<String>,
-    developer_console: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     selected_image: Option<NodeId>,
     selection_rects: Vec<Rect>,
@@ -1399,7 +1393,6 @@ impl Session {
             selected_text: String::new(),
             clipboard: None,
             page_source: None,
-            developer_console: None,
             clipboard_image: None,
             selected_image: None,
             selection_rects: Vec::new(),
@@ -1567,6 +1560,19 @@ impl Session {
         scroll: f64,
         cancel: &AtomicBool,
     ) {
+        let source = match navigation {
+            Navigation::Direct => "direct",
+            Navigation::Link(..) => "link",
+            Navigation::Form(_) => "form",
+        };
+        crate::console_log::event(
+            "navigate",
+            format_args!(
+                "{source} {} version={}",
+                crate::console_log::target(&url),
+                self.version
+            ),
+        );
         self.hovered_link = None;
         self.cursor = None;
         self.scrollbar_drag = None;
@@ -1656,6 +1662,7 @@ impl Session {
                 length,
             });
             let download_url = url.clone();
+            let start = Instant::now();
             let loaded = match navigation {
                 Navigation::Form(request) => network.browse(Browse::Form(request), initial, cancel),
                 Navigation::Link(source, name) => {
@@ -1670,6 +1677,14 @@ impl Session {
             }
             match loaded {
                 Ok(BrowseResult::Page(mut page)) => {
+                    crate::console_log::event(
+                        "page",
+                        format_args!(
+                            "{} {}ms",
+                            crate::console_log::target(page.url()),
+                            start.elapsed().as_millis()
+                        ),
+                    );
                     self.document = self
                         .document
                         .checked_add(1)
@@ -1711,6 +1726,7 @@ impl Session {
                     return;
                 }
                 Err(error) => {
+                    crate::console_log::event("navigation failed", error.diagnostic());
                     if self.page.is_some() {
                         self.restore_displayed_address();
                     }
@@ -2682,11 +2698,18 @@ impl Session {
     fn render(&mut self, jump: Option<Jump>, done: bool) {
         self.script_redraw = None;
         self.hover_redraw = None;
-        self.last_frame = Some(Instant::now());
+        let started = Instant::now();
+        self.last_frame = Some(started);
         if jump.is_some() {
             self.pending_jump = jump;
         }
         let Some(page) = &mut self.page else { return };
+        if self.committed {
+            crate::console_log::event(
+                "render",
+                format_args!("start version={} zoom={}%", self.version, self.zoom),
+            );
+        }
         page.enable_css_animations();
         let frame = (|| {
             if self.measurer.is_none() {
@@ -2740,6 +2763,15 @@ impl Session {
             self.layout = Some(layout);
             Ok::<_, crate::raster::RasterError>((frame, offset))
         })();
+        crate::console_log::event(
+            "render",
+            format_args!(
+                "version={} done={done} ok={} {}ms",
+                self.version,
+                frame.is_ok(),
+                started.elapsed().as_millis()
+            ),
+        );
         match frame {
             Ok((frame, offset)) => self.emit(Some(frame), offset, done),
             Err(error) => {
@@ -2944,7 +2976,6 @@ impl Session {
             selection: self.selection_update.take(),
             clipboard: self.clipboard.take(),
             page_source: self.page_source.take(),
-            developer_console: self.developer_console.take(),
             clipboard_image: self.clipboard_image.take(),
             context_menu: self.context_menu.take(),
             drag_target: self.drag_target.take(),

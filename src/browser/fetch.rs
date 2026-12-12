@@ -270,6 +270,9 @@ impl FetchContext {
             .name("hayate-fetch".into())
             .spawn(move || {
                 let _slot = slot;
+                let target = crate::console_log::target(&url);
+                let started = std::time::Instant::now();
+                crate::console_log::event("fetch", format_args!("{} {target}", request.method));
                 let result = exchange(
                     &network,
                     &source,
@@ -278,6 +281,14 @@ impl FetchContext {
                     user_agent,
                     &cancel,
                     &preflight_cache,
+                );
+                crate::console_log::event(
+                    "fetch result",
+                    format_args!(
+                        "{target} {} {}ms",
+                        result.as_ref().err().copied().unwrap_or("ok"),
+                        started.elapsed().as_millis()
+                    ),
                 );
                 // Network/CORS failures invalidate previously granted permissions. Clearing
                 // the document's cache is deliberately more conservative than URL-only eviction.
@@ -549,6 +560,10 @@ fn exchange(
             return Err("CORS response denied");
         }
         let status = response.status();
+        crate::console_log::event(
+            "fetch headers",
+            format_args!("{status} {}", crate::console_log::target(&url)),
+        );
         if std::env::var_os("KAZE_TRACE").is_some() {
             eprintln!(
                 "KAZE_FETCH {} {} {}",

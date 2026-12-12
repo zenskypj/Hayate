@@ -582,7 +582,6 @@ pub struct Realm {
     /// Heap cost of the installed standard library, excluded from limits.
     gc_baseline: usize,
     output: Vec<String>,
-    console: std::collections::VecDeque<(&'static str, String)>,
     object_prototype: Option<ObjectId>,
     function_prototype: Option<ObjectId>,
     array_prototype: Option<ObjectId>,
@@ -716,7 +715,6 @@ impl Realm {
                 .and_then(|v| v.parse().ok()),
             gc_baseline: 0,
             output: Vec::new(),
-            console: Default::default(),
             object_prototype: None,
             function_prototype: None,
             array_prototype: None,
@@ -4493,13 +4491,7 @@ impl Realm {
                     .collect::<RuntimeResult<Vec<_>>>()?
                     .join(" ");
                 self.charge(1 + line.len() / 16)?;
-                if self.dom.is_some() {
-                    if self.console.len() == 128 {
-                        self.console.pop_front();
-                    }
-                    self.console
-                        .push_back((level, line.chars().take(1024).collect()));
-                }
+                crate::console_log::event(level, &line);
                 self.output.push(line);
                 Ok(Value::Undefined)
             }

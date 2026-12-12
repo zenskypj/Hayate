@@ -69,7 +69,12 @@ impl PendingFonts {
                     }
                     let mut loading = Load::new(&network, &stop, Some(page.clone()), false);
                     loading.image_referrer = referrer;
+                    let start = std::time::Instant::now();
                     let file = loading.load_face(face, &page, budget);
+                    crate::console_log::event(
+                        "font",
+                        format_args!("ok={} {}ms", file.is_some(), start.elapsed().as_millis()),
+                    );
                     if let Some(file) = &file {
                         budget -= file.bytes;
                     }

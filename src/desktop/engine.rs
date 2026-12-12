@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 13;
+const PROTOCOL: u32 = 14;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -314,6 +314,7 @@ impl Connection {
 }
 
 pub(super) struct Client {
+    pub(super) console: Arc<super::console::History>,
     connection: Arc<Connection>,
     process: Arc<ProcessLifetime>,
     opened: bool,
@@ -394,13 +395,14 @@ impl Client {
         wait_ready: bool,
     ) -> io::Result<Self> {
         #[cfg(windows)]
-        let (child, stdout, stdin) = crate::sandbox::start_page_worker(Path::new(binary), profile)?;
+        let (child, stdout, stdin, stderr) =
+            crate::sandbox::start_page_worker(Path::new(binary), profile)?;
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let temporary = tempfile::Builder::new()
             .prefix("hayate-engine-")
             .tempdir()?;
         #[cfg(not(windows))]
-        let (child, stdout, stdin) = {
+        let (child, stdout, stdin, stderr) = {
             let mut process = Process::new(binary);
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             process
@@ -409,7 +411,8 @@ impl Client {
             process
                 .arg("--engine-worker")
                 .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             if let Some(profile) = profile {
                 process.arg(profile);
             } else {
@@ -418,7 +421,8 @@ impl Client {
             let mut child = process.spawn()?;
             let stdout = child.stdout.take().expect("worker stdout is piped");
             let stdin = child.stdin.take().expect("worker stdin is piped");
-            (child, stdout, stdin)
+            let stderr = child.stderr.take().expect("worker stderr is piped");
+            (child, stdout, stdin, stderr)
         };
         let mut input = BufReader::new(stdout);
         let mut output = BufWriter::new(stdin);
@@ -431,6 +435,7 @@ impl Client {
             private_storage,
         });
         let client = Self {
+            console: super::console::History::capture(stderr)?,
             connection,
             process: Arc::new(ProcessLifetime {
                 child: Mutex::new(child),
@@ -856,7 +861,9 @@ pub(super) fn check_installed_protocol() -> io::Result<()> {
     }
 
     let executable = std::env::current_exe()?;
-    let (child, mut stdout, mut stdin) = crate::sandbox::start_page_worker(&executable, None)?;
+    let (child, mut stdout, mut stdin, stderr) =
+        crate::sandbox::start_page_worker(&executable, None)?;
+    let _console = super::console::History::capture(stderr)?;
     let pid = child.id();
     let (finished, result) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -880,6 +887,7 @@ pub(super) fn check_installed_protocol() -> io::Result<()> {
 }
 
 pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
+    crate::console_log::enable();
     #[cfg(windows)]
     let arguments = crate::sandbox::initialize_page_worker(arguments)?;
     #[cfg(windows)]
