@@ -31,6 +31,12 @@ pub(super) enum Operation {
     },
     Capture,
     Article,
+    Translate,
+    ApplyTranslation {
+        token: u64,
+        reply: String,
+    },
+    RestoreText,
     Point {
         element: u32,
     },
@@ -55,8 +61,17 @@ pub(super) struct Signal {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Outcome {
     Page(Observation),
-    Pointer { point: (f64, f64), label: String },
+    Pointer {
+        point: (f64, f64),
+        label: String,
+    },
     ReadOnly(String),
+    Translation {
+        spans: Vec<super::translation::Span>,
+        applied: usize,
+        skipped: usize,
+        more: usize,
+    },
     Image(String),
     Done,
     Busy,

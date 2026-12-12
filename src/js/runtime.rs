@@ -66,7 +66,7 @@ mod worker;
 
 use crate::html::NodeId;
 pub use dom::ScriptPage;
-pub(crate) use dom::{EnterKey, ParserResources, PointerClick};
+pub(crate) use dom::{EnterKey, KeyboardInput, ParserResources, PointerClick};
 use indexmap::IndexMap;
 pub(crate) use timers::NavigationTiming;
 

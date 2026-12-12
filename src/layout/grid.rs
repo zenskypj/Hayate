@@ -543,7 +543,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Text(text) => pending_text
                     .get_or_insert((child, String::new()))
                     .1
-                    .push_str(text),
+                    .push_str(self.document.display_text(child, text)),
                 NodeKind::Element { .. } => {
                     let style = self.style(child);
                     if matches!(style.position, Position::Absolute | Position::Fixed) {

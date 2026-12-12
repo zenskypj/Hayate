@@ -370,6 +370,8 @@ pub(crate) fn option_label(doc: &Document, option: NodeId) -> String {
 
 #[derive(Default)]
 pub(crate) struct FormState {
+    // Character offsets, independent of the platform widget toolkit.
+    pub(crate) caret: Option<(NodeId, usize, usize)>,
     pub(crate) text_alignments: HashMap<NodeId, crate::layout::TextAlignment>,
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,

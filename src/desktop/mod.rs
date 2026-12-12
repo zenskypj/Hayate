@@ -24,6 +24,7 @@ mod library;
 mod library_ui;
 mod menu_ui;
 mod modal;
+mod page_input;
 mod password_device;
 mod password_import;
 mod password_ui;
@@ -38,6 +39,7 @@ mod tab_bar;
 mod tab_menu;
 mod tab_search;
 mod task_ui;
+mod translation;
 mod updates;
 
 use std::{
@@ -59,7 +61,7 @@ use crate::{
     css::Viewport,
     html::NodeId,
     js::{EnterKey, PointerClick},
-    layout::{Rect, TextAlignment},
+    layout::Rect,
     raster::{Thumbnail, Tile},
 };
 use gtk::*;
@@ -103,6 +105,7 @@ struct Tab {
     canvas: *mut Widget,
     overlay: *mut Widget,
     editor: Option<NativeEditor>,
+    input: page_input::Input,
     header: *mut Widget,
     selector: *mut Widget,
     closer: *mut Widget,
@@ -149,6 +152,7 @@ struct Tab {
     paint_key: Option<(i32, i32, u16, u64)>,
     engine_online: bool,
     cancel: Option<Arc<AtomicBool>>,
+    translated: bool,
     loading: bool,
     jump: Option<f64>,
     initial_scroll_delta: f64,
@@ -510,6 +514,11 @@ impl Tab {
         let Some(editor) = &self.editor else {
             return;
         };
+        if !matches!(editor.kind, NativeControl::Dropdown(_)) {
+            self.input
+                .position(editor.rect, self.scale(), self.scroll_pixels());
+            return;
+        }
         let scale = self.scale();
         let top = editor.rect.y * scale - self.scroll_pixels();
         let bottom = top + (editor.rect.height * scale);
@@ -568,6 +577,7 @@ impl Tab {
         if view.version != self.version {
             return;
         }
+        self.translated = view.translated;
         self.settings_changed = view.settings_changed;
         self.settings_dialog_open = view.settings_dialog_open;
         if let Some(request) = view.extension_permission {
@@ -686,24 +696,8 @@ impl Tab {
             }
             unsafe { gtk_widget_queue_draw(self.canvas) };
         }
-        if view.credential_editor_changed
-            && let Some(editor) = self.editor.take()
-        {
-            unsafe { gtk_widget_destroy(editor.widget) };
-        }
         self.show_editor(view.editor, callbacks);
-        if let Some(id) = view.editor_line_break
-            && let Some(editor) = self.editor.as_ref().filter(|editor| editor.id == id)
-            && matches!(editor.kind, NativeControl::Textarea)
-        {
-            let buffer = editor.source;
-            let value = unsafe {
-                gtk_text_buffer_delete_selection(buffer, 1, 1);
-                gtk_text_buffer_insert_at_cursor(buffer, c"\n".as_ptr(), 1);
-                text_buffer_text(buffer)
-            };
-            let _ = self.commands.send(Command::Edit { id, value });
-        }
+        self.input.flush(self);
         if let Some((rect, message)) = view.validation_message {
             select_ui::show_validation(self, rect, &message);
         }
@@ -821,43 +815,48 @@ impl Tab {
     }
 
     fn show_editor(&mut self, editor: Option<Editor>, callbacks: *mut c_void) {
-        if self.editor.as_ref().map(|editor| editor.id) != editor.as_ref().map(|editor| editor.id)
-            && let Some(previous) = self.editor.take()
-        {
-            unsafe { gtk_widget_destroy(previous.widget) };
+        let create = self.editor.as_ref().map(|e| e.id) != editor.as_ref().map(|e| e.id);
+        if create {
+            if let Some(previous) = self.editor.take()
+                && matches!(previous.kind, NativeControl::Dropdown(_))
+            {
+                unsafe { gtk_widget_destroy(previous.widget) }
+            }
+            self.input.reset();
         }
         let Some(editor) = editor else { return };
-        let create = self.editor.is_none();
+        if !matches!(editor.kind, EditorKind::Dropdown { .. }) {
+            if let EditorKind::Entry { ref value, .. } = editor.kind
+                && let Some(field) = editor.credential_field
+                && self.input.edited.replace(false)
+            {
+                password_ui::remember(self, field, value);
+            }
+            let kind = if matches!(editor.kind, EditorKind::Textarea(_)) {
+                NativeControl::Textarea
+            } else {
+                NativeControl::Entry
+            };
+            self.editor = Some(NativeEditor {
+                id: editor.id,
+                widget: self.canvas,
+                source: self.canvas,
+                kind,
+                rect: editor.rect,
+                credential_field: editor.credential_field,
+                credential_has_login: editor.credential_has_login,
+            });
+            if create {
+                unsafe { gtk_widget_grab_focus(self.canvas) };
+                self.input.focus(self.canvas);
+            }
+            self.position_editor();
+            return;
+        }
         unsafe {
             if create {
                 let (widget, source, kind) = match editor.kind {
-                    EditorKind::Textarea(value) => {
-                        let widget = gtk_text_view_new();
-                        let buffer = gtk_text_view_get_buffer(widget);
-                        gtk_text_view_set_wrap_mode(widget, 3);
-                        gtk_text_buffer_set_text(buffer, ctext(&value).as_ptr(), -1);
-                        connect(
-                            widget,
-                            c"key-press-event",
-                            editor_key_press as *const c_void,
-                            callbacks,
-                        );
-                        (widget, buffer, NativeControl::Textarea)
-                    }
-                    EditorKind::Entry { value, password } => {
-                        let widget = gtk_entry_new();
-                        gtk_entry_set_visibility(widget, (!password).into());
-                        gtk_entry_set_width_chars(widget, 1);
-                        gtk_entry_set_max_length(widget, 16384);
-                        gtk_entry_set_text(widget, ctext(&value).as_ptr());
-                        connect(
-                            widget,
-                            c"activate",
-                            editor_activate as *const c_void,
-                            callbacks,
-                        );
-                        (widget, widget, NativeControl::Entry)
-                    }
+                    EditorKind::Entry { .. } | EditorKind::Textarea(_) => unreachable!(),
                     EditorKind::Dropdown {
                         options,
                         active,
@@ -873,20 +872,6 @@ impl Tab {
                 gtk_widget_set_halign(widget, ALIGN_START);
                 gtk_widget_set_valign(widget, ALIGN_START);
                 gtk_overlay_add_overlay(self.overlay, widget);
-                if matches!(kind, NativeControl::Entry | NativeControl::Textarea) {
-                    connect(
-                        source,
-                        c"changed",
-                        editor_changed as *const c_void,
-                        callbacks,
-                    );
-                    connect(
-                        widget,
-                        c"populate-popup",
-                        context_menu::add_alignment_items as *const c_void,
-                        callbacks,
-                    );
-                }
                 self.editor = Some(NativeEditor {
                     id: editor.id,
                     widget,
@@ -902,37 +887,14 @@ impl Tab {
             native.credential_field = editor.credential_field;
             native.credential_has_login = editor.credential_has_login;
             let widget = native.widget;
-            match native.kind {
-                NativeControl::Entry => gtk_entry_set_alignment(
-                    widget,
-                    match editor.alignment {
-                        TextAlignment::Left => 0.0,
-                        TextAlignment::Center => 0.5,
-                        TextAlignment::Right => 1.0,
-                    },
-                ),
-                NativeControl::Textarea => gtk_text_view_set_justification(
-                    widget,
-                    match editor.alignment {
-                        TextAlignment::Left => 0,
-                        TextAlignment::Center => 2,
-                        TextAlignment::Right => 1,
-                    },
-                ),
-                NativeControl::Dropdown(_) => {}
-            }
             if create {
                 gtk_widget_show_all(widget);
             }
             self.position_editor();
             if create {
                 gtk_widget_grab_focus(widget);
-                match &self.editor.as_ref().unwrap().kind {
-                    NativeControl::Entry => gtk_editable_set_position(widget, -1),
-                    NativeControl::Dropdown(picker) => {
-                        picker.open(widget, editor.rect.width * self.scale());
-                    }
-                    NativeControl::Textarea => {}
+                if let NativeControl::Dropdown(picker) = &self.editor.as_ref().unwrap().kind {
+                    picker.open(widget, editor.rect.width * self.scale());
                 }
             }
         }
@@ -1434,6 +1396,7 @@ impl State {
                 canvas,
                 overlay,
                 editor: None,
+                input: Default::default(),
                 header,
                 selector,
                 closer,
@@ -1498,6 +1461,7 @@ impl State {
                 paint_key: None,
                 engine_online: !pending_restore,
                 cancel: None,
+                translated: false,
                 loading: false,
                 jump: None,
                 initial_scroll_delta: 0.0,
@@ -1706,24 +1670,27 @@ impl State {
             _ => Some(self.default_zoom),
         };
         if let Some(zoom) = zoom {
-            if let Some(site) = &tab.site
-                && let Err(error) = self
-                    .library
-                    .set_site_zoom(site, (direction != 0).then_some(zoom))
-            {
-                eprintln!("サイトの倍率を保存できません: {error}");
-            }
-            if let Some(site) = tab.site.clone() {
-                for other in &mut self.tabs {
-                    if other.site.as_deref() == Some(site.as_str()) {
-                        other.resize(zoom);
-                    }
-                }
-            } else {
-                tab.resize(zoom);
-            }
-            self.update_chrome();
+            self.set_zoom(index, zoom, direction == 0);
         }
+    }
+
+    fn set_zoom(&mut self, index: usize, zoom: u16, reset: bool) {
+        let tab = &mut self.tabs[index];
+        if let Some(site) = &tab.site
+            && let Err(error) = self.library.set_site_zoom(site, (!reset).then_some(zoom))
+        {
+            eprintln!("サイトの倍率を保存できません: {error}");
+        }
+        if let Some(site) = tab.site.clone() {
+            for other in &mut self.tabs {
+                if other.site.as_deref() == Some(site.as_str()) {
+                    other.resize(zoom);
+                }
+            }
+        } else {
+            tab.resize(zoom);
+        }
+        self.update_chrome();
     }
 
     fn reload_or_stop(&mut self) {
@@ -2671,7 +2638,12 @@ impl State {
         if std::mem::take(&mut self.bookmarks_dirty) {
             self.library_refresh();
         }
-        self.agent.poll(&mut self.tabs);
+        let active = self.current().map(|i| self.tabs[i].id);
+        if let Some(i) = self.current() {
+            let tab = &self.tabs[i];
+            tab.input.flush(tab);
+        }
+        self.agent.poll(&mut self.tabs, active);
         self.poll_agent_browser();
         self.downloads
             .poll(self.window, &self.library, self.callbacks);
@@ -3077,27 +3049,6 @@ impl State {
             .filter(|_| tab.rendered_zoom == tab.zoom)
             .map(|(x, y)| (x / tab.scale(), y / tab.scale() + tab.scroll()));
         let _ = tab.commands.send(Command::Hover(point));
-    }
-
-    fn editor_changed(&mut self, source: *mut Widget) {
-        for tab in &mut self.tabs {
-            let Some(editor) = tab.editor.as_ref().filter(|editor| editor.source == source) else {
-                continue;
-            };
-            let id = editor.id;
-            let value = unsafe {
-                match &editor.kind {
-                    NativeControl::Entry => read_c_string(gtk_entry_get_text(source)),
-                    NativeControl::Textarea => text_buffer_text(source),
-                    NativeControl::Dropdown(_) => return,
-                }
-            };
-            if let Some(field) = editor.credential_field {
-                password_ui::remember(tab, field, &value);
-            }
-            let _ = tab.commands.send(Command::Edit { id, value });
-            break;
-        }
     }
 
     fn editor_activate(&mut self, widget: *mut Widget, key: EnterKey) -> bool {
@@ -3796,50 +3747,6 @@ extern "C" fn tab_closed(button: *mut Widget, data: *mut c_void) {
     });
 }
 
-extern "C" fn editor_changed(source: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.editor_changed(source);
-        0
-    });
-}
-
-extern "C" fn editor_activate(widget: *mut Widget, data: *mut c_void) {
-    callback(data, |state| {
-        state.editor_activate(widget, EnterKey::default());
-        0
-    });
-}
-
-extern "C" fn editor_key_press(
-    widget: *mut Widget,
-    event: *const GdkEvent,
-    data: *mut c_void,
-) -> c_int {
-    let mut key = 0;
-    if unsafe { gdk_event_get_keyval(event, &mut key) } == 0 || !matches!(key, 0xff0d | 0xff8d) {
-        return 0;
-    }
-    if unsafe { gtk_text_view_im_context_filter_keypress(widget, event) } != 0 {
-        return 1;
-    }
-    let mut modifiers = 0;
-    unsafe { gdk_event_get_state(event, &mut modifiers) };
-    callback(data, |state| {
-        state
-            .editor_activate(
-                widget,
-                EnterKey {
-                    shift: modifiers & SHIFT_MASK != 0,
-                    control: modifiers & CONTROL_MASK != 0,
-                    alt: modifiers & MOD1_MASK != 0,
-                    meta: modifiers & META_MASK != 0,
-                    keypad: key == 0xff8d,
-                },
-            )
-            .into()
-    })
-}
-
 extern "C" fn close_text_dialog(dialog: *mut Widget, _: c_int, _: *mut c_void) {
     unsafe { gtk_widget_destroy(dialog) };
 }
@@ -3887,52 +3794,8 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             return 1;
         }
         let shift = modifiers & SHIFT_MASK != 0;
-        let document_edge = matches!(key, 0xff50 | 0xff57);
-        if let Some(tab) = state.current().and_then(|index| state.tabs.get_mut(index))
-            && modifiers & (MOD1_MASK | META_MASK) == 0
-            && (modifiers & CONTROL_MASK == 0 || document_edge)
-            && unsafe { gtk_widget_has_focus(tab.canvas) } != 0
-        {
-            if matches!(key, 0xff09 | 0xfe20) && tab.page_height.is_some() {
-                let _ = tab.commands.send(Command::FocusNext {
-                    reverse: shift,
-                    scroll: tab.scroll(),
-                });
-                return 1;
-            }
-            if matches!(key, 0xff0d | 0xff8d) && tab.page_height.is_some() && tab.cancel.is_none() {
-                let scroll = tab.scroll();
-                let (version, cancel) = tab.begin();
-                tab.rtc_activation = Some((tab.permission_document, Instant::now()));
-                if tab
-                    .commands
-                    .send(Command::ActivateFocus {
-                        version,
-                        scroll,
-                        cancel,
-                    })
-                    .is_err()
-                {
-                    tab.cancel();
-                }
-                return 1;
-            }
-            let page = tab.widget_rect().height * 0.9;
-            let top = tab.scroll_pixels();
-            let offset = match key {
-                0xff52 => Some(top - 48.0),
-                0xff54 => Some(top + 48.0),
-                0xff55 => Some(top - page),
-                0xff56 => Some(top + page),
-                0xff50 => Some(0.0),
-                0xff57 => Some(unsafe { gtk_adjustment_get_upper(tab.adjustment) }),
-                0x20 => Some(if shift { top - page } else { top + page }),
-                _ => None,
-            };
-            if let Some(offset) = offset {
-                tab.scroll_to(offset);
-                return 1;
-            }
+        if page_input::handle(state, event, key, modifiers, false) {
+            return 1;
         }
         if modifiers & CONTROL_MASK != 0
             && modifiers & MOD1_MASK == 0
@@ -4633,6 +4496,11 @@ unsafe fn make_window(
             (window, c"size-allocate", window_resized as *const c_void),
             (window, c"delete-event", delete_event as *const c_void),
             (window, c"key-press-event", key_press as *const c_void),
+            (
+                window,
+                c"key-release-event",
+                page_input::release as *const c_void,
+            ),
             (window, c"button-press-event", window_press as *const c_void),
             (entry, c"activate", go as *const c_void),
             (entry, c"button-press-event", address_press as *const c_void),

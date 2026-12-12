@@ -3,7 +3,7 @@ use std::{ffi::c_void, ptr};
 use crate::layout::TextAlignment;
 
 use super::{
-    NativeControl, State, Tab, callback, connect,
+    State, Tab, callback, connect,
     gtk::*,
     menu_ui::menu_item,
     session::{Action, Command, ContextMenu, ImageContext, NewTab},
@@ -135,39 +135,13 @@ enum Edit {
 
 impl Tab {
     fn clipboard_action(&self, action: Edit, editable: bool) {
-        if editable && let Some(editor) = &self.editor {
-            unsafe {
-                match (&editor.kind, action) {
-                    (NativeControl::Entry, Edit::Cut) => gtk_editable_cut_clipboard(editor.widget),
-                    (NativeControl::Entry, Edit::Copy) => {
-                        gtk_editable_copy_clipboard(editor.widget)
-                    }
-                    (NativeControl::Entry, Edit::Paste) => {
-                        gtk_editable_paste_clipboard(editor.widget)
-                    }
-                    (NativeControl::Entry, Edit::SelectAll) => {
-                        gtk_editable_select_region(editor.widget, 0, -1)
-                    }
-                    (NativeControl::Textarea, Edit::Cut) => {
-                        gtk_text_buffer_cut_clipboard(editor.source, clipboard(editor.widget), 1)
-                    }
-                    (NativeControl::Textarea, Edit::Copy) => {
-                        gtk_text_buffer_copy_clipboard(editor.source, clipboard(editor.widget))
-                    }
-                    (NativeControl::Textarea, Edit::Paste) => gtk_text_buffer_paste_clipboard(
-                        editor.source,
-                        clipboard(editor.widget),
-                        ptr::null_mut(),
-                        1,
-                    ),
-                    (NativeControl::Textarea, Edit::SelectAll) => g_signal_emit_by_name(
-                        editor.widget,
-                        c"select-all".as_ptr(),
-                        1 as std::ffi::c_int,
-                    ),
-                    (NativeControl::Dropdown(_), _) => {}
-                }
-            }
+        if editable && self.text_field().is_some() {
+            self.edit_shortcut(match action {
+                Edit::Cut => "x",
+                Edit::Copy => "c",
+                Edit::Paste => "v",
+                Edit::SelectAll => "a",
+            });
         } else {
             match action {
                 Edit::Copy => {
@@ -182,7 +156,7 @@ impl Tab {
     }
 }
 
-unsafe fn clipboard(widget: *mut Widget) -> *mut Widget {
+pub(super) unsafe fn clipboard(widget: *mut Widget) -> *mut Widget {
     unsafe {
         gtk_clipboard_get_for_display(
             gtk_widget_get_display(widget),
@@ -356,21 +330,6 @@ fn alignment_actions() -> [(&'static str, Handler); 3] {
         ("中央揃え", align_center),
         ("右揃え", align_right),
     ]
-}
-
-pub(super) extern "C" fn add_alignment_items(
-    _editor: *mut Widget,
-    menu: *mut Widget,
-    data: *mut c_void,
-) {
-    unsafe {
-        for (label, handler) in alignment_actions() {
-            let item = gtk_menu_item_new_with_label(super::ctext(label).as_ptr());
-            connect(item, c"activate", handler as *const c_void, data);
-            gtk_menu_shell_append(menu, item);
-            gtk_widget_show_all(item);
-        }
-    }
 }
 
 macro_rules! align_action {

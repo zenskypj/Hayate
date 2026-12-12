@@ -1,3 +1,4 @@
+mod keyboard;
 pub(super) mod navigation_benchmark;
 
 use super::{agent_page, find};
@@ -131,9 +132,11 @@ pub(super) enum Command {
         id: NodeId,
         version: u64,
     },
-    Edit {
-        id: NodeId,
-        value: String,
+    Keyboard {
+        document: u64,
+        field: Option<NodeId>,
+        event: crate::js::KeyboardInput,
+        scroll: f64,
     },
     FillCredential {
         id: NodeId,
@@ -218,16 +221,6 @@ pub(super) enum Command {
         delta: [f64; 2],
         version: u64,
     },
-    FocusNext {
-        reverse: bool,
-        scroll: f64,
-    },
-    ActivateFocus {
-        version: u64,
-        scroll: f64,
-        #[serde(skip)]
-        cancel: Arc<AtomicBool>,
-    },
     Find(String, find::Direction),
     DismissSettingsDialog(u64),
 }
@@ -244,6 +237,7 @@ pub(super) enum ConnectionSecurity {
 pub(super) struct View {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<crate::diagnostics::Record>,
+    pub translated: bool,
     pub agent: Option<agent_page::Signal>,
     pub extension_permission: Option<crate::extensions::permissions::InstallRequest>,
     pub file_picker: Option<FilePicker>,
@@ -285,8 +279,6 @@ pub(super) struct View {
     pub loading: bool,
     pub focus_chrome: bool,
     pub editor: Option<Editor>,
-    pub editor_line_break: Option<NodeId>,
-    pub credential_editor_changed: bool,
     pub hovered_link: Option<String>,
     pub cursor: Option<String>,
     pub visit: bool,
@@ -768,8 +760,7 @@ impl Session {
             Command::Navigate { cancel, .. }
             | Command::Click { cancel, .. }
             | Command::Choose { cancel, .. }
-            | Command::Commit { cancel, .. }
-            | Command::ActivateFocus { cancel, .. } => session.background_cancel = cancel.clone(),
+            | Command::Commit { cancel, .. } => session.background_cancel = cancel.clone(),
             Command::Stop(_) => session.background_cancel = Arc::default(),
             _ => {}
         }
@@ -930,7 +921,12 @@ impl Session {
                     }
                 }
             }
-            Command::Edit { id, value } => session.edit(id, value),
+            Command::Keyboard {
+                document,
+                field,
+                event,
+                scroll,
+            } => session.keyboard(document, field, event, scroll),
             Command::FillCredential {
                 id,
                 version,
@@ -1191,24 +1187,6 @@ impl Session {
                     session.scroll(x, y, delta);
                 }
             }
-            Command::FocusNext { reverse, scroll } => session.focus_next(reverse, scroll),
-            Command::ActivateFocus {
-                version,
-                scroll,
-                cancel,
-            } => {
-                session.version = version;
-                let focused = session
-                    .page
-                    .as_ref()
-                    .and_then(|page| page.forms().focused(page.document()));
-                if let Some(id) = focused {
-                    session.activate_node(id, PointerClick::default(), scroll, &cancel);
-                } else {
-                    session.emit(None, None, true);
-                }
-            }
-
             Command::Find(query, direction) => session.find_text(query, direction),
             Command::DismissSettingsDialog(version) => {
                 if version == session.version
@@ -1259,6 +1237,7 @@ struct Session {
     sender: mpsc::Sender<View>,
     page: Option<Page>,
     layout: Option<Arc<LayoutPage>>,
+    translation: super::translation::Translation,
     agent_snapshot: Option<(u64, agent_page::Snapshot)>,
     agent_signal: Option<agent_page::Signal>,
     scroll_regions: HashMap<NodeId, [f64; 2]>,
@@ -1279,8 +1258,6 @@ struct Session {
     background_cancel: Arc<AtomicBool>,
     pending_jump: Option<Jump>,
     editing: Option<(NodeId, bool)>,
-    credential_editor_changed: bool,
-    editor_line_break: Option<NodeId>,
     script_redraw: Option<Instant>,
     resize_assets_due: Option<Instant>,
     hover_redraw: Option<Instant>,
@@ -1330,6 +1307,7 @@ struct ScrollbarDrag {
 }
 
 enum Jump {
+    Anchor(NodeId, f64, f64),
     Focus(NodeId, f64),
     Top,
     Fragment(String),
@@ -1366,6 +1344,7 @@ impl Session {
             sender,
             page: None,
             layout: None,
+            translation: Default::default(),
             agent_snapshot: None,
             agent_signal: None,
             scroll_regions: HashMap::new(),
@@ -1389,8 +1368,6 @@ impl Session {
             background_cancel: Arc::default(),
             pending_jump: None,
             editing: None,
-            credential_editor_changed: false,
-            editor_line_break: None,
             script_redraw: None,
             resize_assets_due: None,
             hover_redraw: None,
@@ -1696,6 +1673,7 @@ impl Session {
                             start.elapsed().as_millis()
                         ),
                     );
+                    self.translation = Default::default();
                     self.document = self
                         .document
                         .checked_add(1)
@@ -2055,7 +2033,10 @@ impl Session {
                         layout,
                         self.viewport,
                         (x, y),
-                        input,
+                        PointerClick {
+                            viewport_point: Some([x, y - scroll]),
+                            ..input
+                        },
                         cancel,
                         &mut measure,
                     )
@@ -2245,6 +2226,28 @@ impl Session {
                         if node.attribute("readonly").is_none() =>
                     {
                         self.editing = Some((control, false));
+                        if let Some([x, y]) = input.viewport_point
+                            && let Some(layout) = &self.layout
+                        {
+                            let mut offset = 0;
+                            let mut caret = 0;
+                            for (rect, f) in
+                                layout.fragments().filter(|(_, f)| f.node == Some(control))
+                            {
+                                if let FragmentKind::Text(t) = &f.kind {
+                                    let count = t.text.chars().count();
+                                    if y + scroll >= rect.y {
+                                        let ratio =
+                                            ((x - rect.x) / rect.width.max(1.)).clamp(0., 1.);
+                                        caret = offset + (count as f64 * ratio).round() as usize;
+                                    }
+                                    offset += count + 1;
+                                }
+                            }
+                            let len = page.forms().value(doc, control).chars().count();
+                            page.scripts()
+                                .set_caret(control, caret.min(len), caret.min(len));
+                        }
                     }
                     Some(Input::Checkbox | Input::Radio) => {
                         let _ = page.scripts().toggle_control(control);
@@ -2283,6 +2286,7 @@ impl Session {
         let (Some(page), Some(layout)) = (&mut self.page, &self.layout) else {
             return;
         };
+        page.clear_frame_focus();
         let doc = page.document();
         let mut visible = std::collections::HashSet::new();
         for (rect, fragment) in layout.fragments() {
@@ -2474,11 +2478,60 @@ impl Session {
             self.agent_snapshot = None;
             return Outcome::Handoff("対象ページのサイトが切り替わりました。アドレスを確認してから共有を再開してください。".into());
         }
+        if matches!(action, Operation::RestoreText) {
+            self.translation = Default::default();
+            let anchor = super::translation::anchor(layout, top);
+            self.page.as_mut().unwrap().scripts().translations().clear();
+            self.render(anchor.map(|(id, d)| Jump::Anchor(id, d, top)), false);
+            return Outcome::Done;
+        }
         if let Some(reason) = agent_page::handoff(page) {
             self.agent_snapshot = None;
             return Outcome::Handoff(reason);
         }
         match action {
+            Operation::RestoreText => unreachable!(),
+            Operation::Translate | Operation::ApplyTranslation { .. } => {
+                if let Operation::ApplyTranslation { token, reply } = action {
+                    if !self
+                        .translation
+                        .current(self.document, page.script_url().as_str(), token)
+                    {
+                        return Outcome::Error("翻訳する文書が変わりました。".into());
+                    }
+                    let changes = self.translation.apply(page.document(), layout, &reply);
+                    if !changes.is_empty() {
+                        let anchor = super::translation::anchor(layout, top);
+                        self.page
+                            .as_mut()
+                            .unwrap()
+                            .scripts()
+                            .translations()
+                            .extend(changes);
+                        self.render(anchor.map(|(id, d)| Jump::Anchor(id, d, top)), false);
+                    }
+                } else {
+                    self.translation.start(
+                        self.document,
+                        page.script_url().as_str(),
+                        page.document(),
+                        layout,
+                        top,
+                        self.viewport.height,
+                    );
+                }
+                let spans = self.translation.next(
+                    id,
+                    self.page.as_ref().unwrap().document(),
+                    self.layout.as_ref().unwrap(),
+                );
+                Outcome::Translation {
+                    spans,
+                    applied: self.translation.applied,
+                    skipped: self.translation.skipped,
+                    more: self.translation.more,
+                }
+            }
             Operation::Article => Outcome::ReadOnly(agent_page::article_text(page, layout)),
             Operation::Read => {
                 let (result, snapshot) =
@@ -2619,7 +2672,6 @@ impl Session {
                 })
             });
             if login_filled {
-                self.credential_editor_changed = true;
                 self.edit(id, value);
                 return;
             }
@@ -2636,8 +2688,7 @@ impl Session {
         if let Some(page) = self.page.as_mut() {
             let _ = page.scripts().edit_control(id, value);
             self.editing = Some((id, true));
-            // Dispatch each input immediately, but share one frame for a
-            // burst of edits from the native widget.
+            page.scripts().set_caret(id, usize::MAX, usize::MAX);
             self.script_redraw
                 .get_or_insert_with(|| Instant::now() + Duration::from_millis(17));
         }
@@ -2682,7 +2733,13 @@ impl Session {
             }
             if multiline || !allowed {
                 if multiline && allowed && !key.control && !key.alt && !key.meta {
-                    self.editor_line_break = Some(id);
+                    self.field_key(
+                        id,
+                        &crate::js::KeyboardInput {
+                            key: "Enter".into(),
+                            ..Default::default()
+                        },
+                    );
                 }
                 if let Some(page) = self.page.as_mut() {
                     self.network.refresh_assets(page, cancel);
@@ -2801,6 +2858,10 @@ impl Session {
                 layout.offset_scroll_contents(|id| self.scroll_offsets.get(&id).copied());
             }
             let offset = self.pending_jump.take().map(|jump| match jump {
+                Jump::Anchor(id, delta, old) => layout
+                    .fragments()
+                    .find(|(_, f)| f.node == Some(id))
+                    .map_or(old, |(rect, _)| (rect.y + delta).max(0.)),
                 Jump::Top => 0.0,
                 Jump::Offset(offset) => offset,
                 Jump::Focus(node, scroll) => focus_y(page, &layout, node)
@@ -2916,6 +2977,10 @@ impl Session {
         let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
         let _ = self.sender.send(View {
             diagnostics: crate::diagnostics::drain(),
+            translated: self
+                .page
+                .as_ref()
+                .is_some_and(|p| !p.document().translations.is_empty()),
             agent: self.agent_signal.take(),
             extension_permission: self.extension_permission.take(),
             file_picker: self.file_picker.take(),
@@ -2977,8 +3042,6 @@ impl Session {
             done,
             loading: self.loading,
             focus_chrome: std::mem::take(&mut self.focus_chrome),
-            credential_editor_changed: std::mem::take(&mut self.credential_editor_changed),
-            editor_line_break: self.editor_line_break.take(),
             editor: self.editing.and_then(|(id, _)| {
                 let page = self.page.as_ref()?;
                 let (mut rect, paint) = self.layout.as_ref()?.box_data(id)?;
@@ -3254,7 +3317,7 @@ mod history_tests {
 
     #[test]
     fn textarea_enter_allows_pages_to_submit_and_keeps_the_default_line_break() {
-        let (sender, views) = mpsc::channel();
+        let (sender, _views) = mpsc::channel();
         let mut session = Session::new(sender, Network::default(), 100);
         let cancel = AtomicBool::new(false);
         session.page = Some(
@@ -3283,12 +3346,10 @@ mod history_tests {
         session.editing = Some((id, false));
         session.commit(id, EnterKey::default(), 0.0, &cancel);
         assert_eq!(session.page.as_ref().unwrap().title(), "Sent");
-        assert!(
-            views
-                .try_iter()
-                .all(|view| view.editor_line_break.is_none())
+        assert_eq!(
+            session.page.as_ref().unwrap().editable_value(id).unwrap().0,
+            ""
         );
-
         session.commit(
             id,
             EnterKey {
@@ -3298,10 +3359,9 @@ mod history_tests {
             0.0,
             &cancel,
         );
-        assert!(
-            views
-                .try_iter()
-                .any(|view| view.editor_line_break == Some(id))
+        assert_eq!(
+            session.page.as_ref().unwrap().editable_value(id).unwrap().0,
+            "\n"
         );
     }
 

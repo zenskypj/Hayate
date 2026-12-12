@@ -315,25 +315,6 @@ unsafe extern "C" {
         uris: *mut *mut c_char,
     ) -> c_int;
     pub(super) fn gtk_clipboard_store(clipboard: *mut Widget);
-    pub(super) fn gtk_editable_copy_clipboard(editable: *mut Widget);
-    pub(super) fn gtk_editable_paste_clipboard(editable: *mut Widget);
-    pub(super) fn gtk_editable_cut_clipboard(editable: *mut Widget);
-    pub(super) fn gtk_text_buffer_copy_clipboard(buffer: *mut Widget, clipboard: *mut Widget);
-    pub(super) fn gtk_text_buffer_paste_clipboard(
-        buffer: *mut Widget,
-        clipboard: *mut Widget,
-        location: *mut c_void,
-        editable: c_int,
-    );
-    pub(super) fn gtk_text_buffer_cut_clipboard(
-        buffer: *mut Widget,
-        clipboard: *mut Widget,
-        editable: c_int,
-    );
-    pub(super) fn gtk_entry_set_alignment(entry: *mut Widget, align: f32);
-    pub(super) fn gtk_text_view_set_justification(view: *mut Widget, justification: c_int);
-    pub(super) fn gtk_menu_item_new_with_label(label: *const c_char) -> *mut Widget;
-    pub(super) fn gtk_menu_shell_append(menu: *mut Widget, item: *mut Widget);
     pub(super) fn gtk_popover_set_modal(popover: *mut Widget, modal: c_int);
     pub(super) fn gtk_popover_set_relative_to(popover: *mut Widget, relative_to: *mut Widget);
     pub(super) fn gtk_popover_set_position(popover: *mut Widget, position: c_int);
@@ -381,6 +362,19 @@ unsafe extern "C" {
         padding: c_uint,
     );
     pub(super) fn gtk_button_new_with_label(label: *const c_char) -> *mut Widget;
+    pub(super) fn gtk_im_multicontext_new() -> *mut Widget;
+    pub(super) fn gtk_im_context_set_client_window(context: *mut Widget, window: *mut GdkWindow);
+    pub(super) fn gtk_im_context_focus_in(context: *mut Widget);
+    pub(super) fn gtk_im_context_focus_out(context: *mut Widget);
+    pub(super) fn gtk_im_context_set_use_preedit(context: *mut Widget, enabled: c_int);
+    pub(super) fn gtk_im_context_set_cursor_location(
+        context: *mut Widget,
+        rect: *const GdkRectangle,
+    );
+    pub(super) fn gtk_im_context_filter_keypress(
+        context: *mut Widget,
+        event: *const GdkEvent,
+    ) -> c_int;
     pub(super) fn gtk_entry_new() -> *mut Widget;
     pub(super) fn gtk_entry_set_placeholder_text(entry: *mut Widget, text: *const c_char);
     pub(super) fn gtk_entry_set_text(entry: *mut Widget, text: *const c_char);
@@ -417,16 +411,6 @@ unsafe extern "C" {
     pub(super) fn gtk_text_view_set_right_margin(view: *mut Widget, margin: c_int);
     pub(super) fn gtk_text_view_set_wrap_mode(view: *mut Widget, mode: c_int);
     pub(super) fn gtk_text_buffer_set_text(buffer: *mut Widget, text: *const c_char, len: c_int);
-    pub(super) fn gtk_text_buffer_delete_selection(
-        buffer: *mut Widget,
-        interactive: c_int,
-        editable: c_int,
-    ) -> c_int;
-    pub(super) fn gtk_text_buffer_insert_at_cursor(
-        buffer: *mut Widget,
-        text: *const c_char,
-        len: c_int,
-    );
     pub(super) fn gtk_text_view_im_context_filter_keypress(
         view: *mut Widget,
         event: *const GdkEvent,
@@ -558,6 +542,7 @@ unsafe extern "C" {
         x: *mut c_double,
         y: *mut c_double,
     ) -> c_int;
+    pub(super) fn gdk_keyval_to_unicode(value: c_uint) -> c_uint;
     pub(super) fn gdk_event_get_keyval(event: *const GdkEvent, keyval: *mut c_uint) -> c_int;
     pub(super) fn gdk_event_get_state(event: *const GdkEvent, state: *mut c_uint) -> c_int;
     pub(super) fn gdk_window_set_cursor(window: *mut GdkWindow, cursor: *mut GdkCursor);

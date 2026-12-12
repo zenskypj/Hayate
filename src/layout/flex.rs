@@ -457,7 +457,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Text(value) => {
                     text.get_or_insert_with(|| (child, String::new()))
                         .1
-                        .push_str(value);
+                        .push_str(self.document.display_text(child, value));
                 }
                 NodeKind::Element { .. } => {
                     let style = self.style(child);

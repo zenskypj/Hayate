@@ -22,6 +22,7 @@ const MAX_DEPTH: usize = 4;
 
 #[derive(Default)]
 pub(super) struct InlineFrames {
+    focused: Option<NodeId>,
     slots: BTreeMap<NodeId, Slot>,
     revision: Option<u64>,
 }
@@ -108,6 +109,9 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
         {
             slot.scroll = scroll;
             continue;
+        }
+        if page.inline_frames.focused == Some(id) {
+            page.clear_frame_focus();
         }
         page.inline_frames.slots.remove(&id);
         if source == Source::Blank {
@@ -570,6 +574,49 @@ impl Page {
         )
     }
 
+    pub(crate) fn clear_frame_focus(&mut self) {
+        self.inline_frames.focused = None;
+    }
+
+    pub(crate) fn frame_key(&mut self, event: &crate::js::KeyboardInput) -> bool {
+        let Some(id) = self.inline_frames.focused else {
+            return false;
+        };
+        let Some(slot) = self.inline_frames.slots.get_mut(&id) else {
+            return false;
+        };
+        if slot.inert {
+            return false;
+        }
+        let Some(child) = slot.page.as_mut() else {
+            return false;
+        };
+        if child.frame_key(event) {
+            return true;
+        }
+        let doc = child.document();
+        let focused = child.forms().focused(doc);
+        let target = focused
+            .or_else(|| {
+                doc.walk(Document::ROOT)
+                    .find_map(|(i, n)| (n.name() == Some("body")).then_some(i))
+            })
+            .unwrap_or(Document::ROOT);
+        let allowed = child.scripts().keyboard(target, event);
+        if allowed
+            && event.key == " "
+            && focused.is_some()
+            && matches!(
+                forms::input(child.document().node(target)),
+                Some(forms::Input::Checkbox | forms::Input::Radio)
+            )
+            && child.scripts().click(target).unwrap_or(false)
+        {
+            let _ = child.scripts().toggle_control(target);
+        }
+        true
+    }
+
     pub(super) fn activate_inline(
         &mut self,
         layout: &LayoutPage,
@@ -578,6 +625,9 @@ impl Page {
         cancel: &AtomicBool,
         measure: &mut impl TextMeasurer,
     ) -> Result<Option<FrameNavigation>, LoadError> {
+        if !input.middle {
+            self.clear_frame_focus();
+        }
         let Some((id, [x, y])) = layout.node_hit_at(point.0, point.1) else {
             return Ok(None);
         };
@@ -599,10 +649,18 @@ impl Page {
             height: area.height,
         };
         let child_layout = child.layout(viewport, measure);
+        if !input.middle && !slot.inert {
+            self.inline_frames.focused = Some(id);
+        }
         let point = (
             x - area.x + paint.scroll_offset[0],
             y - area.y + paint.scroll_offset[1],
         );
+        // Pointer coordinates belong to the child viewport, even in nested or scrolled frames.
+        let input = PointerClick {
+            viewport_point: input.viewport_point.map(|_| [x - area.x, y - area.y]),
+            ..input
+        };
         if let Some(action) = child.activate_inline(&child_layout, point, input, cancel, measure)? {
             return Ok(Some(action));
         }
@@ -612,6 +670,13 @@ impl Page {
         let target = std::iter::successors(Some(node), |&id| child.document().node(id).parent)
             .find(|&id| child.document().node(id).name().is_some())
             .unwrap_or(node);
+        if !input.middle {
+            let doc = child.document();
+            let focused = std::iter::once(target)
+                .chain(forms::ancestors(doc, target))
+                .find(|&node| forms::focusable(doc, node));
+            let _ = child.scripts().focus_element(focused);
+        }
         if !child
             .scripts()
             .pointer_click(target, input)
@@ -754,6 +819,9 @@ mod tests {
             r#"<input id=check type=checkbox><script>
                 const box = document.getElementById("check");
                 const events = [];
+                let position;
+                box.addEventListener('click', e => position = [e.clientX, e.clientY]);
+                box.addEventListener('keydown', e => document.title=e.code);
                 for (const type of ["click", "input", "change"]) {
                     box.addEventListener(type, event => events.push(event.type + ":" + event.isTrusted));
                 }
@@ -795,13 +863,21 @@ mod tests {
         let action = parent
             .activate_inline(
                 &layout,
-                (area.x + point.0, area.y + point.1),
-                PointerClick::default(),
+                (rect.x + area.x + point.0, rect.y + area.y + point.1),
+                PointerClick {
+                    viewport_point: Some([rect.x + area.x + point.0, rect.y + area.y + point.1]),
+                    ..Default::default()
+                },
                 &AtomicBool::new(false),
                 &mut measure,
             )
             .unwrap();
         assert!(matches!(action, Some(FrameNavigation::Stay)));
+        assert!(parent.frame_key(&crate::js::KeyboardInput {
+            key: "w".into(),
+            code: "KeyW".into(),
+            ..Default::default()
+        }));
         let child = parent
             .inline_frames
             .slots
@@ -810,6 +886,15 @@ mod tests {
             .page
             .as_mut()
             .unwrap();
+        assert_eq!(child.title(), "KeyW");
+        assert_eq!(
+            child.scripts().evaluate("position[0]").unwrap(),
+            crate::js::Value::Number(point.0)
+        );
+        assert_eq!(
+            child.scripts().evaluate("position[1]").unwrap(),
+            crate::js::Value::Number(point.1)
+        );
         assert_eq!(
             child
                 .scripts()

@@ -779,7 +779,23 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
             ("0", "アバターなし", !settings.assistant_character),
         ]),
     );
-    let ai = format!("{ai}{character}");
+    let send_key = select(
+        "assistant_ctrl_enter",
+        "アシストの送信キー",
+        &choices([
+            (
+                "0",
+                "Enter で送信、Shift+Enter で改行",
+                !settings.assistant_ctrl_enter,
+            ),
+            (
+                "1",
+                "Ctrl+Enter で送信、Enter で改行",
+                settings.assistant_ctrl_enter,
+            ),
+        ]),
+    );
+    let ai = format!("{ai}{send_key}{character}");
     let guide_mode = select(
         "setup_character",
         "セットアップ",

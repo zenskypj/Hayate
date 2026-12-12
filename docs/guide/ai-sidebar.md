@@ -22,3 +22,13 @@ Your message goes to the provider or CLI you chose. If you turn on page sharing,
 Browser operation is a separate switch. Review the target and exact change before using **Run** (実行); choose **Cancel** (取り消し) if it's wrong, surprising, or involves something you didn't mean to send.
 
 If the sidebar shows no models or can't sign in, recheck the provider selection, endpoint, credential type, and model ID. Use **Sign out** (サインアウト) where offered if you signed into the wrong account. Never paste keys, tokens, or authorization URLs into a help ticket or prompt.
+
+## Sending and line breaks
+
+Press **Enter** to send or **Shift+Enter** for a new line. To send with **Ctrl+Enter** and insert a line break with **Enter**, change **アシストの送信キー** in Settings. The same preference applies to offline commands.
+
+## Read a translation in the page
+
+Leave the composer empty, choose **翻訳…**, select a language and choose **ページ内で読む**. Review the site and provider before sharing. The browser sends up to 24,000 characters per request for page translation, prioritizing visible paragraphs. It skips form fields, code, embedded frames and text marked against translation. **サイドバーで翻訳** keeps translations in the sidebar.
+
+Stopping leaves completed translations in place. Repeat **ページ内で読む** to send remaining or newly loaded text. Use **原文に戻す** on the toolbar to restore the original display before switching languages. Changes affect layout in the tab. Page scripts still see the original text. Invalid replies and text that changed during translation are skipped.

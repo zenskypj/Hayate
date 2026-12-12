@@ -821,8 +821,7 @@ impl WorkerTab {
             Command::Navigate { cancel, .. }
             | Command::Choose { cancel, .. }
             | Command::Commit { cancel, .. }
-            | Command::Click { cancel, .. }
-            | Command::ActivateFocus { cancel, .. } => cancel,
+            | Command::Click { cancel, .. } => cancel,
             _ => return,
         };
         self.cancel();

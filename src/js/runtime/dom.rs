@@ -809,6 +809,17 @@ pub(crate) struct EnterKey {
     pub keypad: bool,
 }
 
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct KeyboardInput {
+    pub key: String,
+    pub code: String,
+    pub legacy: u32,
+    pub modifiers: EnterKey,
+    pub release: bool,
+    pub repeat: bool,
+    pub text: Option<String>,
+}
+
 pub(crate) trait ParserResources {
     fn blocked_site_permissions(&self) -> Vec<crate::browser::permissions::Kind> {
         Vec::new()
@@ -1427,6 +1438,12 @@ impl ScriptPage {
         }
     }
 
+    pub(crate) fn translations(
+        &mut self,
+    ) -> &mut std::collections::HashMap<NodeId, (String, String)> {
+        &mut self.realm.dom.as_mut().unwrap().document.translations
+    }
+
     pub fn document(&self) -> &Document {
         &self.realm.dom.as_ref().unwrap().document
     }
@@ -1718,6 +1735,94 @@ impl ScriptPage {
         Ok(page_allowed && extension_allowed)
     }
 
+    pub(crate) fn keyboard(&mut self, id: NodeId, event: &KeyboardInput) -> bool {
+        self.realm.reset_budget();
+        let Ok(target) = self.realm.dom_wrapper(id) else {
+            return false;
+        };
+        let key = event.modifiers;
+        let extra = [
+            ("key", Value::String(event.key.as_str().into())),
+            ("code", Value::String(event.code.as_str().into())),
+            ("keyCode", Value::Number(event.legacy.into())),
+            ("which", Value::Number(event.legacy.into())),
+            ("repeat", Value::Boolean(event.repeat)),
+            ("shiftKey", Value::Boolean(key.shift)),
+            ("ctrlKey", Value::Boolean(key.control)),
+            ("altKey", Value::Boolean(key.alt)),
+            ("metaKey", Value::Boolean(key.meta)),
+            ("isComposing", Value::Boolean(false)),
+        ];
+        if event.release {
+            self.realm
+                .dispatch_event_with(target, "keyup", true, None, &extra);
+            return false;
+        }
+        self.realm.activate_audio();
+        self.realm.activate_site_permissions();
+        if !self
+            .realm
+            .dispatch_event_with(target, "keydown", true, None, &extra)
+        {
+            return false;
+        }
+        key.control
+            || key.alt
+            || key.meta
+            || (event.key.chars().count() != 1 && event.key != "Enter")
+            || self
+                .realm
+                .dispatch_event_with(target, "keypress", true, None, &extra)
+    }
+
+    pub(crate) fn set_caret(&mut self, id: NodeId, anchor: usize, end: usize) {
+        let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+        forms.caret = Some((id, anchor, end));
+        forms.revision = forms.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn input_text(
+        &mut self,
+        id: NodeId,
+        kind: &str,
+        data: Option<&str>,
+        original: &str,
+        value: String,
+        end: usize,
+    ) -> bool {
+        self.realm.reset_budget();
+        let Ok(target) = self.realm.dom_wrapper(id) else {
+            return false;
+        };
+        let extra = [
+            ("inputType", Value::String(kind.into())),
+            (
+                "data",
+                data.map_or(Value::Null, |s| Value::String(s.into())),
+            ),
+        ];
+        if kind != "insertLineBreak"
+            && !self
+                .realm
+                .dispatch_event_with(target, "beforeinput", true, None, &extra)
+        {
+            return false;
+        }
+        let dom = self.realm.dom.as_mut().unwrap();
+        if dom.forms.value(&dom.document, id) != original
+            || dom.document.node(id).attribute("readonly").is_some()
+            || forms::disabled(&dom.document, id)
+        {
+            return false;
+        }
+        dom.forms.set_value(&dom.document, id, value);
+        dom.forms.user_edited.insert(id);
+        self.set_caret(id, end, end);
+        self.realm
+            .dispatch_event_with(target, "input", true, None, &extra);
+        true
+    }
+
     pub(crate) fn enter_key(
         &mut self,
         id: NodeId,
@@ -1769,8 +1874,6 @@ impl ScriptPage {
                 ],
             );
         }
-        self.realm
-            .dispatch_event_with(target, "keyup", true, None, &extra);
         Ok(allowed)
     }
 

@@ -159,6 +159,7 @@ pub(super) struct Panels {
     pub back: *mut Widget,
     pub language: Picker,
     pub custom: *mut Widget,
+    pub inline: *mut Widget,
     pub translate: *mut Widget,
     pub source: *mut Widget,
     pub origin: *mut Widget,
@@ -170,7 +171,7 @@ pub(super) struct Panels {
     pub clear: *mut Widget,
     pub apply: *mut Widget,
     pub grant: *mut Widget,
-    pub pending: Option<(TabTarget, String)>,
+    pub pending: Option<(TabTarget, String, bool)>,
     pub return_to: &'static CStr,
     pub current: &'static CStr,
 }
@@ -190,7 +191,9 @@ impl Panels {
             gtk_entry_set_placeholder_text(custom, c"例：イギリス英語".as_ptr());
             gtk_entry_set_max_length(custom, 80);
             gtk_box_pack_start(choices, custom, 0, 0, 0);
-            let translate = action(translation, c"翻訳する");
+            let translate = action(translation, c"サイドバーで翻訳");
+            let inline = action(translation, c"ページ内で読む");
+            gtk_widget_set_no_show_all(inline, 1);
 
             let consent = page(stack, c"share", c"本文の共有");
             let details = card(consent);
@@ -237,6 +240,7 @@ impl Panels {
                 back,
                 language,
                 custom,
+                inline,
                 translate,
                 source,
                 origin,

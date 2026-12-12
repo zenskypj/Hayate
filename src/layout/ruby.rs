@@ -139,7 +139,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
         for &child in nodes {
             match &self.document.node(child).kind {
                 NodeKind::Text(text) => {
-                    line.text(child, text, self.style(child), self.measure);
+                    line.text(
+                        child,
+                        self.document.display_text(child, text),
+                        self.style(child),
+                        self.measure,
+                    );
                 }
                 NodeKind::Element { .. } => {
                     self.inline_children(child, line, space, positioned, depth);

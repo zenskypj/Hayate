@@ -136,6 +136,8 @@ fn attribute_key(node: NodeId, attribute: &Attribute) -> AttributeKey {
 
 #[derive(Debug)]
 pub struct Document {
+    // Used only by text layout. DOM APIs and script snapshots keep source text.
+    pub(crate) translations: HashMap<NodeId, (String, String)>,
     nodes: Vec<Node>,
     pub(crate) revision: u64,
     pub quirks_mode: bool,
@@ -166,6 +168,7 @@ impl Clone for Document {
         // A tree snapshot has no observers in the owning script realm.
         Self {
             nodes: self.nodes.clone(),
+            translations: Default::default(),
             revision: self.revision,
             quirks_mode: self.quirks_mode,
             html: self.html,
@@ -198,6 +201,7 @@ impl Document {
 
     fn new() -> Self {
         Self {
+            translations: Default::default(),
             nodes: vec![Node {
                 kind: NodeKind::Document,
                 parent: None,
@@ -222,6 +226,13 @@ impl Document {
             sibling_positions: RefCell::default(),
             tracked_attributes: HashMap::new(),
         }
+    }
+
+    pub(crate) fn display_text<'a>(&'a self, id: NodeId, source: &'a str) -> &'a str {
+        self.translations
+            .get(&id)
+            .filter(|(original, _)| original == source)
+            .map_or(source, |(_, translated)| translated)
     }
 
     pub fn node(&self, id: NodeId) -> &Node {

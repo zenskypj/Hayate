@@ -1,0 +1,293 @@
+use super::*;
+use crate::js::KeyboardInput;
+
+fn position(text: &str, n: usize) -> usize {
+    text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
+}
+
+impl Session {
+    pub(super) fn keyboard(
+        &mut self,
+        document: u64,
+        field: Option<NodeId>,
+        event: KeyboardInput,
+        scroll: f64,
+    ) {
+        if self.document != document || self.loading {
+            return;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if field.is_none() && event.key != "Tab" && page.frame_key(&event) {
+            self.script_redraw
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(12));
+            return;
+        }
+        let doc = page.document();
+        let focus = page.forms().focused(doc);
+        let editing = self
+            .editing
+            .map(|e| e.0)
+            .filter(|&id| page.editable_value(id).is_some());
+        if field != editing {
+            return;
+        }
+        let target = editing
+            .or(focus)
+            .or_else(|| {
+                doc.walk(crate::html::Document::ROOT)
+                    .find_map(|(id, n)| (n.name() == Some("body")).then_some(id))
+            })
+            .unwrap_or(crate::html::Document::ROOT);
+        let before = (doc.revision, page.forms().revision);
+        let allowed = event.key.is_empty() || page.scripts().keyboard(target, &event);
+        let changed = before != (page.document().revision, page.forms().revision);
+        let cancel = self.background_cancel.clone();
+        if self.poll_navigation(scroll, &cancel) {
+            return;
+        }
+        if changed {
+            self.script_redraw = Some(Instant::now());
+        }
+        if !allowed || event.release {
+            return;
+        }
+        let m = event.modifiers;
+        if event.key == "Tab" {
+            self.focus_next(m.shift, scroll);
+            return;
+        }
+        if let Some(id) = editing {
+            if self.page.as_ref().is_some_and(|p| p.forms().focus != focus) {
+                return;
+            }
+            self.field_key(id, &event);
+            self.poll_navigation(scroll, &cancel);
+            return;
+        }
+        if event.key == "Enter"
+            && let Some(id) = focus
+        {
+            self.activate_node(id, PointerClick::default(), scroll, &cancel);
+            return;
+        }
+        let distance = self.viewport.height * 0.9;
+        let offset = match event.key.as_str() {
+            "ArrowUp" => scroll - 48.,
+            "ArrowDown" => scroll + 48.,
+            "PageUp" => scroll - distance,
+            "PageDown" => scroll + distance,
+            "Home" => 0.,
+            "End" => self.layout.as_ref().map_or(0., |l| l.container.height),
+            " " => scroll + if m.shift { -distance } else { distance },
+            _ => return,
+        };
+        self.emit(None, Some(offset.max(0.)), false);
+    }
+
+    pub(super) fn field_key(&mut self, id: NodeId, event: &KeyboardInput) {
+        let Some(page) = &mut self.page else { return };
+        let Some((value, kind)) = page.editable_value(id) else {
+            return;
+        };
+        let len = value.chars().count();
+        let (anchor, cursor) = page
+            .forms()
+            .caret
+            .filter(|(node, _, _)| *node == id)
+            .map_or((len, len), |(_, a, c)| (a.min(len), c.min(len)));
+        let (mut start, mut end) = (cursor.min(anchor), cursor.max(anchor));
+        let shift = event.modifiers.shift;
+        let ctrl = event.modifiers.control;
+        let key = event.key.as_str();
+        let lower = key.to_ascii_lowercase();
+        let cut = ctrl && lower == "x";
+        if ctrl && lower == "a" {
+            page.scripts().set_caret(id, 0, len);
+            self.script_redraw = Some(Instant::now());
+            return;
+        }
+        if cut || (ctrl && lower == "c") {
+            if start == end || kind == Input::Password {
+                return;
+            }
+            self.clipboard = Some(value[position(&value, start)..position(&value, end)].to_owned());
+            if !cut {
+                self.emit(None, None, false);
+                return;
+            }
+        }
+        let left = &value[..position(&value, cursor)];
+        let right = &value[left.len()..];
+        let line_start = cursor - left.rsplit('\n').next().unwrap().chars().count();
+        let line_end = cursor + right.split('\n').next().unwrap().chars().count();
+        let next = match key {
+            "ArrowLeft" if !shift && start < end => Some(start),
+            "ArrowRight" if !shift && start < end => Some(end),
+            "ArrowLeft" => Some(cursor.saturating_sub(1)),
+            "ArrowRight" => Some((cursor + 1).min(len)),
+            "Home" => Some(if ctrl { 0 } else { line_start }),
+            "End" => Some(if ctrl { len } else { line_end }),
+            "ArrowUp" if kind == Input::Textarea => {
+                let previous = left.rsplit('\n').nth(1).map_or(0, |s| s.chars().count());
+                Some(line_start.saturating_sub(previous + 1) + (cursor - line_start).min(previous))
+            }
+            "ArrowDown" if kind == Input::Textarea => {
+                let next = right.split('\n').nth(1).map_or(0, |s| s.chars().count());
+                Some((line_end + 1 + (cursor - line_start).min(next)).min(len))
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            page.scripts()
+                .set_caret(id, if shift { anchor } else { next }, next);
+            self.script_redraw = Some(Instant::now());
+            return;
+        }
+        let (action, mut insert) = match key {
+            "Backspace" => {
+                if start == end {
+                    start = start.saturating_sub(1)
+                }
+                ("deleteContentBackward", String::new())
+            }
+            "Delete" => {
+                if start == end {
+                    end = (end + 1).min(len)
+                }
+                ("deleteContentForward", String::new())
+            }
+            "Enter" if kind == Input::Textarea => ("insertLineBreak", "\n".into()),
+            _ if cut => ("deleteByCut", String::new()),
+            _ => {
+                let Some(text) = event.text.as_ref() else {
+                    return;
+                };
+                (
+                    if ctrl {
+                        "insertFromPaste"
+                    } else {
+                        "insertText"
+                    },
+                    text.clone(),
+                )
+            }
+        };
+        insert.retain(|c| c != '\0' && c != '\r' && (kind == Input::Textarea || c != '\n'));
+        let mut result = value.clone();
+        result.replace_range(position(&value, start)..position(&value, end), "");
+        let limit = page
+            .document()
+            .node(id)
+            .attribute("maxlength")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(65536)
+            .min(65536);
+        let mut available = limit.saturating_sub(result.encode_utf16().count());
+        let text: String = insert
+            .chars()
+            .take_while(|c| {
+                if c.len_utf16() > available {
+                    return false;
+                }
+                available -= c.len_utf16();
+                true
+            })
+            .collect();
+        if !insert.is_empty() && text.is_empty() {
+            return;
+        }
+        result.insert_str(position(&value, start), &text);
+        if result.len() > 65536 || result == value {
+            return;
+        }
+        let data = (!text.is_empty() && action != "insertLineBreak").then_some(text.as_str());
+        if page.scripts().input_text(
+            id,
+            action,
+            data,
+            &value,
+            result,
+            start + text.chars().count(),
+        ) {
+            self.editing = Some((id, true));
+        }
+        self.script_redraw
+            .get_or_insert_with(|| Instant::now() + Duration::from_millis(12));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn user_input_dispatches_dom_events_and_respects_cancellation() {
+        let (sender, _views) = mpsc::channel();
+        let mut s = Session::new(sender, Network::default(), 100);
+        let mut page = s
+            .network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts().evaluate(r#"
+        document.body.innerHTML='<input id="query" maxlength="5">';
+        const q=document.getElementById("query");
+        let seen=[];
+        q.addEventListener("keydown",e=>{seen.push(e.code); if(e.key==="x")e.preventDefault()});
+        q.addEventListener("beforeinput",e=>{seen.push(e.inputType); if(e.data==="z")e.preventDefault()});
+        q.addEventListener("input",e=>seen.push(q.value));
+        q.addEventListener("keyup",e=>seen.push("up"));
+        "#).unwrap();
+        let id = page.document().element_by_id("query").unwrap();
+        page.scripts().focus_element(Some(id)).unwrap();
+        s.page = Some(page);
+        s.editing = Some((id, false));
+        s.loading = false;
+        for key in ["x", "z", "a"] {
+            let mut e = KeyboardInput {
+                key: key.into(),
+                code: format!("Key{}", key.to_ascii_uppercase()),
+                text: Some(key.into()),
+                ..Default::default()
+            };
+            s.keyboard(s.document, Some(id), e.clone(), 0.);
+            e.release = true;
+            s.keyboard(s.document, Some(id), e, 0.);
+        }
+        assert_eq!(
+            s.page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate("seen.join(',')")
+                .unwrap(),
+            crate::js::Value::String("KeyX,up,KeyZ,insertText,up,KeyA,insertText,a,up".into())
+        );
+        s.keyboard(
+            s.document,
+            Some(id),
+            KeyboardInput {
+                text: Some("日本語🦀".into()),
+                ..Default::default()
+            },
+            0.,
+        );
+        assert_eq!(
+            s.page.as_ref().unwrap().editable_value(id).unwrap().0,
+            "a日本語"
+        );
+        s.keyboard(
+            s.document + 1,
+            Some(id),
+            KeyboardInput {
+                key: "Backspace".into(),
+                ..Default::default()
+            },
+            0.,
+        );
+        assert_eq!(
+            s.page.as_ref().unwrap().editable_value(id).unwrap().0,
+            "a日本語"
+        );
+    }
+}

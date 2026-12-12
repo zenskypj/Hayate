@@ -42,6 +42,7 @@ pub struct Settings {
     pub discard_after_minutes: u16,
     pub ai_sidebar: bool,
     pub local_assist: bool,
+    pub assistant_ctrl_enter: bool,
     pub setup_character: bool,
     pub assistant_character: bool,
     pub assistant_name: String,
@@ -374,6 +375,7 @@ impl Default for Settings {
             discard_after_minutes: 0,
             ai_sidebar: false,
             local_assist: false,
+            assistant_ctrl_enter: false,
             setup_character: true,
             assistant_character: true,
             assistant_name: "ソラ".into(),
@@ -531,6 +533,9 @@ impl Settings {
                 "ai_sidebar" if matches!(value.as_ref(), "0" | "1" | "2") => {
                     self.ai_sidebar = value != "0";
                     self.local_assist = value == "2";
+                }
+                "assistant_ctrl_enter" if matches!(value.as_ref(), "0" | "1") => {
+                    self.assistant_ctrl_enter = value == "1"
                 }
                 "setup_character" if matches!(value.as_ref(), "0" | "1") => {
                     self.setup_character = value == "1"
@@ -1046,6 +1051,11 @@ mod tests {
     #[test]
     fn queries_update_only_supported_values() {
         let mut settings = Settings::default();
+        assert!(!settings.assistant_ctrl_enter);
+        assert!(settings.apply_query("assistant_ctrl_enter=1"));
+        assert!(settings.assistant_ctrl_enter);
+        assert!(settings.apply_query("assistant_ctrl_enter=0"));
+        assert!(!settings.assistant_ctrl_enter);
         assert!(settings.apply_query("theme=dark&zoom=110"));
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.zoom, 110);

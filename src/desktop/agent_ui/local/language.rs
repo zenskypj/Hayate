@@ -18,10 +18,19 @@ fn command(kind: Intent, count: Option<usize>) -> Command {
 }
 
 fn clean(input: &str) -> String {
-    let mut s =
-        folded(input.trim_end_matches(['。', '？', '?', '！', '!', '〜', '～', 'ー', '…', '.']));
+    let mut s = folded(input.trim_end_matches(['。', '？', '?', '！', '!', '〜', '～', '…', '.']));
     for (from, to) in [
         ("たぶ", "タブ"),
+        ("ぺーじ", "ページ"),
+        ("すくろーる", "スクロール"),
+        ("さいご", "最後"),
+        ("いちばん下", "一番下"),
+        ("いちばん上", "一番上"),
+        ("ずーむ", "ズーム"),
+        ("りれき", "履歴"),
+        ("せってい", "設定"),
+        ("しといて", "して"),
+        ("しておいて", "して"),
         ("みぎ", "右"),
         ("ひだり", "左"),
         ("ぜんぶ", "全部"),
@@ -49,6 +58,15 @@ fn clean(input: &str) -> String {
     for _ in 0..5 {
         let old = text;
         for prefix in [
+            "あのさ",
+            "あのね",
+            "お手数ですが",
+            "もしよければ",
+            "申し訳ないけど",
+            "ちょいと",
+            "ちょい",
+            "念のため",
+            "できるなら",
             "ねえ",
             "ねぇ",
             "ちょっと",
@@ -75,6 +93,17 @@ fn clean(input: &str) -> String {
             }
         }
         for suffix in [
+            "もらってもいいですか",
+            "もらえませんか",
+            "いただけませんか",
+            "もらえると助かる",
+            "くれないか",
+            "くれますか",
+            "くんない",
+            "くれへん",
+            "もらえん",
+            "ほしいんだけど",
+            "もらいたい",
             "いただけないでしょうか",
             "もらえないかな",
             "くれないかな",
@@ -258,7 +287,7 @@ pub(super) fn understand(input: &str, last: Option<Intent>) -> Option<Command> {
     }
     let s = clean(input);
     // Only reuse actions that don't delete, transmit or access saved data.
-    if let Some(kind @ (Open | Next | Prev | In | Out)) = last {
+    if let Some(kind @ (Open | Next | Prev | In | Out | Up | Down)) = last {
         if matches!(
             s.as_str(),
             "もう一度" | "もう一回" | "もういっかい" | "もう少し" | "もっと" | "もうちょい"
@@ -275,7 +304,85 @@ pub(super) fn understand(input: &str, last: Option<Intent>) -> Option<Command> {
     if let Some(cmd) = parse_tabs(&s) {
         return Some(cmd);
     }
+    if let Some(c) = captures!(
+        r"^(?:(?:この|今の)?(?:ページ|サイト|画面|表示)の?)?(?:ズーム倍率|ズーム|倍率|表示サイズ|拡大率)?(?:を|は)?([0-9]{1,3})(?:%|パーセント)(?:に|まで)?(?:変えて|変更して|設定して|拡大して|縮小して|して|戻して)?$",
+        &s
+    ) {
+        return Some(command(Zoom, Some(number(&c[1])?)));
+    }
+    if let Some(c) = captures!(
+        r"^(?:(?:この)?(?:ページ|画面)を?)?(上|下)(?:方向)?(?:に|へ)?(?:(.{1,5}?)(?:画面|ページ|回|つ)(?:分)?)?(?:だけ)?(?:スクロール(?:して)?|動かして|送って|ずらして|進んで|移動して)$",
+        &s
+    ) {
+        let count = if let Some(m) = c.get(2) {
+            Some(quantity(m.as_str())?)
+        } else {
+            None
+        };
+        return Some(command(if &c[1] == "上" { Up } else { Down }, count));
+    }
+    if let Some(c) = captures!(
+        r"^(?:この|今の)?(?:ページ|画面|サイト|記事|本文)?(?:を|の)?(一番上|一番下|先頭|末尾|最上部|最下部|トップ|一番上の方|一番下の方|最後)(?:まで|に|へ)?(?:スクロールして|スクロール|飛んで|戻って|移動して|行って|見せて|表示して)?$",
+        &s
+    ) {
+        return Some(command(
+            if matches!(
+                &c[1],
+                "一番上" | "先頭" | "最上部" | "トップ" | "一番上の方"
+            ) {
+                Top
+            } else {
+                Bottom
+            },
+            None,
+        ));
+    }
     let kind = match s.as_str() {
+        "今の倍率" | "今の倍率を教えて" | "今何%" | "今のズーム倍率" | "表示倍率は" | "倍率は" => {
+            ZoomInfo
+        }
+        "このページのurlをコピー"
+        | "このページのアドレスをコピーして"
+        | "リンクをコピーして"
+        | "urlをコピー"
+        | "urlをコピーして"
+        | "アドレスをコピー"
+        | "このサイトのurlをコピーして" => CopyUrl,
+        "サイト情報" | "サイト情報を見せて" | "このサイトの情報" | "サイトの権限を見せて" => {
+            SiteInfo
+        }
+        "ページのソースを表示"
+        | "ソースを見せて"
+        | "ソースを表示して"
+        | "ページのソースを見せて" => Source,
+        "印刷" | "印刷して" | "ページを印刷" | "このページを印刷して" | "印刷画面を開いて" => {
+            Print
+        }
+        "タブの重複を調べて"
+        | "重複タブ"
+        | "同じタブを探して"
+        | "重複したタブを見せて"
+        | "同じページを開いてるタブは"
+        | "重複しているタブを教えて" => DuplicateList,
+        "次の検索結果へ" | "次の一致" | "次の候補へ" => FindNext,
+        "前の検索結果へ" | "前の一致" | "前の候補へ" => FindPrev,
+        "開いてるタブっていくつ"
+        | "今いくつタブ開いてる"
+        | "タブを全部見せて"
+        | "タブ一覧を出して"
+        | "タブを確認したい" => List,
+        "字がでかい" | "文字がでかすぎる" | "表示が大きすぎる" | "画面がでかい" | "少し縮めて" => {
+            Out
+        }
+        "字が小さくて読めない" | "文字が小さくて読めない" | "もうちょっと大きくして" => {
+            In
+        }
+        "ひとつ前に戻って" | "一個前に戻って" | "ひとつ前のページへ" => {
+            Back
+        }
+        "うっかりタブを閉じた" | "閉じたのを元に戻して" | "さっき消したタブを復活させて" => {
+            Restore
+        }
         "今何時" | "何時" | "今日の日付" | "今日は何日" => Clock,
         "今のタブは何番目"
         | "タブ何個"
@@ -342,7 +449,12 @@ pub(super) fn understand(input: &str, last: Option<Intent>) -> Option<Command> {
         }
         "ブラウザ閉じて" | "ブラウザを落として" | "アプリ閉じて" => Quit,
         "ウィンドウ閉じて" | "この窓を閉じて" => CloseWindow,
-        _ => return match_rules(&s).filter(|c| c.text.is_empty()).or(direct),
+        _ => {
+            return match_rules(&s)
+                .filter(|c| c.text.is_empty())
+                .or(direct)
+                .or_else(|| nearest(&s).map(|k| command(k, None)));
+        }
     };
     Some(command(kind, None))
 }
@@ -387,5 +499,136 @@ mod tests {
         ] {
             assert!(understand(text, Some(Close)).is_none(), "{text}");
         }
+    }
+}
+
+// Nearest-neighbour classification is deliberately limited to viewing and
+// scrolling. A close match cannot send data, change preferences or close tabs.
+fn nearest(s: &str) -> Option<Intent> {
+    static EXAMPLES: LazyLock<Vec<(Intent, Vec<char>)>> = LazyLock::new(|| {
+        let mut samples: Vec<_> = rules()
+            .iter()
+            .filter(|r| {
+                r.slot.is_none()
+                    && matches!(r.kind, Settings | Tabs | Downloads | Bookmarks | History)
+            })
+            .map(|r| (r.kind, r.start.chars().collect()))
+            .collect();
+        for (k, example) in [
+            (List, "今開いているタブを一覧で見せて"),
+            (List, "開いてるタブを全部教えて"),
+            (List, "今タブは何個開いてる"),
+            (List, "タブの一覧を表示して"),
+            (Settings, "ブラウザの設定画面を開いて"),
+            (Settings, "設定画面を表示して"),
+            (Tabs, "タブの検索画面を開いて"),
+            (Downloads, "ダウンロード一覧を見せて"),
+            (Bookmarks, "ブックマークの一覧を開いて"),
+            (History, "閲覧履歴を見せて"),
+            (Top, "ページの一番上に戻って"),
+            (Bottom, "ページの一番下までスクロールして"),
+            (ZoomInfo, "現在のズーム倍率を教えて"),
+            (DuplicateList, "重複しているタブを探して"),
+        ] {
+            samples.push((k, example.chars().collect()));
+        }
+        samples
+    });
+    let input: Vec<_> = s.chars().collect();
+    if !(6..=48).contains(&input.len())
+        || input.iter().any(|c| c.is_numeric() && *c != '一')
+        || [
+            "ない",
+            "なく",
+            "禁止",
+            "やめ",
+            "だめ",
+            "キャンセル",
+            "閉じ",
+            "消し",
+            "するな",
+            "教えず",
+            "から次",
+            "せず",
+            "方法",
+            "不要",
+            "しな",
+            "せない",
+            "開か",
+            "見せな",
+            "以外",
+            "ないで",
+            "るな",
+            "しちゃ",
+            "ずに",
+            "とじ",
+        ]
+        .iter()
+        .any(|x| s.contains(x))
+    {
+        return None;
+    }
+    let limit = (input.len() / 6).min(2);
+    let mut best = limit + 1;
+    let mut label = None;
+    for (k, example) in EXAMPLES.iter() {
+        if example.len().abs_diff(input.len()) > limit
+            || ['上', '下', '右', '左']
+                .iter()
+                .any(|c| example.contains(c) != input.contains(c))
+        {
+            continue;
+        }
+        let mut row: Vec<usize> = (0..=example.len()).collect();
+        for (i, a) in input.iter().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, b) in example.iter().enumerate() {
+                let next = (diagonal + usize::from(a != b)).min(1 + row[j].min(row[j + 1]));
+                diagonal = row[j + 1];
+                row[j + 1] = next;
+            }
+        }
+        let d = row[example.len()];
+        if d < best {
+            best = d;
+            label = Some(*k)
+        } else if d == best && label != Some(*k) {
+            label = None
+        }
+    }
+    label
+}
+
+#[test]
+fn flexible_commands_and_ambiguity() {
+    for (input, kind, count) in [
+        (
+            "お手数ですが、ページの一番下までスクロールしてもらえませんか",
+            Bottom,
+            1,
+        ),
+        ("上に２画面分スクロールして", Up, 2),
+        ("表示倍率を１２５％に変えて", Zoom, 125),
+        ("今開いているタブを一覧で見して", List, 1),
+        ("重複しているタブを教えて", DuplicateList, 1),
+        ("設定画面を表時して", Settings, 1),
+        ("あのね、文字がでかすぎる", Out, 1),
+        ("このページのURLをコピー", CopyUrl, 1),
+    ] {
+        assert_eq!(
+            understand(input, None).map(|c| (c.kind, c.count.unwrap_or(1))),
+            Some((kind, count)),
+            "{input}"
+        );
+    }
+    for input in [
+        "タブを閉じなぃで",
+        "設定画面を開かないで",
+        "タブを閉じてから設定を開いて",
+        "上に0画面スクロールして",
+        "印刷しないで",
+    ] {
+        assert!(understand(input, None).is_none(), "{input}");
     }
 }

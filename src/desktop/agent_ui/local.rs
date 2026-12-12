@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 macro_rules! intents {
     ($($intent:ident => $key:literal),+ $(,)?) => {
         #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-        enum Intent { $($intent,)+ List,Clock,FromEnd,CloseAt,CloseFromEnd }
+        enum Intent { $($intent,)+ List,Clock,FromEnd,CloseAt,CloseFromEnd,Top,Bottom,Up,Down,Zoom,ZoomInfo,CopyUrl,SiteInfo,Source,Print,DuplicateList,FindNext,FindPrev }
         fn intent(name:&str)->Option<Intent>{match name{$($key=>Some(Intent::$intent),)+ _=>None}}
     }
 }
@@ -308,6 +308,60 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
         Ok(first)
     };
     match cmd.kind {
+        Top | Bottom | Up | Down => {
+            let tab = &state.tabs[index];
+            if n > 50 {
+                return Err("一度に50画面まで指定できます。".into());
+            }
+            let height = unsafe { gtk_adjustment_get_page_size(tab.adjustment) };
+            let offset = match cmd.kind {
+                Top => 0.,
+                Bottom => unsafe { gtk_adjustment_get_upper(tab.adjustment) },
+                Up => tab.scroll_pixels() - height * 0.9 * n as f64,
+                _ => tab.scroll_pixels() + height * 0.9 * n as f64,
+            };
+            tab.scroll_to(offset.max(0.));
+        }
+        Zoom => {
+            let zoom=u16::try_from(n).ok().filter(|z|super::super::ZOOM_LEVELS.contains(z))
+                .ok_or("指定できる倍率は 50、67、80、90、100、110、125、150、175、200、250、300% です。")?;
+            state.set_zoom(index, zoom, false);
+        }
+        ZoomInfo => state.agent.append(
+            "Hayate",
+            &format!("このページの倍率は {}% です。", state.tabs[index].zoom),
+        ),
+        CopyUrl => state.copy_page_address(),
+        SiteInfo => state.show_site_panel(),
+        Source => state.page_source(false),
+        Print => state.print_page(),
+        FindNext | FindPrev => state.step_find(if cmd.kind == FindNext {
+            super::super::find::Direction::Next
+        } else {
+            super::super::find::Direction::Previous
+        }),
+        DuplicateList => {
+            let mut groups = std::collections::BTreeMap::<&str, Vec<String>>::new();
+            for (i, tab) in state.tabs.iter().enumerate() {
+                if tab.committed.starts_with("http://") || tab.committed.starts_with("https://") {
+                    groups
+                        .entry(&tab.committed)
+                        .or_default()
+                        .push((i + 1).to_string());
+                }
+            }
+            let matches = groups
+                .values()
+                .filter(|ids| ids.len() > 1)
+                .map(|ids| format!("{} 番目", ids.join("、")))
+                .collect::<Vec<_>>();
+            let answer = if matches.is_empty() {
+                "同じ URL のタブはありません。".into()
+            } else {
+                format!("同じ URL のタブ\n{}", matches.join("\n"))
+            };
+            state.agent.append("Hayate", &answer);
+        }
         Clock => state.agent.append(
             "Hayate",
             &jiff::Zoned::now()
@@ -494,7 +548,7 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) const HELP: &str = "タブを3つ開いて\n右から2番目のタブへ\nタブ一覧\n右のタブを2つ閉じて\n3番目のタブへ\nこのページをお気に入りに追加\n設定を開いて\nウィンドウを閉じて";
+pub(super) const HELP: &str = "ページの一番下へ\n上に2画面スクロール\n倍率を125%にして\n同じタブを探して\nURLをコピー\nサイト情報を見せて\n次の検索結果へ\nページを印刷\nタブを3つ開いて\n右から2番目のタブへ\nタブ一覧\n右のタブを2つ閉じて\n3番目のタブへ\nこのページをお気に入りに追加\n設定を開いて\nウィンドウを閉じて";
 pub(super) fn submit(state: &mut State) {
     let sidebar = &mut state.agent;
     if !sidebar.enabled || sidebar.pending_local.is_some() {
@@ -583,7 +637,7 @@ pub(super) fn submit(state: &mut State) {
     }
     if state.agent.pending_local.is_none() {
         state.agent.local_context.last = Some(kind);
-        if !matches!(kind, Clock | List)
+        if !matches!(kind, Clock | List | DuplicateList | ZoomInfo)
             && unsafe { gtk_widget_get_visible(state.agent.status) } == 0
         {
             state.agent.set_status("操作を実行しました。")

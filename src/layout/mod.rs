@@ -822,7 +822,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let node = self.document.node(id);
         let text_input = matches!(forms::input(node), Some(Input::Text | Input::Password));
         let mut result = match &node.kind {
-            NodeKind::Text(text) => self.intrinsic_text(text, &style),
+            NodeKind::Text(text) => {
+                self.intrinsic_text(self.document.display_text(id, text), &style)
+            }
             NodeKind::Element { .. } if svg::is_root(node) => {
                 let natural = self.svg_intrinsic_size(node, &style);
                 let (width, _) = natural.resolve(None);
@@ -1704,6 +1706,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             text_color,
             style.clips_overflow()
                 || iframe
+                || matches!(
+                    forms::input(self.document.node(id)),
+                    Some(Input::Text | Input::Textarea | Input::Password)
+                )
                 || style.line_clamp.is_some()
                 || (style.legacy_box
                     && style.legacy_box_vertical
@@ -1922,19 +1928,92 @@ impl<M: TextMeasurer> Engine<'_, M> {
     ) -> Content {
         let mut y = 0.0;
         let mut fragments = Vec::new();
+        let active = self.forms.focus == Some(id)
+            && matches!(
+                forms::input(self.document.node(id)),
+                Some(Input::Text | Input::Password | Input::Textarea)
+            );
+        let (anchor, caret) = if active {
+            let len = self.forms.value(self.document, id).chars().count();
+            self.forms
+                .caret
+                .filter(|(node, _, _)| *node == id)
+                .map_or((len, len), |(_, a, c)| (a.min(len), c.min(len)))
+        } else {
+            (0, 0)
+        };
+        let mut offset = 0;
         for line in text.split('\n').take(30) {
+            let start = offset;
+            let length = line.chars().count();
+            offset += length + 1;
             let line = style.text_transform.transform(line);
             let metrics = self
                 .measure
                 .measure(&style.font, if line.is_empty() { "M" } else { &line });
             let (baseline, height) = inline::line_metrics(style, metrics);
-            if style.visible && !line.is_empty() && space.height.is_none_or(|height| y < height) {
-                let remaining = space.width - metrics.advance;
-                let x = match self.text_alignment(id, style) {
+            if style.visible
+                && (active || !line.is_empty())
+                && space.height.is_none_or(|height| y < height)
+            {
+                let remaining = space.width - if line.is_empty() { 0. } else { metrics.advance };
+                let mut x = match self.text_alignment(id, style) {
                     TextAlignment::Center => remaining / 2.0,
                     TextAlignment::Right => remaining,
                     TextAlignment::Left => 0.0,
                 };
+                if active {
+                    let mut distance = |n: usize| {
+                        let prefix: String = line
+                            .chars()
+                            .take(n.saturating_sub(start).min(length))
+                            .collect();
+                        if prefix.is_empty() {
+                            0.
+                        } else {
+                            self.measure.measure(&style.font, &prefix).advance
+                        }
+                    };
+                    let pos = distance(caret);
+                    if remaining < 0. {
+                        x = (space.width - pos - 2.).min(0.)
+                    }
+                    let (left, width, color) = if anchor == caret {
+                        (pos, 1.5, style.color)
+                    } else {
+                        let other = distance(anchor);
+                        (
+                            pos.min(other),
+                            (other - pos).abs(),
+                            Color(65, 135, 245, 100),
+                        )
+                    };
+                    if (anchor != caret && width > 0.) || (start..offset).contains(&caret) {
+                        fragments.push(Fragment {
+                            node: Some(id),
+                            pointer_events: false,
+                            cursor: style.cursor,
+                            rect: Rect {
+                                x: x + left,
+                                y,
+                                width,
+                                height,
+                            },
+                            kind: FragmentKind::Box(BoxPaint::new(
+                                color,
+                                style.border,
+                                [0.; 4],
+                                style.color,
+                                false,
+                            )),
+                            children: vec![],
+                        });
+                    }
+                }
+                if line.is_empty() {
+                    y += height;
+                    continue;
+                }
                 fragments.push(Fragment {
                     node: Some(id),
                     pointer_events: style.pointer_events,
@@ -2281,7 +2360,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             match &node.kind {
                 NodeKind::Text(text) => line.text(
                     id,
-                    text,
+                    self.document.display_text(id, text),
                     self.style(node.parent.unwrap_or(Document::ROOT)),
                     self.measure,
                 ),
@@ -2592,7 +2671,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
             for child in children {
                 match &self.document.node(child).kind {
-                    NodeKind::Text(text) => line.text(child, text, Rc::clone(&style), self.measure),
+                    NodeKind::Text(text) => line.text(
+                        child,
+                        self.document.display_text(child, text),
+                        Rc::clone(&style),
+                        self.measure,
+                    ),
                     NodeKind::Element { .. } => {
                         self.inline_children(child, line, space, positioned, depth + 1)
                     }

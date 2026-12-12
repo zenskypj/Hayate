@@ -99,9 +99,7 @@ impl Edit {
             (_, "classic") => "クラシック",
             (_, v) => v,
         };
-        format!(
-            "設定を保存していい？\n{label}  →  {value}\n対象　このプロファイルの全ウィンドウ"
-        )
+        format!("設定を保存していい？\n{label}  →  {value}\n対象　このプロファイルの全ウィンドウ")
     }
     pub(super) fn apply(self) -> Result<Value, String> {
         let mut settings = Settings::load();
