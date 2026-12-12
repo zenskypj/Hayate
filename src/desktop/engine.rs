@@ -121,6 +121,7 @@ pub(super) struct PaintRequest {
     pub height: i32,
     pub zoom: u16,
     pub top: f64,
+    pub expected_layout: Option<(u64, u64, crate::css::Viewport, u16)>,
 }
 
 pub(super) enum Update {
@@ -989,7 +990,9 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 crate::browser::rtc_document::configure_worker(rtc_loopback_origin);
                 assigned = true;
                 let (actions, views) = session::start(network.new_tab(), zoom)?;
-                let frame = Arc::new(Mutex::new(None::<Arc<Frame>>));
+                let frame = Arc::new(Mutex::new(
+                    None::<((u64, u64, crate::css::Viewport, u16), Arc<Frame>)>,
+                ));
                 let (paint, painting) = mpsc::sync_channel(1);
                 let requested = Arc::new(Mutex::new(None::<PaintRequest>));
                 let next_paint = Arc::clone(&requested);
@@ -1005,7 +1008,14 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                 continue;
                             };
                             let frame = paint_frame.lock().ok().and_then(|frame| frame.clone());
+                            if let Some(expected) = request.expected_layout
+                                && frame.as_ref().is_none_or(|(actual, _)| *actual != expected)
+                            {
+                                // A newer snapshot will trigger another paint request.
+                                continue;
+                            }
                             let tile = frame
+                                .map(|(_, frame)| frame)
                                 .ok_or_else(|| String::from("ページの描画を準備しています。"))
                                 .and_then(|frame| {
                                     frame
@@ -1048,7 +1058,10 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                         for mut view in views {
                             if let Some(next) = view.frame.take() {
                                 if let Ok(mut frame) = frame.lock() {
-                                    *frame = Some(Arc::new(next));
+                                    *frame = Some((
+                                        (view.version, view.document_id, view.viewport, view.zoom),
+                                        Arc::new(next),
+                                    ));
                                 }
                             }
                             let download = view.download.take().and_then(|download| {

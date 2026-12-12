@@ -34,7 +34,7 @@
   min-width: 24px;
   padding: 2px 5px;
 }
-.hayate-tab-button { font-weight: 500; font-size: 15px; }
+.hayate-tab-button { font-weight: 500; font-size: 16px; }
 .active .hayate-tab-button { color: #172e2b; font-weight: 600; }
 .hayate-tab-close { color: #4f6864; padding: 2px 5px; }
 .hayate-tab-button:hover, .hayate-tab-close:hover, .hayate-tool-button:hover, #hayate-new-tab:hover {
@@ -55,6 +55,7 @@
 .vertical-tabs .hayate-tab {
   margin: 0 0 4px;
 }
+.vertical-tabs .hayate-tab-button, .vertical-tabs .hayate-tab-close { min-height: 28px; }
 .vertical-tabs #hayate-new-tab { margin: 0 0 4px; }
 #hayate-toolbar {
   background-color: #e5efec;
@@ -70,7 +71,7 @@
   min-height: 36px;
   padding: 1px 44px 1px 42px;
   box-shadow: none;
-  font-size: 16px;
+  font-size: 17px;
 }
 #hayate-address:focus { border-color: #17796d; box-shadow: inset 0 0 0 1px #17796d; }
 #hayate-address progress { background-color: #17796d; border-color: #17796d; }

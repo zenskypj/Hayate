@@ -269,6 +269,7 @@ pub(super) struct View {
     #[serde(skip)]
     pub frame: Option<Frame>,
     pub page_height: Option<f64>,
+    pub viewport: Viewport,
     pub page_background: Option<crate::css::Color>,
     pub zoom: u16,
     pub jump: Option<f64>,
@@ -2790,6 +2791,7 @@ impl Session {
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),
             page_height: frame.as_ref().map(Frame::height),
+            viewport: self.viewport,
             page_background: frame.as_ref().map(Frame::background),
             frame,
             zoom: self.zoom,

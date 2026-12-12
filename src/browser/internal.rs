@@ -106,24 +106,24 @@ body {{ min-height:100vh; margin:0; display:flex; flex-direction:column; align-i
         justify-content:center; gap:26px; padding:48px 24px; box-sizing:border-box }}
 .logo {{ margin:0; font-size:72px; font-weight:700; letter-spacing:-.04em; white-space:nowrap }}
 .logo em {{ font-style:normal; color:{accent} }}
-.tagline {{ margin:-18px 0 0; max-width:100%; font-size:15px; color:{muted}; text-align:center }}
+.tagline {{ margin:-18px 0 0; max-width:100%; font-size:17px; color:{muted}; text-align:center }}
 .tagline span {{ white-space:nowrap }}
-form {{ width:584px; max-width:100%; display:flex; align-items:center; gap:6px; box-sizing:border-box;
+form {{ width:640px; max-width:100%; display:flex; align-items:center; gap:6px; box-sizing:border-box;
         background:{pill}; border:1px solid transparent; border-radius:999px; padding:4px 6px 4px 18px }}
 form:focus-within {{ background:{background}; border-color:{border} }}
 input, button {{ font-family:inherit }}
-input {{ flex:1; min-width:0; border:0; background:transparent; color:{text}; font-size:16px;
+input {{ flex:1; min-width:0; border:0; background:transparent; color:{text}; font-size:18px;
          padding:11px 6px; outline:none }}
-button {{ flex-shrink:0; width:42px; height:38px; border:0; border-radius:999px; background:{accent}; color:{on_accent};
+button {{ flex-shrink:0; width:46px; height:44px; border:0; border-radius:999px; background:{accent}; color:{on_accent};
           display:flex; align-items:center; justify-content:center; padding:0 }}
-.shortcuts {{ width:100%; max-width:584px; display:flex; gap:14px; flex-wrap:wrap; justify-content:center }}
+.shortcuts {{ width:100%; max-width:640px; display:flex; gap:14px; flex-wrap:wrap; justify-content:center }}
 .shortcuts a {{ display:flex; flex-direction:column; align-items:center; gap:8px; width:92px;
                 padding:14px 8px; border-radius:12px; color:inherit; text-decoration:none }}
 .shortcuts a:hover {{ background:{hover} }}
 .badge {{ width:44px; height:44px; border-radius:50%; background:{pill}; display:flex;
           align-items:center; justify-content:center }}
 svg {{ display:block }}
-.shortcuts b {{ font-size:12px; font-weight:500; color:{muted}; white-space:nowrap }}
+.shortcuts b {{ font-size:14px; font-weight:500; color:{muted}; white-space:nowrap }}
 </style></head><body>
 <h1 class="logo">Hayate<em>.</em></h1>
 <p class="tagline"><span>軽量で高速な</span> <span>Web ブラウザ</span></p>

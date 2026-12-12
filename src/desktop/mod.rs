@@ -130,6 +130,7 @@ struct Tab {
     viewport: Viewport,
     zoom: u16,
     rendered_zoom: u16,
+    rendered_viewport: Option<Viewport>,
     page_height: Option<f64>,
     scroll_regions: Vec<(Rect, [bool; 2])>,
     autoscroll: Option<autoscroll::Autoscroll>,
@@ -549,6 +550,11 @@ impl Tab {
                 zoom,
                 scroll: self.target_scroll(),
             });
+            if self.is_internal_page() {
+                self.tile = None;
+                self.paint_key = None;
+                self.first_paint_sequence = self.paint_sequence + 1;
+            }
             self.zoom = zoom;
             self.viewport = viewport;
         }
@@ -641,6 +647,7 @@ impl Tab {
                 self.page_background = background;
             }
             self.rendered_zoom = view.zoom;
+            self.rendered_viewport = Some(view.viewport);
             self.restored_scroll = None;
             self.page_height = Some(height);
             self.paint_key = None;
@@ -690,8 +697,27 @@ impl Tab {
         }
     }
 
+    fn is_internal_page(&self) -> bool {
+        self.home || self.displayed_address.starts_with("hayate:")
+    }
+
+    fn internal_layout_fits(&self) -> bool {
+        let widget = self.widget_rect();
+        let scale = f64::from(self.rendered_zoom) / 100.0;
+        self.rendered_zoom == self.zoom
+            && self.rendered_viewport
+                == Some(Viewport {
+                    width: widget.width / scale,
+                    height: widget.height / scale,
+                })
+    }
+
     fn request_paint(&mut self) {
-        if self.page_height.is_none() || !self.engine_online {
+        let internal = self.is_internal_page();
+        if self.page_height.is_none()
+            || !self.engine_online
+            || internal && !self.internal_layout_fits()
+        {
             return;
         }
         let viewport = self.widget_rect();
@@ -714,6 +740,14 @@ impl Tab {
                 height,
                 zoom: self.rendered_zoom,
                 top,
+                expected_layout: self.rendered_viewport.filter(|_| internal).map(|viewport| {
+                    (
+                        self.version,
+                        self.permission_document,
+                        viewport,
+                        self.rendered_zoom,
+                    )
+                }),
             })
             .is_err()
         {
@@ -722,7 +756,10 @@ impl Tab {
     }
 
     fn accept_tile(&mut self, sequence: u64, tile: Tile) {
-        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence {
+        if sequence < self.first_paint_sequence
+            || sequence <= self.displayed_paint_sequence
+            || self.is_internal_page() && !self.internal_layout_fits()
+        {
             return;
         }
         let viewport = self.widget_rect();
@@ -1379,6 +1416,7 @@ impl State {
                 },
                 zoom,
                 rendered_zoom: zoom,
+                rendered_viewport: None,
                 page_height: None,
                 scroll_regions: Vec::new(),
                 autoscroll: None,
@@ -2511,6 +2549,7 @@ impl State {
             }
             self.library_refresh();
         }
+        self.update_chrome();
         if let Some(index) = self.current() {
             let tab = &mut self.tabs[index];
             tab.resize(tab.zoom);
@@ -2526,7 +2565,6 @@ impl State {
         self.poll_agent_browser();
         self.downloads
             .poll(self.window, &self.library, self.callbacks);
-        self.update_chrome();
         self.fit_downloads_button();
         self.fit_tab_titles();
         self.update_tab_preview();
@@ -3280,7 +3318,9 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             let widget = tab.widget_rect();
             let scroll = tab.scroll_pixels();
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
-            if let Some(tile) = &mut tab.tile {
+            if (!tab.is_internal_page() || tab.internal_layout_fits())
+                && let Some(tile) = &mut tab.tile
+            {
                 unsafe {
                     tile.draw(cairo, widget, scroll);
                     crate::raster::draw_selection(
