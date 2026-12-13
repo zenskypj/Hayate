@@ -317,40 +317,120 @@ pub(super) fn interpolate(
         "width" => target.width = size(start.width, end.width),
         "height" => target.height = size(start.height, end.height),
         "transform" => {
-            use TransformOp::*;
-            let identity = |operation| match operation {
-                Translate(..) => Translate(Length::ZERO, Length::ZERO),
-                Scale(..) => Scale(1.0, 1.0),
-                Rotate(..) => Rotate(0.0),
-            };
-            let transform = (0..start.transform.len().max(end.transform.len()))
-                .map(|index| {
-                    let a = start.transform.get(index).copied();
-                    let b = end.transform.get(index).copied();
-                    match (
-                        a.or_else(|| b.map(identity))?,
-                        b.or_else(|| a.map(identity))?,
-                    ) {
-                        (Translate(x1, y1), Translate(x2, y2)) => {
-                            Some(Translate(length(x1, x2), length(y1, y2)))
-                        }
-                        (Scale(x1, y1), Scale(x2, y2)) => {
-                            Some(Scale(scalar(x1, x2), scalar(y1, y2)))
-                        }
-                        (Rotate(a), Rotate(b)) => Some(Rotate(scalar(a, b))),
-                        _ => None,
-                    }
-                })
-                .collect::<Option<Vec<_>>>();
-            target.transform = transform.unwrap_or_else(|| {
-                if position < 0.5 {
-                    start.transform.clone()
-                } else {
-                    end.transform.clone()
-                }
-            });
+            target.transform = interpolate_transform(&start.transform, &end.transform, position);
         }
         _ => {}
+    }
+}
+
+fn interpolate_transform(
+    start: &[TransformOp],
+    end: &[TransformOp],
+    position: f64,
+) -> Vec<TransformOp> {
+    let scalar = |a: f64, b: f64| a + (b - a) * position;
+    let length = |a: Length, b: Length| Length {
+        pixels: scalar(a.pixels, b.pixels),
+        percent: scalar(a.percent, b.percent),
+    };
+    use TransformOp::*;
+    let identity = |operation| match operation {
+        Translate(..) => Translate(Length::ZERO, Length::ZERO),
+        Scale(..) => Scale(1.0, 1.0),
+        Rotate(..) => Rotate(0.0),
+    };
+    let transform = (0..start.len().max(end.len()))
+        .map(|index| {
+            let a = start.get(index).copied();
+            let b = end.get(index).copied();
+            match (
+                a.or_else(|| b.map(identity))?,
+                b.or_else(|| a.map(identity))?,
+            ) {
+                (Translate(x1, y1), Translate(x2, y2)) => {
+                    Some(Translate(length(x1, x2), length(y1, y2)))
+                }
+                (Scale(x1, y1), Scale(x2, y2)) => Some(Scale(scalar(x1, x2), scalar(y1, y2))),
+                (Rotate(a), Rotate(b)) => Some(Rotate(scalar(a, b))),
+                _ => None,
+            }
+        })
+        .collect::<Option<Vec<_>>>();
+    transform.unwrap_or_else(|| {
+        if position < 0.5 {
+            start.to_vec()
+        } else {
+            end.to_vec()
+        }
+    })
+}
+
+// Only resolved values travel to the painter. No document or style tree is retained.
+#[derive(Debug)]
+pub(crate) struct PaintAnimation {
+    animation: Animation,
+    epoch: std::time::Instant,
+    elapsed: f64,
+    pub(super) opacity: Vec<(f64, f64)>,
+    pub(super) transform: Vec<(f64, Vec<TransformOp>)>,
+}
+
+impl PaintAnimation {
+    pub(super) fn new(animation: Animation, elapsed: f64) -> Self {
+        Self {
+            animation,
+            elapsed,
+            epoch: std::time::Instant::now(),
+            opacity: Vec::new(),
+            transform: Vec::new(),
+        }
+    }
+
+    pub(super) fn complete(&mut self, base: &ComputedStyle) {
+        fn endpoints<T: Clone>(frames: &mut Vec<(f64, T)>, base: &T) {
+            if frames.is_empty() {
+                return;
+            }
+            if frames[0].0 > 0.0 {
+                frames.insert(0, (0.0, base.clone()));
+            }
+            if frames.last().unwrap().0 < 1.0 {
+                frames.push((1.0, base.clone()));
+            }
+        }
+        endpoints(&mut self.opacity, &base.opacity);
+        endpoints(&mut self.transform, &base.transform);
+    }
+
+    fn segment<'a, T>(&self, frames: &'a [(f64, T)], progress: f64) -> Option<(&'a T, &'a T, f64)> {
+        let index = frames.partition_point(|(offset, _)| *offset <= progress);
+        let (start, from) = frames.get(index.saturating_sub(1))?;
+        let Some((end, to)) = frames.get(index) else {
+            return Some((from, from, 0.0));
+        };
+        let fraction = self
+            .animation
+            .timing
+            .map((progress - start) / (end - start));
+        Some((from, to, fraction))
+    }
+
+    pub(crate) fn sample(
+        &self,
+        time: std::time::Instant,
+        opacity: &mut f64,
+        transform: &mut Vec<TransformOp>,
+    ) {
+        let elapsed = self.elapsed + time.saturating_duration_since(self.epoch).as_secs_f64();
+        let Some(progress) = self.animation.sample(Some(elapsed)).0 else {
+            return;
+        };
+        if let Some((from, to, fraction)) = self.segment(&self.opacity, progress) {
+            *opacity = (from + (to - from) * fraction).clamp(0.0, 1.0);
+        }
+        if let Some((from, to, fraction)) = self.segment(&self.transform, progress) {
+            *transform = interpolate_transform(from, to, fraction);
+        }
     }
 }
 
@@ -410,6 +490,81 @@ mod tests {
             assert!((x.pixels - translate).abs() < 0.0001);
             assert_eq!(*y, Length::ZERO);
             assert_eq!(cascade.pending_animation.get(), active);
+        }
+    }
+
+    #[test]
+    fn unpaintable_keyframes_do_not_schedule_perpetual_layout() {
+        let document = parse(
+            r#"<style>
+            div { animation: pulse 1s infinite; opacity: 1 !important }
+            @keyframes pulse { to { opacity: 0; box-shadow: 0 0 10px red } }
+            </style><div id=target></div>"#,
+        );
+        let viewport = Viewport::default();
+        let mut cascade = Cascade::for_viewport_with_styles(
+            &document,
+            viewport,
+            &crate::resources::Resources::default(),
+        );
+        cascade.animation_time = Some(0.5);
+        let style = cascade.computed_with_forms(
+            &document,
+            document.element_by_id("target").unwrap(),
+            &ComputedStyle::default(),
+            16.0,
+            viewport,
+            None,
+        );
+        assert_eq!(style.opacity, 1.0);
+        assert!(!cascade.pending_animation.get());
+    }
+
+    #[test]
+    fn decorative_pulse_samples_without_reflow_but_width_still_needs_layout() {
+        use crate::{css::PseudoElement, html::forms::FormState};
+        for (property, needs_layout) in [("transform: scale(3)", false), ("width: 30px", true)] {
+            let document = parse(&format!(
+                r#"<style>
+                div::before {{ content: ""; display: block; animation: pulse 2s linear infinite }}
+                @keyframes pulse {{
+                    from {{ opacity: 1; transform: scale(1) }}
+                    50% {{ opacity: 0.6 }}
+                    to {{ opacity: 0; {property} }}
+                }}
+                </style><div id=target></div>"#
+            ));
+            let viewport = Viewport::default();
+            let mut cascade = Cascade::for_viewport_with_styles(
+                &document,
+                viewport,
+                &crate::resources::Resources::default(),
+            );
+            cascade.animation_time = Some(0.0);
+            let style = cascade
+                .computed_pseudo(
+                    &document,
+                    document.element_by_id("target").unwrap(),
+                    &ComputedStyle::default(),
+                    16.0,
+                    viewport,
+                    &FormState::default(),
+                    PseudoElement::Before,
+                )
+                .unwrap();
+            assert_eq!(cascade.pending_animation.get(), needs_layout);
+            assert_eq!(style.paint_animation.is_none(), needs_layout);
+            if let Some(paint) = style.paint_animation {
+                let mut opacity = 1.0;
+                let mut transform = Vec::new();
+                paint.sample(
+                    paint.epoch + std::time::Duration::from_secs(1),
+                    &mut opacity,
+                    &mut transform,
+                );
+                assert!((opacity - 0.6).abs() < 0.001);
+                assert_eq!(transform, vec![TransformOp::Scale(2.0, 2.0)]);
+            }
         }
     }
 }

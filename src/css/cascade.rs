@@ -61,7 +61,7 @@ pub struct Cascade {
     /// Custom-property maps shared between siblings that declare the same
     /// values on top of the same parent style.
     pub(super) custom_cache:
-        RefCell<HashMap<(usize, String), Rc<HashMap<String, Vec<super::syntax::Component>>>>>,
+        RefCell<HashMap<(usize, String), Rc<super::computed::CustomProperties>>>,
     /// Computed styles shared between elements with identical style inputs.
     pub(super) style_cache: RefCell<HashMap<(usize, u64, u64), Rc<crate::css::ComputedStyle>>>,
     /// Diagnostic switch that disables style sharing for comparisons.

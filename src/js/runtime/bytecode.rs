@@ -587,22 +587,24 @@ impl Realm {
         callee: ObjectId,
     ) -> RuntimeResult<Value> {
         use Instruction::*;
-        let arguments = if let Some(slot) = program.arguments_slot {
-            let array = self.array_values(stack.iter().cloned())?;
-            self.install_arguments_callee(&array, callee)?;
-            Some((slot, array))
-        } else {
-            None
-        };
-        stack.truncate(program.parameters);
-        stack.reserve(program.locals - stack.len() + 8);
-        stack.resize(program.locals, Value::Undefined);
-        if let Some((slot, value)) = arguments {
-            stack[slot] = value;
-        }
         let mut targets = Vec::new();
         let mut enumerations = Vec::new();
         let mut pc = 0;
+        {
+            let arguments = if let Some(slot) = program.arguments_slot {
+                let array = self.array_values(stack.iter().cloned())?;
+                self.install_arguments_callee(&array, callee)?;
+                Some((slot, array))
+            } else {
+                None
+            };
+            stack.truncate(program.parameters);
+            stack.reserve(program.locals - stack.len() + 8);
+            stack.resize(program.locals, Value::Undefined);
+            if let Some((slot, value)) = arguments {
+                stack[slot] = value;
+            }
+        }
         while let Some(instruction) = program.code.get(pc) {
             self.charge(1)?;
             pc += 1;

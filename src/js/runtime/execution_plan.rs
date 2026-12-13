@@ -64,7 +64,12 @@ impl FunctionPlans {
             return Rc::clone(&entry.plan);
         }
 
-        let plan = Rc::new(FunctionPlan::new(function));
+        self.insert(function, FunctionPlan::new(function))
+    }
+
+    pub(super) fn insert(&mut self, function: &Arc<Function>, plan: FunctionPlan) -> Rc<FunctionPlan> {
+        let key = Arc::as_ptr(function) as usize;
+        let plan = Rc::new(plan);
         let bytes = plan.retained_bytes() + size_of::<(usize, CachedPlan)>();
         if bytes > MAX_PLAN_BYTES {
             return plan;
@@ -103,7 +108,7 @@ impl FunctionPlans {
 }
 
 impl FunctionPlan {
-    fn new(function: &Function) -> Self {
+    pub(super) fn new(function: &Function) -> Self {
         let mut parameter_names = Vec::new();
         for parameter in &function.parameters {
             parameter.collect_names(&mut parameter_names);
@@ -164,7 +169,7 @@ impl FunctionPlan {
 
     // Budget retained plan contents, including owned string capacity. This is
     // not a process-wide memory limit or an allocator-overhead measurement.
-    fn retained_bytes(&self) -> usize {
+    pub(super) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self
                 .program

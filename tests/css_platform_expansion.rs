@@ -571,3 +571,25 @@ fn math_controls_layout_and_color4_values_reach_background_border_and_gradient_p
     assert_eq!(paint.background, Color(99, 99, 99, 255));
     assert_eq!(paint.border_color, [Color(0, 255, 0, 255); 4]);
 }
+
+#[test]
+fn inherited_variables_survive_deep_overrides_and_remain_scoped() {
+    let document = parse("<div id=root style='--ink:red;--alias:var(--ink)'></div>
+        <div id=layer style='--ink:blue;--local:var(--ink)'></div>
+        <div id=leaf style='--ink:initial;color:var(--ink,var(--alias));background-color:var(--local)'></div>
+        <div id=sibling style='color:var(--ink)'></div>");
+    let viewport = Viewport::default();
+    let cascade = Cascade::for_viewport(&document, viewport);
+    let compute = |id, parent: &ComputedStyle| {
+        cascade.computed(&document, document.element_by_id(id).unwrap(), parent, 16.0, viewport)
+    };
+    let root = compute("root", &ComputedStyle::default());
+    let mut parent = root.clone();
+    for _ in 0..70 {
+        parent = compute("layer", &parent);
+    }
+    let leaf = compute("leaf", &parent);
+    assert_eq!(leaf.color, Color(255, 0, 0, 255));
+    assert_eq!(leaf.background, Color(0, 0, 255, 255));
+    assert_eq!(compute("sibling", &root).color, leaf.color);
+}

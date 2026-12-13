@@ -1759,6 +1759,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             );
         }
         paint.opacity = style.opacity;
+        paint.animation.clone_from(&style.paint_animation);
         paint.filters.clone_from(&style.filters);
         paint.dark_scrollbar = style.color_scheme.is_dark();
         paint.isolate = style.isolate;
@@ -1768,16 +1769,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         if style.visible && !style.background_clip_text && style.background_bitmap.source.is_some()
         {
-            paint.background_bitmap = Some(CssImagePaint {
+            paint.background_bitmap = Some(Box::new(CssImagePaint {
                 style: style.background_bitmap.clone(),
                 bitmap: None,
-            });
+            }));
         }
         if style.mask_image.source.is_some() {
-            paint.mask_image = Some(CssImagePaint {
+            paint.mask_image = Some(Box::new(CssImagePaint {
                 style: style.mask_image.clone(),
                 bitmap: None,
-            });
+            }));
         }
         paint.shadows.clone_from(&style.box_shadows);
         paint.transform = style.transform.clone();
@@ -1809,14 +1810,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 self.style(*ancestor).scrolls_content()
                     && !matches!(self.document.node(*ancestor).name(), Some("html" | "body"))
             });
-            paint.sticky = Some(geometry::StickyPosition {
+            paint.sticky = Some(Box::new(geometry::StickyPosition {
                 node: id,
                 ancestors,
                 containing,
                 scroller,
                 inset: style.inset,
                 applied: [0.0; 2],
-            });
+            }));
         }
         // The root element is the document's scroll box even though the UA
         // sheet gives it `height: 100%`; its scrollable overflow must include
@@ -2481,9 +2482,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         && style.column_width.is_none()
                         && (style.writing_mode == WritingMode::HorizontalTb)
                             == (parent.writing_mode == WritingMode::HorizontalTb);
-                    // A flow root avoids neighboring floats as a whole. Ordinary
-                    // blocks keep their original width and wrap their line boxes.
-                    let (left, available, child) = if style.display == Display::FlowRoot {
+                    // A table wrapper, like a flow root, must avoid adjacent
+                    // floats as a whole. If its minimum width cannot fit, retry
+                    // below the float instead of painting cells behind it.
+                    let (left, available, child) = if matches!(style.display, Display::FlowRoot | Display::Table) {
                         loop {
                             let (left, right) = line.exclusions.bounds(top, 0.0, space.width);
                             let available = (right - left).max(0.0);

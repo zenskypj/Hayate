@@ -144,9 +144,47 @@ impl Running {
     }
 }
 
+// Keep only values that can start a transition. Retaining complete
+// computed styles also kept inherited variable maps alive between frames.
+#[derive(Debug)]
+struct Previous {
+    opacity: f64,
+    color: super::Color,
+    background: super::Color,
+    transform: Vec<super::TransformOp>,
+}
+
+impl Previous {
+    fn capture(style: &ComputedStyle) -> Self {
+        Self {
+            opacity: style.opacity,
+            color: style.color,
+            background: style.background,
+            transform: style.transform.clone(),
+        }
+    }
+
+    fn matches(&self, name: &str, style: &ComputedStyle) -> bool {
+        match name {
+            "opacity" => self.opacity == style.opacity,
+            "color" => self.color == style.color,
+            "background-color" => self.background == style.background,
+            "transform" => self.transform == style.transform,
+            _ => unreachable!(),
+        }
+    }
+
+    fn restore(&self, style: &mut ComputedStyle) {
+        style.opacity = self.opacity;
+        style.color = self.color;
+        style.background = self.background;
+        style.transform.clone_from(&self.transform);
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
-    target: Rc<ComputedStyle>,
+    target: Previous,
     running: Vec<Running>,
     seen: u64,
 }
@@ -173,34 +211,33 @@ impl TransitionState {
         reduced_motion: bool,
     ) -> (Rc<ComputedStyle>, bool) {
         let entry = self.entries.entry(node).or_insert_with(|| Entry {
-            target: Rc::clone(&target),
+            target: Previous::capture(&target),
             running: Vec::new(),
             seen: self.frame,
         });
         entry.seen = self.frame;
         let Some(now) = now.filter(|now| now.is_finite()) else {
-            entry.target = Rc::clone(&target);
+            entry.target = Previous::capture(&target);
             entry.running.clear();
             return (target, false);
         };
         if reduced_motion || target.display == super::Display::None {
-            entry.target = Rc::clone(&target);
+            entry.target = Previous::capture(&target);
             entry.running.clear();
             return (target, false);
         }
         let changed = PROPERTIES
             .iter()
-            .any(|name| !equal_property(name, &entry.target, &target));
+            .any(|name| !entry.target.matches(name, &target));
         if changed {
-            // Only changing elements need a sampled copy. Idle rows retain the
-            // same Rc supplied by the cascade's existing style-sharing cache.
-            let mut current = (*entry.target).clone();
+            let mut current = (*target).clone();
+            entry.target.restore(&mut current);
             for running in &entry.running {
                 running.apply(&mut current, now);
             }
             let from = Rc::new(current);
             for &name in PROPERTIES {
-                if equal_property(name, &entry.target, &target) {
+                if entry.target.matches(name, &target) {
                     continue;
                 }
                 entry.running.retain(|running| running.name != name);
@@ -222,7 +259,9 @@ impl TransitionState {
         entry.running.retain(|running| {
             running.active(now) && target.transition.for_property(running.name).is_some()
         });
-        entry.target = Rc::clone(&target);
+        if changed {
+            entry.target = Previous::capture(&target);
+        }
         if entry.running.is_empty() {
             return (target, false);
         }

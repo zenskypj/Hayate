@@ -422,12 +422,61 @@ pub(super) enum EditorKind {
     },
 }
 
+pub(super) struct Actions {
+    sender: mpsc::Sender<Command>,
+    pub(super) input: Arc<crate::js::input::PendingInput>,
+}
+
+impl Drop for Actions {
+    fn drop(&mut self) {
+        // Closing a tab also stops a busy script before its watchdog expires.
+        self.input.navigation.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Actions {
+    pub(super) fn new(sender: mpsc::Sender<Command>) -> Self {
+        Self { sender, input: Arc::default() }
+    }
+
+    pub(super) fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
+        let counter = command.input_counter(&self.input);
+        if let Some(count) = counter {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        self.sender.send(command).inspect_err(|_| {
+            if let Some(count) = counter {
+                count.fetch_sub(1, Ordering::Relaxed);
+            }
+        })
+    }
+}
+
+impl Command {
+    fn input_counter<'a>(
+        &self,
+        input: &'a crate::js::input::PendingInput,
+    ) -> Option<&'a std::sync::atomic::AtomicUsize> {
+        match self {
+            Self::Navigate { action: Action::Back | Action::Forward, .. } => Some(&input.interaction),
+            Self::Navigate { .. } | Self::Stop(_) => Some(&input.navigation),
+            Self::Click { .. } | Self::Scroll { .. } | Self::Keyboard { .. }
+            | Self::ViewportOffset { .. }
+            | Self::Choose { .. } | Self::Commit { .. } | Self::ContextMenu { .. }
+            | Self::BeginSelection { .. } | Self::ExtendSelection { .. }
+            | Self::ReleaseScrollbar | Self::SelectText { .. } => Some(&input.interaction),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn start(
     mut network: Network,
     zoom: u16,
-) -> Result<(Arc<mpsc::Sender<Command>>, mpsc::Receiver<View>), std::io::Error> {
+) -> Result<(Arc<Actions>, mpsc::Receiver<View>), std::io::Error> {
     let (actions, commands) = mpsc::channel();
-    let actions = Arc::new(actions);
+    let actions = Arc::new(Actions::new(actions));
+    let input = actions.input.clone();
     let wake = Arc::downgrade(&actions);
     network.set_storage_wake(Arc::new(move || {
         if let Some(actions) = wake.upgrade() {
@@ -439,7 +488,15 @@ pub(super) fn start(
         .name("hayate-tab".to_owned())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
+            crate::js::input::install(input.clone());
             let mut session = Session::new(snapshots, network, zoom);
+            let dispatch = |session: &mut Session, command: Command| {
+                if let Some(count) = command.input_counter(&input) {
+                    count.fetch_sub(1, Ordering::Relaxed);
+                }
+                session.handle(command);
+                crate::js::input::end_job();
+            };
             loop {
                 let command = if let Some(delay) = session.next_script_poll() {
                     commands.recv_timeout(delay)
@@ -464,6 +521,13 @@ pub(super) fn start(
                                 pending = command;
                                 continue;
                             }
+                            // Coalesce only adjacent resizes, never across a click or navigation.
+                            if matches!((&pending, &command),
+                                (Command::Resize { .. }, Command::Resize { .. }))
+                            {
+                                pending = command;
+                                continue;
+                            }
                             // Absolute offsets supersede one another. Keep relative
                             // wheel deltas and all other commands in their original order.
                             if !matches!((&pending, &command),
@@ -471,16 +535,19 @@ pub(super) fn start(
                                  Command::ViewportOffset { version: b, document: y, .. })
                                 if a == b && x == y)
                             {
-                                session.handle(pending);
+                                dispatch(&mut session, pending);
+                            } else {
+                                input.interaction.fetch_sub(1, Ordering::Relaxed);
                             }
                             pending = command;
                         }
-                        session.handle(pending);
+                        dispatch(&mut session, pending);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => (),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 session.poll_scripts();
+                crate::js::input::end_job();
                 if crate::diagnostics::has_pending() {
                     session.emit(None, None, false);
                 }
@@ -491,6 +558,10 @@ pub(super) fn start(
         })?;
     Ok((actions, view))
 }
+
+// Decorative pseudo-elements share the full viewport transport. Bound
+// their bandwidth separately from scrolling, JS animation and animated images.
+const DECORATION_INTERVAL: Duration = Duration::from_millis(50);
 
 impl Session {
     fn next_script_poll(&self) -> Option<Duration> {
@@ -504,7 +575,7 @@ impl Session {
             page.has_pending_fetch()
                 .then_some(Duration::from_millis(20)),
             page.has_pending_images()
-                .then_some(Duration::from_millis(35)),
+                .then_some(Duration::from_millis(16)),
             page.site_permission_delay(),
             page.rtc_data_bridge_active()
                 .then_some(Duration::from_millis(35)),
@@ -512,7 +583,11 @@ impl Session {
                 .then_some(Duration::ZERO),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
-            page.animation_frame_delay(),
+            self.paint_animation.then_some(self.last_image_frame).flatten()
+                .map(|time| (time + DECORATION_INTERVAL).saturating_duration_since(Instant::now())),
+            page.animation_frame_delay().map(|delay| {
+                self.next_layout.map_or(delay, |next| delay.max(next.saturating_duration_since(Instant::now())))
+            }),
             self.last_image_frame
                 .and_then(|painted| page.next_image_frame(painted))
                 .map(|next| next.saturating_duration_since(Instant::now())),
@@ -534,33 +609,48 @@ impl Session {
 
     fn poll_scripts(&mut self) {
         let cancel = self.background_cancel.clone();
-        if self.frozen || cancel.load(Ordering::Relaxed) {
+        if self.frozen || cancel.load(Ordering::Relaxed) || crate::js::input::cancelled() {
             return;
         }
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
+        // Give queued input priority, but reserve a page turn during sustained
+        // input. Budgets are checked at task boundaries, never inside a job.
+        let started = Instant::now();
+        let input_waiting = crate::js::input::pending();
+        if input_waiting && started.duration_since(self.last_page_turn) < MIN_FRAME_GAP {
+            return;
+        }
+        self.last_page_turn = started;
         let Some(page) = &mut self.page else { return };
-        let animation_due = page.animation_frame_delay() == Some(Duration::ZERO);
-        let image_due = self
+        let animation_due = page.animation_frame_delay() == Some(Duration::ZERO)
+            && self.next_layout.is_none_or(|next| next <= started);
+        let image_due = (self.paint_animation && self.last_image_frame
+            .is_some_and(|time| time.elapsed() >= DECORATION_INTERVAL)) || self
             .last_image_frame
             .and_then(|painted| page.next_image_frame(painted))
             .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished, painted) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
-        changed |= page.poll_embedded_tasks(&cancel);
+        if !crate::js::input::pending() {
+            changed |= page.poll_embedded_tasks(&cancel);
+        }
         if page.intersection_sample_delay() == Some(Duration::ZERO) {
             changed = true;
         }
-        for _ in 0..8 {
-            if !page.scripts().poll_timer() {
+        let revision = page.scripts().visual_revision();
+        for index in 0..8 {
+            let reserved = index == 0 && input_waiting;
+            if crate::js::input::cancelled()
+                || (!reserved && (crate::js::input::pending()
+                    || started.elapsed() >= Duration::from_millis(4)))
+                || !page.scripts().poll_timer()
+            {
                 break;
             }
-            changed = true;
         }
+        changed |= page.scripts().visual_revision() != revision || page.scripts().needs_script_resources();
         if changed {
-            let earliest = self
-                .last_frame
-                .map_or_else(Instant::now, |last| last + MIN_FRAME_GAP);
-            self.script_redraw.get_or_insert(earliest);
+            self.script_redraw.get_or_insert(self.next_layout.unwrap_or(started));
         }
         self.poll_history();
         let now = Instant::now();
@@ -571,9 +661,12 @@ impl Session {
             self.resize_assets_due = None;
         }
         if resize_assets_due || self.script_redraw.is_some_and(|deadline| deadline <= now) {
+            self.script_redraw = None;
             if let Some(page) = &mut self.page {
                 self.network.refresh_assets(page, &cancel);
-                self.render(None, images_finished);
+                // Image jobs also run while scripts and styles are loading.
+                let (_, finished, _) = page.poll_images();
+                self.render(None, images_finished || finished);
             }
         } else if images_changed
             || images_finished
@@ -876,12 +969,14 @@ impl Session {
             } => {
                 session.version = version;
                 if cancel.load(Ordering::Relaxed) {
+                    session.cancelled_traversal = session.traversal_target(&action);
                     session.emit(None, None, true);
                 } else {
                     session.navigate(action, scroll, &cancel);
                 }
             }
             Command::Stop(version) => {
+                session.cancelled_traversal = None;
                 session.version = version;
                 if let Some(page) = &mut session.page {
                     page.cancel_images();
@@ -988,8 +1083,11 @@ impl Session {
                 zoom,
                 scroll,
             } => {
-                let jump = (session.zoom != zoom && session.pending_jump.is_none())
-                    .then_some(Jump::Offset(scroll));
+                // GTK already anchored the preview. Replaying this offset in
+                // the reply would undo scrolling performed during layout.
+                if session.zoom != zoom {
+                    session.viewport_offset = scroll;
+                }
                 session.viewport = viewport;
                 session.zoom = zoom;
                 session.hovered_link = None;
@@ -1000,7 +1098,7 @@ impl Session {
                     // the size settles so slow requests cannot stall the drag.
                     session.resize_assets_due = Some(Instant::now() + Duration::from_millis(160));
                 }
-                session.render(jump, false);
+                session.render(None, false);
             }
             Command::Resume => {
                 session.frozen = false;
@@ -1250,6 +1348,7 @@ struct Session {
     zoom: u16,
     history: Vec<Entry>,
     current: usize,
+    cancelled_traversal: Option<usize>,
     document: u64,
     version: u64,
     address: String,
@@ -1259,10 +1358,12 @@ struct Session {
     pending_jump: Option<Jump>,
     editing: Option<(NodeId, bool)>,
     script_redraw: Option<Instant>,
+    last_page_turn: Instant,
     resize_assets_due: Option<Instant>,
     hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
-    last_frame: Option<Instant>,
+    next_layout: Option<Instant>,
+    paint_animation: bool,
     last_image_frame: Option<Instant>,
     hovered_link: Option<String>,
     cursor: Option<String>,
@@ -1359,6 +1460,7 @@ impl Session {
             zoom,
             history: Vec::new(),
             current: 0,
+            cancelled_traversal: None,
             document: 0,
             version: 0,
             address: String::new(),
@@ -1368,10 +1470,12 @@ impl Session {
             pending_jump: None,
             editing: None,
             script_redraw: None,
+            last_page_turn: Instant::now(),
             resize_assets_due: None,
             hover_redraw: None,
             initial_script_navigation: false,
-            last_frame: None,
+            next_layout: None,
+            paint_animation: false,
             last_image_frame: None,
             hovered_link: None,
             cursor: None,
@@ -1445,6 +1549,18 @@ impl Session {
         self.emit(None, None, true);
     }
 
+    // A superseded load did not commit, but the next button press is
+    // relative to its intended destination, including at either boundary.
+    fn traversal_target(&self, action: &Action) -> Option<usize> {
+        let last = self.history.len().checked_sub(1)?;
+        let from = self.cancelled_traversal.unwrap_or(self.current).min(last);
+        match action {
+            Action::Back => Some(from.saturating_sub(1)),
+            Action::Forward => Some((from + 1).min(last)),
+            _ => None,
+        }
+    }
+
     fn navigate(&mut self, action: Action, scroll: f64, cancel: &AtomicBool) {
         self.frozen = false;
         let action = if matches!(action, Action::ReloadUncached) {
@@ -1462,6 +1578,8 @@ impl Session {
         self.pending_file_picker = None;
         self.hovered_link = None;
         self.cursor = None;
+        let target = self.traversal_target(&action);
+        self.cancelled_traversal = None;
         let (url, action) = match action {
             Action::InstallExtension(listing, profile) => {
                 self.start_extension_install(listing, profile, None, cancel);
@@ -1502,23 +1620,13 @@ impl Session {
                     }
                 }
             }
-            Action::Back => {
-                let Some(index) = self.current.checked_sub(1) else {
+            Action::Back | Action::Forward => {
+                let Some(index) = target.filter(|&index| index != self.current) else {
+                    self.restore_displayed_address();
                     self.emit(None, None, true);
                     return;
                 };
-                (
-                    self.history[index].url.clone(),
-                    HistoryAction::Select(index),
-                )
-            }
-            Action::Forward => {
-                let index = self.current + 1;
-                let Some(entry) = self.history.get(index) else {
-                    self.emit(None, None, true);
-                    return;
-                };
-                (entry.url.clone(), HistoryAction::Select(index))
+                (self.history[index].url.clone(), HistoryAction::Select(index))
             }
             Action::Reload | Action::ReloadUncached => {
                 let Some(entry) = self.history.get(self.current) else {
@@ -1529,6 +1637,9 @@ impl Session {
             }
         };
         self.load_target(url, Navigation::Direct, action, scroll, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            self.cancelled_traversal = target;
+        }
     }
 
     fn restore_displayed_address(&mut self) {
@@ -1689,6 +1800,7 @@ impl Session {
                         seed.state = history::HistoryState::default();
                     }
                     self.initial_script_navigation = page.scripts().has_navigation();
+                    self.script_redraw = None;
                     self.page = Some(page);
                     self.resize_assets_due = None;
                 }
@@ -2808,15 +2920,15 @@ impl Session {
     }
 
     fn render(&mut self, jump: Option<Jump>, done: bool) {
-        self.script_redraw = None;
         self.hover_redraw = None;
         let started = Instant::now();
-        self.last_frame = Some(started);
         if jump.is_some() {
             self.pending_jump = jump;
         }
         let Some(page) = &mut self.page else { return };
         if self.committed {
+            // Include images decoded while the document was being parsed.
+            page.poll_images();
             crate::console_log::event(
                 "render",
                 format_args!("start version={} zoom={}%", self.version, self.zoom),
@@ -2834,7 +2946,7 @@ impl Session {
                 crate::desktop::dpi::page(self.zoom),
             );
             if retry {
-                self.script_redraw = Some(Instant::now() + Duration::from_millis(17));
+                self.script_redraw.get_or_insert(Instant::now() + Duration::from_millis(17));
             }
             self.scroll_regions = layout.scroll_regions().collect();
             if let Some(top) = page.scripts().take_viewport_scroll() {
@@ -2859,6 +2971,9 @@ impl Session {
             }
             page.scripts().set_viewport_scroll(self.viewport_offset);
             layout.update_sticky(self.viewport, self.viewport_offset);
+            self.paint_animation = layout.fragments().any(|(_, fragment)| {
+                matches!(&fragment.kind, crate::layout::FragmentKind::Box(paint) if paint.animation.is_some())
+            });
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
@@ -2876,6 +2991,15 @@ impl Session {
             self.layout = Some(layout);
             Ok::<_, crate::raster::RasterError>((frame, offset))
         })();
+        // A costly layout must leave time for queued timers and resource
+        // callbacks before another full reflow. Never sleep the tab thread.
+        let elapsed = started.elapsed();
+        let next = (started + Duration::from_millis(17))
+            .max(Instant::now() + (elapsed / 4).min(Duration::from_millis(50)));
+        self.next_layout = Some(next);
+        if let Some(deadline) = &mut self.script_redraw {
+            *deadline = (*deadline).max(next);
+        }
         crate::console_log::event(
             "render",
             format_args!(
@@ -3347,6 +3471,141 @@ mod history_tests {
             session.page.as_ref().unwrap().editable_value(id).unwrap().0,
             "\n"
         );
+    }
+
+    #[test]
+    fn busy_page_accepts_scroll_click_history_and_reload() {
+        crate::fonts::initialize();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (actions, views) = start(Network::default().with_interactive_loading(), 100).unwrap();
+        let navigate = |action, version| {
+            actions
+                .send(Command::Navigate {
+                    action,
+                    version,
+                    scroll: 0.0,
+                    cancel: Arc::default(),
+                })
+                .unwrap();
+        };
+        let serve = |path: &str, html: &str| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                assert!(Instant::now() < deadline, "waiting for {path}");
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                if !line.starts_with(&format!("GET {path} ")) {
+                    continue;
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).unwrap();
+                break;
+            }
+        };
+        let wait = |predicate: &dyn Fn(&View) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let view = views
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                if predicate(&view) {
+                    return view;
+                }
+            }
+        };
+        navigate(Action::Address(origin.clone(), None), 1);
+        serve(
+            "/",
+            r##"<!doctype html><style>body{margin:0}a{display:block;height:40px}</style>
+                <a href="#target">jump</a><div style="height:900px"></div><p id="target">target</p>
+                <script>
+                function nestedWork() {
+                    var until = Date.now() + 450;
+                    while (Date.now() < until) {}
+                }
+                function busy() {
+                    fetch('/busy1');
+                    document.title = 'started';
+                    nestedWork();
+                    document.title = 'finished';
+                    Promise.resolve().then(function() { document.title = 'checkpoint'; });
+                }
+                setTimeout(busy, 100);
+                setTimeout(function() {
+                    fetch('/runaway');
+                    while (true) {}
+                }, 1200);</script>"##,
+        );
+        let document = wait(&|v| v.version == 1 && v.committed).document_id;
+        serve("/busy1", "");
+        let started = Instant::now();
+        actions
+            .send(Command::Scroll {
+                document,
+                version: 1,
+                x: 4.0,
+                y: 8.0,
+                delta: [0.0, 40.0],
+            })
+            .unwrap();
+        let scrolled = wait(&|v| v.scroll_delta == 40.0);
+        eprintln!("scroll reply after {:?}, title {:?}", started.elapsed(), scrolled.title);
+        assert_eq!(scrolled.title, "checkpoint");
+        actions
+            .send(Command::Click {
+                document,
+                version: 2,
+                x: 4.0,
+                y: 8.0,
+                input: PointerClick::default(),
+                scroll: 0.0,
+                cancel: Arc::default(),
+            })
+            .unwrap();
+        assert!(wait(&|v| v.version == 2 && v.done).url.ends_with("#target"));
+        navigate(Action::Back, 3);
+        assert_eq!(
+            wait(&|v| v.version == 3 && v.done).url,
+            format!("{origin}/")
+        );
+        navigate(Action::Forward, 4);
+        assert!(wait(&|v| v.version == 4 && v.done).url.ends_with("#target"));
+        serve("/runaway", "");
+        navigate(Action::Reload, 5);
+        serve("/", "<title>reloaded</title>");
+        assert_eq!(wait(&|v| v.version == 5 && v.committed).title, "reloaded");
+    }
+
+    #[test]
+    fn repeated_history_commands_advance_past_a_cancelled_load() {
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        for url in ["hayate:home", "hayate:settings", "hayate:apps"] {
+            session.navigate(Action::Address(url.into(), None), 0.0, &cancel);
+        }
+        assert_eq!(session.current, 2);
+        for (action, second, expected) in [
+            (Action::Back, Action::Back, 0),
+            (Action::Forward, Action::Forward, 2),
+            (Action::Back, Action::Forward, 2),
+        ] {
+            session.handle(Command::Navigate {
+                action, version: 5, scroll: 0.0, cancel: Arc::new(AtomicBool::new(true)),
+            });
+            session.navigate(second, 0.0, &cancel);
+            assert_eq!(session.current, expected);
+            assert_eq!(session.history.len(), 3);
+        }
     }
 
     #[test]

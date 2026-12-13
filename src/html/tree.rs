@@ -240,6 +240,59 @@ impl Document {
         &self.nodes[id.0]
     }
 
+    // Keep IDs only. A failed client-side hydration may empty a server-rendered
+    // navigation root before its replacement has been constructed.
+    pub(crate) fn server_headers(&self) -> Vec<(NodeId, NodeId)> {
+        self.walk(Self::ROOT).filter_map(|(header, node)| {
+            if node.name() != Some("header") { return None; }
+            let mut branch = header;
+            let mut root = node.parent?;
+            // A theme wrapper may enclose the navigation bar.
+            if self.node(root).name() == Some("div")
+                && self.node(root).attribute("data-color-mode").is_some()
+            {
+                branch = root;
+                root = self.node(root).parent?;
+            }
+            let host = self.node(root).parent?;
+            (self.node(root).attribute("data-target") == Some("react-partial.reactRoot")
+                && self.node(host).name() == Some("react-partial")
+                && self.node(host).attribute("data-ssr") == Some("true"))
+                .then_some((root, branch))
+        }).collect()
+    }
+
+    /// Only the rendering snapshot sees this fallback. The live DOM and its
+    /// mutation observers remain untouched, and replacement content always wins.
+    pub(crate) fn header_fallback(&self, headers: &[(NodeId, NodeId)]) -> Option<Self> {
+        let mut snapshot = None;
+        for &(root, header) in headers {
+            let parent = self.nodes.get(root.0)?;
+            let original = self.nodes.get(header.0)?;
+            if original.parent.is_some()
+                || !(original.name() == Some("header")
+                    || original.name() == Some("div")
+                        && original.children.iter().any(|&id| self.node(id).name() == Some("header")))
+                || parent.attribute("data-target") != Some("react-partial.reactRoot")
+                || !parent.parent.is_some_and(|host| self.node(host).attribute("data-ssr") == Some("true"))
+                || parent.children.iter().any(|&id| match &self.node(id).kind {
+                    NodeKind::Text(text) => !text.trim().is_empty(),
+                    _ => !matches!(self.node(id).name(), None | Some("link" | "script" | "style" | "meta")),
+                })
+            {
+                continue;
+            }
+            let tree = snapshot.get_or_insert_with(|| {
+                let mut tree = self.clone();
+                tree.translations.clone_from(&self.translations);
+                tree
+            });
+            tree.nodes[root.0].children.push(header);
+            tree.nodes[header.0].parent = Some(root);
+        }
+        snapshot
+    }
+
     fn sibling_cache(&self) -> std::cell::RefMut<'_, SiblingPositions> {
         let mut cache = self.sibling_positions.borrow_mut();
         if cache.revision != self.revision {
@@ -3018,4 +3071,19 @@ fn svg_attribute(name: &str) -> &str {
         "zoomandpan" => "zoomAndPan",
         _ => name,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn server_header_fallback_does_not_change_dom_or_cover_a_replacement() {
+    let mut doc = parse(r#"<react-partial data-ssr="true"><div data-target="react-partial.reactRoot"><div data-color-mode="dark"><header>Links</header></div></div></react-partial>"#);
+    let headers = doc.server_headers();
+    let (root, header) = headers[0];
+    assert!(doc.header_fallback(&headers).is_none());
+    doc.detach(header);
+    let snapshot = doc.header_fallback(&headers).unwrap();
+    assert_eq!(snapshot.text_content(root), "Links");
+    assert!(doc.node(root).children.is_empty());
+    doc.replace_text(root, "New links".into());
+    assert!(doc.header_fallback(&headers).is_none());
 }

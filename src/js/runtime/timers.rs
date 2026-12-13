@@ -56,6 +56,7 @@ enum Handler {
     Frame(Value),
 }
 
+#[derive(Clone)]
 struct Timer {
     due: Instant,
     order: u64,

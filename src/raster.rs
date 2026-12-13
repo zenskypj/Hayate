@@ -1716,7 +1716,16 @@ impl Frame {
         {
             return Err(RasterError("invalid viewport".into()));
         }
-        let surface = Surface::image(width, height)?;
+        // Paint straight into the IPC buffer. Cairo borrows the vector
+        // until both context and surface are dropped, including error paths.
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        let raw = unsafe {
+            cairo_image_surface_create_for_data(
+                pixels.as_mut_ptr(), ARGB32, width, height, width * 4,
+            )
+        };
+        let surface = Surface(NonNull::new(raw).ok_or_else(allocation)?);
+        cairo_result(unsafe { cairo_surface_status(surface.0.as_ptr()) })?;
         let context = Context::new(&surface)?;
         let rect = Rect {
             width: f64::from(width),
@@ -1727,15 +1736,9 @@ impl Frame {
         unsafe { cairo_paint(context.0.as_ptr()) };
         unsafe { self.draw(context.0.as_ptr().cast(), rect, scale, top) };
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
-        let pixels = unsafe {
-            cairo_surface_flush(surface.0.as_ptr());
-            let stride = cairo_image_surface_get_stride(surface.0.as_ptr());
-            let data = cairo_image_surface_get_data(surface.0.as_ptr());
-            if stride != width * 4 || data.is_null() {
-                return Err(allocation());
-            }
-            std::slice::from_raw_parts(data, stride as usize * height as usize).to_vec()
-        };
+        drop(context);
+        unsafe { cairo_surface_flush(surface.0.as_ptr()) };
+        drop(surface);
         Ok(Tile {
             width,
             height,
@@ -1836,6 +1839,12 @@ impl Tile {
 
     /// Composites already-rendered pixels into GTK's draw context.
     pub(crate) unsafe fn draw(&mut self, cairo: *mut c_void, viewport: Rect, scroll: f64) {
+        unsafe { self.draw_scaled(cairo, viewport, scroll, 1.0) };
+    }
+
+    pub(crate) unsafe fn draw_scaled(
+        &mut self, cairo: *mut c_void, viewport: Rect, scroll: f64, ratio: f64,
+    ) {
         let cairo = cairo.cast();
         let Some(count) = usize::try_from(self.width)
             .ok()
@@ -1849,9 +1858,9 @@ impl Tile {
             return;
         }
         let target = Rect {
-            y: self.top - scroll,
-            width: f64::from(self.width),
-            height: f64::from(self.height),
+            y: self.top * ratio - scroll,
+            width: f64::from(self.width) * ratio,
+            height: f64::from(self.height) * ratio,
             ..Rect::default()
         };
         unsafe {
@@ -1999,6 +2008,8 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
     let cairo = context.0.as_ptr();
     match &fragment.kind {
         FragmentKind::Box(style) => {
+            let sampled = context.1.and_then(|time| style.sampled(time));
+            let style = sampled.as_ref().unwrap_or(style);
             if style.opacity == 0.0
                 || style
                     .clip_rect

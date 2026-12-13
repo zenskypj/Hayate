@@ -645,6 +645,9 @@ pub(super) struct DomState {
     written_bytes: usize,
     inserted_scripts: HashSet<NodeId>,
     deferred_external_scripts: bool,
+    async_scripts: Vec<(NodeId, String, super::ScriptDownload)>,
+    server_headers: Vec<(NodeId, NodeId)>,
+    prepared_dynamic: Option<(NodeId, String, super::ScriptDownload)>,
     image_sources_changed: bool,
     pending_image_events: HashSet<NodeId>,
     image_events: std::collections::VecDeque<(NodeId, bool)>,
@@ -864,6 +867,14 @@ pub(crate) trait ParserResources {
     ) -> Option<(String, url::Url)> {
         None
     }
+    fn download_classic(
+        &self, _: &Document, _: &str, _: &ScriptPolicy, _: &ScriptAttributes, _: usize,
+    ) -> Option<super::ScriptDownload> {
+        None
+    }
+    fn load_cancelled(&self) -> bool {
+        false
+    }
     fn script_policy(&self) -> ScriptPolicy {
         ScriptPolicy::default()
     }
@@ -877,6 +888,9 @@ pub(crate) trait ParserResources {
         true
     }
     fn styles(&mut self, document: &Document) -> Resources;
+    fn document_styles(&mut self, document: &Document) -> Resources {
+        self.styles(document)
+    }
     fn module_base(&self, _: &Document) -> url::Url {
         url::Url::parse("about:blank").unwrap()
     }
@@ -928,6 +942,7 @@ impl ParserResources for () {
 }
 
 enum DeferredPageScript {
+    Download { label: String, download: super::ScriptDownload },
     Classic {
         source: Arc<String>,
         url: url::Url,
@@ -1230,13 +1245,6 @@ impl ScriptPage {
                 }
                 script_number += 1;
                 let (source, label, script_url) = if let Some(url) = src {
-                    let (source, script_url) = loader.script(
-                        document,
-                        url,
-                        &realm.script_policy,
-                        &attributes,
-                    )?;
-                    let source = Arc::new(source);
                     let basename = url
                         .split(['?', '#'])
                         .next()
@@ -1248,7 +1256,26 @@ impl ScriptPage {
                         .take(120)
                         .collect::<String>();
                     let label = format!("script #{script_number}, {basename:?}");
-                    if node.attribute("defer").is_some() && node.attribute("async").is_none() {
+                    let defer = node.attribute("defer").is_some() && node.attribute("async").is_none();
+                    let asynchronous = node.attribute("async").is_some();
+                    if (defer || asynchronous) && let Some(download) = loader.download_classic(
+                        document, url, &realm.script_policy, &attributes, limits.source_bytes,
+                    ) {
+                        if asynchronous {
+                            realm.dom.as_mut().unwrap().async_scripts.push((script, label, download));
+                        } else {
+                            deferred.push((script, DeferredPageScript::Download { label, download }));
+                        }
+                        return None;
+                    }
+                    let (source, script_url) = loader.script(
+                        document,
+                        url,
+                        &realm.script_policy,
+                        &attributes,
+                    )?;
+                    let source = Arc::new(source);
+                    if defer {
                         let task = ParseTask::start(&source, limits.source_bytes);
                         deferred.push((
                             script,
@@ -1292,7 +1319,7 @@ impl ScriptPage {
             });
         let state = realm.dom.as_mut().unwrap();
         state.document = document;
-        state.css_resources = loader.styles(&state.document);
+        state.css_resources = loader.document_styles(&state.document);
         state.query_containers.get_mut().take();
         state.geometry = None;
         state.ready = ReadyState::Interactive;
@@ -1313,6 +1340,8 @@ impl ScriptPage {
             &mut applied_meta,
             &mut realm.script_policy,
         );
+        let state = realm.dom.as_mut().unwrap();
+        state.server_headers = state.document.server_headers();
         let mut deferred = deferred.into_iter().peekable();
         while let Some((script, pending)) = deferred.next() {
             if realm.steps == 0 {
@@ -1326,6 +1355,11 @@ impl ScriptPage {
                 *task = ParseTask::start(source, limits.source_bytes);
             }
             match pending {
+                DeferredPageScript::Download { label, download } => {
+                    if let Some((source, url, task)) = download.finish(|| loader.load_cancelled()) {
+                        realm.evaluate_page_script(script, &source, &label, task, Some(url));
+                    }
+                }
                 DeferredPageScript::Classic {
                     url,
                     source,
@@ -1354,7 +1388,7 @@ impl ScriptPage {
         );
         realm.navigation_milestone("domContentLoadedEventEnd", std::time::Instant::now());
         let mut page = Self { realm, extensions };
-        if !page.realm.dom.as_ref().unwrap().deferred_external_scripts {
+        if !page.waiting_for_scripts() {
             page.complete_document_load(&mut loader);
         }
         page
@@ -1414,10 +1448,16 @@ impl ScriptPage {
             && !self.has_pending_window_tasks()
     }
 
+    fn waiting_for_scripts(&self) -> bool {
+        let dom = self.realm.dom.as_ref().unwrap();
+        dom.deferred_external_scripts || !dom.async_scripts.is_empty()
+    }
+
     pub fn has_pending_fetch(&self) -> bool {
         self.realm.has_pending_fetch()
             || self.realm.has_pending_module_imports()
             || self.extensions.borrow().has_pending_fetch()
+            || self.waiting_for_scripts()
             || self.needs_script_resources()
     }
 
@@ -1437,6 +1477,7 @@ impl ScriptPage {
     pub fn needs_script_resources(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
         dom.deferred_external_scripts || dom.image_sources_changed
+            || dom.async_scripts.iter().any(|(_, _, task)| task.ready())
     }
 
     pub fn has_pending_window_tasks(&self) -> bool {
@@ -1460,6 +1501,12 @@ impl ScriptPage {
         .chain(self.realm.worker_delay())
         .chain(self.realm.audio_delay())
         .min()
+    }
+
+    pub(crate) fn visual_revision(&self) -> (u64, u64, usize, u64, usize, usize) {
+        let dom = self.realm.dom.as_ref().unwrap();
+        (dom.document.revision, dom.forms.revision, dom.errors.len(), dom.scroll.revision,
+            dom.resize_observers.len(), dom.intersection_observers.active.len())
     }
 
     pub fn poll_timer(&mut self) -> bool {
@@ -1492,7 +1539,7 @@ impl ScriptPage {
         self.realm.reset_budget();
         self.realm.run_inserted_scripts(&mut loader);
         let state = self.realm.dom.as_ref().unwrap();
-        if state.ready == ReadyState::Interactive && !state.deferred_external_scripts {
+        if state.ready == ReadyState::Interactive && !self.waiting_for_scripts() {
             self.complete_document_load(&mut loader);
         }
     }
@@ -1663,8 +1710,9 @@ impl ScriptPage {
         let dom = self.realm.dom.as_ref().unwrap();
         let script_failed =
             !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
+        let fallback = script_failed.then(|| dom.document.header_fallback(&dom.server_headers)).flatten();
         let (layout, animate) = crate::layout::layout_document_at(
-            &dom.document,
+            fallback.as_ref().unwrap_or(&dom.document),
             resources,
             &dom.forms,
             viewport,
@@ -2271,9 +2319,16 @@ impl Realm {
         self.reset_budget();
         crate::console_log::event("script", format_args!("start {} bytes", source.len()));
         let started = std::time::Instant::now();
+        let prepared = task.and_then(ParseTask::finish).map(|result| {
+            result.map(|script| {
+                for (function, plan) in script.plans {
+                    self.function_plans.insert(&function, plan);
+                }
+                script.statements
+            })
+        });
         let result = self.execute_parsed(source, || {
-            task.and_then(ParseTask::finish)
-                .unwrap_or_else(|| super::parser::parse(source))
+            prepared.unwrap_or_else(|| super::parser::parse(source))
         });
         crate::console_log::event(
             "script",
@@ -2361,6 +2416,32 @@ impl Realm {
 
     fn run_inserted_scripts(&mut self, loader: &mut impl ParserResources) {
         self.dom.as_mut().unwrap().deferred_external_scripts = false;
+        // Async scripts may finish out of source order. A dynamically inserted
+        // script prepared during parsing retains its place until first paint.
+        while self.steps > 0 {
+            let dom = self.dom.as_mut().unwrap();
+            let (id, label, download) = if let Some(index) = dom.async_scripts.iter()
+                .position(|(_, _, task)| task.ready())
+            {
+                dom.async_scripts.remove(index)
+            } else if dom.prepared_dynamic.is_some() && loader.can_load_external_scripts() {
+                dom.prepared_dynamic.take().unwrap()
+            } else {
+                break;
+            };
+            let source = download.finish(|| loader.load_cancelled());
+            let loaded = source.is_some();
+            if let Some((text, url, task)) = source {
+                self.evaluate_page_script(id, &text, &label, task, Some(url));
+            }
+            if let Ok(target) = self.dom_wrapper(id) {
+                self.dispatch_listeners(target, if loaded { "load" } else { "error" }, false);
+            }
+        }
+        if self.dom.as_ref().unwrap().prepared_dynamic.is_some() {
+            self.dom.as_mut().unwrap().deferred_external_scripts = true;
+            return;
+        }
         while self.steps > 0 {
             let dom = self.dom.as_ref().unwrap();
             let Some((id, node)) = dom.document.walk(Document::ROOT).find(|(id, node)| {
@@ -2379,6 +2460,21 @@ impl Realm {
             let src = node.attribute("src");
             if src.is_some_and(|src| !src.trim().is_empty()) && !loader.can_load_external_scripts()
             {
+                // Overlap transport and parsing with the first layout. Keep
+                // execution on the document thread after DOMContentLoaded.
+                if let Some(src) = src
+                    && classic_javascript(node.attribute("type"))
+                    && let Some(download) = loader.download_classic(
+                        &dom.document, src, &self.script_policy,
+                        &ScriptAttributes::from_node(node, true), self.limits.source_bytes,
+                    )
+                {
+                    let name = src.split('?').next().unwrap_or(src).rsplit('/').next().unwrap_or(src);
+                    let label = format!("dynamically inserted script {name:?}");
+                    let dom = self.dom.as_mut().unwrap();
+                    dom.inserted_scripts.remove(&id);
+                    dom.prepared_dynamic = Some((id, label, download));
+                }
                 self.dom.as_mut().unwrap().deferred_external_scripts = true;
                 break;
             }
@@ -3489,6 +3585,9 @@ impl Realm {
             written_bytes: 0,
             inserted_scripts: HashSet::new(),
             deferred_external_scripts: false,
+            async_scripts: Vec::new(),
+            server_headers: Vec::new(),
+            prepared_dynamic: None,
             image_sources_changed: false,
             pending_image_events: HashSet::new(),
             image_events: Default::default(),

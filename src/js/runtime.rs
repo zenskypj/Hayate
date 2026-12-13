@@ -29,6 +29,7 @@ mod misc;
 mod modern;
 mod modules;
 mod scripts;
+pub(crate) use scripts::ScriptDownload;
 pub use modules::LocalModulePhase;
 mod navigator_ext;
 mod numbers;
@@ -733,7 +734,7 @@ impl Realm {
             free_objects: Vec::new(),
             gc_roots: Vec::new(),
             weak_refs: weak_refs::State::default(),
-            next_gc: (limits.allocations / 8).clamp(256, 200_000),
+            next_gc: (limits.allocations / 8).clamp(256, 32_768),
             gc_trigger: std::env::var("KAZE_GC_TRIGGER")
                 .ok()
                 .and_then(|v| v.parse().ok()),
@@ -1349,6 +1350,7 @@ impl Realm {
     /// otherwise a slow page load leaves the deadline in the past and every
     /// later script fails before it runs.
     pub(super) fn reset_budget(&mut self) {
+        super::input::end_job();
         self.steps = self.limits.steps;
         self.deadline = self
             .limits
@@ -1412,10 +1414,16 @@ impl Realm {
                     .or_insert(0) += 1;
             }
         }
-        if self.charge_ticks % 4096 == 0
-            && let Some(deadline) = self.deadline
-            && std::time::Instant::now() >= deadline
-        {
+        if self.charge_ticks % 4096 != 0 {
+            return Ok(());
+        }
+        let Some(deadline) = self.deadline else { return Ok(()) };
+        let now = std::time::Instant::now();
+        if super::input::interrupt(now) {
+            self.steps = 0;
+            return Err(Error::new(ErrorKind::Limit, "script cancelled by navigation or stop").into());
+        }
+        if now >= deadline {
             self.steps = 0;
             let mut message = String::from("script exceeded its time budget");
             if self.trace_enabled || self.profile.is_some() {

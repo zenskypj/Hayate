@@ -20,7 +20,7 @@ struct Rule {
     general: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ScriptAttributes {
     pub nonce: Option<String>,
     pub integrity: Option<String>,

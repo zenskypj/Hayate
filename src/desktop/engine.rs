@@ -31,7 +31,7 @@ use crate::{
     raster::{Frame, Tile},
 };
 
-const PROTOCOL: u32 = 16;
+const PROTOCOL: u32 = 17;
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -39,6 +39,7 @@ const MAX_DOWNLOADS: usize = 16;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Request {
+    StopScript { tab: u64, serial: u64 },
     Open {
         tab: u64,
         zoom: u16,
@@ -82,6 +83,7 @@ enum Request {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Reply {
+    SlowScript { tab: u64, serial: u64 },
     Storage {
         id: u64,
         origin: String,
@@ -141,6 +143,7 @@ pub(super) struct PaintRequest {
 }
 
 pub(super) enum Update {
+    SlowScript(u64),
     View(Box<View>),
     PaintStale(u64),
     Paint {
@@ -216,9 +219,13 @@ fn read_view(input: &mut impl Read) -> io::Result<Option<IncomingView>> {
     let top = f64::from_bits(number(24));
     let size = tile_size(width, height, top)?;
     let mut pixels = Vec::new();
-    pixels.try_reserve_exact(size).map_err(io::Error::other)?;
-    pixels.resize(size, 0);
-    input.read_exact(&mut pixels)?;
+    // Read only this packet into spare capacity. A spare byte lets
+    // read_to_end probe EOF without growing the full viewport buffer.
+    pixels.try_reserve_exact(size + 1).map_err(io::Error::other)?;
+    input.take(size as u64).read_to_end(&mut pixels)?;
+    if pixels.len() != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some(IncomingView::Paint {
         tab,
         sequence,
@@ -355,9 +362,12 @@ impl Drop for ProcessLifetime {
 }
 
 impl Client {
-    pub(super) fn stop(&self) {
-        self.connection.close();
-        self.process.stop();
+    // Reaping the last process reference can block on OS cleanup. A download
+    // may still own a reference and must remain usable after its tab closes.
+    pub(super) fn retire(self) {
+        let _ = thread::Builder::new()
+            .name("hayate-engine-retire".into())
+            .spawn(move || drop(self));
     }
 
     pub(super) fn pid(&self) -> u32 {
@@ -409,6 +419,14 @@ impl Client {
         #[cfg(not(windows))]
         let (child, stdout, stdin, stderr) = {
             let mut process = Process::new(binary);
+            // Avoid retaining large transient layout and pixel buffers in
+            // per-thread glibc arenas. Respect explicit allocator tuning.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            for (key, value) in [("MALLOC_ARENA_MAX", "2"), ("MALLOC_MMAP_THRESHOLD_", "131072")] {
+                if std::env::var_os(key).is_none() {
+                    process.env(key, value);
+                }
+            }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             process
                 .env("TMPDIR", temporary.path())
@@ -612,6 +630,10 @@ impl Tab {
         })
     }
 
+    pub(super) fn stop_script(&self, serial: u64) {
+        let _ = self.connection.send(Request::StopScript { tab: self.tab, serial });
+    }
+
     pub(super) fn cancel(&self) {
         let _ = self.connection.send(Request::Cancel { tab: self.tab });
     }
@@ -693,6 +715,13 @@ fn dispatch(connection: &Arc<Connection>, process: &Weak<ProcessLifetime>, reply
                 let _ = connection.send(Request::DropDownload { id });
             }
         }
+        Reply::SlowScript { tab, serial } => {
+            if let Ok(mail) = connection.mail.lock()
+                && let Some(sender) = mail.tabs.get(&tab)
+            {
+                let _ = sender.send(Update::SlowScript(serial));
+            }
+        }
         Reply::PaintStale { tab, sequence } => {
             if let Ok(mail) = connection.mail.lock()
                 && let Some(sender) = mail.tabs.get(&tab)
@@ -770,7 +799,7 @@ impl Drop for RemoteDownload {
 }
 
 struct WorkerTab {
-    actions: Arc<mpsc::Sender<Command>>,
+    actions: Arc<session::Actions>,
     rtc_video_pending: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
     agent_cancel: Option<(u64, Arc<AtomicBool>)>,
@@ -818,10 +847,15 @@ impl WorkerTab {
                 }
                 return;
             }
-            Command::Navigate { cancel, .. }
-            | Command::Choose { cancel, .. }
+            Command::Navigate { cancel, .. } => cancel,
+            Command::Choose { cancel, .. }
             | Command::Commit { cancel, .. }
-            | Command::Click { cancel, .. } => cancel,
+            | Command::Click { cancel, .. } => {
+                // Share cancellation across queued interactions. Replacing
+                // this flag on every click silently dropped earlier clicks.
+                *cancel = Arc::clone(self.cancel.get_or_insert_with(Arc::default));
+                return;
+            }
             _ => return,
         };
         self.cancel();
@@ -1038,6 +1072,10 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 crate::browser::rtc_document::configure_worker(rtc_loopback_origin);
                 assigned = true;
                 let (actions, views) = session::start(network.new_tab(), zoom)?;
+                let notices = Arc::clone(&output);
+                let _ = actions.input.notify.set(Box::new(move |serial| {
+                    let _ = reply(&notices, Reply::SlowScript { tab, serial }, COMMAND_LIMIT);
+                }));
                 let frame = Arc::new(Mutex::new(None::<(LayoutKey, Arc<Frame>)>));
                 let (paint, painting) = mpsc::sync_channel(1);
                 let requested = Arc::new(Mutex::new(None::<PaintRequest>));
@@ -1166,6 +1204,11 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                 );
             }
             Request::Open { tab, .. } => reply(&output, Reply::TabClosed { tab }, COMMAND_LIMIT)?,
+            Request::StopScript { tab, serial } => {
+                if let Some(worker) = tabs.get(&tab) {
+                    worker.actions.input.stop_script(serial);
+                }
+            }
             Request::Close { tab } => {
                 tabs.remove(&tab);
             }
@@ -1489,7 +1532,7 @@ with open(received,'wb') as output:
         let (actions, _) = mpsc::channel();
         let (paint, _) = mpsc::sync_channel(1);
         let mut tab = WorkerTab {
-            actions: Arc::new(actions),
+            actions: Arc::new(session::Actions::new(actions)),
             rtc_video_pending: Arc::default(),
             cancel: None,
             agent_cancel: None,
@@ -1509,8 +1552,21 @@ with open(received,'wb') as output:
         assert!(previous.load(Ordering::Relaxed));
         assert!(!next.load(Ordering::Relaxed));
 
+        let mut click = Command::Click {
+            document: 1,
+            version: 3,
+            x: 0.0,
+            y: 0.0,
+            input: Default::default(),
+            scroll: 0.0,
+            cancel: Arc::default(),
+        };
+        tab.prepare(&mut click);
+        let Command::Click { cancel, .. } = click else { unreachable!() };
+        assert!(!next.load(Ordering::Relaxed));
         tab.cancel();
         assert!(next.load(Ordering::Relaxed));
+        assert!(cancel.load(Ordering::Relaxed));
     }
 }
 

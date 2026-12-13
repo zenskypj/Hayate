@@ -323,7 +323,8 @@ pub(crate) fn document_base(document: &Document, url: &Url) -> Url {
 
 pub struct Page {
     url: Url,
-    document: ScriptPage,
+    // Keep the JS realm out of by-value navigation results and nested loads.
+    document: Box<ScriptPage>,
     resources: Resources,
     status: Option<u16>,
     posted: bool,
@@ -479,7 +480,7 @@ impl Page {
         document.set_location(&url);
         Self {
             url,
-            document,
+            document: Box::new(document),
             resources: Resources::default(),
             status: None,
             posted: false,
@@ -1171,7 +1172,7 @@ impl Network {
         ancestors.push(parent.url.clone());
         let mut page = Page {
             url,
-            document,
+            document: Box::new(document),
             resources: Resources::default(),
             status: None,
             posted: false,
@@ -1528,6 +1529,7 @@ impl Network {
                     assets: &mut resources,
                     sources: &mut asset_sources,
                     pending_fonts: &mut pending_fonts,
+                    pending_images: &mut pending_images,
                     history: history.as_ref(),
                     frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
                     permissions_blocked: permissions::blocked_by_policy(&response.headers, &url),
@@ -1579,7 +1581,7 @@ impl Network {
         }
         let mut page = Page {
             url,
-            document,
+            document: Box::new(document),
             resources,
             status,
             posted: response.posted,
@@ -1634,6 +1636,7 @@ impl Network {
                 assets: &mut page.resources,
                 sources: &mut page.asset_sources,
                 pending_fonts: &mut page.pending_fonts,
+                pending_images: &mut page.pending_images,
                 history: None,
                 frame: None,
                 permissions_blocked: Vec::new(),
@@ -1717,6 +1720,7 @@ struct PageResources<'a, 'b> {
     assets: &'a mut Resources,
     sources: &'a mut HashMap<NodeId, AssetSource>,
     pending_fonts: &'a mut Option<web_fonts::PendingFonts>,
+    pending_images: &'a mut Option<images::PendingImages>,
 }
 
 impl ParserResources for PageResources<'_, '_> {
@@ -1781,6 +1785,46 @@ impl ParserResources for PageResources<'_, '_> {
                 >= Duration::from_millis(100)
     }
 
+    fn load_cancelled(&self) -> bool {
+        self.loading.cancel.load(Ordering::Relaxed) || Instant::now() >= self.loading.deadline
+    }
+
+    fn download_classic(
+        &self, document: &Document, src: &str, policy: &ScriptPolicy,
+        attributes: &ScriptAttributes, limit: usize,
+    ) -> Option<crate::js::ScriptDownload> {
+        let load = &self.loading;
+        // Keep frame policies, extension callbacks and diagnostics on their owner.
+        if !load.network.interactive || self.frame.is_some() || load.frame.is_some()
+            || !self.can_prefetch_modules() || crate::diagnostics::enabled() || self.load_cancelled()
+        {
+            return None;
+        }
+        let address = validate(document_base(document, self.url).join(src).ok()?).ok()?;
+        if !matches!(address.scheme(), "http" | "https") {
+            return None;
+        }
+        let network = load.network.clone();
+        let deadline = load.deadline;
+        let requests_left = Arc::clone(&load.requests_left);
+        let site = load.site.clone();
+        let initiator = load.initiator.clone();
+        let rules = Arc::clone(&load.rules);
+        let image_referrer = load.image_referrer;
+        let preferences = Arc::clone(&load.preferences);
+        let document = self.url.clone();
+        let encoding = self.encoding;
+        let policy = policy.clone();
+        let attributes = attributes.clone();
+        crate::js::ScriptDownload::start(limit, move |cancel| {
+            let mut loading = Load {
+                network: &network, filter: None, deadline, cancel, requests_left,
+                site, initiator, rules, frame: None, image_referrer, preferences,
+            };
+            loading.classic_script(address, &document, &policy, &attributes, encoding)
+        })
+    }
+
     fn script(
         &mut self,
         document: &Document,
@@ -1818,23 +1862,7 @@ impl ParserResources for PageResources<'_, '_> {
         if !matches!(address.scheme(), "http" | "https") {
             return None;
         }
-        let response = self
-            .loading
-            .fetch_script(address, Kind::Script, self.url, policy, attributes)
-            .ok()?;
-        if !(200..300).contains(&response.status)
-            || !javascript_mime(&response.media.mime)
-            || !script_policy::integrity_matches(attributes.integrity.as_deref(), &response.data)
-        {
-            return None;
-        }
-        Some((
-            response
-                .media
-                .text(&response.data, self.encoding)
-                .into_owned(),
-            response.url,
-        ))
+        self.loading.classic_script(address, self.url, policy, attributes, self.encoding)
     }
 
     fn module_base(&self, document: &Document) -> Url {
@@ -1925,6 +1953,19 @@ impl ParserResources for PageResources<'_, '_> {
             source.trim_start_matches('\u{feff}').to_owned(),
             ScriptDigests::new(&response.data),
         ))
+    }
+
+    fn document_styles(&mut self, document: &Document) -> Resources {
+        if !self.loading.network.progressive_images || is_settings(self.url)
+            || !self.can_prefetch_modules()
+        {
+            return self.styles(document);
+        }
+        self.loading.assets(
+            document, self.url, self.encoding, self.assets, self.sources, true,
+            self.pending_images, self.pending_fonts,
+        );
+        self.assets.clone()
     }
 
     fn styles(&mut self, document: &Document) -> Resources {
@@ -2116,6 +2157,28 @@ impl<'a> Load<'a> {
     ) -> Result<Response, LoadError> {
         let opened = self.open(url, kind, secure, post, false, None)?;
         self.read(kind, opened)
+    }
+
+    fn classic_script(
+        &mut self, address: Url, document: &Url, policy: &ScriptPolicy,
+        attributes: &ScriptAttributes, encoding: &'static Encoding,
+    ) -> Option<(String, Url)> {
+        let response = self
+            .fetch_script(address, Kind::Script, document, policy, attributes)
+            .ok()?;
+        if !(200..300).contains(&response.status)
+            || !javascript_mime(&response.media.mime)
+            || !script_policy::integrity_matches(attributes.integrity.as_deref(), &response.data)
+        {
+            return None;
+        }
+        Some((
+            response
+                .media
+                .text(&response.data, encoding)
+                .into_owned(),
+            response.url,
+        ))
     }
 
     fn fetch_script(
@@ -2754,6 +2817,15 @@ impl<'a> Load<'a> {
                 && current.contains_key(id)
                 && when.elapsed() < Duration::from_secs(10)
         });
+        // Start progressive image I/O before the blocking stylesheet joins.
+        // The final pass reuses the batch if scripts left the sources intact.
+        let progressive_images = self.network.progressive_images && !is_settings(url);
+        if load_images && progressive_images
+            && (pending_images.is_none() || image_sources_changed(previous, &current))
+        {
+            *pending_images = None;
+            *pending_images = self.image_assets(&pending, assets, secure);
+        }
         let mut sheets = HashMap::<Url, Option<StylesheetResource>>::new();
         for (&id, source) in &current {
             if let AssetSource::Stylesheet(url) = source
@@ -2790,35 +2862,31 @@ impl<'a> Load<'a> {
             && self.filter.as_ref().is_none_or(|filter| filter.is_empty()))
         .then_some(pending_fonts);
         self.font_assets(document, url, assets, progressive);
-        if load_images && (pending_images.is_none() || image_sources_changed(previous, &current)) {
-            *pending_images = None;
-            if let Some(batch) = self.image_assets(pending, assets, secure) {
-                if self.network.progressive_images && !is_settings(url) {
-                    *pending_images = Some(batch);
-                } else {
-                    batch.wait(assets, self.cancel);
-                }
-            }
+        if load_images && !progressive_images
+            && let Some(batch) = self.image_assets(&pending, assets, secure)
+        {
+            batch.wait(assets, self.cancel);
         }
         *previous = current;
     }
 
     fn image_assets(
         &self,
-        pending: Vec<(NodeId, AssetSource)>,
+        pending: &[(NodeId, AssetSource)],
         assets: &mut Resources,
         secure: bool,
     ) -> Option<images::PendingImages> {
         let mut known = HashMap::new();
         let destinations = pending
-            .into_iter()
+            .iter()
             .filter_map(|(id, source)| {
+                let id = *id;
                 if assets.failed_images.contains_key(&id) {
                     return None;
                 }
                 let (source, background) = match source {
-                    AssetSource::Image(urls, policy) => ((urls, policy), false),
-                    AssetSource::Background(url, policy) => ((vec![url], policy), true),
+                    AssetSource::Image(urls, policy) => ((urls.clone(), *policy), false),
+                    AssetSource::Background(url, policy) => ((vec![url.clone()], *policy), true),
                     _ => return None,
                 };
                 let existing = if background {
@@ -3098,10 +3166,14 @@ mod loading_tests {
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             // Neither request may depend on the other response.
             let mut streams = Vec::new();
-            for _ in 0..2 {
+            while streams.len() < 2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0; 4096];
                 let len = stream.read(&mut buf).unwrap();
+                if buf[..len].starts_with(b"GET /favicon.ico ") {
+                    write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    continue;
+                }
                 streams.push((
                     String::from_utf8_lossy(&buf[..len])
                         .split_whitespace()
@@ -3172,12 +3244,129 @@ mod loading_tests {
         server.join().unwrap();
     }
 
+    // Both tests exercise the same bounded pool of script downloads.
+    static SCRIPT_DOWNLOAD_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn async_script_allows_images_and_dom_ready_before_window_load() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::mpsc};
+        let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let (release, wait) = mpsc::channel();
+        let (seen, image) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut script = None;
+            let mut requested = false;
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while script.is_none() || !requested {
+                assert!(Instant::now() < deadline);
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                match line.split_whitespace().nth(1).unwrap() {
+                    "/" => {
+                        let body = r#"<title>start</title><script>
+                            document.addEventListener('DOMContentLoaded', () => document.title += 'D');
+                            window.addEventListener('load', () => document.title += 'L');
+                            </script><script async src='/async.js'></script><img src='/photo'>"#;
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                    "/async.js" => script = Some(socket),
+                    path => {
+                        if path == "/photo" {
+                            requested = true;
+                            seen.send(()).unwrap();
+                        }
+                        write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    }
+                }
+            }
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let body = "document.title += 'A'";
+            write!(script.unwrap(), "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let network = Network::default().with_interactive_loading();
+        let cancel = AtomicBool::new(false);
+        let mut page = network.load(url, &cancel).unwrap();
+        image.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(page.title(), "startD");
+        release.send(()).unwrap();
+        server.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while page.title() != "startDAL" {
+            assert!(Instant::now() < deadline, "{}", page.title());
+            if page.scripts().needs_script_resources() {
+                network.refresh_assets(&mut page, &cancel);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn deferred_scripts_overlap_downloads_and_execute_in_document_order() {
+        let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut scripts = Vec::new();
+            while scripts.len() < 2 {
+                assert!(Instant::now() < deadline);
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                if path == "/" {
+                    let body = "<title>start</title><script defer src='/a.js'></script><script defer src='/b.js'></script>";
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                } else if matches!(path, "/a.js" | "/b.js") {
+                    let first = path == "/a.js";
+                    scripts.push(std::thread::spawn(move || {
+                        let start = Instant::now();
+                        std::thread::sleep(Duration::from_millis(if first { 240 } else { 120 }));
+                        let body = if first { "document.title += 'A'" } else { "document.title += 'B'" };
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                        (start, Instant::now())
+                    }));
+                } else {
+                    write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+            let (a, b) = scripts.remove(0).join().unwrap();
+            let (c, d) = scripts.remove(0).join().unwrap();
+            eprintln!("two downloads: {:?}", b.max(d) - a.min(c));
+            a.max(c) < b.min(d)
+        });
+        let network = Network::default().with_interactive_loading();
+        let start = Instant::now();
+        let page = network.load(url, &AtomicBool::new(false)).unwrap();
+        eprintln!("load: {:?}, title {:?}", start.elapsed(), page.title());
+        assert!(server.join().unwrap(), "downloads did not overlap");
+        assert_eq!(page.title(), "startAB");
+    }
+
     #[test]
     fn interactive_load_presents_content_before_dynamic_external_scripts() {
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpListener,
         };
+        let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
+        let (sent, requested) = std::sync::mpsc::channel();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let server = std::thread::spawn(move || {
@@ -3206,6 +3395,9 @@ mod loading_tests {
                         continue;
                     }
                     assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+                    if path == "/dynamic.js" {
+                        sent.send(()).unwrap();
+                    }
                     break stream;
                 };
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -3215,6 +3407,7 @@ mod loading_tests {
         let cancel = AtomicBool::new(false);
         let mut page = network.load(url, &cancel).unwrap();
         assert!(page.document().element_by_id("article").is_some());
+        requested.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(page.scripts().needs_script_resources());
         assert_eq!(
             page.scripts()

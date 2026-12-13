@@ -1,4 +1,5 @@
 mod bigint;
+pub(crate) mod input;
 mod lexer;
 mod parser;
 mod runtime;
@@ -7,7 +8,7 @@ mod value;
 
 pub use bigint::BigInt;
 pub(crate) use runtime::{
-    EnterKey, KeyboardInput, NavigationTiming, ParserResources, PointerClick,
+    EnterKey, KeyboardInput, NavigationTiming, ParserResources, PointerClick, ScriptDownload,
 };
 pub use runtime::{Limits, LocalModulePhase, Realm, ScriptPage};
 pub(crate) use runtime::{history, windows};

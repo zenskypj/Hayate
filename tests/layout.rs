@@ -2486,3 +2486,26 @@ fn nested_flex_measurement_reuses_only_matching_constraints() {
         assert!(count.0 < 300, "repeated text measurements: {}", count.0);
     }
 }
+
+#[test]
+fn table_avoids_a_floated_figure_or_moves_below_it() {
+    for side in ["left", "right"] {
+        for width in [400.0, 850.0] {
+            let document = parse(&format!(r#"<style>
+                body {{ margin:0 }} figure {{ margin:0 10px; width:250px; height:170px; float:{side} }}
+                table {{ min-width:320px; border-spacing:0 }} td {{ white-space:nowrap }}
+                </style><section><figure id=photo></figure>
+                <table id=seasons><caption>四季</caption>
+                <tr><td>春</td><td>夏</td><td>秋</td><td>冬</td></tr></table></section>"#));
+            let page = calculate(&document, width);
+            let photo = bounds(&page, &document, "photo");
+            let table = bounds(&page, &document, "seasons");
+            assert!(table.y >= photo.bottom() || table.x >= photo.right() || table.right() <= photo.x, "{side} {width}: {table:?} {photo:?}");
+            if width < 500.0 {
+                assert!(table.y >= photo.bottom());
+            } else {
+                assert!(table.y < photo.bottom());
+            }
+        }
+    }
+}

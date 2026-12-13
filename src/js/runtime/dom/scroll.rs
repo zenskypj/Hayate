@@ -12,10 +12,12 @@ pub(super) struct ScrollState {
     offsets: HashMap<NodeId, [f64; 2]>,
     pending: VecDeque<NodeId>,
     viewport_request: bool,
+    pub(super) revision: u64,
 }
 
 impl DomState {
     fn queue_scroll(&mut self, node: NodeId) {
+        self.scroll.revision = self.scroll.revision.wrapping_add(1);
         if !self.scroll.pending.contains(&node) {
             self.scroll.pending.push_back(node);
         }

@@ -2,8 +2,8 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -31,7 +31,7 @@ impl Drop for Pending {
     }
 }
 
-fn fetch(load: &mut Load<'_>, key: &Key, secure: bool, pixels: &mut u64) -> Bitmap {
+fn fetch(load: &mut Load<'_>, key: &Key, secure: bool, pixels: &AtomicU64) -> Bitmap {
     let (url, mask) = key;
     let bytes = if url.scheme() == "data" {
         data_image(url.as_str())?
@@ -40,37 +40,56 @@ fn fetch(load: &mut Load<'_>, key: &Key, secure: bool, pixels: &mut u64) -> Bitm
         load.fetch(url.clone(), kind, secure).ok()?.data
     };
     let image = load.network.decode_image(&bytes)?;
-    let next = *pixels + image.pixel_count();
-    if next > 8_000_000 {
-        return None;
-    }
-    *pixels = next;
+    pixels
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(image.pixel_count())
+                .filter(|&total| total <= 8_000_000)
+        })
+        .ok()?;
     Some(Arc::new(image))
 }
 
 impl Pending {
-    fn start(network: Network, url: Url, mut pixels: u64) -> Option<Self> {
+    fn start(network: Network, url: Url, pixels: u64) -> Option<Self> {
         let (jobs, queue) = mpsc::channel();
         let (sender, results) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&cancel);
-        std::thread::Builder::new()
-            .name("hayate-paint-images".into())
-            .spawn(move || {
-                let secure = url.scheme() == "https";
-                let mut load = Load::new(&network, &stop, Some(url), false);
-                for key in queue {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
+        // A slow background image must not block unrelated masks and icons.
+        // Share the original request and pixel budgets across all workers.
+        let queue = Arc::new(Mutex::new(queue));
+        let pixels = Arc::new(AtomicU64::new(pixels));
+        let requests = Load::new(&network, &cancel, Some(url.clone()), false).requests_left;
+        for index in 0..3 {
+            let stop = Arc::clone(&cancel);
+            let queue = Arc::clone(&queue);
+            let pixels = Arc::clone(&pixels);
+            let requests = Arc::clone(&requests);
+            let sender = sender.clone();
+            let network = network.clone();
+            let url = url.clone();
+            let worker = std::thread::Builder::new()
+                .name("hayate-paint-images".into())
+                .spawn(move || {
+                    let secure = url.scheme() == "https";
+                    let mut load = Load::new(&network, &stop, Some(url), false);
+                    load.requests_left = requests;
+                    loop {
+                        let key = queue.lock().unwrap().recv();
+                        let Ok(key) = key else { break };
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        load.deadline = Instant::now() + Duration::from_secs(4);
+                        let image = fetch(&mut load, &key, secure, &pixels);
+                        if sender.send((key, image)).is_err() {
+                            break;
+                        }
                     }
-                    load.deadline = Instant::now() + Duration::from_secs(4);
-                    let image = fetch(&mut load, &key, secure, &mut pixels);
-                    if sender.send((key, image)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .ok()?;
+                });
+            if worker.is_err() && index == 0 {
+                return None;
+            }
+        }
         Some(Self {
             jobs,
             results,
@@ -141,11 +160,12 @@ impl PaintResources {
         let mut load = Load::new(&self.network, &cancel, Some(url.clone()), false);
         load.deadline = Instant::now() + Duration::from_secs(4);
         let mut cache = self.cache.borrow_mut();
-        let mut pixels = cache
+        let pixels = cache
             .values()
             .flatten()
             .map(|image| image.pixel_count())
             .sum::<u64>();
+        let pixels = AtomicU64::new(pixels);
         layout.resolve_paint_images(|reference, mask| {
             if reference.starts_with('#') || reference.len() > 1024 * 1024 {
                 return None;
@@ -167,14 +187,18 @@ impl PaintResources {
                 // of network latency, and reserve each key only once while it loads.
                 let mut slot = self.pending.borrow_mut();
                 if slot.is_none() {
-                    *slot = Pending::start(self.network.clone(), url.clone(), pixels);
+                    *slot = Pending::start(
+                        self.network.clone(),
+                        url.clone(),
+                        pixels.load(Ordering::Relaxed),
+                    );
                 }
                 let batch = slot.as_mut()?;
                 batch.jobs.send(key.clone()).ok()?;
                 batch.count += 1;
                 None
             } else {
-                fetch(&mut load, &key, secure, &mut pixels)
+                fetch(&mut load, &key, secure, &pixels)
             };
             cache.insert(key, image.clone());
             image

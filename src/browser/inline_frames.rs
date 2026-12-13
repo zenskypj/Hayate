@@ -527,7 +527,7 @@ impl Page {
     }
 
     fn poll_frame_tasks(&mut self, cancel: &AtomicBool, remaining: &Cell<usize>) -> bool {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || crate::js::input::pending() {
             return false;
         }
         let mut changed = self.load_pending_frames_inner(
@@ -539,6 +539,9 @@ impl Page {
         );
         let mut navigations = Vec::new();
         for (&id, slot) in &mut self.inline_frames.slots {
+            if crate::js::input::pending() {
+                break;
+            }
             let Some(shared) = &slot.page else { continue };
             let mut frame = shared.borrow_mut();
             let page = &mut *frame;
@@ -546,7 +549,7 @@ impl Page {
             let mut child_changed =
                 page.scripts().take_parent_activity() | page.scripts().poll_fetch();
             for _ in 0..8 {
-                if !page.scripts().poll_timer() {
+                if crate::js::input::pending() || !page.scripts().poll_timer() {
                     break;
                 }
                 child_changed = true;

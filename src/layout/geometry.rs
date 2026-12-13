@@ -144,6 +144,8 @@ pub struct BoxPaint {
     pub background: Color,
     pub gradient: Option<LinearGradient>,
     pub shadows: Vec<BoxShadow>,
+    #[serde(skip)]
+    pub(crate) animation: Option<Arc<crate::css::PaintAnimation>>,
     pub transform: Vec<TransformOp>,
     pub transform_origin: [Length; 2],
     pub opacity: f64,
@@ -165,15 +167,15 @@ pub struct BoxPaint {
     #[serde(skip)]
     pub(crate) scroll_offset: [f64; 2],
     #[serde(skip)]
-    pub(super) sticky: Option<StickyPosition>,
+    pub(super) sticky: Option<Box<StickyPosition>>,
     #[serde(skip)]
     pub(crate) stack_level: Option<i32>,
     #[serde(skip)]
     pub(crate) isolate: bool,
     #[serde(skip)]
-    pub(crate) background_bitmap: Option<CssImagePaint>,
+    pub(crate) background_bitmap: Option<Box<CssImagePaint>>,
     #[serde(skip)]
-    pub(crate) mask_image: Option<CssImagePaint>,
+    pub(crate) mask_image: Option<Box<CssImagePaint>>,
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +189,13 @@ pub(super) struct StickyPosition {
 }
 
 impl BoxPaint {
+    pub(crate) fn sampled(&self, time: std::time::Instant) -> Option<Self> {
+        let animation = self.animation.as_ref()?;
+        let mut sampled = self.clone();
+        animation.sample(time, &mut sampled.opacity, &mut sampled.transform);
+        Some(sampled)
+    }
+
     pub(crate) fn new(
         background: Color,
         borders: [Border; 4],
@@ -198,6 +207,7 @@ impl BoxPaint {
             background,
             gradient: None,
             shadows: Vec::new(),
+            animation: None,
             transform: Vec::new(),
             transform_origin: [Length::percent(0.5), Length::percent(0.5)],
             opacity: 1.0,
@@ -775,8 +785,9 @@ impl LayoutPage {
 fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
     for fragment in fragments.iter().rev() {
         let (local_x, local_y, inside) = match &fragment.kind {
-            FragmentKind::Box(paint) if !paint.transform.is_empty() => {
-                let Some(inverse) = box_matrix(fragment.rect, paint).inverse() else {
+            FragmentKind::Box(paint) if !paint.transform.is_empty() || paint.animation.is_some() => {
+                let sampled = paint.animation.as_ref().and_then(|_| paint.sampled(std::time::Instant::now()));
+                let Some(inverse) = box_matrix(fragment.rect, sampled.as_ref().unwrap_or(paint)).inverse() else {
                     continue;
                 };
                 let (px, py) = inverse.apply(x, y);

@@ -1,4 +1,5 @@
 mod animation;
+pub(crate) use animation::PaintAnimation;
 mod transition;
 pub(crate) use transition::TransitionState;
 mod filter;
@@ -249,6 +250,55 @@ fn container_names(values: &[&Component]) -> Option<Vec<String>> {
         .collect()
 }
 
+/// Inherit the parent's resolved variables by reference. A local None masks
+/// an inherited value (initial or invalid at computed-value time).
+#[derive(Debug, Default)]
+pub(super) struct CustomProperties {
+    parent: Option<Rc<Self>>,
+    local: HashMap<String, Option<Rc<Vec<Component>>>>,
+    depth: usize,
+}
+
+impl CustomProperties {
+    fn inherit(parent: &Rc<Self>) -> Self {
+        if parent.depth >= 32 {
+            // Bound lookup and drop depth even for adversarial nesting.
+            let local = parent.keys().map(|key| {
+                (key.clone(), parent.lookup(key).cloned())
+            }).collect();
+            return Self { local, ..Self::default() };
+        }
+        Self { parent: Some(Rc::clone(parent)), depth: parent.depth + 1, ..Self::default() }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Rc<Vec<Component>>> {
+        let mut current = Some(self);
+        while let Some(layer) = current {
+            if let Some(value) = layer.local.get(name) {
+                return value.as_ref();
+            }
+            current = layer.parent.as_deref();
+        }
+        None
+    }
+
+    fn get(&self, name: &str) -> Option<&Vec<Component>> {
+        self.lookup(name).map(Rc::as_ref)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        let mut visible = HashMap::new();
+        let mut current = Some(self);
+        while let Some(layer) = current {
+            for (key, value) in &layer.local {
+                visible.entry(key).or_insert(value.is_some());
+            }
+            current = layer.parent.as_deref();
+        }
+        visible.into_iter().filter_map(|(key, present)| present.then_some(key))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
     pub display: Display,
@@ -269,6 +319,7 @@ pub struct ComputedStyle {
     pub(crate) scrollbar_width: ScrollbarWidth,
     pub(crate) isolate: bool,
     animation: animation::Animation,
+    pub(crate) paint_animation: Option<Arc<PaintAnimation>>,
     transition: transition::Transitions,
     pub radius: [[Length; 2]; 4],
     pub object_fit: ObjectFit,
@@ -354,7 +405,7 @@ pub struct ComputedStyle {
     pub visible: bool,
     pub(crate) content: Option<String>,
     pub(crate) pointer_events: bool,
-    custom: Rc<HashMap<String, Vec<Component>>>,
+    custom: Rc<CustomProperties>,
 }
 
 impl Default for ComputedStyle {
@@ -385,6 +436,7 @@ impl Default for ComputedStyle {
             scrollbar_width: ScrollbarWidth::Auto,
             isolate: false,
             animation: animation::Animation::default(),
+            paint_animation: None,
             transition: transition::Transitions::default(),
             radius: [[Length::ZERO; 2]; 4],
             object_fit: ObjectFit::Fill,
@@ -735,7 +787,22 @@ impl Cascade {
             .and_then(|name| self.keyframes.get(name))
         {
             let (progress, active) = result.animation.sample(self.animation_time);
-            if active && result.display != Display::None {
+            // Only properties we can actually sample need another layout.
+            let animated = active && result.display != Display::None && frames.iter().any(|(_, declaration)| {
+                animation::PROPERTIES.contains(&declaration.name.as_str())
+                    && !entries.iter().any(|entry| {
+                        entry.declaration.important && entry.declaration.name == declaration.name
+                    })
+            });
+            // An infinite decorative pulse can be sampled by the painter.
+            // Leave geometry, event targets and finite completion to layout.
+            let mut paint = (animated && progress.is_some()
+                && result.animation.iterations.is_infinite()
+                && result.animation.delay <= self.animation_time.unwrap_or_default()
+                && matches!(pseudo, Some(super::PseudoElement::Before | super::PseudoElement::After))
+                && frames.iter().all(|(_, d)| matches!(d.name.as_str(), "opacity" | "transform")))
+                .then(|| PaintAnimation::new(result.animation.clone(), self.animation_time.unwrap_or_default()));
+            if animated && paint.is_none() {
                 self.pending_animation.set(true);
             }
             if let Some(progress) = progress {
@@ -783,6 +850,16 @@ impl Cascade {
                         };
                         (offset, style)
                     };
+                    if let Some(paint) = &mut paint {
+                        for (offset, declaration) in frames.iter().filter(|(_, d)| d.name == name) {
+                            let (_, style) = apply_frame(Some((*offset, declaration)), 0.0);
+                            match name {
+                                "opacity" => paint.opacity.push((*offset, style.opacity)),
+                                "transform" => paint.transform.push((*offset, style.transform)),
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
                     let (start, from) = apply_frame(before, 0.0);
                     let (end, to) = apply_frame(after, 1.0);
                     let position = if end > start && progress != start {
@@ -793,6 +870,10 @@ impl Cascade {
                         0.0
                     };
                     animation::interpolate(&mut result, name, &from, &to, position);
+                }
+                if let Some(mut paint) = paint {
+                    paint.complete(&base);
+                    result.paint_animation = Some(Arc::new(paint));
                 }
             }
         }
@@ -2575,7 +2656,7 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
     }
     let resolved;
     let value = if contains_function(value, "env") {
-        resolved = match substitute(value, &HashMap::new(), &mut HashSet::new(), &mut 8192, 0) {
+        resolved = match substitute(value, &CustomProperties::default(), &mut HashSet::new(), &mut 8192, 0) {
             Some(value) => value,
             None => return false,
         };
@@ -2932,7 +3013,7 @@ impl Cascade {
         &self,
         entries: &[Entry<'_>],
         parent: &ComputedStyle,
-    ) -> Rc<HashMap<String, Vec<Component>>> {
+    ) -> Rc<CustomProperties> {
         if !entries
             .iter()
             .any(|entry| entry.declaration.name.starts_with("--"))
@@ -3003,45 +3084,25 @@ impl Cascade {
         if let Some(cached) = self.custom_cache.borrow().get(&cache_key) {
             return Rc::clone(cached);
         }
-        let mut values = Rc::clone(&parent.custom);
-        {
-            let map = Rc::make_mut(&mut values);
-            for (name, value) in &raw {
-                match value {
-                    Some(value) => {
-                        map.insert(name.clone(), value.clone());
-                    }
-                    None => {
-                        map.remove(name);
-                    }
-                }
+        let mut values = CustomProperties::inherit(&parent.custom);
+        let mut unresolved = Vec::new();
+        for (name, value) in raw {
+            if value.as_deref().is_some_and(contains_var) {
+                unresolved.push(name.clone());
             }
+            values.local.insert(name, value.map(Rc::new));
         }
-        let needs_substitution = raw
-            .iter()
-            .any(|(_, value)| value.as_deref().is_some_and(contains_var));
-        if needs_substitution {
-            let mut computed = Vec::with_capacity(raw.len());
-            for (name, _) in &raw {
-                let mut stack = HashSet::from([name.clone()]);
-                let mut remaining = 8192;
-                let value = values
-                    .get(name)
-                    .and_then(|raw| substitute(raw, &values, &mut stack, &mut remaining, 0));
-                computed.push((name.clone(), value));
-            }
-            let map = Rc::make_mut(&mut values);
-            for (name, value) in computed {
-                match value {
-                    Some(value) => {
-                        map.insert(name, value);
-                    }
-                    None => {
-                        map.remove(&name);
-                    }
-                }
-            }
+        // Resolve siblings against the same snapshot, including cyclic references.
+        let mut computed = Vec::with_capacity(unresolved.len());
+        for name in unresolved {
+            let mut stack = HashSet::from([name.clone()]);
+            let mut remaining = 8192;
+            let value = values.get(&name)
+                .and_then(|raw| substitute(raw, &values, &mut stack, &mut remaining, 0));
+            computed.push((name, value.map(Rc::new)));
         }
+        values.local.extend(computed);
+        let values = Rc::new(values);
         let mut cache = self.custom_cache.borrow_mut();
         if cache.len() < 1024 {
             cache.insert(cache_key, Rc::clone(&values));
@@ -3052,7 +3113,7 @@ impl Cascade {
 
 fn substitute(
     input: &[Component],
-    values: &HashMap<String, Vec<Component>>,
+    values: &CustomProperties,
     stack: &mut HashSet<String>,
     remaining: &mut usize,
     depth: usize,

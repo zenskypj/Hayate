@@ -83,7 +83,7 @@ pub use computed::{
     OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp,
     UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
-pub(crate) use computed::{Cursor, TransitionState};
+pub(crate) use computed::{Cursor, PaintAnimation, TransitionState};
 
 pub(crate) use computed::{
     CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES,

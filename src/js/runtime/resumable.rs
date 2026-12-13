@@ -189,7 +189,7 @@ impl State {
 }
 
 impl Task {
-    fn trace(&self, mark: &mut super::gc::Mark) {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         for list in &self.stack {
             mark.scope(list.scope);
         }
