@@ -936,9 +936,9 @@ impl Realm {
             }
             Handler::Source(source) => {
                 let source = source.to_string_lossy();
-                let result = self.check_string_compilation().and_then(|()| {
-                    self.execute_parsed(&source, || super::parser::parse(&source))
-                });
+                let result = self
+                    .check_string_compilation()
+                    .and_then(|()| self.execute_parsed(&source, || super::parser::parse(&source)));
                 let result = if self.dom.is_some() {
                     self.report_page_result(result, None)
                 } else {

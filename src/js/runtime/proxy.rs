@@ -128,7 +128,8 @@ impl Realm {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
                 let receiver = arguments.get(3).cloned().unwrap_or(Value::Object(target));
-                self.internal_set(target, key, arg(2), receiver).map(Value::Boolean)
+                self.internal_set(target, key, arg(2), receiver)
+                    .map(Value::Boolean)
             }
             ReflectMethod::Has => {
                 let target = object_argument(arg(0))?;
@@ -169,7 +170,13 @@ impl Realm {
                 let prototype = match arg(1) {
                     Value::Object(prototype) => Some(prototype),
                     Value::Null => None,
-                    _ => return Err(Error::new(ErrorKind::Type, "prototype must be an object or null").into()),
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "prototype must be an object or null",
+                        )
+                        .into());
+                    }
                 };
                 self.set_prototype_of(target, prototype).map(Value::Boolean)
             }
@@ -196,7 +203,8 @@ impl Realm {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
                 let definition = self.definition(arg(2))?;
-                self.try_define_property(target, key, definition).map(Value::Boolean)
+                self.try_define_property(target, key, definition)
+                    .map(Value::Boolean)
             }
         }
     }
@@ -364,9 +372,13 @@ impl Realm {
         while let Some((target, handler)) = self.proxy_parts(object) {
             self.charge(1)?;
             if let Some(trap) = self.proxy_trap(&handler, "isExtensible")? {
-                let result = self.call(trap, handler, vec![Value::Object(target)])?.truthy();
+                let result = self
+                    .call(trap, handler, vec![Value::Object(target)])?
+                    .truthy();
                 if reported.is_some_and(|previous| result != previous) {
-                    return Err(Error::new(ErrorKind::Type, "inconsistent isExtensible trap").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "inconsistent isExtensible trap").into(),
+                    );
                 }
                 reported = Some(result);
             }
@@ -379,7 +391,11 @@ impl Realm {
         Ok(actual)
     }
 
-    pub(super) fn set_prototype_of(&mut self, mut object: ObjectId, prototype: Option<ObjectId>) -> RuntimeResult<bool> {
+    pub(super) fn set_prototype_of(
+        &mut self,
+        mut object: ObjectId,
+        prototype: Option<ObjectId>,
+    ) -> RuntimeResult<bool> {
         while let Some((target, handler)) = self.proxy_parts(object) {
             self.charge(1)?;
             if let Some(trap) = self.proxy_trap(&handler, "setPrototypeOf")? {
@@ -388,8 +404,13 @@ impl Realm {
                 if !result.truthy() {
                     return Ok(false);
                 }
-                if !self.checked_extensible(target)? && self.get_prototype_of(target)? != prototype {
-                    return Err(Error::new(ErrorKind::Type, "invalid prototype for non-extensible target").into());
+                if !self.checked_extensible(target)? && self.get_prototype_of(target)? != prototype
+                {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "invalid prototype for non-extensible target",
+                    )
+                    .into());
                 }
                 return Ok(true);
             }
@@ -399,7 +420,8 @@ impl Realm {
         if current.prototype == prototype {
             return Ok(true);
         }
-        if !current.extensible || self.realm_record(current.realm).object_prototype == Some(object) {
+        if !current.extensible || self.realm_record(current.realm).object_prototype == Some(object)
+        {
             return Ok(false);
         }
         // OrdinarySetPrototypeOf must stop at an exotic [[GetPrototypeOf]].
@@ -449,14 +471,20 @@ impl Realm {
                     return Ok(result);
                 }
                 if expected.as_ref().is_some_and(|value| value != &result) {
-                    return Err(Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into(),
+                    );
                 }
                 expected = Some(result);
             }
             let Some(inner) = self.proxy_parts(target) else {
-                let actual = self.objects[target.0].prototype.map_or(Value::Null, Value::Object);
+                let actual = self.objects[target.0]
+                    .prototype
+                    .map_or(Value::Null, Value::Object);
                 if expected.is_some_and(|value| value != actual) {
-                    return Err(Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into(),
+                    );
                 }
                 return Ok(actual);
             };
@@ -503,7 +531,11 @@ impl Realm {
                 vec![Value::Object(target), args, new_target],
             )?;
             if !matches!(result, Value::Object(_)) {
-                return Err(Error::new(ErrorKind::Type, "proxy construct trap must return an object").into());
+                return Err(Error::new(
+                    ErrorKind::Type,
+                    "proxy construct trap must return an object",
+                )
+                .into());
             }
             return Ok(result);
         }

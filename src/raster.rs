@@ -1737,7 +1737,11 @@ impl Frame {
         }
         let raw = unsafe {
             cairo_image_surface_create_for_data(
-                pixels.as_mut_ptr(), ARGB32, width, height, width * 4,
+                pixels.as_mut_ptr(),
+                ARGB32,
+                width,
+                height,
+                width * 4,
             )
         };
         let surface = Surface(NonNull::new(raw).ok_or_else(allocation)?);
@@ -1861,7 +1865,11 @@ impl Tile {
     }
 
     pub(crate) unsafe fn draw_scaled(
-        &mut self, cairo: *mut c_void, viewport: Rect, scroll: f64, ratio: f64,
+        &mut self,
+        cairo: *mut c_void,
+        viewport: Rect,
+        scroll: f64,
+        ratio: f64,
     ) {
         let cairo = cairo.cast();
         let Some(count) = usize::try_from(self.width)
@@ -2693,7 +2701,10 @@ mod viewport_tests {
     #[test]
     fn reused_pixels_are_reset_at_every_background_opacity() {
         let document = crate::html::parse("<!doctype html><body></body>");
-        let viewport = crate::css::Viewport { width: 49.0, height: 37.0 };
+        let viewport = crate::css::Viewport {
+            width: 49.0,
+            height: 37.0,
+        };
         let mut measure = RasterMeasurer::new().unwrap();
         for alpha in [0, 128, 255] {
             let mut page = crate::layout::layout(&document, viewport, &mut measure);
@@ -2703,9 +2714,12 @@ mod viewport_tests {
             let dirty = vec![0xaa; fresh.pixels.len()];
             let reused = frame.tile_into(49, 37, 1.25, 3.5, dirty).unwrap();
             assert_eq!(fresh.pixels, reused.pixels);
-            assert!(reused.pixels.chunks_exact(4).all(|pixel| {
-                u32::from_ne_bytes(pixel.try_into().unwrap()) >> 24 == 255
-            }));
+            assert!(
+                reused
+                    .pixels
+                    .chunks_exact(4)
+                    .all(|pixel| { u32::from_ne_bytes(pixel.try_into().unwrap()) >> 24 == 255 })
+            );
         }
     }
 

@@ -2475,12 +2475,21 @@ fn nested_flex_measurement_reuses_only_matching_constraints() {
     let html = format!(
         "<style>body{{margin:0}}article{{display:flex;flex-direction:column}} \
          #box{{width:50%;line-height:16px}}</style>{}<div id=box>one two three</div>{}",
-        "<article>".repeat(12), "</article>".repeat(12));
+        "<article>".repeat(12),
+        "</article>".repeat(12)
+    );
     let doc = parse(&html);
     let mut count = Count(0);
     for (width, height) in [(400.0, 16.0), (100.0, 48.0)] {
         count.0 = 0;
-        let page = layout(&doc, Viewport { width, height: 600.0 }, &mut count);
+        let page = layout(
+            &doc,
+            Viewport {
+                width,
+                height: 600.0,
+            },
+            &mut count,
+        );
         let child = bounds(&page, &doc, "box");
         assert_eq!((child.width, child.height), (width / 2.0, height));
         assert!(count.0 < 300, "repeated text measurements: {}", count.0);
@@ -2491,16 +2500,21 @@ fn nested_flex_measurement_reuses_only_matching_constraints() {
 fn table_avoids_a_floated_figure_or_moves_below_it() {
     for side in ["left", "right"] {
         for width in [400.0, 850.0] {
-            let document = parse(&format!(r#"<style>
+            let document = parse(&format!(
+                r#"<style>
                 body {{ margin:0 }} figure {{ margin:0 10px; width:250px; height:170px; float:{side} }}
                 table {{ min-width:320px; border-spacing:0 }} td {{ white-space:nowrap }}
                 </style><section><figure id=photo></figure>
                 <table id=seasons><caption>四季</caption>
-                <tr><td>春</td><td>夏</td><td>秋</td><td>冬</td></tr></table></section>"#));
+                <tr><td>春</td><td>夏</td><td>秋</td><td>冬</td></tr></table></section>"#
+            ));
             let page = calculate(&document, width);
             let photo = bounds(&page, &document, "photo");
             let table = bounds(&page, &document, "seasons");
-            assert!(table.y >= photo.bottom() || table.x >= photo.right() || table.right() <= photo.x, "{side} {width}: {table:?} {photo:?}");
+            assert!(
+                table.y >= photo.bottom() || table.x >= photo.right() || table.right() <= photo.x,
+                "{side} {width}: {table:?} {photo:?}"
+            );
             if width < 500.0 {
                 assert!(table.y >= photo.bottom());
             } else {

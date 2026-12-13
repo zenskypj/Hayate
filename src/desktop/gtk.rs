@@ -476,7 +476,11 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_destroy(widget: *mut Widget);
     pub(super) fn gtk_widget_queue_draw(widget: *mut Widget);
     pub(super) fn gtk_widget_queue_draw_area(
-        widget: *mut Widget, x: c_int, y: c_int, width: c_int, height: c_int,
+        widget: *mut Widget,
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
     );
     pub(super) fn gtk_widget_set_sensitive(widget: *mut Widget, sensitive: c_int);
     pub(super) fn gtk_widget_grab_focus(widget: *mut Widget);
@@ -517,7 +521,10 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libgdk-3-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub(super) fn gdk_frame_clock_get_refresh_info(
-        clock: *mut c_void, base_time: i64, interval: *mut i64, presentation: *mut i64,
+        clock: *mut c_void,
+        base_time: i64,
+        interval: *mut i64,
+        presentation: *mut i64,
     );
     pub(super) fn gdk_screen_get_default() -> *mut Widget;
     pub(super) fn gdk_event_get_button(event: *const GdkEvent, button: *mut c_uint) -> c_int;

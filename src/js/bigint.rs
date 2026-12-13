@@ -72,8 +72,11 @@ impl BigInt {
         let mut value = 0i128;
         for &limb in self.limbs.iter().rev() {
             let digit = i128::from(limb);
-            value = value.checked_mul(1 << 32)?
-                .checked_add(if self.negative { -digit } else { digit })?;
+            value = value.checked_mul(1 << 32)?.checked_add(if self.negative {
+                -digit
+            } else {
+                digit
+            })?;
         }
         Some(value)
     }

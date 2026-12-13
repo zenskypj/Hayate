@@ -267,9 +267,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
         // the main size is known before placement. Horizontal overflow can
         // add a scrollbar, in which case the actual fragments are required.
         let probing = self.measuring_height == Some(node)
-            && !matches!(style.overflow_x, crate::css::Overflow::Scroll | crate::css::Overflow::Auto);
+            && !matches!(
+                style.overflow_x,
+                crate::css::Overflow::Scroll | crate::css::Overflow::Auto
+            );
         if probing && !axis.row {
-            return Content { height: main.max(0.0), fragments: Vec::new() };
+            return Content {
+                height: main.max(0.0),
+                fragments: Vec::new(),
+            };
         }
         let mut lines = make_lines(
             &items,
@@ -330,7 +336,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
         });
         if probing {
-            return Content { height: available_cross.max(0.0), fragments: Vec::new() };
+            return Content {
+                height: available_cross.max(0.0),
+                fragments: Vec::new(),
+            };
         }
         let free_cross = available_cross - intrinsic_cross;
         let align_content = if style.align_content == Alignment::Normal {

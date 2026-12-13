@@ -396,10 +396,13 @@ fn bidi_properties_preserve_valid_values_across_invalid_writes() {
 
 #[test]
 fn element_scrolling_clamps_preserves_axes_and_coalesces_scroll_events() {
-    let mut page = ScriptPage::parse(r#"<!doctype html><body>
+    let mut page = ScriptPage::parse(
+        r#"<!doctype html><body>
         <div id="box" style="width:100px;height:80px;overflow:auto">
             <div id="content" style="width:300px;height:500px">item</div>
-        </div></body>"#, Limits::default());
+        </div></body>"#,
+        Limits::default(),
+    );
     assert_eq!(page.evaluate(r#"
         var box = document.getElementById("box");
         var content = document.getElementById("content");
@@ -416,13 +419,19 @@ fn element_scrolling_clamps_preserves_axes_and_coalesces_scroll_events() {
            document.scrollingElement === document.documentElement;
     "#).unwrap(), Value::Boolean(true));
     assert!(page.poll_timer());
-    assert_eq!(page.evaluate(r#"
+    assert_eq!(
+        page.evaluate(
+            r#"
         var count = events;
         box.scrollTop = 10000;
         var clamped = box.scrollTop === box.scrollHeight - box.clientHeight;
         box.scroll(-20, Infinity);
         count === 1 && clamped && box.scrollLeft === 0 && box.scrollTop === 0;
-    "#).unwrap(), Value::Boolean(true));
+    "#
+        )
+        .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
@@ -473,7 +482,8 @@ fn mouse_offsets_are_relative_to_the_targets_padding_edge_while_dispatching() {
 
 #[test]
 fn document_all_is_falsy_callable_and_live() {
-    check(r#"
+    check(
+        r#"
         let all = document.all;
         assert(all === document.all && all instanceof HTMLAllCollection, "identity");
         assert(!all && typeof all === "undefined" && all == null && all !== null, "legacy equality");
@@ -492,12 +502,14 @@ fn document_all_is_falsy_callable_and_live() {
         assert(all("group") === b && all.namedItem("group") === b, "single name");
         b.id = "0";
         assert(all[0] === document.documentElement && all.namedItem("0") === b, "numeric name");
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn removing_a_filter_candidate_preserves_the_returned_node() {
-    check(r#"
+    check(
+        r#"
         const root = document.createElement("div");
         const removed = root.appendChild(document.createElement("span"));
         const after = root.appendChild(document.createTextNode("next"));
@@ -510,17 +522,20 @@ fn removing_a_filter_candidate_preserves_the_returned_node() {
         const range = document.createRange();
         range.selectNode(after);
         assert(range.startOffset === 0 && range.endOffset === 1, "text sibling offset");
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn traversal_distinguishes_callback_functions_and_objects() {
-    check(r#"
+    check(
+        r#"
         const root = document.createElement('div');
         const child = root.appendChild(document.createTextNode('x'));
         const filter = { acceptNode() { return this === filter ? 1 : 2; } };
         function accept() { 'use strict'; return this === undefined ? 1 : 2; }
         assert(document.createTreeWalker(root, 4, accept).nextNode() === child, 'strict filter');
         assert(document.createNodeIterator(root, 4, filter).nextNode() === child, 'filter object');
-    "#);
+    "#,
+    );
 }

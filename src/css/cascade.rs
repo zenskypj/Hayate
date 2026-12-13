@@ -80,7 +80,7 @@ enum Source {
 impl PartialEq for Source {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Parsed(a), Self::Parsed(b)) => std::sync::Arc::ptr_eq(a,b),
+            (Self::Parsed(a), Self::Parsed(b)) => std::sync::Arc::ptr_eq(a, b),
             (Self::Text(a), Self::Text(b)) => a == b,
             _ => false,
         }
@@ -97,11 +97,20 @@ struct SheetInputs {
 }
 
 impl SheetInputs {
-    fn gather(document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> Self {
+    fn gather(
+        document: &Document,
+        viewport: Viewport,
+        resources: &crate::resources::Resources,
+    ) -> Self {
         Self::in_scope(document, Document::ROOT, viewport, resources)
     }
 
-    fn in_scope(document: &Document, root: NodeId, viewport: Viewport, resources: &crate::resources::Resources) -> Self {
+    fn in_scope(
+        document: &Document,
+        root: NodeId,
+        viewport: Viewport,
+        resources: &crate::resources::Resources,
+    ) -> Self {
         let mut sheets = Vec::new();
         let mut inline_container_units = false;
         if root == Document::ROOT {
@@ -110,12 +119,9 @@ impl SheetInputs {
             }
         }
         for (id, node) in document.walk(root) {
-            if !inline_container_units
-                && let Some(style) = node.attribute("style")
-            {
+            if !inline_container_units && let Some(style) = node.attribute("style") {
                 let style = style.to_ascii_lowercase();
-                inline_container_units =
-                    CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
+                inline_container_units = CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
             }
             if !matches!(node.name(), Some("style" | "link"))
                 || node.namespace() != Some(Namespace::Html)
@@ -153,7 +159,11 @@ impl SheetInputs {
                 _ => {}
             }
         }
-        for &node in document.adopted_style_sheets.iter().filter(|_| root == Document::ROOT) {
+        for &node in document
+            .adopted_style_sheets
+            .iter()
+            .filter(|_| root == Document::ROOT)
+        {
             let (media, disabled) = &document.constructed_stylesheets[&node];
             if !disabled
                 && media.as_deref().is_none_or(|media| {
@@ -179,7 +189,8 @@ impl SheetInputs {
             web_font_context: self.font_context,
             has_container_queries: self.inline_container_units,
             share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
-            trace: std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some(),
+            trace: std::env::var_os("KAZE_TRACE").is_some()
+                || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some(),
             ..Cascade::default()
         };
         for sheet in &self.sheets {
@@ -207,27 +218,38 @@ pub(crate) struct ShadowStyles {
 }
 
 impl ShadowStyles {
-    pub fn new(document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> Option<Self> {
+    pub fn new(
+        document: &Document,
+        viewport: Viewport,
+        resources: &crate::resources::Resources,
+    ) -> Option<Self> {
         let (flat, scopes) = document.flat_tree()?;
         let mut sheets = HashMap::new();
         let mut compiled: Vec<(SheetInputs, Rc<Cascade>)> = Vec::new();
         for (node, _) in flat.walk(Document::ROOT) {
-            let Some(root) = document.shadow_root(node) else { continue; };
-            let inputs = SheetInputs::in_scope(document, root, viewport, resources);
-            let sheet = if let Some((_, sheet)) = compiled.iter().find(|(entry, _)| *entry == inputs) {
-                Rc::clone(sheet)
-            } else {
-                let mut sheet = inputs.build();
-                sheet.add_user_agent_css(USER_AGENT_CSS);
-                let sheet = Rc::new(sheet);
-                if compiled.len() < 64 {
-                    compiled.push((inputs, Rc::clone(&sheet)));
-                }
-                sheet
+            let Some(root) = document.shadow_root(node) else {
+                continue;
             };
+            let inputs = SheetInputs::in_scope(document, root, viewport, resources);
+            let sheet =
+                if let Some((_, sheet)) = compiled.iter().find(|(entry, _)| *entry == inputs) {
+                    Rc::clone(sheet)
+                } else {
+                    let mut sheet = inputs.build();
+                    sheet.add_user_agent_css(USER_AGENT_CSS);
+                    let sheet = Rc::new(sheet);
+                    if compiled.len() < 64 {
+                        compiled.push((inputs, Rc::clone(&sheet)));
+                    }
+                    sheet
+                };
             sheets.insert(root, sheet);
         }
-        Some(Self { document: flat, scopes, sheets })
+        Some(Self {
+            document: flat,
+            scopes,
+            sheets,
+        })
     }
 
     pub fn scope(&self, node: NodeId) -> Option<&Cascade> {
@@ -235,7 +257,9 @@ impl ShadowStyles {
     }
 
     pub fn host(&self, document: &Document, node: NodeId) -> Option<&Cascade> {
-        self.sheets.get(&document.shadow_root(node)?).map(Rc::as_ref)
+        self.sheets
+            .get(&document.shadow_root(node)?)
+            .map(Rc::as_ref)
     }
 }
 
@@ -246,7 +270,12 @@ impl ShadowStyles {
 pub(crate) struct LayoutCascade(Option<(SheetInputs, Cascade)>);
 
 impl LayoutCascade {
-    pub(crate) fn prepare(&mut self, document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> &mut Cascade {
+    pub(crate) fn prepare(
+        &mut self,
+        document: &Document,
+        viewport: Viewport,
+        resources: &crate::resources::Resources,
+    ) -> &mut Cascade {
         let next = SheetInputs::gather(document, viewport, resources);
         if self.0.as_ref().is_none_or(|(old, _)| *old != next) {
             let mut cascade = next.build();
@@ -863,15 +892,23 @@ impl Cascade {
     }
 
     pub(super) fn with_host_rules<'a>(
-        &'a self, host: &'a Cascade, document: &Document, node: NodeId, forms: Option<&FormState>,
+        &'a self,
+        host: &'a Cascade,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
     ) -> Vec<Entry<'a>> {
         let mut entries = self.ordered(document, node, forms);
         let mut shadow = host.ordered_in_scope(document, node, forms, None, true);
         // Encapsulation order reverses for important declarations.
         let normal = shadow.partition_point(|entry| !entry.declaration.important);
-        let after_ua = entries.partition_point(|entry| matches!(entry.origin, Origin::UserAgent) && !entry.declaration.important);
+        let after_ua = entries.partition_point(|entry| {
+            matches!(entry.origin, Origin::UserAgent) && !entry.declaration.important
+        });
         entries.splice(after_ua..after_ua, shadow.drain(..normal));
-        let before_ua_important = entries.partition_point(|entry| !matches!(entry.origin, Origin::UserAgent) || !entry.declaration.important);
+        let before_ua_important = entries.partition_point(|entry| {
+            !matches!(entry.origin, Origin::UserAgent) || !entry.declaration.important
+        });
         entries.splice(before_ua_important..before_ua_important, shadow);
         entries
     }
@@ -892,7 +929,10 @@ impl Cascade {
         let element = document.node(node);
         let svg_viewport =
             element.namespace() == Some(Namespace::Svg) && element.name() == Some("svg");
-        if !host && pseudo.is_none() && (element.namespace() == Some(Namespace::Html) || svg_viewport) {
+        if !host
+            && pseudo.is_none()
+            && (element.namespace() == Some(Namespace::Html) || svg_viewport)
+        {
             let tag = element.name().unwrap_or_default();
             let mut hint = |name: &str, value: &str| {
                 if let Some(declaration) = super::parse_inline_declaration(name, value.trim()) {
@@ -1091,7 +1131,8 @@ impl Cascade {
             MATCH_NANOS
                 .with(|nanos| nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3));
         }
-        if !host && pseudo.is_none()
+        if !host
+            && pseudo.is_none()
             && let Some(inline) = document.node(node).attribute("style")
         {
             candidates.extend(

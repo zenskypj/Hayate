@@ -28,7 +28,8 @@ fn frame_load_timeout(parent: &Url, source: &Source, inert: bool) -> Duration {
     // Script-created same-origin documents can load a dependency graph.
     // Use the ordinary document deadline for that network work.
     // The caller's overall deadline and JS task budgets remain independent.
-    if !inert && matches!(source, Source::Url(url)
+    if !inert
+        && matches!(source, Source::Url(url)
         if matches!(url.scheme(), "http" | "https") && url.origin() == parent.origin())
     {
         FRAME_DOCUMENT_TIMEOUT
@@ -432,7 +433,12 @@ impl Page {
     /// Collect child console output for developer tools.
     pub fn take_embedded_output(&mut self) -> Vec<String> {
         let mut output = Vec::new();
-        for page in self.inline_frames.slots.values().filter_map(|slot| slot.page.as_ref()) {
+        for page in self
+            .inline_frames
+            .slots
+            .values()
+            .filter_map(|slot| slot.page.as_ref())
+        {
             let mut page = page.borrow_mut();
             output.extend(page.document.take_output());
             output.extend(page.take_embedded_output());
@@ -857,9 +863,18 @@ mod tests {
         let parent = Url::parse("https://example.org/page").unwrap();
         let local = Source::Url(parent.join("frame").unwrap());
         let remote = Source::Url(Url::parse("https://example.org:8443/frame").unwrap());
-        assert_eq!(frame_load_timeout(&parent, &local, false), FRAME_DOCUMENT_TIMEOUT);
-        assert_eq!(frame_load_timeout(&parent, &local, true), FRAME_LOAD_TIMEOUT);
-        assert_eq!(frame_load_timeout(&parent, &remote, false), FRAME_LOAD_TIMEOUT);
+        assert_eq!(
+            frame_load_timeout(&parent, &local, false),
+            FRAME_DOCUMENT_TIMEOUT
+        );
+        assert_eq!(
+            frame_load_timeout(&parent, &local, true),
+            FRAME_LOAD_TIMEOUT
+        );
+        assert_eq!(
+            frame_load_timeout(&parent, &remote, false),
+            FRAME_LOAD_TIMEOUT
+        );
     }
 
     #[test]

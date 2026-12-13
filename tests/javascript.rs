@@ -5177,7 +5177,9 @@ fn wasm_module_reflection_respects_binary_order_and_copies_custom_data() {
 #[test]
 fn date_calendar_updates_preserve_wall_time_and_coercion_order() {
     let mut realm = Realm::new(Limits::default());
-    let result = realm.evaluate(r#"
+    let result = realm
+        .evaluate(
+            r#"
         const d = new Date("2024-03-31T01:02:03.456Z");
         d.setUTCMonth(-1);
         const rollover = d.toISOString() === "2023-12-31T01:02:03.456Z";
@@ -5199,14 +5201,19 @@ fn date_calendar_updates_preserve_wall_time_and_coercion_order() {
             epoch.setUTCFullYear(1970) === 0 && Date.parse(epoch.toString()) === 0 &&
             Date.parse(epoch.toUTCString()) === 0 && epoch.toUTCString === epoch.toGMTString &&
             d.toTemporalInstant().epochMilliseconds === d.getTime();
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
 
 #[test]
 fn default_initializers_infer_names_only_for_anonymous_definitions() {
     let mut realm = Realm::new(Limits::default());
-    assert_eq!(realm.evaluate(r#"
+    assert_eq!(
+        realm
+            .evaluate(
+                r#"
         const [arrow = () => 1, cls = class { static label = this.name }] = [];
         const {source: gen = function*(){}, fn = function explicit(){}} = {};
         let assigned;
@@ -5219,12 +5226,17 @@ fn default_initializers_infer_names_only_for_anonymous_definitions() {
         arrow.name === 'arrow' && cls.label === 'cls' && gen.name === 'gen' &&
             fn.name === 'explicit' && assigned.name === 'assigned' &&
             fallback.name === 'fallback' && alias.name === '' && f() === 'arg'
-    "#).unwrap(), Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn async_yield_star_forwards_arguments_and_awaits_iterator_values() {
-    let mut page = ScriptPage::parse(r#"<script>
+    let mut page = ScriptPage::parse(
+        r#"<script>
         async function* inner() { const x = yield 1; return x; }
         async function* outer() {
             yield* [Promise.resolve(0)];
@@ -5236,28 +5248,34 @@ fn async_yield_star_forwards_arguments_and_awaits_iterator_values() {
         const it = outer();
         Promise.all([it.next(), it.next(), it.next(42), it.next(), it.next()])
             .then(results => console.log(results.map(r => r.done ? 'end' : r.value).join(',')));
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(page.take_output(), ["0,1,42,TypeError,end"]);
 }
 
 #[test]
 fn history_scroll_restoration_is_a_writable_enum() {
-    let mut page = ScriptPage::parse(r#"<script>
+    let mut page = ScriptPage::parse(
+        r#"<script>
         'use strict';
         history.scrollRestoration = 'manual';
         history.scrollRestoration = 'AUTO';
         console.log(history.scrollRestoration, 'set scrollRestoration' in history);
         history.scrollRestoration = 'auto';
         console.log(history.scrollRestoration);
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(page.take_output(), ["manual false", "auto"]);
 }
 
 #[test]
 fn window_error_events_preserve_thrown_values_and_allow_cancellation() {
-    let mut page = ScriptPage::parse(r#"<script>
+    let mut page = ScriptPage::parse(
+        r#"<script>
         const token = {};
         window.addEventListener('error', event => {
             console.log(event.isTrusted, event.cancelable, event.error === token, event.error === null);
@@ -5268,16 +5286,24 @@ fn window_error_events_preserve_thrown_values_and_allow_cancellation() {
         const div = document.createElement('div');
         div.addEventListener('click', () => { throw null; });
         div.dispatchEvent(new Event('click'));
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
-    assert_eq!(page.take_output(), ["true true true false", "true true false true"]);
+    assert_eq!(
+        page.take_output(),
+        ["true true true false", "true true false true"]
+    );
 }
 
 #[test]
 fn invalid_body_onerror_clears_the_previous_handler() {
-    let mut page = ScriptPage::parse(r#"<head><script>
+    let mut page = ScriptPage::parse(
+        r#"<head><script>
         window.onerror = () => { console.log('old'); return true; };
-    </script></head><body onerror="{"><script>throw 123;</script>"#, Limits::default());
+    </script></head><body onerror="{"><script>throw 123;</script>"#,
+        Limits::default(),
+    );
     assert_eq!(page.errors().len(), 1);
     assert!(page.take_output().is_empty());
 }
@@ -5296,7 +5322,10 @@ fn lexical_redeclaration_is_an_early_error_even_in_unexecuted_code() {
 
 #[test]
 fn for_in_visits_accessor_keys_once_and_respects_hidden_shadows() {
-    assert_eq!(Realm::new(Limits::default()).evaluate(r#"
+    assert_eq!(
+        Realm::new(Limits::default())
+            .evaluate(
+                r#"
         const proto = { visible: 1, hidden: 2 };
         const obj = Object.create(proto);
         Object.defineProperty(obj, 'visible', { enumerable: true, get() { throw 0; } });
@@ -5304,12 +5333,17 @@ fn for_in_visits_accessor_keys_once_and_respects_hidden_shadows() {
         const keys = [];
         for (const k in obj) keys.push(k);
         keys.join(',') === 'visible'
-    "#).unwrap(), Value::Boolean(true));
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn array_from_async_observes_async_iterator_values_and_closes_on_mapping_failure() {
-    let mut page = ScriptPage::parse(r#"<script>
+    let mut page = ScriptPage::parse(
+        r#"<script>
         async function check() {
             const token = Promise.resolve(9);
             let closed = 0;
@@ -5334,14 +5368,17 @@ fn array_from_async_observes_async_iterator_values_and_closes_on_mapping_failure
             console.log((await Array.fromAsync({length: 1, 0: token}))[0]);
         }
         check().catch(e => console.log(e));
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(page.take_output(), ["true", "true", "42 1", "9,2", "9"]);
 }
 
 #[test]
 fn queued_async_generator_abrupt_completions_delegate_and_run_finally() {
-    let mut page = ScriptPage::parse(r#"<script>
+    let mut page = ScriptPage::parse(
+        r#"<script>
         async function* outer(it) {
             try { yield* it; } finally { console.log('cleanup'); }
             yield 'after';
@@ -5365,16 +5402,27 @@ fn queued_async_generator_abrupt_completions_delegate_and_run_finally() {
             try { await third.throw(8); } catch (error) { console.log(error); }
         }
         check().catch(e => console.log(e));
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
-    assert_eq!(page.take_output(), [
-        "cleanup", "1/false,2/false,4/true,5/true", "cleanup", "TypeError", "true", "8"
-    ]);
+    assert_eq!(
+        page.take_output(),
+        [
+            "cleanup",
+            "1/false,2/false,4/true,5/true",
+            "cleanup",
+            "TypeError",
+            "true",
+            "8"
+        ]
+    );
 }
 
 #[test]
 fn dom_collection_presence_tracks_live_indices_without_own_length() {
-    let mut page = ScriptPage::parse(r#"<body><div id="root"><b></b></div><script>
+    let mut page = ScriptPage::parse(
+        r#"<body><div id="root"><b></b></div><script>
         const root = document.getElementById('root');
         const live = root.children, snapshot = root.querySelectorAll('b');
         for (const list of [live, snapshot]) {
@@ -5383,16 +5431,24 @@ fn dom_collection_presence_tracks_live_indices_without_own_length() {
         }
         root.removeChild(root.firstChild);
         console.log(0 in live, 0 in snapshot);
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
-    assert_eq!(page.take_output(), [
-        "true true true false 0", "true true true false 0", "false true"
-    ]);
+    assert_eq!(
+        page.take_output(),
+        [
+            "true true true false 0",
+            "true true true false 0",
+            "false true"
+        ]
+    );
 }
 
 #[test]
 fn inserted_inline_scripts_see_all_siblings_and_skip_disconnected_candidates() {
-    let mut page = ScriptPage::parse(r#"<body><script>
+    let mut page = ScriptPage::parse(
+        r#"<body><script>
         const outer = document.currentScript;
         const first = document.createElement('script');
         const second = document.createElement('script');
@@ -5403,7 +5459,9 @@ fn inserted_inline_scripts_see_all_siblings_and_skip_disconnected_candidates() {
         console.log('before');
         document.body.append(fragment);
         console.log('after', document.currentScript === outer);
-    </script>"#, Limits::default());
+    </script>"#,
+        Limits::default(),
+    );
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(page.take_output(), ["before", "true true", "after true"]);
 }

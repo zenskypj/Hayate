@@ -372,7 +372,9 @@ impl Realm {
         ] {
             params.push(Value::Object(self.object(ObjectKind::Native(native))?));
         }
-        params.push(Value::Object(self.intrinsics.error_constructors["TypeError"]));
+        params.push(Value::Object(
+            self.intrinsics.error_constructors["TypeError"],
+        ));
         self.call(helper, Value::Undefined, params)
     }
 
@@ -408,7 +410,10 @@ impl Realm {
             (Value::Undefined, Value::Undefined)
         };
         self.array_from_values(vec![
-            Value::Object(output), Value::Number(length as f64), iterator, next,
+            Value::Object(output),
+            Value::Number(length as f64),
+            iterator,
+            next,
             Value::Boolean(asynchronous),
         ])
     }
@@ -453,7 +458,10 @@ impl Realm {
         let length = if iterable {
             let mut index = 0;
             let mut iterator = self.iterate_with_method(input, method)?;
-            if intrinsic && mapper == Value::Undefined && let Some(values) = iterator.dense_values(self)? {
+            if intrinsic
+                && mapper == Value::Undefined
+                && let Some(values) = iterator.dense_values(self)?
+            {
                 self.populate_array(array, values.into_iter())?;
                 return Ok(Value::Object(array));
             }
@@ -1148,8 +1156,11 @@ pub(super) fn stable_sort(
 }
 
 fn index_key(index: i64) -> PropertyKey {
-    if let Ok(index) = usize::try_from(index) { PropertyKey::index(index) }
-    else { index.to_string().as_str().into() }
+    if let Ok(index) = usize::try_from(index) {
+        PropertyKey::index(index)
+    } else {
+        index.to_string().as_str().into()
+    }
 }
 
 fn integer_or_zero(number: f64) -> f64 {

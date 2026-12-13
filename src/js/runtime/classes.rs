@@ -114,7 +114,11 @@ impl Realm {
         inferred: &str,
     ) -> RuntimeResult<Value> {
         let scope = self.class_scope(outer, class)?;
-        let parent = class.heritage.as_ref().map(|base| self.eval(scope, base)).transpose()?;
+        let parent = class
+            .heritage
+            .as_ref()
+            .map(|base| self.eval(scope, base))
+            .transpose()?;
         self.finish_class(scope, class, inferred, parent)
     }
 
@@ -576,8 +580,15 @@ impl Realm {
         name: PrivateName,
         element: PrivateElement,
     ) -> RuntimeResult<()> {
-        if matches!(self.objects[object.0].kind, ObjectKind::ModuleNamespace { .. }) {
-            return Err(Error::new(ErrorKind::Type, "private elements are forbidden on module namespaces").into());
+        if matches!(
+            self.objects[object.0].kind,
+            ObjectKind::ModuleNamespace { .. }
+        ) {
+            return Err(Error::new(
+                ErrorKind::Type,
+                "private elements are forbidden on module namespaces",
+            )
+            .into());
         }
         self.allocate()?;
         use std::collections::hash_map::Entry;

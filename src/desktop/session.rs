@@ -438,7 +438,10 @@ impl Drop for Actions {
 
 impl Actions {
     pub(super) fn new(sender: mpsc::Sender<Command>) -> Self {
-        Self { sender, input: Arc::default() }
+        Self {
+            sender,
+            input: Arc::default(),
+        }
     }
 
     pub(super) fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
@@ -460,13 +463,22 @@ impl Command {
         input: &'a crate::js::input::PendingInput,
     ) -> Option<&'a std::sync::atomic::AtomicUsize> {
         match self {
-            Self::Navigate { action: Action::Back | Action::Forward, .. } => Some(&input.interaction),
+            Self::Navigate {
+                action: Action::Back | Action::Forward,
+                ..
+            } => Some(&input.interaction),
             Self::Navigate { .. } | Self::Stop(_) => Some(&input.navigation),
-            Self::Click { .. } | Self::Scroll { .. } | Self::Keyboard { .. }
+            Self::Click { .. }
+            | Self::Scroll { .. }
+            | Self::Keyboard { .. }
             | Self::ViewportOffset { .. }
-            | Self::Choose { .. } | Self::Commit { .. } | Self::ContextMenu { .. }
-            | Self::BeginSelection { .. } | Self::ExtendSelection { .. }
-            | Self::ReleaseScrollbar | Self::SelectText { .. } => Some(&input.interaction),
+            | Self::Choose { .. }
+            | Self::Commit { .. }
+            | Self::ContextMenu { .. }
+            | Self::BeginSelection { .. }
+            | Self::ExtendSelection { .. }
+            | Self::ReleaseScrollbar
+            | Self::SelectText { .. } => Some(&input.interaction),
             _ => None,
         }
     }
@@ -524,9 +536,10 @@ pub(super) fn start(
                                 continue;
                             }
                             // Coalesce only adjacent resizes, never across a click or navigation.
-                            if matches!((&pending, &command),
-                                (Command::Resize { .. }, Command::Resize { .. }))
-                            {
+                            if matches!(
+                                (&pending, &command),
+                                (Command::Resize { .. }, Command::Resize { .. })
+                            ) {
                                 pending = command;
                                 continue;
                             }
@@ -567,8 +580,11 @@ pub(super) fn start(
 
 impl Session {
     fn decoration_deadline(&self) -> Option<Instant> {
-        self.paint_animation.then_some(self.last_image_frame).flatten()
-            .zip(self.refresh_period).map(|(last, period)| last + period)
+        self.paint_animation
+            .then_some(self.last_image_frame)
+            .flatten()
+            .zip(self.refresh_period)
+            .map(|(last, period)| last + period)
     }
 
     fn next_script_poll(&self) -> Option<Duration> {
@@ -577,7 +593,8 @@ impl Session {
         }
         let page = self.page.as_ref()?;
         [
-            self.trim_at.map(|at| at.saturating_duration_since(Instant::now())),
+            self.trim_at
+                .map(|at| at.saturating_duration_since(Instant::now())),
             page.has_history_changes().then_some(Duration::ZERO),
             self.initial_script_navigation.then_some(Duration::ZERO),
             page.has_pending_fetch()
@@ -591,9 +608,12 @@ impl Session {
                 .then_some(Duration::ZERO),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
-            self.decoration_deadline().map(|next| next.saturating_duration_since(Instant::now())),
+            self.decoration_deadline()
+                .map(|next| next.saturating_duration_since(Instant::now())),
             page.animation_frame_delay().map(|delay| {
-                self.next_layout.map_or(delay, |next| delay.max(next.saturating_duration_since(Instant::now())))
+                self.next_layout.map_or(delay, |next| {
+                    delay.max(next.saturating_duration_since(Instant::now()))
+                })
             }),
             self.last_image_frame
                 .and_then(|painted| page.next_image_frame(painted))
@@ -620,8 +640,11 @@ impl Session {
         }
         self.trim_at = None;
         let Some(page) = &mut self.page else { return };
-        if self.loading || self.frozen || crate::js::input::pending()
-            || page.has_pending_images() || page.has_pending_fetch()
+        if self.loading
+            || self.frozen
+            || crate::js::input::pending()
+            || page.has_pending_images()
+            || page.has_pending_fetch()
         {
             self.trim_at = Some(Instant::now() + Duration::from_secs(2));
             return;
@@ -651,14 +674,17 @@ impl Session {
             return;
         }
         self.last_page_turn = started;
-        let decoration_due = self.decoration_deadline().is_some_and(|time| time <= started);
+        let decoration_due = self
+            .decoration_deadline()
+            .is_some_and(|time| time <= started);
         let Some(page) = &mut self.page else { return };
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO)
             && self.next_layout.is_none_or(|next| next <= started);
-        let image_due = decoration_due || self
-            .last_image_frame
-            .and_then(|painted| page.next_image_frame(painted))
-            .is_some_and(|next| next <= Instant::now());
+        let image_due = decoration_due
+            || self
+                .last_image_frame
+                .and_then(|painted| page.next_image_frame(painted))
+                .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished, painted) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
         if !crate::js::input::pending() {
@@ -671,16 +697,19 @@ impl Session {
         for index in 0..8 {
             let reserved = index == 0 && input_waiting;
             if crate::js::input::cancelled()
-                || (!reserved && (crate::js::input::pending()
-                    || started.elapsed() >= Duration::from_millis(4)))
+                || (!reserved
+                    && (crate::js::input::pending()
+                        || started.elapsed() >= Duration::from_millis(4)))
                 || !page.scripts().poll_timer()
             {
                 break;
             }
         }
-        changed |= page.scripts().visual_revision() != revision || page.scripts().needs_script_resources();
+        changed |=
+            page.scripts().visual_revision() != revision || page.scripts().needs_script_resources();
         if changed {
-            self.script_redraw.get_or_insert(self.next_layout.unwrap_or(started));
+            self.script_redraw
+                .get_or_insert(self.next_layout.unwrap_or(started));
         }
         self.poll_history();
         let now = Instant::now();
@@ -1109,8 +1138,8 @@ impl Session {
                 }
             }
             Command::RefreshPeriod(micros) => {
-                session.refresh_period = (micros != 0)
-                    .then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
+                session.refresh_period =
+                    (micros != 0).then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
             }
             Command::Resize {
                 viewport,
@@ -1668,7 +1697,10 @@ impl Session {
                     self.emit(None, None, true);
                     return;
                 };
-                (self.history[index].url.clone(), HistoryAction::Select(index))
+                (
+                    self.history[index].url.clone(),
+                    HistoryAction::Select(index),
+                )
             }
             Action::Reload | Action::ReloadUncached => {
                 let Some(entry) = self.history.get(self.current) else {
@@ -2152,7 +2184,11 @@ impl Session {
                 .map_or(0.0, |range| range[0]);
             if travel > 0.0 && maximum > 0.0 {
                 let scale = maximum / travel;
-                let current = self.page.as_ref().map(|page| page.element_scroll(bar.node)).unwrap_or_default();
+                let current = self
+                    .page
+                    .as_ref()
+                    .map(|page| page.element_scroll(bar.node))
+                    .unwrap_or_default();
                 let offset = if (bar.thumb.x..=bar.thumb.right()).contains(&bar.x) {
                     current[0]
                 } else {
@@ -2493,7 +2529,11 @@ impl Session {
                 && x.is_finite()
                 && let Some(range) = self.scroll_regions.get(&drag.node)
             {
-                let current = self.page.as_ref().map(|page| page.element_scroll(drag.node)).unwrap_or_default();
+                let current = self
+                    .page
+                    .as_ref()
+                    .map(|page| page.element_scroll(drag.node))
+                    .unwrap_or_default();
                 let offset =
                     (drag.start_offset + (x - drag.start_x) * drag.scale).clamp(0.0, range[0]);
                 self.scroll_region_to(drag.node, [offset, current[1]], (x, y), false);
@@ -2990,7 +3030,8 @@ impl Session {
                 crate::desktop::dpi::page(self.zoom),
             );
             if retry {
-                self.script_redraw.get_or_insert(Instant::now() + Duration::from_millis(17));
+                self.script_redraw
+                    .get_or_insert(Instant::now() + Duration::from_millis(17));
             }
             self.scroll_regions = layout.scroll_regions().collect();
             if let Some(top) = page.scripts().take_viewport_scroll() {
@@ -3478,7 +3519,10 @@ mod history_tests {
         session.paint_animation = true;
         for micros in [16_667, 8_333] {
             session.handle(Command::RefreshPeriod(micros));
-            assert_eq!(session.decoration_deadline(), Some(last + Duration::from_micros(micros)));
+            assert_eq!(
+                session.decoration_deadline(),
+                Some(last + Duration::from_micros(micros))
+            );
         }
         session.handle(Command::RefreshPeriod(0));
         assert_eq!(session.decoration_deadline(), None);
@@ -3622,7 +3666,11 @@ mod history_tests {
             })
             .unwrap();
         let scrolled = wait(&|v| v.scroll_delta == 40.0);
-        eprintln!("scroll reply after {:?}, title {:?}", started.elapsed(), scrolled.title);
+        eprintln!(
+            "scroll reply after {:?}, title {:?}",
+            started.elapsed(),
+            scrolled.title
+        );
         assert_eq!(scrolled.title, "checkpoint");
         actions
             .send(Command::Click {
@@ -3664,7 +3712,10 @@ mod history_tests {
             (Action::Back, Action::Forward, 2),
         ] {
             session.handle(Command::Navigate {
-                action, version: 5, scroll: 0.0, cancel: Arc::new(AtomicBool::new(true)),
+                action,
+                version: 5,
+                scroll: 0.0,
+                cancel: Arc::new(AtomicBool::new(true)),
             });
             session.navigate(second, 0.0, &cancel);
             assert_eq!(session.current, expected);

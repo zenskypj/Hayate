@@ -440,7 +440,11 @@ impl Realm {
         }
     }
 
-    pub(super) fn wasm_compile(&mut self, constructor: ObjectId, bytes: &[u8]) -> RuntimeResult<Value> {
+    pub(super) fn wasm_compile(
+        &mut self,
+        constructor: ObjectId,
+        bytes: &[u8],
+    ) -> RuntimeResult<Value> {
         let module = Module::new(self.wasm_store().engine(), bytes)
             .map_err(|error| Error::new(ErrorKind::WasmCompile, error.to_string()))?;
         use wasmparser::{ExternalKind, Parser, Payload, TypeRef};

@@ -115,7 +115,9 @@ fn main() {
     hayate::fonts::initialize();
     let mut args = std::env::args().skip(1);
     let Some(url) = args.next() else {
-        eprintln!("Usage: speedometer 'URL?startAutomatically&iterationCount=1' [timeout_seconds] [callback_seconds]");
+        eprintln!(
+            "Usage: speedometer 'URL?startAutomatically&iterationCount=1' [timeout_seconds] [callback_seconds]"
+        );
         std::process::exit(2);
     };
     let seconds = args
@@ -129,7 +131,14 @@ fn main() {
     }
     let result = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || run(&url, Duration::from_secs(seconds), Duration::from_secs(callback)).map_err(|err| err.to_string()))
+        .spawn(move || {
+            run(
+                &url,
+                Duration::from_secs(seconds),
+                Duration::from_secs(callback),
+            )
+            .map_err(|err| err.to_string())
+        })
         .unwrap()
         .join()
         .unwrap();

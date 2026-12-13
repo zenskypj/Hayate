@@ -379,7 +379,9 @@ impl Realm {
         }
         let receiver = match receiver {
             Value::Undefined | Value::Null => ObjectId::GLOBAL,
-            Value::Object(id) if id == ObjectId::GLOBAL || self.windows.references.contains_key(&id) => {
+            Value::Object(id)
+                if id == ObjectId::GLOBAL || self.windows.references.contains_key(&id) =>
+            {
                 id
             }
             _ => return Err(Error::new(ErrorKind::Type, "Window receiver required").into()),

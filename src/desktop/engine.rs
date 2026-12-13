@@ -42,7 +42,11 @@ pub(super) fn tracing() -> bool {
 }
 
 fn timestamp() -> i64 {
-    if tracing() { unsafe { super::gtk::g_get_monotonic_time() } } else { 0 }
+    if tracing() {
+        unsafe { super::gtk::g_get_monotonic_time() }
+    } else {
+        0
+    }
 }
 
 pub(super) fn trace(event: &str, pid: u32, sequence: u64, bytes: usize) {
@@ -58,14 +62,19 @@ const MAX_DOWNLOADS: usize = 16;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Request {
-    StopScript { tab: u64, serial: u64 },
+    StopScript {
+        tab: u64,
+        serial: u64,
+    },
     Open {
         tab: u64,
         zoom: u16,
         #[serde(default)]
         rtc_loopback_origin: Option<String>,
     },
-    ReleasePaint { tab: u64 },
+    ReleasePaint {
+        tab: u64,
+    },
     Close {
         tab: u64,
     },
@@ -103,7 +112,10 @@ enum Request {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Reply {
-    SlowScript { tab: u64, serial: u64 },
+    SlowScript {
+        tab: u64,
+        serial: u64,
+    },
     Storage {
         id: u64,
         origin: String,
@@ -241,7 +253,9 @@ fn read_view(input: &mut impl Read) -> io::Result<Option<IncomingView>> {
     let height = i32::from_le_bytes(header[20..24].try_into().unwrap());
     let top = f64::from_bits(number(24));
     let full = tile_size(width, height, top)?;
-    let damage = (size == PATCH).then(|| Damage::read(input, sequence)).transpose()?;
+    let damage = (size == PATCH)
+        .then(|| Damage::read(input, sequence))
+        .transpose()?;
     let size = match damage {
         Some(rect) => rect.size(width, height)?,
         None => full,
@@ -249,7 +263,9 @@ fn read_view(input: &mut impl Read) -> io::Result<Option<IncomingView>> {
     let mut pixels = Vec::new();
     // Read only this packet into spare capacity. A spare byte lets
     // read_to_end probe EOF without growing the full viewport buffer.
-    pixels.try_reserve_exact(size + 1).map_err(io::Error::other)?;
+    pixels
+        .try_reserve_exact(size + 1)
+        .map_err(io::Error::other)?;
     input.take(size as u64).read_to_end(&mut pixels)?;
     if pixels.len() != size {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -311,7 +327,13 @@ fn write_view_tile(
 
 enum IncomingView {
     Json(Reply),
-    Paint { tab: u64, sequence: u64, tile: Tile, times: [u64; 2], damage: Option<Damage> },
+    Paint {
+        tab: u64,
+        sequence: u64,
+        tile: Tile,
+        times: [u64; 2],
+        damage: Option<Damage>,
+    },
 }
 
 #[derive(Default)]
@@ -467,7 +489,10 @@ impl Client {
             // Avoid retaining large transient layout and pixel buffers in
             // per-thread glibc arenas. Respect explicit allocator tuning.
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            for (key, value) in [("MALLOC_ARENA_MAX", "2"), ("MALLOC_MMAP_THRESHOLD_", "131072")] {
+            for (key, value) in [
+                ("MALLOC_ARENA_MAX", "2"),
+                ("MALLOC_MMAP_THRESHOLD_", "131072"),
+            ] {
                 if std::env::var_os(key).is_none() {
                     process.env(key, value);
                 }
@@ -544,8 +569,13 @@ impl Client {
                                     eprintln!("paint {} {pid} {sequence} raster {size}", times[0]);
                                     let ready = times[1] as i64;
                                     let allocated = if ready < 0 { 0 } else { size };
-                                    eprintln!("paint {} {pid} {sequence} ready {allocated}", ready.unsigned_abs());
-                                    let bytes = tile.pixels.len() + 52 + damage.map_or(0, |_| damage::HEADER);
+                                    eprintln!(
+                                        "paint {} {pid} {sequence} ready {allocated}",
+                                        ready.unsigned_abs()
+                                    );
+                                    let bytes = tile.pixels.len()
+                                        + 52
+                                        + damage.map_or(0, |_| damage::HEADER);
                                     trace("receive", pid, sequence, bytes);
                                 }
                                 deliver_paint(&receiver, tab, sequence, Ok((tile, damage)));
@@ -681,7 +711,11 @@ impl Tab {
     }
 
     pub(super) fn paint(&self, request: PaintRequest) -> io::Result<()> {
-        self.connection.mail.lock().map_err(|_| unavailable())?.pending = Some((self.tab, request));
+        self.connection
+            .mail
+            .lock()
+            .map_err(|_| unavailable())?
+            .pending = Some((self.tab, request));
         self.connection.send(Request::Paint {
             tab: self.tab,
             request,
@@ -689,18 +723,26 @@ impl Tab {
     }
 
     pub(super) fn take_frame_ready(&self) -> bool {
-        self.connection.mail.try_lock().is_ok_and(|mut mail| std::mem::take(&mut mail.frame_ready))
+        self.connection
+            .mail
+            .try_lock()
+            .is_ok_and(|mut mail| std::mem::take(&mut mail.frame_ready))
     }
 
     pub(super) fn release_paint(&self) {
         if let Ok(mut mail) = self.connection.mail.lock() {
             mail.pending = None;
         }
-        let _ = self.connection.send(Request::ReleasePaint { tab: self.tab });
+        let _ = self
+            .connection
+            .send(Request::ReleasePaint { tab: self.tab });
     }
 
     pub(super) fn stop_script(&self, serial: u64) {
-        let _ = self.connection.send(Request::StopScript { tab: self.tab, serial });
+        let _ = self.connection.send(Request::StopScript {
+            tab: self.tab,
+            serial,
+        });
     }
 
     pub(super) fn cancel(&self) {
@@ -742,12 +784,19 @@ fn deliver_paint(
     sequence: u64,
     tile: Result<(Tile, Option<Damage>), String>,
 ) {
-    let Ok(mut mail) = connection.mail.lock() else { return };
-    let Some(request) = mail.take_paint(tab, sequence) else { return };
+    let Ok(mut mail) = connection.mail.lock() else {
+        return;
+    };
+    let Some(request) = mail.take_paint(tab, sequence) else {
+        return;
+    };
     mail.frame_ready = true;
-    let Some(sender) = mail.tabs.get(&tab) else { return };
+    let Some(sender) = mail.tabs.get(&tab) else {
+        return;
+    };
     if let Ok((tile, damage)) = &tile
-        && (tile.width != request.width || tile.height != request.height
+        && (tile.width != request.width
+            || tile.height != request.height
             || tile.top.to_bits() != request.top.to_bits()
             || damage.is_some_and(|rect| rect.base != request.base))
     {
@@ -1232,10 +1281,19 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                             let sent = match tile {
                                 Ok(tile) => {
                                     let damage = cache.compare(&request, &tile);
-                                    let sent = paint_output.lock().map_err(|_| unavailable())
-                                        .and_then(|mut output| write_view_tile(
-                                            &mut *output, tab, request.sequence, &tile, times, damage,
-                                        ));
+                                    let sent = paint_output
+                                        .lock()
+                                        .map_err(|_| unavailable())
+                                        .and_then(|mut output| {
+                                            write_view_tile(
+                                                &mut *output,
+                                                tab,
+                                                request.sequence,
+                                                &tile,
+                                                times,
+                                                damage,
+                                            )
+                                        });
                                     cache.publish(request, tile);
                                     sent
                                 }
@@ -1678,7 +1736,9 @@ with open(received,'wb') as output:
             cancel: Arc::default(),
         };
         tab.prepare(&mut click);
-        let Command::Click { cancel, .. } = click else { unreachable!() };
+        let Command::Click { cancel, .. } = click else {
+            unreachable!()
+        };
         assert!(!next.load(Ordering::Relaxed));
         tab.cancel();
         assert!(next.load(Ordering::Relaxed));
@@ -1694,8 +1754,14 @@ mod viewport_wire_tests {
     fn paint_permit_rejects_reverse_duplicate_closed_and_restarted_replies() {
         let mut mail = Mailboxes::default();
         let request = PaintRequest {
-            base: 0, dpi: 1, sequence: 9, width: 100, height: 80, top: 0.0,
-            zoom: 100, expected_layout: None,
+            base: 0,
+            dpi: 1,
+            sequence: 9,
+            width: 100,
+            height: 80,
+            top: 0.0,
+            zoom: 100,
+            expected_layout: None,
         };
         mail.pending = Some((1, request));
         assert!(mail.take_paint(2, 9).is_none());
@@ -1707,14 +1773,25 @@ mod viewport_wire_tests {
         mail.closed = true;
         assert!(mail.take_paint(1, 9).is_none());
         let mut restarted = Mailboxes::default();
-        restarted.pending = Some((1, PaintRequest { sequence: 10, ..request }));
+        restarted.pending = Some((
+            1,
+            PaintRequest {
+                sequence: 10,
+                ..request
+            },
+        ));
         assert!(restarted.take_paint(1, 9).is_none());
         assert!(restarted.take_paint(1, 10).is_some());
     }
 
     #[test]
     fn damage_round_trip_checks_edges_alpha_stride_and_truncation() {
-        let blank = || Tile { width: 101, height: 53, top: 1.5, pixels: vec![0; 101 * 53 * 4] };
+        let blank = || Tile {
+            width: 101,
+            height: 53,
+            top: 1.5,
+            pixels: vec![0; 101 * 53 * 4],
+        };
         let mut old = blank();
         let mut new = blank();
         for index in [0, 403, 404, 15003, new.pixels.len() - 1] {
@@ -1725,8 +1802,14 @@ mod viewport_wire_tests {
             for end in 1..bytes.len() {
                 assert!(read_view(&mut &bytes[..end]).is_err());
             }
-            let Some(IncomingView::Paint { tile, damage: Some(decoded), .. }) =
-                read_view(&mut bytes.as_slice()).unwrap() else { panic!() };
+            let Some(IncomingView::Paint {
+                tile,
+                damage: Some(decoded),
+                ..
+            }) = read_view(&mut bytes.as_slice()).unwrap()
+            else {
+                panic!()
+            };
             assert_eq!(decoded, rect);
             assert!(decoded.apply(7, &mut old, &tile).is_err());
             assert_ne!(old.pixels, new.pixels);

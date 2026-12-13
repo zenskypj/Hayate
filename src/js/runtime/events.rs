@@ -557,11 +557,19 @@ impl Realm {
                 .insert(name.into(), Attributes::getter(Value::Object(get)));
         }
         for (name, axis, offset) in [
-            ("pageX", 0, false), ("pageY", 1, false),
-            ("offsetX", 0, true), ("offsetY", 1, true),
+            ("pageX", 0, false),
+            ("pageY", 1, false),
+            ("offsetX", 0, true),
+            ("offsetY", 1, true),
         ] {
-            let get = self.event_function(&format!("get {name}"), 0, Method::MouseCoordinate(axis, offset));
-            self.objects[mouse_prototype.0].descriptors.insert(name.into(), Attributes::getter(Value::Object(get)));
+            let get = self.event_function(
+                &format!("get {name}"),
+                0,
+                Method::MouseCoordinate(axis, offset),
+            );
+            self.objects[mouse_prototype.0]
+                .descriptors
+                .insert(name.into(), Attributes::getter(Value::Object(get)));
         }
         for (index, name) in ["message", "filename", "lineno", "colno", "error"]
             .into_iter()
@@ -1325,13 +1333,20 @@ impl Realm {
         match method {
             Method::Get(field) => return state.field(field),
             Method::MouseCoordinate(axis, offset) => {
-                let mouse = state.mouse.as_ref().ok_or_else(||
-                    Error::new(ErrorKind::Type, "MouseEvent receiver required"))?;
-                let field = if axis == 0 { MouseField::ClientX } else { MouseField::ClientY };
+                let mouse = state
+                    .mouse
+                    .as_ref()
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "MouseEvent receiver required"))?;
+                let field = if axis == 0 {
+                    MouseField::ClientX
+                } else {
+                    MouseField::ClientY
+                };
                 let Value::Number(client) = mouse[field as usize] else {
                     return Ok(Value::Number(0.0));
                 };
-                if offset && !state.path.is_empty()
+                if offset
+                    && !state.path.is_empty()
                     && let Some(target) = state.target
                     && let ObjectKind::DomNode(node) = self.objects[target.0].kind
                 {
@@ -1937,7 +1952,10 @@ impl Realm {
 
     fn report_script_exception(&mut self, value: Value) -> RuntimeResult<()> {
         let error = self.public_error(Fault::Throw(value.clone()));
-        let location = self.dom.as_ref().map(|dom| dom.location.clone())
+        let location = self
+            .dom
+            .as_ref()
+            .map(|dom| dom.location.clone())
             .or_else(|| self.worker_base_url());
         let url = location.as_ref().map_or("", |url| url.as_str());
         if self.dispatch_script_error(value, &format!("Uncaught {}", error.message), url)? {
@@ -1947,7 +1965,10 @@ impl Realm {
     }
 
     pub(super) fn dispatch_script_error(
-        &mut self, value: Value, message: &str, filename: &str,
+        &mut self,
+        value: Value,
+        message: &str,
+        filename: &str,
     ) -> RuntimeResult<bool> {
         let global = ObjectId::GLOBAL;
         if self.event_registry().reporting_error || !self.has_event_subscription(global, "error") {
@@ -1969,7 +1990,6 @@ impl Realm {
         self.event_registry_mut().reporting_error = false;
         result
     }
-
 }
 
 impl Events {

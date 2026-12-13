@@ -438,7 +438,12 @@ impl Compiler<'_> {
             }
             Expr::Member(base, key, offset) => {
                 let name = self.member(base, key, depth)?;
-                self.emit(Read(name.map(PropertyKey::from), *offset, false, Cell::new(0)));
+                self.emit(Read(
+                    name.map(PropertyKey::from),
+                    *offset,
+                    false,
+                    Cell::new(0),
+                ));
             }
             Expr::Object(entries) => {
                 if entries.len() > MAX_CODE {
@@ -478,7 +483,12 @@ impl Compiler<'_> {
                 match callee.as_ref() {
                     Expr::Member(base, key, offset) => {
                         let name = self.member(base, key, depth)?;
-                        self.emit(Read(name.map(PropertyKey::from), *offset, true, Cell::new(0)));
+                        self.emit(Read(
+                            name.map(PropertyKey::from),
+                            *offset,
+                            true,
+                            Cell::new(0),
+                        ));
                     }
                     Expr::Name(name) => self.load_name(name, true)?,
                     _ => return None,
@@ -846,7 +856,8 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         if let Value::Object(id) = base {
             let object = &self.objects[id.0];
-            if matches!(object.kind, ObjectKind::Ordinary) && object.descriptors.is_empty()
+            if matches!(object.kind, ObjectKind::Ordinary)
+                && object.descriptors.is_empty()
                 && let Some((index, _, value)) = object.properties.get_full(name)
             {
                 slot.set(index);

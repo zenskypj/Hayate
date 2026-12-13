@@ -51,14 +51,15 @@ fn whole_number(value: f64) -> f64 {
 
 impl Realm {
     fn is_regexp_value(&mut self, value: &Value) -> RuntimeResult<bool> {
-        let Value::Object(id) = value else { return Ok(false); };
+        let Value::Object(id) = value else {
+            return Ok(false);
+        };
         let matcher = self.read_property(value, &self.symbol_key(WellKnown::Match))?;
         if matcher != Value::Undefined {
             return Ok(matcher.truthy());
         }
         Ok(matches!(self.objects[id.0].kind, ObjectKind::RegExp(_)))
     }
-
 
     fn normalize_string(&mut self, text: JsString, form: Value) -> RuntimeResult<Value> {
         use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
@@ -280,7 +281,8 @@ impl Realm {
                         return Err(Error::new(
                             ErrorKind::Type,
                             "replaceAll requires a global regular expression",
-                        ).into());
+                        )
+                        .into());
                     }
                 }
                 let method = self.read_property(&first, &self.symbol_key(WellKnown::Replace))?;

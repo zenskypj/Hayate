@@ -2,7 +2,8 @@
 //! independent of shadowing properties and the generic Array methods.
 use super::super::{array_methods::stable_sort, iterators::Method as IteratorMethod};
 use super::{
-    Error, ErrorKind, Method, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value, View, relative,
+    Error, ErrorKind, Method, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value, View,
+    relative,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -228,7 +229,9 @@ impl Realm {
                 // skips missing indices, while includes visits them as undefined.
                 let start = if last {
                     let available = len.min(self.view_length(view));
-                    if available == 0 { return Ok(miss); }
+                    if available == 0 {
+                        return Ok(miss);
+                    }
                     (n as usize).min(available - 1)
                 } else {
                     n as usize
@@ -282,28 +285,33 @@ impl Realm {
                         let from = view.offset + start * size;
                         let to = target.offset;
                         let n = count * size;
-                        let alias = view.buffer == target.buffer || matches!(
-                            (&self.objects[view.buffer.0].kind, &self.objects[target.buffer.0].kind),
-                            (ObjectKind::SharedArrayBuffer(a), ObjectKind::SharedArrayBuffer(b)) if std::sync::Arc::ptr_eq(a,b)
-                        );
+                        let alias = view.buffer == target.buffer
+                            || matches!(
+                                (&self.objects[view.buffer.0].kind, &self.objects[target.buffer.0].kind),
+                                (ObjectKind::SharedArrayBuffer(a), ObjectKind::SharedArrayBuffer(b)) if std::sync::Arc::ptr_eq(a,b)
+                            );
                         if alias && to > from && to < from + n {
                             // TypedArray.prototype.slice performs forward byte
                             // copies even when species returns an overlapping view.
                             match &mut self.objects[view.buffer.0].kind {
                                 ObjectKind::ArrayBuffer(bytes) => {
-                                    for i in 0..n { bytes[to+i] = bytes[from+i]; }
+                                    for i in 0..n {
+                                        bytes[to + i] = bytes[from + i];
+                                    }
                                 }
                                 ObjectKind::SharedArrayBuffer(store) => {
                                     let mut byte = [0];
                                     for i in 0..n {
-                                        store.read(from+i, &mut byte);
-                                        store.write(to+i, &byte);
+                                        store.read(from + i, &mut byte);
+                                        store.write(to + i, &byte);
                                     }
                                 }
                                 _ => unreachable!("validated buffers"),
                             }
                         } else {
-                            let bytes = self.view_bytes(self.require_view(view)?)[start * size..end * size].to_vec();
+                            let bytes = self.view_bytes(self.require_view(view)?)
+                                [start * size..end * size]
+                                .to_vec();
                             self.write_view_bytes(target, 0, &bytes);
                         }
                     } else {

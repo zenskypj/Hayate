@@ -239,7 +239,9 @@ fn option_constructor_keeps_live_selectedness_separate_from_default() {
 
 #[test]
 fn cdata_sections_belong_to_xml_documents_and_clone_as_text() {
-    assert_eq!(check(r#"
+    assert_eq!(
+        check(
+            r#"
         const xml = new Document();
         const other = document.implementation.createDocument(null, 'root', null);
         const node = xml.createCDATASection('a<b');
@@ -252,5 +254,8 @@ fn cdata_sections_belong_to_xml_documents_and_clone_as_text() {
             copy.ownerDocument === xml && copy.data === 'a<b' &&
             other.createCDATASection('').nodeType === 4 &&
             errors === 'NotSupportedErrorInvalidCharacterError'
-    "#), Value::Boolean(true));
+    "#
+        ),
+        Value::Boolean(true)
+    );
 }

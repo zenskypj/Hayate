@@ -835,7 +835,9 @@ impl Realm {
                 )
                 .into());
             }
-            if !self.modules.units[id].linked && let State::Failed(fault) = &self.modules.units[id].state {
+            if !self.modules.units[id].linked
+                && let State::Failed(fault) = &self.modules.units[id].state
+            {
                 return Err(fault.clone());
             }
             return Ok(id);
@@ -865,7 +867,9 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "cached module integrity mismatch").into());
             }
             self.modules.urls.insert(url, id);
-            if !self.modules.units[id].linked && let State::Failed(fault) = &self.modules.units[id].state {
+            if !self.modules.units[id].linked
+                && let State::Failed(fault) = &self.modules.units[id].state
+            {
                 return Err(fault.clone());
             }
             return Ok(id);

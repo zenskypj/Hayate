@@ -204,7 +204,8 @@ fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64,
         return Some((0.0, height));
     }
     // Limit extra rows to 16 MiB, including on very wide displays.
-    let margin = (height / 2).min((max_height - height) / 2)
+    let margin = (height / 2)
+        .min((max_height - height) / 2)
         .min((16 * 1024 * 1024) / 8 / width);
     if margin == 0 {
         return Some((scroll, height));
@@ -314,9 +315,7 @@ impl Tab {
 
     fn show_preview(&mut self) {
         let live = self.live_thumbnail();
-        let preview = live
-            .as_ref()
-            .or(self.discarded_thumbnail.as_ref());
+        let preview = live.as_ref().or(self.discarded_thumbnail.as_ref());
         unsafe {
             let popover = gtk_popover_new(self.selector);
             gtk_popover_set_modal(popover, 0);
@@ -687,7 +686,9 @@ impl Tab {
             .filter(|height| height.is_finite() && *height > 0.0)
         {
             if view.committed {
-                if view.visit && view.done && !view.loading
+                if view.visit
+                    && view.done
+                    && !view.loading
                     && let Ok(title) = std::env::var("HAYATE_TAB_TRACE_TITLE")
                     && self.title.contains(&title)
                 {
@@ -699,11 +700,13 @@ impl Tab {
                 }
                 self.tile = None;
             }
-            if self.rendered_zoom != view.zoom || view.committed
+            if self.rendered_zoom != view.zoom
+                || view.committed
                 || self.rendered_document != (view.version, view.document_id)
                 || self.paint_pending && self.layout_generation != view.layout_generation
                 || self.rendered_viewport.is_none_or(|old| {
-                    engine::canvas_size(old, self.rendered_zoom) != engine::canvas_size(view.viewport, view.zoom)
+                    engine::canvas_size(old, self.rendered_zoom)
+                        != engine::canvas_size(view.viewport, view.zoom)
                 })
             {
                 self.first_paint_sequence = self.paint_sequence + 1;
@@ -778,7 +781,9 @@ impl Tab {
     }
 
     fn trace_paint(&self, event: &str, sequence: u64) {
-        if engine::tracing() && let Some(client) = &self.engine {
+        if engine::tracing()
+            && let Some(client) = &self.engine
+        {
             engine::trace(event, client.pid(), sequence, 0);
         }
     }
@@ -831,7 +836,9 @@ impl Tab {
             .paint(engine::PaintRequest {
                 sequence: self.paint_sequence,
                 dpi,
-                base: if self.tile.is_some() && self.displayed_paint_sequence >= self.first_paint_sequence {
+                base: if self.tile.is_some()
+                    && self.displayed_paint_sequence >= self.first_paint_sequence
+                {
                     self.displayed_paint_sequence
                 } else {
                     0
@@ -854,8 +861,15 @@ impl Tab {
         }
     }
 
-    fn accept_tile(&mut self, sequence: u64, tile: Tile, damage: Option<engine::Damage>, live_resize: bool) {
-        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence
+    fn accept_tile(
+        &mut self,
+        sequence: u64,
+        tile: Tile,
+        damage: Option<engine::Damage>,
+        live_resize: bool,
+    ) {
+        if sequence < self.first_paint_sequence
+            || sequence <= self.displayed_paint_sequence
             || sequence != self.paint_sequence
         {
             return;
@@ -869,7 +883,8 @@ impl Tab {
         let viewport = self.widget_rect();
         let scroll = self.scroll_pixels();
         if self.tile.as_ref().is_some_and(|old| {
-            self.tile_zoom == self.zoom && old.overlap(viewport, scroll) > tile.overlap(viewport, scroll)
+            self.tile_zoom == self.zoom
+                && old.overlap(viewport, scroll) > tile.overlap(viewport, scroll)
         }) {
             self.paint_key = None;
             return;
@@ -878,14 +893,17 @@ impl Tab {
         let unchanged = tile.pixels.is_empty();
         if let Some(rect) = damage {
             if self.tile.as_mut().is_none_or(|old| {
-                rect.apply(self.displayed_paint_sequence, old, &tile).is_err()
+                rect.apply(self.displayed_paint_sequence, old, &tile)
+                    .is_err()
             }) {
                 self.first_paint_sequence = self.paint_sequence + 1;
                 self.paint_key = None;
                 return;
             }
         } else {
-            if self.tile.is_none() && let Some(engine) = &self.engine {
+            if self.tile.is_none()
+                && let Some(engine) = &self.engine
+            {
                 engine.console.push("[UI] first paint");
             }
             self.tile_zoom = self.zoom;
@@ -893,9 +911,12 @@ impl Tab {
         }
         self.displayed_paint_sequence = sequence;
         if !unchanged {
-            if let Some(rect) = damage.filter(|_| self.tile_zoom == self.zoom && self.layout_fits()
-                && self.tile_matches_scroll() && !live_resize)
-            {
+            if let Some(rect) = damage.filter(|_| {
+                self.tile_zoom == self.zoom
+                    && self.layout_fits()
+                    && self.tile_matches_scroll()
+                    && !live_resize
+            }) {
                 if let Some([x, y, w, h]) = rect.redraw_area(offset, viewport.height as i32) {
                     unsafe { gtk_widget_queue_draw_area(self.canvas, x, y, w, h) };
                     return;
@@ -1821,7 +1842,8 @@ impl State {
     fn set_zoom(&mut self, index: usize, zoom: u16, reset: bool) {
         let tab = &mut self.tabs[index];
         if let Some(site) = tab.site.clone() {
-            self.library.queue_site_zoom(&site, (!reset).then_some(zoom));
+            self.library
+                .queue_site_zoom(&site, (!reset).then_some(zoom));
             for other in &mut self.tabs {
                 if other.site.as_deref() == Some(site.as_str()) {
                     other.resize(zoom);
@@ -1873,7 +1895,10 @@ impl State {
             return;
         }
         self.dismiss_context_menus();
-        if matches!(action, Action::Back) && self.tabs[index].pending_destination && !self.tabs[index].traversing {
+        if matches!(action, Action::Back)
+            && self.tabs[index].pending_destination
+            && !self.tabs[index].traversing
+        {
             self.stop();
             return;
         }
@@ -2049,7 +2074,9 @@ impl State {
         if std::env::var_os("HAYATE_TAB_TRACE_TITLE").is_some() {
             eprintln!("tab-trace {} sleep", tab.id);
         }
-        tab.discarded_thumbnail = tab.live_thumbnail().or_else(|| tab.discarded_thumbnail.take());
+        tab.discarded_thumbnail = tab
+            .live_thumbnail()
+            .or_else(|| tab.discarded_thumbnail.take());
         tab.tile = None;
         tab.slow_script = 0;
         tab.page_height = None;
@@ -2400,7 +2427,10 @@ impl State {
         }
         // One recently hidden tab may keep its completed UI snapshot during
         // rapid back-and-forth switches. Worker buffers are released immediately.
-        let recent = self.tabs.iter().enumerate()
+        let recent = self
+            .tabs
+            .iter()
+            .enumerate()
             .filter(|(index, tab)| Some(*index) != current && tab.tile.is_some())
             .max_by_key(|(_, tab)| tab.last_active)
             .filter(|(_, tab)| tab.last_active.elapsed() < Duration::from_millis(500))
@@ -2423,16 +2453,25 @@ impl State {
                     }
                 }
             }
-            let period = if current == Some(index) { self.frame_period } else { 0 };
+            let period = if current == Some(index) {
+                self.frame_period
+            } else {
+                0
+            };
             let hiding = period == 0 && tab.refresh_period != 0;
             if tab.engine_online && period != tab.refresh_period {
                 tab.refresh_period = period;
                 let _ = tab.commands.send(Command::RefreshPeriod(period));
             }
             if current != Some(index) {
-                if recent == Some(index) && !tab.paint_pending && tab.paint_key.is_some()
+                if recent == Some(index)
+                    && !tab.paint_pending
+                    && tab.paint_key.is_some()
                     && tab.displayed_paint_sequence >= tab.first_paint_sequence
-                    && tab.tile.as_ref().is_some_and(|tile| tile.pixels.capacity() <= 8 * 1024 * 1024)
+                    && tab
+                        .tile
+                        .as_ref()
+                        .is_some_and(|tile| tile.pixels.capacity() <= 8 * 1024 * 1024)
                 {
                     if hiding {
                         tab.commands.release_paint();
@@ -2467,7 +2506,9 @@ impl State {
                         }
                         tab.paint_pending = false;
                         match tile {
-                            Ok((tile, damage)) => tab.accept_tile(sequence, tile, damage, self.tab_bar.is_resizing()),
+                            Ok((tile, damage)) => {
+                                tab.accept_tile(sequence, tile, damage, self.tab_bar.is_resizing())
+                            }
                             Err(error) if sequence == tab.paint_sequence => tab.status = error,
                             _ => {}
                         }
@@ -2770,10 +2811,13 @@ impl State {
         // A large URL batch can otherwise start hundreds of independent
         // network, parser and image pools before the first page is shown.
         if let Some(index) = self.tabs.iter().position(|t| t.queued_open)
-            && self.tabs.iter()
+            && self
+                .tabs
+                .iter()
                 .filter(|t| t.engine_online && t.cancel.is_some() && t.page_height.is_none())
                 .take(STARTUP_PARALLELISM)
-                .count() < STARTUP_PARALLELISM
+                .count()
+                < STARTUP_PARALLELISM
         {
             let address = self.tabs[index].committed.clone();
             self.restart_tab_engine(index, Action::Address(address, None));
@@ -3223,9 +3267,7 @@ impl State {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.canvas == canvas) else {
             return;
         };
-        if tab.page_height.is_none()
-            || tab.rendered_zoom != tab.zoom
-            || !tab.tile_matches_scroll()
+        if tab.page_height.is_none() || tab.rendered_zoom != tab.zoom || !tab.tile_matches_scroll()
         {
             return;
         }
@@ -3605,7 +3647,12 @@ extern "C" fn frame_tick(_: *mut Widget, clock: *mut c_void, data: *mut c_void) 
     callback(data, |state| {
         let mut interval = 0;
         unsafe {
-            gdk_frame_clock_get_refresh_info(clock, g_get_monotonic_time(), &mut interval, ptr::null_mut());
+            gdk_frame_clock_get_refresh_info(
+                clock,
+                g_get_monotonic_time(),
+                &mut interval,
+                ptr::null_mut(),
+            );
         }
         if (1_000..=100_000).contains(&interval) {
             state.frame_period = interval as u64;
@@ -3615,7 +3662,9 @@ extern "C" fn frame_tick(_: *mut Widget, clock: *mut c_void, data: *mut c_void) 
             state.last_frame_poll = Some(Instant::now());
             state.poll();
         } else if !current.is_some_and(|i| state.tabs[i].paint_pending)
-            && state.last_frame_poll.is_none_or(|last| last.elapsed() >= POLL_INTERVAL)
+            && state
+                .last_frame_poll
+                .is_none_or(|last| last.elapsed() >= POLL_INTERVAL)
         {
             state.last_frame_poll = None;
             return 0;
@@ -3630,7 +3679,10 @@ extern "C" fn timer(data: *mut c_void) -> c_int {
     // Two drains between consecutive GTK ticks can replace a completed
     // animation frame before GTK ever gets a chance to draw it.
     timer_callback(data, |state| {
-        if state.last_frame_poll.is_none_or(|last| last.elapsed() >= POLL_INTERVAL) {
+        if state
+            .last_frame_poll
+            .is_none_or(|last| last.elapsed() >= POLL_INTERVAL)
+        {
             state.poll();
         }
     })
@@ -3794,7 +3846,9 @@ extern "C" fn button_press(
     data: *mut c_void,
 ) -> c_int {
     callback(data, |state| {
-        if engine::tracing() && let Some(i) = state.current() {
+        if engine::tracing()
+            && let Some(i) = state.current()
+        {
             let tab = &state.tabs[i];
             tab.trace_paint("input", tab.displayed_paint_sequence);
         }
@@ -4019,7 +4073,9 @@ extern "C" fn close_text_dialog(dialog: *mut Widget, _: c_int, _: *mut c_void) {
 
 extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut c_void) -> c_int {
     callback(data, |state| {
-        if engine::tracing() && let Some(i) = state.current() {
+        if engine::tracing()
+            && let Some(i) = state.current()
+        {
             let tab = &state.tabs[i];
             tab.trace_paint("input", tab.displayed_paint_sequence);
         }
@@ -4502,7 +4558,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                 let mut batch = addresses.into_iter().take(state.tab_limit).peekable();
                 let queue = batch.len() > STARTUP_PARALLELISM;
                 while let Some(address) = batch.next() {
-                    if queue && batch.peek().is_some()
+                    if queue
+                        && batch.peek().is_some()
                         && (address.starts_with("https://") || address.starts_with("http://"))
                     {
                         let zoom = state.default_zoom;

@@ -8,10 +8,9 @@ mod classes;
 mod collections;
 mod crypto;
 mod date;
+mod descriptors;
 pub(crate) mod dom;
 mod events;
-mod descriptors;
-mod own_properties;
 mod execution_plan;
 mod extensions_api;
 mod fetch;
@@ -30,9 +29,10 @@ mod messaging;
 mod misc;
 mod modern;
 mod modules;
+mod own_properties;
 mod scripts;
-pub(crate) use scripts::ScriptDownload;
 pub use modules::LocalModulePhase;
+pub(crate) use scripts::ScriptDownload;
 mod navigator_ext;
 mod numbers;
 mod point;
@@ -409,7 +409,10 @@ enum ObjectKind {
     DomAttributes(NodeId),
     DomAttribute(dom::AttributeNode),
     Ordinary,
-    ModuleNamespace { module: usize, deferred: bool },
+    ModuleNamespace {
+        module: usize,
+        deferred: bool,
+    },
     Proxy {
         target: ObjectId,
         handler: Value,
@@ -1167,8 +1170,12 @@ impl Realm {
         }
         if constructor {
             let prototype = self.object(ObjectKind::Ordinary)?;
-            self.objects[id.0].properties.insert("prototype".into(), Value::Object(prototype));
-            self.objects[prototype.0].properties.insert("constructor".into(), Value::Object(id));
+            self.objects[id.0]
+                .properties
+                .insert("prototype".into(), Value::Object(prototype));
+            self.objects[prototype.0]
+                .properties
+                .insert("constructor".into(), Value::Object(id));
             self.objects[prototype.0].descriptors.constructor();
             self.objects[id.0].descriptors.writable_prototype();
         } else if generator {
@@ -1243,7 +1250,8 @@ impl Realm {
         source: &str,
         parse: impl FnOnce() -> scripts::Parsed,
     ) -> Result<Value, Error> {
-        self.execute_parsed(source, parse).map_err(|fault| self.public_error(fault))
+        self.execute_parsed(source, parse)
+            .map_err(|fault| self.public_error(fault))
     }
 
     fn execute_parsed(
@@ -1252,10 +1260,7 @@ impl Realm {
         parse: impl FnOnce() -> scripts::Parsed,
     ) -> RuntimeResult<Value> {
         if source.len() > self.limits.source_bytes {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                "source exceeds the byte limit",
-            ).into());
+            return Err(Error::new(ErrorKind::Limit, "source exceeds the byte limit").into());
         }
         let statements = parse()?;
         self.schedule_mutation_observers()?;
@@ -1320,7 +1325,10 @@ impl Realm {
                 if matches!(value, Value::Object(_))
                     && let Value::Object(constructor) = self.property(&value, &"constructor".into())
                 {
-                    error.thrown_constructor = self.intrinsics.error_constructors.iter()
+                    error.thrown_constructor = self
+                        .intrinsics
+                        .error_constructors
+                        .iter()
                         .find_map(|(&name, &id)| (constructor == id).then_some(name));
                 }
                 error
@@ -1370,8 +1378,7 @@ impl Realm {
     #[inline]
     fn charge(&mut self, cost: usize) -> RuntimeResult<()> {
         self.charge_ticks = self.charge_ticks.wrapping_add(1);
-        if self.charge_ticks % 128 == 0
-            && (self.profile.is_some() || self.charge_ticks % 4096 == 0)
+        if self.charge_ticks % 128 == 0 && (self.profile.is_some() || self.charge_ticks % 4096 == 0)
         {
             self.check_time_budget()?;
         }
@@ -1410,11 +1417,15 @@ impl Realm {
         if self.charge_ticks % 4096 != 0 {
             return Ok(());
         }
-        let Some(deadline) = self.deadline else { return Ok(()) };
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
         let now = std::time::Instant::now();
         if super::input::interrupt(now) {
             self.steps = 0;
-            return Err(Error::new(ErrorKind::Limit, "script cancelled by navigation or stop").into());
+            return Err(
+                Error::new(ErrorKind::Limit, "script cancelled by navigation or stop").into(),
+            );
         }
         if now >= deadline {
             self.steps = 0;
@@ -1729,7 +1740,12 @@ impl Realm {
         Ok(())
     }
 
-    fn bind_catch_pattern(&mut self, scope: ScopeId, pattern: &ParameterPattern, reason: Value) -> RuntimeResult<()> {
+    fn bind_catch_pattern(
+        &mut self,
+        scope: ScopeId,
+        pattern: &ParameterPattern,
+        reason: Value,
+    ) -> RuntimeResult<()> {
         for name in pattern.names() {
             self.bind(scope, name, BindingKind::Let, None)?;
         }
@@ -1956,7 +1972,10 @@ impl Realm {
     }
 
     fn binding_initializer(
-        &mut self, scope: ScopeId, pattern: &ParameterPattern, expr: &Expr,
+        &mut self,
+        scope: ScopeId,
+        pattern: &ParameterPattern,
+        expr: &Expr,
     ) -> RuntimeResult<Value> {
         match pattern {
             ParameterPattern::Name(name) => self.named_initializer(scope, name, expr),
@@ -1965,7 +1984,10 @@ impl Realm {
     }
 
     fn assignment_initializer(
-        &mut self, scope: ScopeId, target: &Expr, expr: &Expr,
+        &mut self,
+        scope: ScopeId,
+        target: &Expr,
+        expr: &Expr,
     ) -> RuntimeResult<Value> {
         match target {
             Expr::Name(name) => self.named_initializer(scope, name, expr),
@@ -1974,13 +1996,18 @@ impl Realm {
     }
 
     fn named_initializer(
-        &mut self, scope: ScopeId, name: &str, expr: &Expr,
+        &mut self,
+        scope: ScopeId,
+        name: &str,
+        expr: &Expr,
     ) -> RuntimeResult<Value> {
         let mut candidate = expr;
         while let Expr::Group(inner) = candidate {
             candidate = inner;
         }
-        if let Expr::Class(class) = candidate && class.name.is_none() {
+        if let Expr::Class(class) = candidate
+            && class.name.is_none()
+        {
             // Static initializers must see the inferred name.
             self.charge(1)?;
             return self.evaluate_class(scope, class, name);
@@ -1991,7 +2018,9 @@ impl Realm {
             && let Value::Object(id) = value
         {
             // Do not introduce the immutable inner binding of a named expression.
-            self.objects[id.0].properties.insert("name".into(), Value::String(name.into()));
+            self.objects[id.0]
+                .properties
+                .insert("name".into(), Value::String(name.into()));
         }
         Ok(value)
     }
@@ -2102,18 +2131,18 @@ impl Realm {
     }
 
     fn name_reference(&mut self, scope: ScopeId, name: &str) -> RuntimeResult<Reference> {
-                if let Some(reference) = self.resolve(scope, name)? {
-                    return Ok(reference);
-                }
-                let key = name.into();
-                if self.property_owner(self.intrinsics.global, &key)?.is_some() {
-                    Ok(Reference::Property(
-                        Value::Object(self.intrinsics.global),
-                        key,
-                    ))
-                } else {
-                    Ok(Reference::Unresolved(name.to_owned(), scope))
-                }
+        if let Some(reference) = self.resolve(scope, name)? {
+            return Ok(reference);
+        }
+        let key = name.into();
+        if self.property_owner(self.intrinsics.global, &key)?.is_some() {
+            Ok(Reference::Property(
+                Value::Object(self.intrinsics.global),
+                key,
+            ))
+        } else {
+            Ok(Reference::Unresolved(name.to_owned(), scope))
+        }
     }
 
     fn reference(&mut self, scope: ScopeId, expr: &Expr) -> RuntimeResult<Reference> {
@@ -2234,7 +2263,9 @@ impl Realm {
     // including the virtual IDL attributes that have no stored property.
     #[inline]
     fn get_member_value(&mut self, base: &Value, key: &PropertyKey) -> RuntimeResult<Value> {
-        if let Value::Object(id) = *base && let Some(name) = key.as_string() {
+        if let Value::Object(id) = *base
+            && let Some(name) = key.as_string()
+        {
             match self.objects[id.0].kind {
                 ObjectKind::DomAttribute(..) => return self.dom_attribute_get(id, name),
                 ObjectKind::DomNode(node) => return self.dom_get(id, node, name),
@@ -2474,7 +2505,9 @@ impl Realm {
             ObjectKind::WasmInstance(exports) if is_ascii(property, "exports") => {
                 return Some(Value::Object(*exports));
             }
-            ObjectKind::Function(closure) if !object.deleted_length && is_ascii(property, "length") => {
+            ObjectKind::Function(closure)
+                if !object.deleted_length && is_ascii(property, "length") =>
+            {
                 let length = closure
                     .function
                     .parameters
@@ -2724,12 +2757,15 @@ impl Realm {
             Expr::String(s) => return Ok(Value::String(s.clone())),
             Expr::Boolean(b) => return Ok(Value::Boolean(*b)),
             Expr::Null => return Ok(Value::Null),
-            Expr::Name(name) if self.scopes[scope].object.is_none()
-                && !self.has_module_aliases(scope) =>
+            Expr::Name(name)
+                if self.scopes[scope].object.is_none() && !self.has_module_aliases(scope) =>
             {
                 let bindings = &self.scopes[scope].bindings;
                 let binding = if bindings.len() <= 4 {
-                    bindings.iter().find(|(key, _)| key.as_str() == name).map(|(_, value)| value)
+                    bindings
+                        .iter()
+                        .find(|(key, _)| key.as_str() == name)
+                        .map(|(_, value)| value)
                 } else {
                     bindings.get(name)
                 };
@@ -2765,7 +2801,11 @@ impl Realm {
             Expr::ImportMeta => self.module_meta(scope),
             Expr::Import(phase, specifier, options) => {
                 let specifier = self.eval(scope, specifier)?;
-                let options = options.as_ref().map(|expr| self.eval(scope, expr)).transpose()?.unwrap_or(Value::Undefined);
+                let options = options
+                    .as_ref()
+                    .map(|expr| self.eval(scope, expr))
+                    .transpose()?
+                    .unwrap_or(Value::Undefined);
                 self.dynamic_module_import(scope, *phase, specifier, options)
             }
             Expr::Class(class) => self.evaluate_class(scope, class, ""),
@@ -3064,14 +3104,22 @@ impl Realm {
                         Error::new(ErrorKind::Reference, "cannot delete a super property").into(),
                     );
                 }
-                Operand::Reference(Reference::Property(Value::Object(id), name)) if self.is_proxy(id) || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) => {
+                Operand::Reference(Reference::Property(Value::Object(id), name))
+                    if self.is_proxy(id)
+                        || matches!(
+                            self.objects[id.0].kind,
+                            ObjectKind::ModuleNamespace { .. }
+                        ) =>
+                {
                     self.internal_delete(id, &name)?
                 }
                 Operand::Reference(reference) => self.delete(reference),
                 Operand::Value(_) => true,
             };
             if !result && op == "delete.strict" {
-                return Err(Error::new(ErrorKind::Type, "cannot delete non-configurable property").into());
+                return Err(
+                    Error::new(ErrorKind::Type, "cannot delete non-configurable property").into(),
+                );
             }
             return Ok(Value::Boolean(result));
         }
@@ -3214,9 +3262,7 @@ impl Realm {
                             seen,
                             depth + 1,
                         )?);
-                        if units.len().saturating_add(text.units().len())
-                            > self.string_units
-                        {
+                        if units.len().saturating_add(text.units().len()) > self.string_units {
                             return Err(Error::new(
                                 ErrorKind::Limit,
                                 "array string conversion exceeds the limit",
@@ -3297,7 +3343,9 @@ impl Realm {
     fn to_property_key(&mut self, value: Value) -> RuntimeResult<PropertyKey> {
         match value {
             Value::String(key) => return Ok(PropertyKey::String(key)),
-            Value::Number(n) if f64::from(n as u32) == n => return Ok(PropertyKey::index(n as usize)),
+            Value::Number(n) if f64::from(n as u32) == n => {
+                return Ok(PropertyKey::index(n as usize));
+            }
             _ => {}
         }
         let value = self.normalized(value, true)?;
@@ -3895,7 +3943,9 @@ impl Realm {
         }
         if let Some((target, handler)) = self.proxy_parts(id) {
             if !self.is_constructible(target)? {
-                return Err(Error::new(ErrorKind::Type, "proxy target is not a constructor").into());
+                return Err(
+                    Error::new(ErrorKind::Type, "proxy target is not a constructor").into(),
+                );
             }
             return self.proxy_construct(target, handler, arguments, new_target.or(Some(id)));
         }
@@ -4304,7 +4354,10 @@ impl Realm {
         let plan = self.function_plans.prepare(function);
         let this = if function.arrow {
             None
-        } else if function.strict || matches!(receiver, Value::Object(_)) || method.is_some_and(|context| context.derived.is_some()) {
+        } else if function.strict
+            || matches!(receiver, Value::Object(_))
+            || method.is_some_and(|context| context.derived.is_some())
+        {
             Some(receiver)
         } else if receiver.nullish() {
             Some(Value::Object(self.intrinsics.global))
@@ -4630,14 +4683,23 @@ impl Realm {
         Ok(Value::Object(array))
     }
 
-    fn populate_array(&mut self, array: ObjectId, values: impl Iterator<Item = Value>) -> RuntimeResult<()> {
-        let capacity = values.size_hint().0.min(self.limits.allocations.saturating_sub(self.allocations));
+    fn populate_array(
+        &mut self,
+        array: ObjectId,
+        values: impl Iterator<Item = Value>,
+    ) -> RuntimeResult<()> {
+        let capacity = values
+            .size_hint()
+            .0
+            .min(self.limits.allocations.saturating_sub(self.allocations));
         self.objects[array.0].properties.reserve(capacity);
         // Nothing observes the fresh array until this operation finishes. Its
         // own numeric data keys are unique and never invoke a prototype setter.
         for (index, value) in values.enumerate() {
             self.allocate()?;
-            self.objects[array.0].properties.insert(PropertyKey::index(index), value);
+            self.objects[array.0]
+                .properties
+                .insert(PropertyKey::index(index), value);
         }
         let object = &mut self.objects[array.0];
         object.kind = ObjectKind::Array(object.properties.len() as u32);
@@ -4730,12 +4792,19 @@ impl Realm {
             Native::Performance(method) => self.performance_native(method, receiver, arguments),
             Native::ModuleBinding(index) => self.module_getter(index),
             Native::ModuleComplete(id, rejected) => self.module_completed(id, rejected, first()),
-            Native::AbstractModuleSource => Err(Error::new(ErrorKind::Type, "AbstractModuleSource cannot be constructed").into()),
-            Native::ModuleSourceTag => Ok(if matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::WasmModule(_))) {
-                Value::String("WebAssembly.Module".into())
-            } else {
-                Value::Undefined
-            }),
+            Native::AbstractModuleSource => Err(Error::new(
+                ErrorKind::Type,
+                "AbstractModuleSource cannot be constructed",
+            )
+            .into()),
+            Native::ModuleSourceTag => Ok(
+                if matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::WasmModule(_)))
+                {
+                    Value::String("WebAssembly.Module".into())
+                } else {
+                    Value::Undefined
+                },
+            ),
             Native::History(method) => self.history_native(method, receiver, arguments),
             Native::IntlLocale(method) => self.locale_native(method, receiver),
             Native::IntlFormat(method) => self.intl_format_native(method, receiver, arguments),

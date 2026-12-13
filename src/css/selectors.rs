@@ -750,9 +750,17 @@ impl Selector {
         self.matches_target(document, node, forms, None)
     }
 
-    pub(super) fn matches_shadow_host(&self, document: &Document, node: NodeId, forms: Option<&FormState>) -> bool {
-        self.pseudo.is_none() && self.compounds.len() == 1
-            && self.compounds[0].iter().any(|simple| matches!(simple, Simple::Host))
+    pub(super) fn matches_shadow_host(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+    ) -> bool {
+        self.pseudo.is_none()
+            && self.compounds.len() == 1
+            && self.compounds[0]
+                .iter()
+                .any(|simple| matches!(simple, Simple::Host))
             && self.compounds[0].iter().all(|simple| {
                 matches!(simple, Simple::Host) || simple.matches(document, node, forms)
             })

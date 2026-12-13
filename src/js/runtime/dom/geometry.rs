@@ -210,11 +210,14 @@ impl Realm {
             if dom.measurement.is_none() {
                 dom.measurement = Some(Box::new(Measurement {
                     cascade: Default::default(),
-                    text: RasterMeasurer::new().map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?,
+                    text: RasterMeasurer::new()
+                        .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?,
                 }));
             }
             let measure = dom.measurement.as_mut().unwrap();
-            let cascade = measure.cascade.prepare(&dom.document, viewport, &dom.css_resources);
+            let cascade = measure
+                .cascade
+                .prepare(&dom.document, viewport, &dom.css_resources);
             let layout = crate::layout::layout_with_cascade(
                 &dom.document,
                 &dom.css_resources,

@@ -785,9 +785,16 @@ impl LayoutPage {
 fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
     for fragment in fragments.iter().rev() {
         let (local_x, local_y, inside) = match &fragment.kind {
-            FragmentKind::Box(paint) if !paint.transform.is_empty() || paint.animation.is_some() => {
-                let sampled = paint.animation.as_ref().and_then(|_| paint.sampled(std::time::Instant::now()));
-                let Some(inverse) = box_matrix(fragment.rect, sampled.as_ref().unwrap_or(paint)).inverse() else {
+            FragmentKind::Box(paint)
+                if !paint.transform.is_empty() || paint.animation.is_some() =>
+            {
+                let sampled = paint
+                    .animation
+                    .as_ref()
+                    .and_then(|_| paint.sampled(std::time::Instant::now()));
+                let Some(inverse) =
+                    box_matrix(fragment.rect, sampled.as_ref().unwrap_or(paint)).inverse()
+                else {
                     continue;
                 };
                 let (px, py) = inverse.apply(x, y);

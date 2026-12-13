@@ -1103,15 +1103,29 @@ impl Iterator {
     // A hole, a descriptor, a custom next or an already-started iterator
     // requires the fully observable iteration path.
     pub(super) fn dense_values(&self, realm: &mut Realm) -> RuntimeResult<Option<Vec<Value>>> {
-        let Value::Object(method) = self.next else { return Ok(None) };
-        if !matches!(realm.objects[method.0].kind, ObjectKind::Native(Native::Iterator(Method::Next))) {
+        let Value::Object(method) = self.next else {
+            return Ok(None);
+        };
+        if !matches!(
+            realm.objects[method.0].kind,
+            ObjectKind::Native(Native::Iterator(Method::Next))
+        ) {
             return Ok(None);
         }
-        let ObjectKind::Iterator(Cursor::Array {object: Some(id), index: 0, mode: Method::ArrayValues}) =
-            realm.objects[self.object.0].kind else { return Ok(None) };
+        let ObjectKind::Iterator(Cursor::Array {
+            object: Some(id),
+            index: 0,
+            mode: Method::ArrayValues,
+        }) = realm.objects[self.object.0].kind
+        else {
+            return Ok(None);
+        };
         let array = &realm.objects[id.0];
-        let ObjectKind::Array(length) = array.kind else { return Ok(None) };
-        if length < 8 || !array.descriptors.is_empty() || length as usize != array.properties.len() {
+        let ObjectKind::Array(length) = array.kind else {
+            return Ok(None);
+        };
+        if length < 8 || !array.descriptors.is_empty() || length as usize != array.properties.len()
+        {
             return Ok(None);
         }
         let mut result = Vec::with_capacity(length as usize);
@@ -1122,7 +1136,11 @@ impl Iterator {
             result.push(value.clone());
         }
         realm.charge(1 + result.len())?;
-        let ObjectKind::Iterator(Cursor::Array {object, index, ..}) = &mut realm.objects[self.object.0].kind else { unreachable!() };
+        let ObjectKind::Iterator(Cursor::Array { object, index, .. }) =
+            &mut realm.objects[self.object.0].kind
+        else {
+            unreachable!()
+        };
         *object = None;
         *index = length as usize;
         Ok(Some(result))

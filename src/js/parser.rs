@@ -819,7 +819,9 @@ impl<'a> Parser<'a> {
                     let name = self.parameter_pattern()?;
                     let mut seen = HashSet::new();
                     for binding in name.names() {
-                        if !seen.insert(binding) || self.strict && matches!(binding, "arguments" | "eval") {
+                        if !seen.insert(binding)
+                            || self.strict && matches!(binding, "arguments" | "eval")
+                        {
                             return Err(self.error("invalid catch binding"));
                         }
                     }
@@ -1476,14 +1478,19 @@ impl<'a> Parser<'a> {
                 Stmt::Bindings(BindingKind::Let | BindingKind::Const, bindings) => {
                     for name in bindings.iter().flat_map(|binding| binding.pattern.names()) {
                         if !lexical.insert(name) {
-                            return Err(self.error(format!("duplicate lexical declaration of {name}")));
+                            return Err(
+                                self.error(format!("duplicate lexical declaration of {name}"))
+                            );
                         }
                     }
                 }
                 Stmt::Function(function) if block => {
-                    let Some(name) = function.name.as_deref() else { continue };
+                    let Some(name) = function.name.as_deref() else {
+                        continue;
+                    };
                     // Annex B allows duplicate ordinary functions in sloppy blocks.
-                    if !self.strict && function.kind == FunctionKind::Ordinary
+                    if !self.strict
+                        && function.kind == FunctionKind::Ordinary
                         && !sloppy_functions.insert(name)
                     {
                         continue;
@@ -1502,7 +1509,9 @@ impl<'a> Parser<'a> {
         collect_var_names_without_functions(body, &mut vars);
         if !block {
             for statement in body {
-                if let Stmt::Function(function) = statement && let Some(name) = &function.name {
+                if let Stmt::Function(function) = statement
+                    && let Some(name) = &function.name
+                {
                     vars.push(name);
                 }
             }
@@ -2209,7 +2218,11 @@ impl<'a> Parser<'a> {
                 {
                     return Err(self.syntax_error(offset, "deleting a binding in strict mode"));
                 }
-                let op = if op == "delete" && self.strict { "delete.strict" } else { op };
+                let op = if op == "delete" && self.strict {
+                    "delete.strict"
+                } else {
+                    op
+                };
                 Ok(Expr::Unary(op, Box::new(operand)))
             }
             Kind::Private(name) => {
@@ -2239,7 +2252,9 @@ impl<'a> Parser<'a> {
                         ImportPhase::Deferred
                     } else {
                         if !self.module_goal {
-                            return Err(self.syntax_error(offset, "import.meta is only valid in modules"));
+                            return Err(
+                                self.syntax_error(offset, "import.meta is only valid in modules")
+                            );
                         }
                         self.expect("meta")?;
                         return Ok(Expr::ImportMeta);
@@ -2384,7 +2399,8 @@ impl<'a> Parser<'a> {
             let value = if kind != FunctionKind::Ordinary || accessor.is_some() || self.punct("(") {
                 let arguments_references = self.arguments_references;
                 let parent_super = self.super_context.replace(false);
-                let parent_kind = std::mem::replace(&mut self.function_kind, FunctionKind::Ordinary);
+                let parent_kind =
+                    std::mem::replace(&mut self.function_kind, FunctionKind::Ordinary);
                 let (parameters, rest) = self.parameters()?;
                 if accessor
                     .is_some_and(|get| rest.is_some() || parameters.len() != usize::from(!get))

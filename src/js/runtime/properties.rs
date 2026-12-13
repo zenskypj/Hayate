@@ -196,9 +196,23 @@ impl Realm {
                 .descriptors
                 .insert(name.into(), Attributes::data(true, false, true));
         }
-        let getter = self.function_builtin("get __proto__", 0, Native::ObjectProperty(Method::LegacyProtoGet));
-        let setter = self.function_builtin("set __proto__", 1, Native::ObjectProperty(Method::LegacyProtoSet));
-        self.define_accessor(prototype, "__proto__", Value::Object(getter), Some(Value::Object(setter)), false);
+        let getter = self.function_builtin(
+            "get __proto__",
+            0,
+            Native::ObjectProperty(Method::LegacyProtoGet),
+        );
+        let setter = self.function_builtin(
+            "set __proto__",
+            1,
+            Native::ObjectProperty(Method::LegacyProtoSet),
+        );
+        self.define_accessor(
+            prototype,
+            "__proto__",
+            Value::Object(getter),
+            Some(Value::Object(setter)),
+            false,
+        );
     }
 
     pub(super) fn own_attributes(&self, id: ObjectId, name: &PropertyKey) -> Option<Attributes> {
@@ -210,7 +224,10 @@ impl Realm {
             return Some(attributes.clone());
         }
         if matches!(object.kind, ObjectKind::Ordinary) {
-            return object.properties.contains_key(name).then(|| Attributes::data(true, true, true));
+            return object
+                .properties
+                .contains_key(name)
+                .then(|| Attributes::data(true, true, true));
         }
         if let Some((_, binding)) = self.global_binding(id, name) {
             return Some(Attributes::data(
@@ -306,7 +323,9 @@ impl Realm {
         }
         loop {
             if matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) {
-                if writing { return Ok(Some(id)); }
+                if writing {
+                    return Ok(Some(id));
+                }
                 self.ensure_namespace(id, Some(name))?;
             }
             if writing && self.is_proxy(id) {
@@ -359,18 +378,32 @@ impl Realm {
                     }
                     break;
                 }
-                if let Some(Attributes { kind: AttributeKind::Accessor { get, .. }, .. }) = object.descriptors.get(name) {
-                    return if *get == Value::Undefined { Ok(Value::Undefined) }
-                        else { self.call(get.clone(), receiver.clone(), Vec::new()) };
+                if let Some(Attributes {
+                    kind: AttributeKind::Accessor { get, .. },
+                    ..
+                }) = object.descriptors.get(name)
+                {
+                    return if *get == Value::Undefined {
+                        Ok(Value::Undefined)
+                    } else {
+                        self.call(get.clone(), receiver.clone(), Vec::new())
+                    };
                 }
                 if let Some(value) = object.properties.get(name) {
                     return Ok(value.clone());
                 }
-                if let ObjectKind::Array(length) = object.kind && is_ascii(name.units(), "length") {
+                if let ObjectKind::Array(length) = object.kind
+                    && is_ascii(name.units(), "length")
+                {
                     return Ok(Value::Number(f64::from(length)));
                 }
-                let Some(parent) = object.prototype else { return Ok(Value::Undefined) };
-                if !matches!(self.objects[parent.0].kind, ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Proxy { .. }) {
+                let Some(parent) = object.prototype else {
+                    return Ok(Value::Undefined);
+                };
+                if !matches!(
+                    self.objects[parent.0].kind,
+                    ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Proxy { .. }
+                ) {
                     break;
                 }
                 self.charge(1)?;
@@ -578,8 +611,10 @@ impl Realm {
         value: Value,
         fail_if_readonly: bool,
     ) -> RuntimeResult<()> {
-        if matches!(self.objects[id.0].kind, ObjectKind::Ordinary | ObjectKind::Array(_))
-            && self.objects[id.0].descriptors.is_empty()
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Ordinary | ObjectKind::Array(_)
+        ) && self.objects[id.0].descriptors.is_empty()
             && !self.is_adopted_styles_array(id)
             && let Some(previous) = self.objects[id.0].properties.get_mut(&name)
         {
@@ -614,7 +649,11 @@ impl Realm {
             }
         };
         if self.is_proxy(id) {
-            return if self.internal_set(id, name, value, Value::Object(id))? { Ok(()) } else { readonly() };
+            return if self.internal_set(id, name, value, Value::Object(id))? {
+                Ok(())
+            } else {
+                readonly()
+            };
         }
         if let ObjectKind::ComputedStyle(node) = self.objects[id.0].kind
             && let Some(name) = name.as_string()
@@ -701,14 +740,24 @@ impl Realm {
         // An inherited integer-indexed exotic must intercept even invalid
         // numeric keys. A proxy must see the actual receiver in its set trap.
         let owner = self.find_property_owner(id, &name, true)?;
-        if owner.is_some_and(|owner| matches!(self.objects[owner.0].kind, ObjectKind::ModuleNamespace { .. })) {
+        if owner.is_some_and(|owner| {
+            matches!(
+                self.objects[owner.0].kind,
+                ObjectKind::ModuleNamespace { .. }
+            )
+        }) {
             return readonly();
         }
         if let Some(owner) = owner
             && (self.is_proxy(owner)
-                || matches!(self.objects[owner.0].kind, ObjectKind::TypedArray(_)) && typed_index(&name).is_some())
+                || matches!(self.objects[owner.0].kind, ObjectKind::TypedArray(_))
+                    && typed_index(&name).is_some())
         {
-            return if self.internal_set(owner, name, value, Value::Object(id))? { Ok(()) } else { readonly() };
+            return if self.internal_set(owner, name, value, Value::Object(id))? {
+                Ok(())
+            } else {
+                readonly()
+            };
         }
         if let Some(owner) = owner
             && let Some(attributes) = self.own_attributes(owner, &name)
@@ -849,7 +898,7 @@ impl Realm {
         if matches!(entry.kind, ObjectKind::ModuleNamespace { .. }) {
             // Module exports are ordered by UTF-16 code units, even when
             // a string happens to look like an array index.
-            keys.sort_by(|a,b| match (a.as_string(), b.as_string()) {
+            keys.sort_by(|a, b| match (a.as_string(), b.as_string()) {
                 (Some(a), Some(b)) => a.cmp(b),
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (Some(_), None) => std::cmp::Ordering::Less,
@@ -903,7 +952,9 @@ impl Realm {
                 if key.as_string().is_some() {
                     self.own_attributes_for_reflection(id, key)?;
                     if frozen {
-                        return Err(Error::new(ErrorKind::Type, "cannot freeze a module export").into());
+                        return Err(
+                            Error::new(ErrorKind::Type, "cannot freeze a module export").into()
+                        );
                     }
                 }
             }
@@ -946,7 +997,9 @@ impl Realm {
             for key in &keys {
                 if key.as_string().is_some() {
                     self.own_attributes_for_reflection(id, key)?;
-                    if frozen { return Ok(Value::Boolean(false)); }
+                    if frozen {
+                        return Ok(Value::Boolean(false));
+                    }
                 }
             }
             return Ok(Value::Boolean(true));
@@ -1124,12 +1177,27 @@ impl Realm {
         }
     }
 
-    fn ordinary_define(&mut self, id: ObjectId, name: PropertyKey, mut field: Definition) -> RuntimeResult<bool> {
-        if matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) && name.as_string().is_some() {
-            let Some(current) = self.own_definition(id, &name)? else { return Ok(false); };
-            return Ok(field.configurable != Some(true) && field.enumerable != Some(false)
-                && field.writable != Some(false) && field.get.is_none() && field.set.is_none()
-                && field.value.as_ref().is_none_or(|v| current.value.as_ref().is_some_and(|old| same_value(v, old))));
+    fn ordinary_define(
+        &mut self,
+        id: ObjectId,
+        name: PropertyKey,
+        mut field: Definition,
+    ) -> RuntimeResult<bool> {
+        if matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. })
+            && name.as_string().is_some()
+        {
+            let Some(current) = self.own_definition(id, &name)? else {
+                return Ok(false);
+            };
+            return Ok(field.configurable != Some(true)
+                && field.enumerable != Some(false)
+                && field.writable != Some(false)
+                && field.get.is_none()
+                && field.set.is_none()
+                && field
+                    .value
+                    .as_ref()
+                    .is_none_or(|v| current.value.as_ref().is_some_and(|old| same_value(v, old))));
         }
         if let ObjectKind::TypedArray(view) = self.objects[id.0].kind
             && let Some(index) = typed_index(&name)
@@ -1154,7 +1222,9 @@ impl Realm {
             {
                 return Ok(false);
             }
-            return self.assign_property(id, name, field.value.unwrap_or(Value::Undefined)).map(|_| true);
+            return self
+                .assign_property(id, name, field.value.unwrap_or(Value::Undefined))
+                .map(|_| true);
         }
         if matches!(self.objects[id.0].kind, ObjectKind::DomTokenList(_))
             && array_index(name.units()).is_some()
@@ -1270,15 +1340,27 @@ impl Realm {
             return Ok(entry.properties.contains_key(name).then_some(true));
         }
         if !self.is_proxy(object) {
-            return Ok(self.own_attributes_for_reflection(object, name)?.map(|attrs| attrs.enumerable));
+            return Ok(self
+                .own_attributes_for_reflection(object, name)?
+                .map(|attrs| attrs.enumerable));
         }
-        Ok(self.own_definition(object, name)?.and_then(|field| field.enumerable))
+        Ok(self
+            .own_definition(object, name)?
+            .and_then(|field| field.enumerable))
     }
 
     /// Object.getOwnPropertyDescriptor / Reflect.getOwnPropertyDescriptor.
-    pub(super) fn describe_property(&mut self, target: Value, name: PropertyKey) -> RuntimeResult<Value> {
+    pub(super) fn describe_property(
+        &mut self,
+        target: Value,
+        name: PropertyKey,
+    ) -> RuntimeResult<Value> {
         let Value::Object(id) = target else {
-            return Err(Error::new(ErrorKind::Type, "getOwnPropertyDescriptor expects an object").into());
+            return Err(Error::new(
+                ErrorKind::Type,
+                "getOwnPropertyDescriptor expects an object",
+            )
+            .into());
         };
         match self.own_definition(id, &name)? {
             Some(field) => self.descriptor_value(&field),
@@ -1470,16 +1552,22 @@ impl Realm {
                 let object = self.to_object(receiver)?;
                 let function = arg(1);
                 if !self.callable(&function) {
-                    return Err(Error::new(ErrorKind::Type, "property accessor must be callable").into());
+                    return Err(
+                        Error::new(ErrorKind::Type, "property accessor must be callable").into(),
+                    );
                 }
                 let key = self.to_property_key(arg(0))?;
-                self.apply_definition(object, key, Definition {
-                    get: matches!(method, Method::DefineGetter).then(|| function.clone()),
-                    set: matches!(method, Method::DefineSetter).then_some(function),
-                    enumerable: Some(true),
-                    configurable: Some(true),
-                    ..Definition::default()
-                })?;
+                self.apply_definition(
+                    object,
+                    key,
+                    Definition {
+                        get: matches!(method, Method::DefineGetter).then(|| function.clone()),
+                        set: matches!(method, Method::DefineSetter).then_some(function),
+                        enumerable: Some(true),
+                        configurable: Some(true),
+                        ..Definition::default()
+                    },
+                )?;
                 Ok(Value::Undefined)
             }
             Method::LookupGetter | Method::LookupSetter => {
@@ -1488,21 +1576,36 @@ impl Realm {
                 loop {
                     self.charge(1)?;
                     if let Some(desc) = self.own_definition(object, &key)? {
-                        return Ok(if matches!(method, Method::LookupGetter) { desc.get } else { desc.set }.unwrap_or(Value::Undefined));
+                        return Ok(if matches!(method, Method::LookupGetter) {
+                            desc.get
+                        } else {
+                            desc.set
+                        }
+                        .unwrap_or(Value::Undefined));
                     }
                     let Some(parent) = self.get_prototype_of(object)? else {
-                        return Ok(Value::Undefined)
+                        return Ok(Value::Undefined);
                     };
                     object = parent;
                 }
             }
             Method::GetPrototype | Method::LegacyProtoGet => {
-                let target = if matches!(method, Method::LegacyProtoGet) { receiver } else { arg(0) };
+                let target = if matches!(method, Method::LegacyProtoGet) {
+                    receiver
+                } else {
+                    arg(0)
+                };
                 let prototype = match target {
                     Value::Object(id) => self.get_prototype_of(id)?,
                     value if !value.nullish() => primitive_kind(&value)
                         .and_then(|kind| self.intrinsics.primitive_prototypes[kind]),
-                    _ => return Err(Error::new(ErrorKind::Type, "cannot convert null or undefined to object").into()),
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "cannot convert null or undefined to object",
+                        )
+                        .into());
+                    }
                 };
                 Ok(prototype.map_or(Value::Null, Value::Object))
             }
@@ -1510,15 +1613,23 @@ impl Realm {
                 let legacy = matches!(method, Method::LegacyProtoSet);
                 let target = if legacy { receiver } else { arg(0) };
                 if target.nullish() {
-                    return Err(Error::new(ErrorKind::Type, "cannot convert null or undefined to object").into());
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "cannot convert null or undefined to object",
+                    )
+                    .into());
                 }
                 let proto = arg(usize::from(!legacy));
                 if legacy && !matches!(proto, Value::Object(_) | Value::Null) {
                     return Ok(Value::Undefined);
                 }
                 let prototype = prototype_arg(proto)?;
-                if let Value::Object(id) = target && !self.set_prototype_of(id, prototype)? {
-                    return Err(Error::new(ErrorKind::Type, "cannot change object prototype").into());
+                if let Value::Object(id) = target
+                    && !self.set_prototype_of(id, prototype)?
+                {
+                    return Err(
+                        Error::new(ErrorKind::Type, "cannot change object prototype").into(),
+                    );
                 }
                 Ok(if legacy { Value::Undefined } else { target })
             }

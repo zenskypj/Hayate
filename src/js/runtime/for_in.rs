@@ -50,7 +50,9 @@ impl Enumeration {
             };
             if let Some(parent) = self.object {
                 self.keys = realm.for_in_own_keys(parent)?.into_iter();
-                if self.keys.len() != 0 && let Some(names) = self.first_keys.take() {
+                if self.keys.len() != 0
+                    && let Some(names) = self.first_keys.take()
+                {
                     self.visited.extend(names);
                 }
             }
@@ -278,7 +280,9 @@ impl Realm {
     }
 
     fn for_in_own_keys(&mut self, id: ObjectId) -> RuntimeResult<Vec<JsString>> {
-        if self.is_proxy(id) || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) {
+        if self.is_proxy(id)
+            || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. })
+        {
             let keys = self.own_keys(id, false)?;
             return Ok(keys
                 .into_iter()
@@ -292,7 +296,10 @@ impl Realm {
         if entry.prototype.is_none()
             && matches!(entry.kind, ObjectKind::Ordinary)
             && self.global_scope_of(id).is_none()
-            && entry.descriptors.iter().all(|(key, attr)| !attr.enumerable || key.as_string().is_none())
+            && entry
+                .descriptors
+                .iter()
+                .all(|(key, attr)| !attr.enumerable || key.as_string().is_none())
             && entry.properties.keys().all(|key| {
                 key.as_string().is_none()
                     || entry
@@ -320,7 +327,12 @@ impl Realm {
         let mut keys = entry
             .properties
             .keys()
-            .chain(entry.descriptors.keys().filter(|key| !entry.properties.contains_key(*key)))
+            .chain(
+                entry
+                    .descriptors
+                    .keys()
+                    .filter(|key| !entry.properties.contains_key(*key)),
+            )
             .filter_map(|key| key.as_string().cloned())
             .collect::<Vec<_>>();
         if let Some(scope) = self.global_scope_of(id) {

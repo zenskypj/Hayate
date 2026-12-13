@@ -638,7 +638,11 @@ impl Realm {
                     forms: forms_revision,
                     viewport,
                     cascade,
-                    shadow: crate::css::ShadowStyles::new(&dom.document, dom.viewport, &dom.css_resources),
+                    shadow: crate::css::ShadowStyles::new(
+                        &dom.document,
+                        dom.viewport,
+                        &dom.css_resources,
+                    ),
                     styles: std::collections::HashMap::new(),
                 });
             }
@@ -741,7 +745,11 @@ pub(super) struct Snapshot {
         std::collections::HashMap<(NodeId, Option<PseudoElement>), std::rc::Rc<ComputedStyle>>,
 }
 
-fn style_chain(document: &Document, shadow: Option<&crate::css::ShadowStyles>, node: NodeId) -> Option<Vec<NodeId>> {
+fn style_chain(
+    document: &Document,
+    shadow: Option<&crate::css::ShadowStyles>,
+    node: NodeId,
+) -> Option<Vec<NodeId>> {
     let mut chain = Vec::new();
     let mut cursor = node;
     let flat = shadow.map_or(document, |tree| &tree.document);
@@ -767,7 +775,16 @@ fn style_for_chain(
     for &step in chain.iter().rev() {
         let cascade = shadow.and_then(|tree| tree.scope(step)).unwrap_or(outer);
         result = if let Some(host) = shadow.and_then(|tree| tree.host(document, step)) {
-            (*cascade.computed_for_host(host, document, step, &result, root_size, viewport, Some(forms))).clone()
+            (*cascade.computed_for_host(
+                host,
+                document,
+                step,
+                &result,
+                root_size,
+                viewport,
+                Some(forms),
+            ))
+            .clone()
         } else {
             cascade.computed_with_forms(document, step, &result, root_size, viewport, Some(forms))
         };

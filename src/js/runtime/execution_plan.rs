@@ -67,7 +67,11 @@ impl FunctionPlans {
         self.insert(function, FunctionPlan::new(function))
     }
 
-    pub(super) fn insert(&mut self, function: &Arc<Function>, plan: FunctionPlan) -> Rc<FunctionPlan> {
+    pub(super) fn insert(
+        &mut self,
+        function: &Arc<Function>,
+        plan: FunctionPlan,
+    ) -> Rc<FunctionPlan> {
         let key = Arc::as_ptr(function) as usize;
         let plan = Rc::new(plan);
         let bytes = plan.retained_bytes() + size_of::<(usize, CachedPlan)>();

@@ -408,7 +408,8 @@ fn strict_assignments_evaluate_the_rhs_before_rejecting_an_unbound_name() {
 
 #[test]
 fn indexed_loops_distinguish_holes_accessors_typed_views_and_proxy_receivers() {
-    assert_true(r#"
+    assert_true(
+        r#"
         var seen = [];
         function scan(rows, count) {
             var total = 0;
@@ -431,12 +432,14 @@ fn indexed_loops_distinguish_holes_accessors_typed_views_and_proxy_receivers() {
             get(t,k,r) { seen.push(r === c); return t[k]; }
         });
         scan([a,b,c], 5) === 26 && seen.join() === "true,read,true,true,true";
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn prepared_assignment_keeps_key_conversion_receiver_and_rhs_in_order() {
-    assert_true(r#"
+    assert_true(
+        r#"
         var events = [];
         var object = { x: 1, f(v) { events.push(this === object); return v; } };
         var key = {toString() { events.push("key"); return "x"; }};
@@ -448,12 +451,14 @@ fn prepared_assignment_keeps_key_conversion_receiver_and_rhs_in_order() {
         function update(n) { var a = n++; return a + ++n; }
         write(object, key, number) === 5 && events.join() === "key,true,number"
             && update(10n) === 22n && update("10") === 22;
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn arithmetic_loops_preserve_side_effects_short_circuit_and_step_limits() {
-    assert_true(r#"
+    assert_true(
+        r#"
         function step(a,b,c) { return a && b() || (a ?? c); }
         function call() { throw "unused"; }
         function small(n) {
@@ -463,14 +468,25 @@ fn arithmetic_loops_preserve_side_effects_short_circuit_and_step_limits() {
         }
         step(null,call,7) === 7 && step(false,call,8) === false
             && step(true,small,2) === true && small(10) === 30;
-    "#);
-    let mut realm = Realm::new(Limits { steps: 300, ..Limits::default() });
-    assert_eq!(realm.evaluate("function forever(){ for (;;) {} } forever()").unwrap_err().kind, ErrorKind::Limit);
+    "#,
+    );
+    let mut realm = Realm::new(Limits {
+        steps: 300,
+        ..Limits::default()
+    });
+    assert_eq!(
+        realm
+            .evaluate("function forever(){ for (;;) {} } forever()")
+            .unwrap_err()
+            .kind,
+        ErrorKind::Limit
+    );
 }
 
 #[test]
 fn compiled_switch_matches_once_then_falls_through_and_continues_outer_loop() {
-    assert_true(r#"
+    assert_true(
+        r#"
         function route(inputs) {
             var text = "", count = 0;
             for (var i = 0; i < inputs.length; ++i) {
@@ -489,12 +505,14 @@ fn compiled_switch_matches_once_then_falls_through_and_continues_outer_loop() {
             return text + count;
         }
         route([0, 1, 2, 3, 4]) === "abbc.!!dc.!12";
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn compiled_for_in_keeps_prototype_shadowing_deletions_and_fresh_arguments() {
-    assert_true(r#"
+    assert_true(
+        r#"
         function copy(src, removed) {
             "use strict";
             var dst = {count: arguments.length}, names = "";
@@ -512,12 +530,14 @@ fn compiled_for_in_keeps_prototype_shadowing_deletions_and_fresh_arguments() {
         src.b = 2;
         copy(src, obj => { delete obj.b; }, 4) === "ab/1/9/3/undefined/number" &&
             copy(null, null) === "///2/undefined/undefined";
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn compiled_indexed_writes_recheck_buffer_after_rhs_and_keep_bigint_conversion() {
-    assert_true(r#"
+    assert_true(
+        r#"
         function set(a, i, f) { return a[i] += f(); }
         var a = new Float32Array(2);
         a[1] = 0.5;
@@ -527,12 +547,14 @@ fn compiled_indexed_writes_recheck_buffer_after_rhs_and_keep_bigint_conversion()
         var b = new BigInt64Array(1);
         first === 2.5 && old === first && second === 5.5 && a.length === 0 &&
             set(b, 0, () => 9n) === 9n && b[0] === 9n;
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn deleted_function_metadata_stays_deleted() {
-    assert_true(r#"
+    assert_true(
+        r#"
         const f = function named(x) {};
         const g = function named(x) {};
         delete f.name;
@@ -540,12 +562,14 @@ fn deleted_function_metadata_stays_deleted() {
         const gone = !Object.hasOwn(f, "name") && !Object.hasOwn(f, "length");
         Object.defineProperty(f, "name", {value: "again", configurable: true});
         gone && f.name === "again" && g.name === "named" && g.length === 1
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn regexp_property_aliases_and_ecmascript_whitespace() {
-    assert_true(r#"
+    assert_true(
+        r#"
         let rejected = 0;
         for (const name of ["Letter ", "script=Greek", "Greek", "IsLatin", "gc=Emoji", "L_"]) {
             try { new RegExp("\\p{" + name + "}", "u"); }
@@ -555,12 +579,14 @@ fn regexp_property_aliases_and_ecmascript_whitespace() {
         /\p{Alphabetic}/u.test("\u088f") && /\p{gc=Lu}/u.test("Ω") &&
         /\s/.test("\ufeff") && /\S/u.test("\u0085") &&
         /[\p{Letter}&&\p{ASCII}]/v.test("A") && !/[\p{Letter}&&\p{ASCII}]/v.test("Ω")
-    "#);
+    "#,
+    );
 }
 
 #[test]
 fn generator_methods_destructure_nested_rest_elements() {
-    assert_true(r#"
+    assert_true(
+        r#"
         class C {
             static *entries([head, ...[a, b = 7]]) { yield head + a + b; }
             static *#first([...[x]]) { yield x; }
@@ -569,7 +595,8 @@ fn generator_methods_destructure_nested_rest_elements() {
         const [...{length, 1: second}] = [3, 4];
         C.entries([1, 2]).next().value === 10 && C.read([9]) === 9 &&
         length === 2 && second === 4
-    "#);
+    "#,
+    );
 }
 
 #[test]
@@ -584,7 +611,10 @@ fn generator_parameter_suspension_and_set_ranges_are_early_errors() {
         r"/[0-\w]/u",
         r"/[\P{Letter}-z]/u",
     ] {
-        assert_eq!(Realm::default().evaluate(script).unwrap_err().kind, ErrorKind::Syntax);
+        assert_eq!(
+            Realm::default().evaluate(script).unwrap_err().kind,
+            ErrorKind::Syntax
+        );
     }
     assert_true("class A { async items(x = async () => await 1) {} } true");
     assert_true(r"/[\s\-\d]/u.test('-') && /[-\s]/u.test(' ') && /[\w-]/u.test('-')");
@@ -592,7 +622,8 @@ fn generator_parameter_suspension_and_set_ranges_are_early_errors() {
 
 #[test]
 fn named_reads_recheck_positions_accessors_and_proxies() {
-    assert_true(r#"
+    assert_true(
+        r#"
         function read(o) { return o.amount; }
         var a = {x: 0, amount: 1}, b = {amount: 2, x: 3}, calls = 0;
         var ok = read(a) === 1 && read(b) === 2 && read(a) === 1;
@@ -602,5 +633,6 @@ fn named_reads_recheck_positions_accessors_and_proxies() {
         Object.defineProperty(b, 'amount', {get() { calls++; return this.x; }});
         ok && read(b) === 3 && calls === 1 && read(Object.create(b, {x:{value:5}})) === 5 &&
             read(new Proxy(a, {get() { return 6; }})) === 6
-    "#);
+    "#,
+    );
 }

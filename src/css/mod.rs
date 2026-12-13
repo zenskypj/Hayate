@@ -19,9 +19,9 @@ mod selectors;
 mod supports;
 pub(crate) use supports::{supports_property, supports_text};
 
-pub(crate) use cascade::{LayoutCascade, ShadowStyles, USER_AGENT_CSS};
 pub(crate) use cascade::{CANDIDATES, MATCH_NANOS, ORDERED_CALLS, ORDERED_NANOS, SELECTORS};
 pub use cascade::{Cascade, Viewport};
+pub(crate) use cascade::{LayoutCascade, ShadowStyles, USER_AGENT_CSS};
 pub(crate) use selectors::PseudoElement;
 pub use selectors::{Selector, Specificity, parse_selector_list};
 

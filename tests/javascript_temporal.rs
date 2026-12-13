@@ -495,7 +495,9 @@ fn calendar_fields_are_read_only_when_needed() {
 
 #[test]
 fn duration_text_cannot_wrap_when_narrowed() {
-    assert_eq!(check(r#"
+    assert_eq!(
+        check(
+            r#"
         let count = 0;
         for (const sign of ["", "-"]) {
             for (const [prefix, unit] of [["P","D"], ["PT","H"], ["PT","M"], ["PT","S"]]) {
@@ -504,12 +506,17 @@ fn duration_text_cannot_wrap_when_narrowed() {
             }
         }
         count === 8 && Temporal.Duration.from("PT9007199254740991S").seconds === 9007199254740991
-    "#), Value::Boolean(true));
+    "#
+        ),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
 fn calendar_relative_arithmetic_and_dst() {
-    assert_eq!(check(r#"
+    assert_eq!(
+        check(
+            r#"
         const start = Temporal.ZonedDateTime.from("2024-03-10T00:00-05:00[America/New_York]");
         const day = Temporal.Duration.from({days: 1});
         const duration = Temporal.Duration.from("PT1H30M");
@@ -519,5 +526,8 @@ fn calendar_relative_arithmetic_and_dst() {
         start.until(start.add(day)).hours === 23 &&
         start.with({minute: 37}).round("hour").hour === 1 &&
         Temporal.Duration.compare(day, "PT24H", {relativeTo: start}) < 0
-    "#), Value::Boolean(true));
+    "#
+        ),
+        Value::Boolean(true)
+    );
 }

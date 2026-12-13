@@ -283,7 +283,10 @@ impl Realm {
             return false;
         };
         match &self.objects[id.0].kind {
-            ObjectKind::DomCollection(super::dom::Collection::All(_)) | ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => true,
+            ObjectKind::DomCollection(super::dom::Collection::All(_))
+            | ObjectKind::Function(_)
+            | ObjectKind::BoundFunction(_)
+            | ObjectKind::Native(_) => true,
             ObjectKind::Proxy { target, .. } => self.callable(&Value::Object(*target)),
             _ => false,
         }
@@ -419,7 +422,14 @@ impl Realm {
         rejected: Value,
     ) -> RuntimeResult<()> {
         let next = self.capability(Value::Object(self.intrinsics.promise_constructor.unwrap()))?;
-        self.add_reaction(source, Reaction { fulfilled, rejected, next })
+        self.add_reaction(
+            source,
+            Reaction {
+                fulfilled,
+                rejected,
+                next,
+            },
+        )
     }
 
     pub(super) fn settle_host_promise(

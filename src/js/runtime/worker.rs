@@ -984,7 +984,11 @@ fn run_worker(
     realm.install_worker_canvas();
     realm.install_blob_api();
     realm
-        .set_property(ObjectId::GLOBAL, "self".into(), Value::Object(ObjectId::GLOBAL))
+        .set_property(
+            ObjectId::GLOBAL,
+            "self".into(),
+            Value::Object(ObjectId::GLOBAL),
+        )
         .unwrap();
     for (name, arity, method) in [
         ("postMessage", 1, Method::WorkerPost),

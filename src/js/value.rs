@@ -138,7 +138,9 @@ impl PropertyKey {
                 cursor -= 1;
                 units[cursor] = b'0' as u16 + (number % 10) as u16;
                 number /= 10;
-                if number == 0 { break; }
+                if number == 0 {
+                    break;
+                }
             }
             JsString::from_slice(&units[cursor..])
         }

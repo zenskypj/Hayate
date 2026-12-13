@@ -1790,13 +1790,21 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn download_classic(
-        &self, document: &Document, src: &str, policy: &ScriptPolicy,
-        attributes: &ScriptAttributes, limit: usize,
+        &self,
+        document: &Document,
+        src: &str,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+        limit: usize,
     ) -> Option<crate::js::ScriptDownload> {
         let load = &self.loading;
         // Keep frame policies, extension callbacks and diagnostics on their owner.
-        if !load.network.interactive || self.frame.is_some() || load.frame.is_some()
-            || !self.can_prefetch_modules() || crate::diagnostics::enabled() || self.load_cancelled()
+        if !load.network.interactive
+            || self.frame.is_some()
+            || load.frame.is_some()
+            || !self.can_prefetch_modules()
+            || crate::diagnostics::enabled()
+            || self.load_cancelled()
         {
             return None;
         }
@@ -1818,8 +1826,17 @@ impl ParserResources for PageResources<'_, '_> {
         let attributes = attributes.clone();
         crate::js::ScriptDownload::start(limit, move |cancel| {
             let mut loading = Load {
-                network: &network, filter: None, deadline, cancel, requests_left,
-                site, initiator, rules, frame: None, image_referrer, preferences,
+                network: &network,
+                filter: None,
+                deadline,
+                cancel,
+                requests_left,
+                site,
+                initiator,
+                rules,
+                frame: None,
+                image_referrer,
+                preferences,
             };
             loading.classic_script(address, &document, &policy, &attributes, encoding)
         })
@@ -1844,8 +1861,11 @@ impl ParserResources for PageResources<'_, '_> {
             {
                 return None;
             }
-            self.loading.requests_left
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+            self.loading
+                .requests_left
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
                 .ok()?;
             let data = data_url::DataUrl::process(address.as_str()).ok()?;
             let media = Media::parse(&data.mime_type().to_string());
@@ -1862,7 +1882,8 @@ impl ParserResources for PageResources<'_, '_> {
         if !matches!(address.scheme(), "http" | "https") {
             return None;
         }
-        self.loading.classic_script(address, self.url, policy, attributes, self.encoding)
+        self.loading
+            .classic_script(address, self.url, policy, attributes, self.encoding)
     }
 
     fn module_base(&self, document: &Document) -> Url {
@@ -1905,7 +1926,8 @@ impl ParserResources for PageResources<'_, '_> {
         };
         if !(200..300).contains(&response.status) || !accepted {
             return Err(format!(
-                "expected a {kind} module, received HTTP {} ({mime})", response.status
+                "expected a {kind} module, received HTTP {} ({mime})",
+                response.status
             ));
         }
         Ok((
@@ -1916,9 +1938,14 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn module_source(
-        &mut self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes,
+        &mut self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
     ) -> Result<Option<Vec<u8>>, String> {
-        let response = self.loading.fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
+        let response = self
+            .loading
+            .fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
             .map_err(|error| error.to_string())?;
         if (200..300).contains(&response.status) {
             if response.media.mime == "application/wasm" {
@@ -1928,7 +1955,10 @@ impl ParserResources for PageResources<'_, '_> {
                 return Ok(None);
             }
         }
-        Err(format!("expected a module, received HTTP {} ({})", response.status, response.media.mime))
+        Err(format!(
+            "expected a module, received HTTP {} ({})",
+            response.status, response.media.mime
+        ))
     }
 
     fn module(
@@ -1956,14 +1986,21 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn document_styles(&mut self, document: &Document) -> Resources {
-        if !self.loading.network.progressive_images || is_settings(self.url)
+        if !self.loading.network.progressive_images
+            || is_settings(self.url)
             || !self.can_prefetch_modules()
         {
             return self.styles(document);
         }
         self.loading.assets(
-            document, self.url, self.encoding, self.assets, self.sources, true,
-            self.pending_images, self.pending_fonts,
+            document,
+            self.url,
+            self.encoding,
+            self.assets,
+            self.sources,
+            true,
+            self.pending_images,
+            self.pending_fonts,
         );
         self.assets.clone()
     }
@@ -2160,8 +2197,12 @@ impl<'a> Load<'a> {
     }
 
     fn classic_script(
-        &mut self, address: Url, document: &Url, policy: &ScriptPolicy,
-        attributes: &ScriptAttributes, encoding: &'static Encoding,
+        &mut self,
+        address: Url,
+        document: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+        encoding: &'static Encoding,
     ) -> Option<(String, Url)> {
         let response = self
             .fetch_script(address, Kind::Script, document, policy, attributes)
@@ -2173,10 +2214,7 @@ impl<'a> Load<'a> {
             return None;
         }
         Some((
-            response
-                .media
-                .text(&response.data, encoding)
-                .into_owned(),
+            response.media.text(&response.data, encoding).into_owned(),
             response.url,
         ))
     }
@@ -2820,7 +2858,8 @@ impl<'a> Load<'a> {
         // Start progressive image I/O before the blocking stylesheet joins.
         // The final pass reuses the batch if scripts left the sources intact.
         let progressive_images = self.network.progressive_images && !is_settings(url);
-        if load_images && progressive_images
+        if load_images
+            && progressive_images
             && (pending_images.is_none() || image_sources_changed(previous, &current))
         {
             *pending_images = None;
@@ -2862,7 +2901,8 @@ impl<'a> Load<'a> {
             && self.filter.as_ref().is_none_or(|filter| filter.is_empty()))
         .then_some(pending_fonts);
         self.font_assets(document, url, assets, progressive);
-        if load_images && !progressive_images
+        if load_images
+            && !progressive_images
             && let Some(batch) = self.image_assets(&pending, assets, secure)
         {
             batch.wait(assets, self.cancel);
@@ -3171,7 +3211,11 @@ mod loading_tests {
                 let mut buf = [0; 4096];
                 let len = stream.read(&mut buf).unwrap();
                 if buf[..len].starts_with(b"GET /favicon.ico ") {
-                    write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
                     continue;
                 }
                 streams.push((
@@ -3249,7 +3293,11 @@ mod loading_tests {
 
     #[test]
     fn async_script_allows_images_and_dom_ready_before_window_load() {
-        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::mpsc};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::mpsc,
+        };
         let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -3267,7 +3315,9 @@ mod loading_tests {
                     continue;
                 };
                 socket.set_nonblocking(false).unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let mut line = String::new();
                 BufReader::new(&socket).read_line(&mut line).unwrap();
                 match line.split_whitespace().nth(1).unwrap() {
@@ -3312,7 +3362,10 @@ mod loading_tests {
     #[test]
     fn deferred_scripts_overlap_downloads_and_execute_in_document_order() {
         let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
-        use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let server = std::thread::spawn(move || {
@@ -3326,7 +3379,9 @@ mod loading_tests {
                     continue;
                 };
                 socket.set_nonblocking(false).unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let mut request = String::new();
                 BufReader::new(&socket).read_line(&mut request).unwrap();
                 let path = request.split_whitespace().nth(1).unwrap();
@@ -3343,7 +3398,11 @@ mod loading_tests {
                         (start, Instant::now())
                     }));
                 } else {
-                    write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    write!(
+                        socket,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
                 }
             }
             let (a, b) = scripts.remove(0).join().unwrap();
@@ -3443,7 +3502,9 @@ mod loading_tests {
                         src="data:text/javascript,document.title='wrong-hash'"></script>"#;
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src {policy}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             });
-            let page = Network::default().load(url, &AtomicBool::new(false)).unwrap();
+            let page = Network::default()
+                .load(url, &AtomicBool::new(false))
+                .unwrap();
             server.join().unwrap();
             assert_eq!(page.title(), expected);
         }

@@ -204,7 +204,11 @@ impl Realm {
             return;
         }
         self.collect_garbage();
-        if let Some(last) = self.objects.iter().rposition(|o| !matches!(o.kind, ObjectKind::Dead)) {
+        if let Some(last) = self
+            .objects
+            .iter()
+            .rposition(|o| !matches!(o.kind, ObjectKind::Dead))
+        {
             self.objects.truncate(last + 1);
             self.free_objects.retain(|id| id.0 <= last);
         }
@@ -716,19 +720,31 @@ impl Native {
 #[test]
 fn idle_trim_keeps_live_closures_accessors_and_regexp_state() {
     let mut realm = Realm::default();
-    realm.evaluate(r#"
+    realm
+        .evaluate(
+            r#"
         var obj = { get answer() { return 42 } };
         var read = (function(x) { return function() { return x.answer; } })(obj);
         var re = /a/g;
         re.exec("aa");
         for (var i = 0; i < 1000; i++) { ({ unused: i }); }
-    "#).unwrap();
+    "#,
+        )
+        .unwrap();
     let before = realm.objects.len();
     realm.trim_idle_heap();
     assert!(realm.objects.len() < before);
     assert!(realm.free_scopes.iter().all(|&i| i < realm.scopes.len()));
     assert!(realm.free_objects.iter().all(|i| i.0 < realm.objects.len()));
-    assert_eq!(realm.evaluate("read() === 42 && re.exec('aa').index === 1").unwrap(), Value::Boolean(true));
+    assert_eq!(
+        realm
+            .evaluate("read() === 42 && re.exec('aa').index === 1")
+            .unwrap(),
+        Value::Boolean(true)
+    );
     realm.trim_idle_heap();
-    assert_eq!(realm.evaluate("new Array(16).length + read()").unwrap(), Value::Number(58.0));
+    assert_eq!(
+        realm.evaluate("new Array(16).length + read()").unwrap(),
+        Value::Number(58.0)
+    );
 }

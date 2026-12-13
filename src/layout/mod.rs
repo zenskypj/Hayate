@@ -318,7 +318,8 @@ pub(crate) fn layout_with_cascade(
     }
     cascade.clear_ancestors();
     let page = result.unwrap();
-    if std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some() {
+    if std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some()
+    {
         eprintln!(
             "KAZE_LAYOUT_TIME {:.1}ms nodes={} passes={} containers={} styled={} style_ms={:.1} match_ms={:.1} cand={} sels={} measures={} measure_ms={:.1}",
             started.elapsed().as_secs_f64() * 1000.0,
@@ -1503,7 +1504,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut output = if fixed_probe {
             // The border-box height is already definite. The final layout
             // pass will produce the children and paint data at their used size.
-            Content { fragments: Vec::new(), height: 0.0 }
+            Content {
+                fragments: Vec::new(),
+                height: 0.0,
+            }
         } else if let Some(image) = image {
             let height = contents.height.unwrap_or(0.0);
             Content {
@@ -2485,51 +2489,52 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     // A table wrapper, like a flow root, must avoid adjacent
                     // floats as a whole. If its minimum width cannot fit, retry
                     // below the float instead of painting cells behind it.
-                    let (left, available, child) = if matches!(style.display, Display::FlowRoot | Display::Table) {
-                        loop {
-                            let (left, right) = line.exclusions.bounds(top, 0.0, space.width);
-                            let available = (right - left).max(0.0);
-                            let child = self.element(
+                    let (left, available, child) =
+                        if matches!(style.display, Display::FlowRoot | Display::Table) {
+                            loop {
+                                let (left, right) = line.exclusions.bounds(top, 0.0, space.width);
+                                let available = (right - left).max(0.0);
+                                let child = self.element(
+                                    id,
+                                    Space {
+                                        width: available,
+                                        ..space
+                                    },
+                                    Override::default(),
+                                    depth + 1,
+                                );
+                                if child.as_ref().is_some_and(|child| {
+                                    child.fragment.rect.width
+                                        + child.edges.margin(1)
+                                        + child.edges.margin(3)
+                                        > available
+                                }) && let Some(next) = line.exclusions.next_bottom(top)
+                                {
+                                    top = next;
+                                } else {
+                                    break (left, available, child);
+                                }
+                            }
+                        } else {
+                            let shared = share_floats.then_some(FloatContext {
+                                exclusions: &mut line.exclusions,
+                                paint: (style.position == Position::Static
+                                    && !style.clips_overflow()
+                                    && style.opacity == 1.0
+                                    && style.transform.is_empty())
+                                .then_some(&mut floated),
+                                x: 0.0,
+                                y: top,
+                            });
+                            let child = self.element_with_floats(
                                 id,
-                                Space {
-                                    width: available,
-                                    ..space
-                                },
+                                space,
                                 Override::default(),
                                 depth + 1,
+                                shared,
                             );
-                            if child.as_ref().is_some_and(|child| {
-                                child.fragment.rect.width
-                                    + child.edges.margin(1)
-                                    + child.edges.margin(3)
-                                    > available
-                            }) && let Some(next) = line.exclusions.next_bottom(top)
-                            {
-                                top = next;
-                            } else {
-                                break (left, available, child);
-                            }
-                        }
-                    } else {
-                        let shared = share_floats.then_some(FloatContext {
-                            exclusions: &mut line.exclusions,
-                            paint: (style.position == Position::Static
-                                && !style.clips_overflow()
-                                && style.opacity == 1.0
-                                && style.transform.is_empty())
-                            .then_some(&mut floated),
-                            x: 0.0,
-                            y: top,
-                        });
-                        let child = self.element_with_floats(
-                            id,
-                            space,
-                            Override::default(),
-                            depth + 1,
-                            shared,
-                        );
-                        (0.0, space.width, child)
-                    };
+                            (0.0, space.width, child)
+                        };
                     if let Some(mut child) = child {
                         let x =
                             left + block_left(child.edges, child.fragment.rect.width, available);

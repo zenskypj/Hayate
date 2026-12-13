@@ -581,7 +581,13 @@ fn inherited_variables_survive_deep_overrides_and_remain_scoped() {
     let viewport = Viewport::default();
     let cascade = Cascade::for_viewport(&document, viewport);
     let compute = |id, parent: &ComputedStyle| {
-        cascade.computed(&document, document.element_by_id(id).unwrap(), parent, 16.0, viewport)
+        cascade.computed(
+            &document,
+            document.element_by_id(id).unwrap(),
+            parent,
+            16.0,
+            viewport,
+        )
     };
     let root = compute("root", &ComputedStyle::default());
     let mut parent = root.clone();

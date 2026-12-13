@@ -180,7 +180,11 @@ impl ScriptDownload {
                 let _ = sender.send((slot, source));
             })
             .ok()?;
-        Some(Self { stop, result, worker })
+        Some(Self {
+            stop,
+            result,
+            worker,
+        })
     }
 
     pub(super) fn ready(&self) -> bool {

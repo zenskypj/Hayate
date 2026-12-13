@@ -263,12 +263,20 @@ impl CustomProperties {
     fn inherit(parent: &Rc<Self>) -> Self {
         if parent.depth >= 32 {
             // Bound lookup and drop depth even for adversarial nesting.
-            let local = parent.keys().map(|key| {
-                (key.clone(), parent.lookup(key).cloned())
-            }).collect();
-            return Self { local, ..Self::default() };
+            let local = parent
+                .keys()
+                .map(|key| (key.clone(), parent.lookup(key).cloned()))
+                .collect();
+            return Self {
+                local,
+                ..Self::default()
+            };
         }
-        Self { parent: Some(Rc::clone(parent)), depth: parent.depth + 1, ..Self::default() }
+        Self {
+            parent: Some(Rc::clone(parent)),
+            depth: parent.depth + 1,
+            ..Self::default()
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<&Rc<Vec<Component>>> {
@@ -295,7 +303,9 @@ impl CustomProperties {
             }
             current = layer.parent.as_deref();
         }
-        visible.into_iter().filter_map(|(key, present)| present.then_some(key))
+        visible
+            .into_iter()
+            .filter_map(|(key, present)| present.then_some(key))
     }
 }
 
@@ -543,11 +553,18 @@ impl Cascade {
     /// rules under the same parent style share one computed style, which is the
     /// common case for list rows, table cells and repeated components.
     pub(crate) fn computed_for_host(
-        &self, shadow: &Cascade, document: &Document, node: NodeId, parent: &ComputedStyle,
-        root_font: f64, viewport: Viewport, forms: Option<&FormState>,
+        &self,
+        shadow: &Cascade,
+        document: &Document,
+        node: NodeId,
+        parent: &ComputedStyle,
+        root_font: f64,
+        viewport: Viewport,
+        forms: Option<&FormState>,
     ) -> Rc<ComputedStyle> {
         let entries = self.with_host_rules(shadow, document, node, forms);
-        let style = self.compute_entries(entries, document, node, parent, root_font, viewport, None);
+        let style =
+            self.compute_entries(entries, document, node, parent, root_font, viewport, None);
         self.sample_transitions(node, Rc::new(style))
     }
 
@@ -788,20 +805,34 @@ impl Cascade {
         {
             let (progress, active) = result.animation.sample(self.animation_time);
             // Only properties we can actually sample need another layout.
-            let animated = active && result.display != Display::None && frames.iter().any(|(_, declaration)| {
-                animation::PROPERTIES.contains(&declaration.name.as_str())
-                    && !entries.iter().any(|entry| {
-                        entry.declaration.important && entry.declaration.name == declaration.name
-                    })
-            });
+            let animated = active
+                && result.display != Display::None
+                && frames.iter().any(|(_, declaration)| {
+                    animation::PROPERTIES.contains(&declaration.name.as_str())
+                        && !entries.iter().any(|entry| {
+                            entry.declaration.important
+                                && entry.declaration.name == declaration.name
+                        })
+                });
             // An infinite decorative pulse can be sampled by the painter.
             // Leave geometry, event targets and finite completion to layout.
-            let mut paint = (animated && progress.is_some()
+            let mut paint = (animated
+                && progress.is_some()
                 && result.animation.iterations.is_infinite()
                 && result.animation.delay <= self.animation_time.unwrap_or_default()
-                && matches!(pseudo, Some(super::PseudoElement::Before | super::PseudoElement::After))
-                && frames.iter().all(|(_, d)| matches!(d.name.as_str(), "opacity" | "transform")))
-                .then(|| PaintAnimation::new(result.animation.clone(), self.animation_time.unwrap_or_default()));
+                && matches!(
+                    pseudo,
+                    Some(super::PseudoElement::Before | super::PseudoElement::After)
+                )
+                && frames
+                    .iter()
+                    .all(|(_, d)| matches!(d.name.as_str(), "opacity" | "transform")))
+            .then(|| {
+                PaintAnimation::new(
+                    result.animation.clone(),
+                    self.animation_time.unwrap_or_default(),
+                )
+            });
             if animated && paint.is_none() {
                 self.pending_animation.set(true);
             }
@@ -2656,7 +2687,13 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
     }
     let resolved;
     let value = if contains_function(value, "env") {
-        resolved = match substitute(value, &CustomProperties::default(), &mut HashSet::new(), &mut 8192, 0) {
+        resolved = match substitute(
+            value,
+            &CustomProperties::default(),
+            &mut HashSet::new(),
+            &mut 8192,
+            0,
+        ) {
             Some(value) => value,
             None => return false,
         };
@@ -3097,7 +3134,8 @@ impl Cascade {
         for name in unresolved {
             let mut stack = HashSet::from([name.clone()]);
             let mut remaining = 8192;
-            let value = values.get(&name)
+            let value = values
+                .get(&name)
                 .and_then(|raw| substitute(raw, &values, &mut stack, &mut remaining, 0));
             computed.push((name, value.map(Rc::new)));
         }

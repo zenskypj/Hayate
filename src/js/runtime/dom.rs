@@ -29,7 +29,6 @@ pub(super) mod custom_elements;
 mod document_all;
 mod extension_worlds;
 mod geometry;
-mod scroll;
 pub(super) mod image;
 pub(super) mod intersection_observer;
 pub(super) mod mutation_observer;
@@ -38,6 +37,7 @@ pub(super) mod path2d;
 mod position;
 mod ranges;
 pub(super) mod resize_observer;
+mod scroll;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
 use extension_worlds::Worlds;
 pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
@@ -868,7 +868,12 @@ pub(crate) trait ParserResources {
         None
     }
     fn download_classic(
-        &self, _: &Document, _: &str, _: &ScriptPolicy, _: &ScriptAttributes, _: usize,
+        &self,
+        _: &Document,
+        _: &str,
+        _: &ScriptPolicy,
+        _: &ScriptAttributes,
+        _: usize,
     ) -> Option<super::ScriptDownload> {
         None
     }
@@ -911,7 +916,10 @@ pub(crate) trait ParserResources {
     }
     /// A JavaScript source-text module has no source-phase representation.
     fn module_source(
-        &mut self, url: &url::Url, policy: &ScriptPolicy, attributes: &ScriptAttributes,
+        &mut self,
+        url: &url::Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
     ) -> Result<Option<Vec<u8>>, String> {
         self.module(url, policy, attributes).map(|_| None)
     }
@@ -942,7 +950,10 @@ impl ParserResources for () {
 }
 
 enum DeferredPageScript {
-    Download { label: String, download: super::ScriptDownload },
+    Download {
+        label: String,
+        download: super::ScriptDownload,
+    },
     Classic {
         source: Arc<String>,
         url: url::Url,
@@ -1256,24 +1267,33 @@ impl ScriptPage {
                         .take(120)
                         .collect::<String>();
                     let label = format!("script #{script_number}, {basename:?}");
-                    let defer = node.attribute("defer").is_some() && node.attribute("async").is_none();
+                    let defer =
+                        node.attribute("defer").is_some() && node.attribute("async").is_none();
                     let asynchronous = node.attribute("async").is_some();
-                    if (defer || asynchronous) && let Some(download) = loader.download_classic(
-                        document, url, &realm.script_policy, &attributes, limits.source_bytes,
-                    ) {
+                    if (defer || asynchronous)
+                        && let Some(download) = loader.download_classic(
+                            document,
+                            url,
+                            &realm.script_policy,
+                            &attributes,
+                            limits.source_bytes,
+                        )
+                    {
                         if asynchronous {
-                            realm.dom.as_mut().unwrap().async_scripts.push((script, label, download));
+                            realm
+                                .dom
+                                .as_mut()
+                                .unwrap()
+                                .async_scripts
+                                .push((script, label, download));
                         } else {
-                            deferred.push((script, DeferredPageScript::Download { label, download }));
+                            deferred
+                                .push((script, DeferredPageScript::Download { label, download }));
                         }
                         return None;
                     }
-                    let (source, script_url) = loader.script(
-                        document,
-                        url,
-                        &realm.script_policy,
-                        &attributes,
-                    )?;
+                    let (source, script_url) =
+                        loader.script(document, url, &realm.script_policy, &attributes)?;
                     let source = Arc::new(source);
                     if defer {
                         let task = ParseTask::start(&source, limits.source_bytes);
@@ -1290,7 +1310,11 @@ impl ScriptPage {
                     }
                     (source, label, Some(script_url))
                 } else {
-                    (Arc::new(inline?), format!("inline script #{script_number}"), None)
+                    (
+                        Arc::new(inline?),
+                        format!("inline script #{script_number}"),
+                        None,
+                    )
                 };
                 std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
                 let remaining = realm.dom.as_ref().unwrap().script_steps;
@@ -1429,7 +1453,8 @@ impl ScriptPage {
         }
         self.realm
             .navigation_milestone("loadEventStart", std::time::Instant::now());
-        self.realm.dispatch_listeners(ObjectId::GLOBAL, "load", false);
+        self.realm
+            .dispatch_listeners(ObjectId::GLOBAL, "load", false);
         self.realm
             .navigation_milestone("loadEventEnd", std::time::Instant::now());
         self.realm.run_inserted_scripts(loader);
@@ -1444,7 +1469,9 @@ impl ScriptPage {
             && !self
                 .realm
                 .has_event_subscription(ObjectId::GLOBAL, "beforeunload")
-            && !self.realm.has_event_subscription(ObjectId::GLOBAL, "unload")
+            && !self
+                .realm
+                .has_event_subscription(ObjectId::GLOBAL, "unload")
             && !self.has_pending_window_tasks()
     }
 
@@ -1476,7 +1503,8 @@ impl ScriptPage {
 
     pub fn needs_script_resources(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
-        dom.deferred_external_scripts || dom.image_sources_changed
+        dom.deferred_external_scripts
+            || dom.image_sources_changed
             || dom.async_scripts.iter().any(|(_, _, task)| task.ready())
     }
 
@@ -1505,8 +1533,14 @@ impl ScriptPage {
 
     pub(crate) fn visual_revision(&self) -> (u64, u64, usize, u64, usize, usize) {
         let dom = self.realm.dom.as_ref().unwrap();
-        (dom.document.revision, dom.forms.revision, dom.errors.len(), dom.scroll.revision,
-            dom.resize_observers.len(), dom.intersection_observers.active.len())
+        (
+            dom.document.revision,
+            dom.forms.revision,
+            dom.errors.len(),
+            dom.scroll.revision,
+            dom.resize_observers.len(),
+            dom.intersection_observers.active.len(),
+        )
     }
 
     pub fn poll_timer(&mut self) -> bool {
@@ -1649,7 +1683,8 @@ impl ScriptPage {
         scale: f64,
         transparent_canvas: bool,
     ) -> (crate::layout::LayoutPage, bool) {
-        let (mut layout, retry) = self.layout_before_scroll(viewport, resources, measure, scale, transparent_canvas);
+        let (mut layout, retry) =
+            self.layout_before_scroll(viewport, resources, measure, scale, transparent_canvas);
         self.apply_element_scroll(&mut layout);
         (layout, retry)
     }
@@ -1710,7 +1745,9 @@ impl ScriptPage {
         let dom = self.realm.dom.as_ref().unwrap();
         let script_failed =
             !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
-        let fallback = script_failed.then(|| dom.document.header_fallback(&dom.server_headers)).flatten();
+        let fallback = script_failed
+            .then(|| dom.document.header_fallback(&dom.server_headers))
+            .flatten();
         let (layout, animate) = crate::layout::layout_document_at(
             fallback.as_ref().unwrap_or(&dom.document),
             resources,
@@ -2213,7 +2250,9 @@ fn classic_javascript(media: Option<&str>) -> bool {
 
 impl Realm {
     fn print_profile(&mut self, label: &str) {
-        if let Some(profile) = self.profile.as_mut() && !profile.is_empty() {
+        if let Some(profile) = self.profile.as_mut()
+            && !profile.is_empty()
+        {
             let total: u32 = profile.values().sum();
             let mut rows: Vec<_> = profile.drain().collect();
             rows.sort_by(|left, right| right.1.cmp(&left.1));
@@ -2243,23 +2282,35 @@ impl Realm {
         if dom.body_error_checked {
             return;
         }
-        let Some((_, body)) = dom.document.walk(Document::ROOT)
-            .find(|(_, node)| forms::is_html(node, "body")) else { return; };
+        let Some((_, body)) = dom
+            .document
+            .walk(Document::ROOT)
+            .find(|(_, node)| forms::is_html(node, "body"))
+        else {
+            return;
+        };
         dom.body_error_checked = true;
-        let Some(source) = body.attribute("onerror") else { return; };
-        if source.len() > self.limits.source_bytes || !self.script_policy.allows_inline(source, None, true) {
+        let Some(source) = body.attribute("onerror") else {
+            return;
+        };
+        if source.len() > self.limits.source_bytes
+            || !self.script_policy.allows_inline(source, None, true)
+        {
             return;
         }
         // The legacy Window error handler receives five arguments.
         let handler = match super::parser::parse_dynamic_function(
-            "event,source,lineno,colno,error", source,
+            "event,source,lineno,colno,error",
+            source,
         ) {
             Ok(function) => self.function_object(super::Closure {
-                function, scope: self.intrinsics.scope,
+                function,
+                scope: self.intrinsics.scope,
             }),
             Err(_) => Ok(Value::Null),
         };
-        let result = handler.and_then(|handler| self.assign_property(ObjectId::GLOBAL, "onerror".into(), handler));
+        let result = handler
+            .and_then(|handler| self.assign_property(ObjectId::GLOBAL, "onerror".into(), handler));
         if let Err(fault) = result {
             let error = self.public_error(fault);
             self.dom.as_mut().unwrap().errors.push(error);
@@ -2278,9 +2329,9 @@ impl Realm {
             Err(fault) => {
                 let error = self.public_error(fault.clone());
                 let location = &self.dom.as_ref().unwrap().location;
-                let muted = script_url.as_ref().is_some_and(|url| {
-                    url.scheme() != "data" && url.origin() != location.origin()
-                });
+                let muted = script_url
+                    .as_ref()
+                    .is_some_and(|url| url.scheme() != "data" && url.origin() != location.origin());
                 let url = script_url.unwrap_or_else(|| location.clone());
                 let report = if error.kind == ErrorKind::Limit
                     || !self.has_event_subscription(ObjectId::GLOBAL, "error")
@@ -2290,7 +2341,11 @@ impl Realm {
                     self.dispatch_script_error(Value::Null, "Script error.", "")
                 } else {
                     self.rejection_reason(fault).and_then(|value| {
-                        self.dispatch_script_error(value, &format!("Uncaught {error}"), url.as_str())
+                        self.dispatch_script_error(
+                            value,
+                            &format!("Uncaught {error}"),
+                            url.as_str(),
+                        )
                     })
                 };
                 match report {
@@ -2424,7 +2479,9 @@ impl Realm {
         // script prepared during parsing retains its place until first paint.
         while self.steps > 0 {
             let dom = self.dom.as_mut().unwrap();
-            let (id, label, download) = if let Some(index) = dom.async_scripts.iter()
+            let (id, label, download) = if let Some(index) = dom
+                .async_scripts
+                .iter()
                 .position(|(_, _, task)| task.ready())
             {
                 dom.async_scripts.remove(index)
@@ -2469,11 +2526,20 @@ impl Realm {
                 if let Some(src) = src
                     && classic_javascript(node.attribute("type"))
                     && let Some(download) = loader.download_classic(
-                        &dom.document, src, &self.script_policy,
-                        &ScriptAttributes::from_node(node, true), self.limits.source_bytes,
+                        &dom.document,
+                        src,
+                        &self.script_policy,
+                        &ScriptAttributes::from_node(node, true),
+                        self.limits.source_bytes,
                     )
                 {
-                    let name = src.split('?').next().unwrap_or(src).rsplit('/').next().unwrap_or(src);
+                    let name = src
+                        .split('?')
+                        .next()
+                        .unwrap_or(src)
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(src);
                     let label = format!("dynamically inserted script {name:?}");
                     let dom = self.dom.as_mut().unwrap();
                     dom.inserted_scripts.remove(&id);
@@ -2519,10 +2585,9 @@ impl Realm {
                     .to_owned()
             });
             let source = match src {
-                Some(src) if !src.trim().is_empty() => {
-                    loader.script(&dom.document, src, &self.script_policy, &attributes)
-                        .map(|(text, url)| (text, Some(url)))
-                }
+                Some(src) if !src.trim().is_empty() => loader
+                    .script(&dom.document, src, &self.script_policy, &attributes)
+                    .map(|(text, url)| (text, Some(url))),
                 Some(_) => None,
                 None => Some((dom.document.text_content(id), None)),
             };
@@ -2880,7 +2945,9 @@ impl Realm {
         ];
         for method in all {
             let arity = match method {
-                DomMethod::Animate | DomMethod::SetCustomValidity | DomMethod::CreateCdataSection => 1,
+                DomMethod::Animate
+                | DomMethod::SetCustomValidity
+                | DomMethod::CreateCdataSection => 1,
                 DomMethod::GetElementsByTagNameNs
                 | DomMethod::CreateProcessingInstruction
                 | DomMethod::IsSameNode
@@ -4047,7 +4114,9 @@ impl Realm {
                 let position = self.element_scroll_position(node)?;
                 Value::Number(position[usize::from(name == "scrollTop")])
             }
-            "scrollingElement" if is_document => return self.dom_value(dom.document.document_element(node)),
+            "scrollingElement" if is_document => {
+                return self.dom_value(dom.document.document_element(node));
+            }
             "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" | "scrollWidth"
             | "scrollHeight" | "clientLeft" | "clientTop"
                 if element =>
@@ -4850,9 +4919,12 @@ impl Realm {
             let (node, _) = self.dom_collection_lookup(id, Some(index as usize))?;
             return node.map(|node| self.dom_value(Some(node))).transpose();
         }
-        if id.is_html_dda() && let Some(name) = key.as_string()
+        if id.is_html_dda()
+            && let Some(name) = key.as_string()
             && self.own_property(id, key).is_none()
-            && self.object_property(self.dom.as_ref().unwrap().all_prototype, key).is_none()
+            && self
+                .object_property(self.dom.as_ref().unwrap().all_prototype, key)
+                .is_none()
         {
             let value = self.all_named(id, &name.to_string_lossy())?;
             return Ok((value != Value::Null).then_some(value));
@@ -5141,10 +5213,17 @@ impl Realm {
                 let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
                     node.name()?;
                     if let Collection::AllNamed(_, name) = collection
-                        && !document_all::matches(node, name) { return None; }
+                        && !document_all::matches(node, name)
+                    {
+                        return None;
+                    }
                     Some(id)
                 });
-                if let Some(i) = index { (nodes.nth(i), 0) } else { (None, nodes.count()) }
+                if let Some(i) = index {
+                    (nodes.nth(i), 0)
+                } else {
+                    (None, nodes.count())
+                }
             }
             Collection::Images(root) => {
                 let mut nodes = doc
@@ -5314,7 +5393,8 @@ impl Realm {
             "scrollTop" | "scrollLeft" if element => {
                 let number = self.as_number(value)?;
                 let mut position = self.element_scroll_position(node)?;
-                position[usize::from(name == "scrollTop")] = if number.is_finite() { number } else { 0.0 };
+                position[usize::from(name == "scrollTop")] =
+                    if number.is_finite() { number } else { 0.0 };
                 return self.move_element_scroll(node, position);
             }
             "srcObject"
@@ -5851,7 +5931,11 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
             }
             if id.is_html_dda() {
-                return self.all_item(id, arguments.first().cloned(), matches!(method, DomMethod::CollectionNamedItem));
+                return self.all_item(
+                    id,
+                    arguments.first().cloned(),
+                    matches!(method, DomMethod::CollectionNamedItem),
+                );
             }
             if arguments.is_empty() {
                 return Err(Error::new(ErrorKind::Type, "an index or name is required").into());
@@ -6308,12 +6392,14 @@ impl Realm {
                     || node == Document::ROOT && !dom.document.is_html())
                 {
                     return Err(Fault::Throw(self.dom_exception(
-                        "NotSupportedError".into(), "HTML documents do not support CDATA".into(),
+                        "NotSupportedError".into(),
+                        "HTML documents do not support CDATA".into(),
                     )?));
                 }
                 if data.contains("]]>") {
                     return Err(Fault::Throw(self.dom_exception(
-                        "InvalidCharacterError".into(), "CDATA contains the closing delimiter".into(),
+                        "InvalidCharacterError".into(),
+                        "CDATA contains the closing delimiter".into(),
                     )?));
                 }
                 let section = self.create_dom_node(NodeKind::Text(data), node)?;
@@ -6437,7 +6523,9 @@ impl Realm {
                     dom.xml_documents.insert(clone);
                 }
                 if !dom.cdata_sections.is_empty() {
-                    for ((source, _), (copy, _)) in dom.document.walk(node).zip(dom.document.walk(clone)) {
+                    for ((source, _), (copy, _)) in
+                        dom.document.walk(node).zip(dom.document.walk(clone))
+                    {
                         if dom.cdata_sections.contains(&source) {
                             dom.cdata_sections.insert(copy);
                         }
@@ -6850,7 +6938,11 @@ impl Realm {
             DomMethod::ScrollIntoView => Ok(Value::Undefined),
             DomMethod::Scroll | DomMethod::ScrollTo | DomMethod::ScrollBy => {
                 let current = self.element_scroll_position(node)?;
-                let next = self.scroll_arguments(current, !matches!(method, DomMethod::ScrollBy), &arguments)?;
+                let next = self.scroll_arguments(
+                    current,
+                    !matches!(method, DomMethod::ScrollBy),
+                    &arguments,
+                )?;
                 self.move_element_scroll(node, next)?;
                 Ok(Value::Undefined)
             }
@@ -7780,7 +7872,8 @@ impl Realm {
             && !dom.inserted_scripts.is_empty()
             && dom.tree_root(parent, false) == Document::ROOT
         {
-            document.walk(root)
+            document
+                .walk(root)
                 .filter_map(|(id, _)| dom.inserted_scripts.contains(&id).then_some(id))
                 .collect::<Vec<_>>()
         } else {
@@ -7818,7 +7911,10 @@ impl Realm {
             return Ok(());
         }
         dom.inserted_scripts.remove(&script);
-        if !self.script_policy.allows_inline(&source, node.attribute("nonce"), false) {
+        if !self
+            .script_policy
+            .allows_inline(&source, node.attribute("nonce"), false)
+        {
             return Ok(());
         }
         // Nested scripts share the caller's watchdog and microtask checkpoint.
@@ -8193,7 +8289,10 @@ mod tests {
                     "last.js" => "order.push(document.currentScript.id);",
                     _ => return None,
                 };
-                Some((format!("{}{}", " ".repeat(40 * 1024), body), url::Url::parse("https://example.org/").unwrap()))
+                Some((
+                    format!("{}{}", " ".repeat(40 * 1024), body),
+                    url::Url::parse("https://example.org/").unwrap(),
+                ))
             }
         }
         let mut page = ScriptPage::parse_with_loader(

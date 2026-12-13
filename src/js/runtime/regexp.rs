@@ -1,7 +1,7 @@
 //! JavaScript regular expressions with a bounded backtracking budget.
 
-use std::sync::Arc;
 use fancy_regex::{Match, Regex, RegexBuilder, RuntimeError};
+use std::sync::Arc;
 
 use super::{
     Native, ObjectId, ObjectKind, Realm, RuntimeResult,
