@@ -68,3 +68,20 @@ fn bigint_keys_are_distinct_from_numbers_and_strings() {
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
+
+#[test]
+fn bigint_order_keeps_integer_precision_and_converts_other_primitives() {
+    assert_eq!(
+        check(
+            r#"
+        let symbolError = false;
+        try { 3n > Symbol('2'); } catch (e) { symbolError = e instanceof TypeError; }
+        symbolError && -2n < -1.5 && -1.5 > -2n && !(-2n >= -1.5) &&
+        0n < true && 0n >= null && !(0n <= undefined) &&
+        9007199254740993n > '9007199254740992' && '0x10' >= 16n &&
+        0n <= '\uFEFF' && !(0n <= '\u0085') && !(0n <= '0.5') && !(0n > '0.5')
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}

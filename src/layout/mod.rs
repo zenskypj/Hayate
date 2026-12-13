@@ -125,6 +125,8 @@ struct Engine<'a, M> {
     placeholders: HashMap<NodeId, ComputedStyle>,
     marker_styles: HashMap<NodeId, Rc<ComputedStyle>>,
     intrinsic: HashMap<NodeId, Intrinsic>,
+    flex_heights: HashMap<flex::HeightRequest, f64>,
+    measuring_height: Option<NodeId>,
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
     grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
     viewport_positions: HashMap<NodeId, [Option<f64>; 2]>,
@@ -284,6 +286,7 @@ pub(crate) fn layout_with_cascade(
     crate::raster::MEASURE_CALLS.with(|value| value.set(0));
     let mut result = None;
     let mut passes = 0;
+    let shadow = crate::css::ShadowStyles::new(document, viewport, resources);
     cascade.index_ancestors(document);
     // Each pass evaluates query rules against the prior pass's content boxes.
     for _ in 0..=if cascade.has_container_queries { 8 } else { 0 } {
@@ -297,6 +300,7 @@ pub(crate) fn layout_with_cascade(
         let (page, boxes) = with_layout_stack(|| {
             layout_pass(
                 document,
+                shadow.as_ref(),
                 resources,
                 forms,
                 viewport,
@@ -314,7 +318,7 @@ pub(crate) fn layout_with_cascade(
     }
     cascade.clear_ancestors();
     let page = result.unwrap();
-    if std::env::var_os("KAZE_TRACE").is_some() {
+    if std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some() {
         eprintln!(
             "KAZE_LAYOUT_TIME {:.1}ms nodes={} passes={} containers={} styled={} style_ms={:.1} match_ms={:.1} cand={} sels={} measures={} measure_ms={:.1}",
             started.elapsed().as_secs_f64() * 1000.0,
@@ -336,6 +340,7 @@ pub(crate) fn layout_with_cascade(
 #[inline(never)]
 fn layout_pass(
     document: &Document,
+    shadow: Option<&crate::css::ShadowStyles>,
     resources: &Resources,
     forms: &FormState,
     viewport: Viewport,
@@ -345,7 +350,8 @@ fn layout_pass(
     transparent_canvas: bool,
 ) -> (LayoutPage, HashMap<NodeId, crate::css::QueryContainer>) {
     let (generated_document, mut styles, generated_owners, placeholders, marker_styles) =
-        layout_styles(document, &cascade, forms, viewport);
+        layout_styles(document, shadow, cascade, forms, viewport);
+    let document = shadow.map_or(document, |tree| &tree.document);
     if script_failed {
         reveal_document_heading(document, &mut styles);
     }
@@ -358,6 +364,8 @@ fn layout_pass(
         placeholders,
         marker_styles,
         intrinsic: HashMap::new(),
+        flex_heights: HashMap::new(),
+        measuring_height: None,
         subgrids: HashMap::new(),
         grid_tracks: HashMap::new(),
         viewport_positions: HashMap::new(),
@@ -533,7 +541,8 @@ type LayoutStyles = (
 
 fn layout_styles(
     document: &Document,
-    cascade: &Cascade,
+    shadow: Option<&crate::css::ShadowStyles>,
+    outer: &Cascade,
     forms: &FormState,
     viewport: Viewport,
 ) -> LayoutStyles {
@@ -544,14 +553,18 @@ fn layout_styles(
     let mut generated_owners = HashMap::new();
     let mut placeholders = HashMap::new();
     let mut marker_styles = HashMap::new();
-    for (id, node) in document.walk(Document::ROOT).skip(1) {
+    let flat = shadow.map_or(document, |tree| &tree.document);
+    for (id, node) in flat.walk(Document::ROOT).skip(1) {
+        let cascade = shadow.and_then(|tree| tree.scope(id)).unwrap_or(outer);
         let Some(parent) = node.parent.and_then(|id| styles.get(&id)) else {
             continue;
         };
         if parent.display == Display::None {
             continue;
         }
-        let computed = if node.name().is_some() {
+        let computed = if let Some(host) = shadow.and_then(|tree| tree.host(document, id)) {
+            cascade.computed_for_host(host, document, id, parent, root_size, viewport, Some(forms))
+        } else if node.name().is_some() {
             cascade.computed_shared(document, id, parent, root_size, viewport, Some(forms))
         } else {
             Rc::clone(parent)
@@ -615,7 +628,7 @@ fn layout_styles(
                 if let Some(mut style) = cascade
                     .computed_pseudo(document, id, &computed, root_size, viewport, forms, pseudo)
                 {
-                    let doc = layout_document.get_or_insert_with(|| document.clone());
+                    let doc = layout_document.get_or_insert_with(|| flat.clone());
                     let (generated, text) = doc.insert_generated_content(
                         id,
                         pseudo == PseudoElement::Before,
@@ -1470,7 +1483,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     (style.container_type == crate::css::ContainerType::Size).then_some(0.0)
                 }),
         };
-        if inline_svg && style.visible {
+        let fixed_probe = self.measuring_height == Some(id)
+            && height.is_some()
+            && style.display != Display::TableCell;
+        if inline_svg && style.visible && !fixed_probe {
             let mut cache = self
                 .resources
                 .svg
@@ -1484,7 +1500,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 self.resources.isolate_images,
             );
         }
-        let mut output = if let Some(image) = image {
+        let mut output = if fixed_probe {
+            // The border-box height is already definite. The final layout
+            // pass will produce the children and paint data at their used size.
+            Content { fragments: Vec::new(), height: 0.0 }
+        } else if let Some(image) = image {
             let height = contents.height.unwrap_or(0.0);
             Content {
                 height,
@@ -1912,11 +1932,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .text_alignments
             .get(&id)
             .copied()
-            .unwrap_or_else(|| match style.physical_text_alignment() {
-                crate::css::TextAlign::Center => TextAlignment::Center,
-                crate::css::TextAlign::Right => TextAlignment::Right,
-                _ => TextAlignment::Left,
-            })
+            .unwrap_or_else(
+                || match style.physical_text_alignment(style.right_to_left) {
+                    crate::css::TextAlign::Center => TextAlignment::Center,
+                    crate::css::TextAlign::Right => TextAlignment::Right,
+                    _ => TextAlignment::Left,
+                },
+            )
     }
 
     fn control_text(
@@ -2027,6 +2049,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     kind: FragmentKind::Text(TextPaint {
                         background: Color::TRANSPARENT,
                         text: line.clone(),
+                        rtl: if style.unicode_bidi == crate::css::UnicodeBidi::Plaintext {
+                            unicode_bidi::get_base_direction(line.as_str())
+                                == unicode_bidi::Direction::Rtl
+                        } else {
+                            style.right_to_left
+                        },
+                        override_direction: false,
                         font: style.font.clone(),
                         color: style.color,
                         gradient: None,
@@ -2172,6 +2201,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
             kind: FragmentKind::Text(TextPaint {
                 background: Color::TRANSPARENT,
                 text,
+                rtl: style.right_to_left,
+                override_direction: false,
                 font: style.font.clone(),
                 color: style.color,
                 gradient: None,
@@ -2669,6 +2700,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             {
                 line.anchor(id);
             }
+            let previous = line.enter_bidi(&style);
             for child in children {
                 match &self.document.node(child).kind {
                     NodeKind::Text(text) => line.text(
@@ -2683,6 +2715,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     _ => {}
                 }
             }
+            line.leave_bidi(previous);
         }
     }
 }

@@ -141,6 +141,21 @@ class Interpretation(Files):
                 self.assertTrue(all(r["status"] == "unsupported" for r in results))
                 call.assert_not_called()
 
+    def test_detach_host_capability_does_not_enable_other_host_bindings(self):
+        (self.harness / "detachArrayBuffer.js").write_text(
+            'function detach(b){if (!$262 || typeof $262.detachArrayBuffer !== "function") throw 1; $262.detachArrayBuffer(b);}')
+        case = {"includes": ["detachArrayBuffer.js"]}
+        options = {"host_bindings": ["$262.detachArrayBuffer"]}
+        for body in ["$262.createRealm();", "let h = $262; h.gc();", "$262.detachArrayBufferExtra();"]:
+            results, call = self.run_file(source(case, body), **options)
+            self.assertTrue(all(r["status"] == "unsupported" for r in results))
+            call.assert_not_called()
+        results, call = self.run_file(source(case, "detach(new ArrayBuffer(1));"))
+        call.assert_not_called()
+        results, call = self.run_file(source(case, "detach(new ArrayBuffer(1));"), **options)
+        self.assertEqual(call.call_count, 2)
+        self.assertTrue(all(r["status"] == "passed" for r in results))
+
     def test_host_requirements_in_includes_are_detected(self):
         (self.harness / "one.js").write_text("var realm = $262.createRealm();")
         results, call = self.run_file(source({"includes": ["one.js"]}))
@@ -431,6 +446,112 @@ class RealAdapter(unittest.TestCase):
         return runner.adapter_call(Path(os.environ["KAZE_TEST262_ADAPTER"]),
                                    {"source": body, "harness": list(harness), "parse_only": parse_only}, 5)
 
+    def test_negative_throws_match_constructor_identity(self):
+        harness = [{"name": "sta.js", "source": "function Test262Error() {}"}]
+        for expr, name in [("new Test262Error()", "Test262Error"),
+                           ("new TypeError()", "TypeError"),
+                           ("'TypeError'", None), ("{name: 'TypeError'}", None),
+                           ("new (function TypeError(){})()", None)]:
+            with self.subTest(expr=expr):
+                response = self.call(f"throw {expr};", harness)
+                self.assertEqual(response["phase"], "runtime")
+                self.assertEqual(response["error_type"], name)
+                self.assertIs(response["thrown_value"], True)
+
+    def test_dda_object_is_callable_but_does_not_count_as_nullish(self):
+        result = self.call("const x = $262.IsHTMLDDA; print(!x && typeof x === 'undefined' && "
+                           "x == null && x == undefined && x !== undefined && (x ?? 5) === x && "
+                           "x('') === null && x() === null && !!new Proxy(x, {}));")
+        self.assertEqual(result["output"], ["true"])
+
+    def test_script_import_uses_entry_url_and_restricts_files_to_checkout(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkout"
+            root.mkdir()
+            entry = root / "main.js"
+            entry.write_text("")
+            (root / "dependency.js").write_text("export const answer = 42;")
+            (root.parent / "outside.js").write_text("print('outside');")
+            request = {
+                "source": "print(this === globalThis);"
+                          "import('./dependency.js').then(x => print(x.answer));"
+                          "import('../outside.js').catch(e => print('rejected'));",
+                "module_path": {"checkout": str(root), "entry": str(entry)}
+            }
+            result = runner.adapter_call(Path(os.environ["KAZE_TEST262_ADAPTER"]), request, 5)
+            self.assertEqual(result["phase"], "complete")
+            self.assertEqual(result["output"], ["true", "42", "rejected"])
+
+    def module(self, source, files):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = root / "main.js"
+            entry.write_text(source, encoding="utf-8")
+            for name, data in files.items():
+                (root / name).write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+            request = {"source": source, "module_syntax": True, "run_async": True,
+                       "module_path": {"checkout": str(root), "entry": str(entry)}}
+            return runner.adapter_call(Path(os.environ["KAZE_TEST262_ADAPTER"]), request, 5)
+
+    def test_deferred_namespace_runs_once_and_exposes_live_exports(self):
+        result = self.module("""
+            import defer * as ns from "./dependency.js";
+            print(Object.prototype.toString.call(ns));
+            print("before");
+            print(ns.n);
+            ns.increment();
+            const d = Object.getOwnPropertyDescriptor(ns, "n");
+            print([d.value, d.enumerable, d.writable, d.configurable].join());
+            print((await import("./dependency.js")).n);
+        """, {"dependency.js": 'print("running"); export let n = 1; export function increment(){ ++n; }'})
+        self.assertEqual(result["phase"], "complete", result)
+        self.assertEqual(result["output"], ["[object Deferred Module]", "before", "running",
+                                            "1", "2,true,true,false", "2"])
+
+    def test_module_await_does_not_block_siblings_or_repeat_defaults(self):
+        result = self.module("""
+            import {value} from "./async.js";
+            import "./sibling.js";
+            const {[await "key"]: [item = await value]} = {
+                get key() { print("once"); return []; }
+            };
+            print(item);
+            try { throw {}; } catch ({name = await "caught"}) { print(name); }
+        """, {"async.js": 'print("start"); export const value = await 42; print("end");',
+              "sibling.js": 'print("sibling");'})
+        self.assertEqual(result["phase"], "complete", result)
+        self.assertEqual(result["output"], ["start", "sibling", "end", "once", "42", "caught"])
+
+    def test_module_data_types_are_distinct_and_bytes_immutable(self):
+        result = self.module("""
+            import data from "./data.json" with {type:"json"};
+            import text from "./data.json" with {type:"text"};
+            import raw from "./binary" with {type:"bytes"};
+            import source mod from "./empty.wasm";
+            print(data.answer);
+            print(text);
+            print([raw[0], raw[1], raw.buffer.immutable].join());
+            print(mod === await import.source("./empty.wasm"));
+            print((await import("./data.json", {with:{type:"json"}})).default === data);
+        """, {"data.json": '{"answer":42}', "binary": bytes([0, 255]),
+              "empty.wasm": bytes([0, 97, 115, 109, 1, 0, 0, 0])})
+        self.assertEqual(result["phase"], "complete", result)
+        self.assertEqual(result["output"], ["42", '{"answer":42}', "0,255,true", "true", "true"])
+
+    def test_import_call_cannot_directly_follow_new(self):
+        for call in ("import", "import.source", "import.defer"):
+            with self.subTest(call=call):
+                result = self.call(f"new {call}('./x').constructor;", parse_only=True)
+                self.assertEqual(result["phase"], "parse")
+                result = self.call(f"new ({call}('./x')).constructor;", parse_only=True)
+                self.assertEqual(result["phase"], "complete")
+
+    def test_async_dependency_rejection_skips_parent_body(self):
+        result = self.module('import "./dep.js"; print("wrong");',
+                             {"dep.js": 'await Promise.reject(new RangeError("async"));'})
+        self.assertEqual((result["phase"], result["error_type"]), ("runtime", "RangeError"))
+        self.assertEqual(result["output"], [])
+
     def test_parse_only_does_not_execute_body_or_harness(self):
         result = self.call("throw 1;", [{"name": "bad.js", "source": "throw 2;"}], True)
         self.assertEqual(result["phase"], "complete")
@@ -464,6 +585,13 @@ class RealAdapter(unittest.TestCase):
         result = self.call("print('Test262:AsyncTestComplete'); Promise.resolve().then(function(){ print('later'); });")
         self.assertEqual(result["phase"], "complete")
         self.assertEqual(result["output"], ["Test262:AsyncTestComplete", "later"])
+
+    def test_host_detachment_uses_captured_intrinsic(self):
+        result = self.call("var buffer = new ArrayBuffer(4), view = new Uint8Array(buffer); "
+                           "ArrayBuffer.prototype.transferToFixedLength = null; "
+                           "$262.detachArrayBuffer(buffer); print(buffer.detached && view.length === 0);")
+        self.assertEqual(result["phase"], "complete")
+        self.assertEqual(result["output"], ["true"])
 
     def test_host_print_has_test262_property_attributes(self):
         result = self.call("var d = Object.getOwnPropertyDescriptor(globalThis, 'print'); "

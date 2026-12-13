@@ -94,7 +94,7 @@ impl Realm {
             Value::Object(iterator),
             Attributes::data(false, false, true),
         );
-        self.segments_prototype = Some(segments);
+        self.intrinsics.segments_prototype = Some(segments);
 
         let supported = self.segmenter_method("supportedLocalesOf", Method::SupportedLocales);
         self.objects[constructor.0]
@@ -205,7 +205,7 @@ impl Realm {
                     granularity,
                     offset: 0,
                 })))?;
-                if let Some(prototype) = self.segments_prototype {
+                if let Some(prototype) = self.intrinsics.segments_prototype {
                     self.objects[segments.0].prototype = Some(prototype);
                 }
                 Ok(Value::Object(segments))

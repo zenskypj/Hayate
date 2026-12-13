@@ -2411,3 +2411,78 @@ fn picture_dimensions_follow_the_selected_source_and_allow_css_overrides() {
     assert_eq!(bounds(&narrow, &doc, "logo").width, 25.0);
     assert_eq!(bounds(&narrow, &doc, "logo").height, 25.0);
 }
+
+#[test]
+fn bidi_visual_positions_preserve_logical_text_order() {
+    let document = parse("<div dir=rtl>one two אב גד</div>");
+    let page = calculate(&document, 400.0);
+    let words: Vec<_> = page
+        .fragments()
+        .filter_map(|(rect, fragment)| match &fragment.kind {
+            FragmentKind::Text(t) if !t.text.trim().is_empty() => Some((t.text.as_str(), rect.x)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        words.iter().map(|w| w.0).collect::<Vec<_>>(),
+        ["one", "two", "אב", "גד"]
+    );
+    assert!(
+        words[3].1 < words[2].1 && words[2].1 < words[0].1 && words[0].1 < words[1].1,
+        "{words:?}"
+    );
+}
+
+#[test]
+fn plaintext_restarts_at_forced_breaks_only() {
+    let document =
+        parse("<div style='width:80px; unicode-bidi:plaintext'>אבגדהוזח abc<br>def</div>");
+    let page = calculate(&document, 400.0);
+    let x = |word: &str| {
+        page.fragments()
+            .find_map(|(rect, fragment)| match &fragment.kind {
+                FragmentKind::Text(t) if t.text == word => Some(rect.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(x("abc") > x("def"));
+}
+
+#[test]
+fn neutral_plaintext_paragraph_resets_the_paint_direction() {
+    let document = parse("<pre dir=auto>א\n...!\nא</pre>");
+    let page = calculate(&document, 400.0);
+    let neutral = page
+        .fragments()
+        .find_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(t) if t.text == "...!" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(serde_json::to_value(neutral).unwrap()["rtl"], false);
+}
+
+#[test]
+fn nested_flex_measurement_reuses_only_matching_constraints() {
+    struct Count(usize);
+    impl TextMeasurer for Count {
+        fn measure(&mut self, font: &Font, text: &str) -> TextMetrics {
+            self.0 += 1;
+            Metrics.measure(font, text)
+        }
+    }
+    let html = format!(
+        "<style>body{{margin:0}}article{{display:flex;flex-direction:column}} \
+         #box{{width:50%;line-height:16px}}</style>{}<div id=box>one two three</div>{}",
+        "<article>".repeat(12), "</article>".repeat(12));
+    let doc = parse(&html);
+    let mut count = Count(0);
+    for (width, height) in [(400.0, 16.0), (100.0, 48.0)] {
+        count.0 = 0;
+        let page = layout(&doc, Viewport { width, height: 600.0 }, &mut count);
+        let child = bounds(&page, &doc, "box");
+        assert_eq!((child.width, child.height), (width / 2.0, height));
+        assert!(count.0 < 300, "repeated text measurements: {}", count.0);
+    }
+}

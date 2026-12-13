@@ -78,6 +78,7 @@ pub(super) enum Method {
     InitUi,
     InitMouse,
     MouseField(MouseField),
+    MouseCoordinate(usize, bool),
     ModifierState,
     Get(Field),
     Set(Field),
@@ -345,8 +346,8 @@ impl Realm {
         ] {
             self.objects[prototype.0].prototype = Some(event_prototype);
         }
-        let mut event_constructor = ObjectId(0);
-        let mut ui_constructor = ObjectId(0);
+        let mut event_constructor = ObjectId::GLOBAL;
+        let mut ui_constructor = ObjectId::GLOBAL;
         for (name, length, kind, prototype) in [
             ("EventTarget", 0, Interface::EventTarget, target_prototype),
             ("Event", 1, Interface::Event, event_prototype),
@@ -555,6 +556,13 @@ impl Realm {
                 .descriptors
                 .insert(name.into(), Attributes::getter(Value::Object(get)));
         }
+        for (name, axis, offset) in [
+            ("pageX", 0, false), ("pageY", 1, false),
+            ("offsetX", 0, true), ("offsetY", 1, true),
+        ] {
+            let get = self.event_function(&format!("get {name}"), 0, Method::MouseCoordinate(axis, offset));
+            self.objects[mouse_prototype.0].descriptors.insert(name.into(), Attributes::getter(Value::Object(get)));
+        }
         for (index, name) in ["message", "filename", "lineno", "colno", "error"]
             .into_iter()
             .enumerate()
@@ -706,6 +714,63 @@ impl Realm {
             unreachable!()
         };
         state
+    }
+
+    // The target context must own the native event and its prototype. Only
+    // data can be copied across heaps, never a wrapper, target or path index.
+    pub(super) fn copy_event_to(
+        &mut self,
+        id: ObjectId,
+        child: &mut Realm,
+    ) -> RuntimeResult<ObjectId> {
+        let state = self.event_state(id);
+        if state.phase != 0 || !state.initialized {
+            return Err(Fault::Throw(self.dom_exception(
+                "InvalidStateError".into(),
+                "Event cannot be dispatched".into(),
+            )?));
+        }
+        let copied = child
+            .new_event(state.interface, state.name.clone())
+            .map_err(|f| child.public_error(f))?;
+        let event = child.event_state_mut(copied);
+        event.bubbles = state.bubbles;
+        event.cancelable = state.cancelable;
+        event.composed = state.composed;
+        event.trusted = false;
+        event.prevented = state.prevented;
+        event.timestamp = state.timestamp;
+        event.matches = state.matches;
+        event.media = state.media.clone();
+        if let Some(values) = &state.mouse {
+            event.mouse = Some(Box::new(std::array::from_fn(|index| {
+                match &values[index] {
+                    Value::Object(_) => Value::Null,
+                    value => value.clone(),
+                }
+            })));
+        }
+        let detail = state.detail.clone();
+        if matches!(detail, Value::Object(_)) {
+            let copy =
+                super::structured_clone::Graph::capture(self, detail, super::worker::MAX_BYTES)?;
+            let detail = copy.restore(child).map_err(|f| child.public_error(f))?;
+            child.event_state_mut(copied).detail = detail;
+        } else {
+            event.detail = detail;
+        }
+        for (key, value) in &self.objects[id.0].properties {
+            if !matches!(value, Value::Object(_)) {
+                child.objects[copied.0]
+                    .properties
+                    .insert(key.clone(), value.clone());
+            }
+        }
+        Ok(copied)
+    }
+
+    pub(super) fn sync_frame_event(&mut self, id: ObjectId, child: &Realm, copy: ObjectId) {
+        self.event_state_mut(id).prevented = child.event_state(copy).prevented;
     }
 
     fn new_event(&mut self, interface: Interface, name: JsString) -> RuntimeResult<ObjectId> {
@@ -1084,7 +1149,7 @@ impl Realm {
     fn set_ui_fields(&mut self, id: ObjectId, view: Value, detail: Value) -> RuntimeResult<()> {
         let view = if view.nullish() {
             Value::Null
-        } else if view == Value::Object(ObjectId(0)) {
+        } else if view == Value::Object(ObjectId::GLOBAL) {
             view
         } else {
             return Err(Error::new(ErrorKind::Type, "event view must be a Window").into());
@@ -1259,6 +1324,24 @@ impl Realm {
         let state = self.event_state_mut(id);
         match method {
             Method::Get(field) => return state.field(field),
+            Method::MouseCoordinate(axis, offset) => {
+                let mouse = state.mouse.as_ref().ok_or_else(||
+                    Error::new(ErrorKind::Type, "MouseEvent receiver required"))?;
+                let field = if axis == 0 { MouseField::ClientX } else { MouseField::ClientY };
+                let Value::Number(client) = mouse[field as usize] else {
+                    return Ok(Value::Number(0.0));
+                };
+                if offset && !state.path.is_empty()
+                    && let Some(target) = state.target
+                    && let ObjectKind::DomNode(node) = self.objects[target.0].kind
+                {
+                    let rect = self.client_rect(node)?;
+                    let border = self.cached_node_geometry(node).client_origin[axis];
+                    let edge = if axis == 0 { rect.x } else { rect.y };
+                    return Ok(Value::Number(client - edge - border));
+                }
+                return Ok(Value::Number(client + self.window_scroll[axis]));
+            }
             Method::MouseField(field) => {
                 return state
                     .mouse
@@ -1288,7 +1371,7 @@ impl Realm {
 
     fn event_target(&self, receiver: &Value) -> RuntimeResult<ObjectId> {
         match receiver {
-            Value::Undefined | Value::Null => Ok(ObjectId(0)),
+            Value::Undefined | Value::Null => Ok(ObjectId::GLOBAL),
             Value::Object(id)
                 if matches!(
                     self.objects[id.0].kind,
@@ -1539,7 +1622,7 @@ impl Realm {
             {
                 return Ok(true);
             }
-            self.cap_task_budget(std::time::Duration::from_secs(2));
+            self.cap_task_budget();
             let media =
                 name == "change" && matches!(self.objects[target.0].kind, ObjectKind::MediaList(_));
             let interface = if media {
@@ -1693,7 +1776,7 @@ impl Realm {
                 }
                 None => {
                     if node == Document::ROOT && !skip_load {
-                        path.push(ObjectId(0));
+                        path.push(ObjectId::GLOBAL);
                         retarget.push(*retarget.last().unwrap());
                     }
                     break;
@@ -1799,7 +1882,7 @@ impl Realm {
             let handler = self.event_handler(current, name);
             if self.callable(&handler) {
                 let previous = self.event_registry_mut().current.replace(event);
-                let error = current == ObjectId(0) && super::is_ascii(name.units(), "error");
+                let error = current == ObjectId::GLOBAL && super::is_ascii(name.units(), "error");
                 let error_fields = self.event_state(event).error.as_ref().filter(|_| error);
                 let legacy = error_fields.is_some();
                 let arguments = error_fields
@@ -1834,8 +1917,14 @@ impl Realm {
     }
 
     fn report_event_error(&mut self, fault: Fault) {
-        let error = self.public_error(fault);
-        self.report_event_errors(vec![error]);
+        if self.dom.is_some() {
+            if let Err(error) = self.report_page_result(Err(fault), None) {
+                self.report_event_errors(vec![error]);
+            }
+        } else {
+            let error = self.public_error(fault);
+            self.report_event_errors(vec![error]);
+        }
     }
 
     fn report_event_errors(&mut self, errors: Vec<Error>) {
@@ -1848,40 +1937,39 @@ impl Realm {
 
     fn report_script_exception(&mut self, value: Value) -> RuntimeResult<()> {
         let error = self.public_error(Fault::Throw(value.clone()));
-        let global = ObjectId(0);
-        let needs_event =
-            !self.event_registry().reporting_error && self.has_event_subscription(global, "error");
-        let allowed = if needs_event {
-            let event = self.new_event(Interface::ErrorEvent, "error".into())?;
-            let location = self
-                .dom
-                .as_ref()
-                .map(|dom| dom.location.clone())
-                .or_else(|| self.worker_base_url());
-            let url = Value::String(location.as_ref().map_or("", |url| url.as_str()).into());
-            let message = format!("Uncaught {}", error.message);
-            let state = self.event_state_mut(event);
-            state.cancelable = true;
-            state.trusted = true;
-            state.error = Some(Box::new([
-                Value::String(message.as_str().into()),
-                url,
-                Value::Number(0.0),
-                Value::Number(0.0),
-                value,
-            ]));
-            self.event_registry_mut().reporting_error = true;
-            let result = self.dispatch(global, event, false);
-            self.event_registry_mut().reporting_error = false;
-            result?
-        } else {
-            true
-        };
-        if allowed {
+        let location = self.dom.as_ref().map(|dom| dom.location.clone())
+            .or_else(|| self.worker_base_url());
+        let url = location.as_ref().map_or("", |url| url.as_str());
+        if self.dispatch_script_error(value, &format!("Uncaught {}", error.message), url)? {
             self.report_event_errors(vec![error]);
         }
         Ok(())
     }
+
+    pub(super) fn dispatch_script_error(
+        &mut self, value: Value, message: &str, filename: &str,
+    ) -> RuntimeResult<bool> {
+        let global = ObjectId::GLOBAL;
+        if self.event_registry().reporting_error || !self.has_event_subscription(global, "error") {
+            return Ok(true);
+        }
+        let event = self.new_event(Interface::ErrorEvent, "error".into())?;
+        let state = self.event_state_mut(event);
+        state.cancelable = true;
+        state.trusted = true;
+        state.error = Some(Box::new([
+            Value::String(message.into()),
+            Value::String(filename.into()),
+            Value::Number(0.0),
+            Value::Number(0.0),
+            value,
+        ]));
+        self.event_registry_mut().reporting_error = true;
+        let result = self.dispatch(global, event, false);
+        self.event_registry_mut().reporting_error = false;
+        result
+    }
+
 }
 
 impl Events {

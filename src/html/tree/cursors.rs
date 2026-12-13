@@ -19,7 +19,11 @@ pub(crate) enum LiveCursor {
 
 impl Document {
     pub(crate) fn register_cursor(&mut self, cursor: &Arc<Mutex<LiveCursor>>) {
-        self.cursors.retain(|entry| entry.strong_count() != 0);
+        // Sweep before growing the allocation, rather than rescanning every
+        // live range on every registration. Mutations also sweep dead entries.
+        if self.cursors.len() == self.cursors.capacity() {
+            self.cursors.retain(|entry| entry.strong_count() != 0);
+        }
         self.cursors.push(Arc::downgrade(cursor));
     }
 
@@ -31,16 +35,14 @@ impl Document {
             .collect()
     }
 
-    fn includes_node(&self, ancestor: NodeId, node: NodeId) -> bool {
+    pub(crate) fn includes_node(&self, ancestor: NodeId, node: NodeId) -> bool {
         std::iter::successors(Some(node), |id| self.dom_parent(*id)).any(|id| id == ancestor)
     }
 
-    fn following_subtree(&self, mut node: NodeId, root: NodeId) -> Option<NodeId> {
+    pub(crate) fn following_subtree(&self, mut node: NodeId, root: NodeId) -> Option<NodeId> {
         while node != root {
             let parent = self.dom_parent(node)?;
-            let children = self.dom_children(parent);
-            let index = children.iter().position(|&child| child == node)?;
-            if let Some(&next) = children.get(index + 1) {
+            if let Some(&next) = self.sibling_slices(node).1.first() {
                 return Some(next);
             }
             node = parent;

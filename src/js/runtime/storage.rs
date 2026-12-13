@@ -57,8 +57,8 @@ impl Realm {
         }
         for (owner, name, method) in [
             (proto, "length", Method::Length),
-            (ObjectId(0), "localStorage", Method::Local),
-            (ObjectId(0), "sessionStorage", Method::Session),
+            (ObjectId::GLOBAL, "localStorage", Method::Local),
+            (ObjectId::GLOBAL, "sessionStorage", Method::Session),
         ] {
             let getter = self.storage_builtin(&format!("get {name}"), method, 0);
             self.objects[owner.0]

@@ -169,6 +169,7 @@ impl Realm {
                     )
                     .into());
                 }
+                self.require_mutable_buffer(view.buffer)?;
                 self.require_attached_buffer(view.buffer)?;
                 let destination = self.byte_view_mut(view);
                 let mut read = 0;

@@ -143,13 +143,13 @@ impl Realm {
         let prototype = self.builtin(ObjectKind::Ordinary);
         let identity = self.iterator_builtin("[Symbol.iterator]", Method::Identity);
         self.install_iterator_alias(prototype, identity);
-        self.iterator_prototype = Some(prototype);
+        self.intrinsics.iterator_prototype = Some(prototype);
 
         let cursor = self.builtin(ObjectKind::Ordinary);
         self.objects[cursor.0].prototype = Some(prototype);
         let next = self.iterator_builtin("next", Method::Next);
         self.install_builtin_method(cursor, "next", next);
-        self.cursor_prototype = Some(cursor);
+        self.intrinsics.cursor_prototype = Some(cursor);
 
         for (name, method) in [
             ("keys", Method::ArrayKeys),
@@ -162,7 +162,7 @@ impl Realm {
                 self.install_iterator_alias(array, function);
             }
         }
-        let string = self.primitive_prototypes[1].unwrap();
+        let string = self.intrinsics.primitive_prototypes[1].unwrap();
         let function = self.iterator_builtin("[Symbol.iterator]", Method::String);
         self.install_iterator_alias(string, function);
 
@@ -201,7 +201,7 @@ impl Realm {
         self.install_builtin_method(constructor, "concat", concat);
         let helper = self.builtin(ObjectKind::Ordinary);
         self.objects[helper.0].prototype = Some(prototype);
-        self.helper_prototype = Some(helper);
+        self.intrinsics.helper_prototype = Some(helper);
         for (name, length, method) in [
             ("next", 0, Method::Next),
             ("return", 1, Method::Return),
@@ -436,7 +436,7 @@ impl Realm {
                 };
                 let value = self.new_cursor(Cursor::Helper(Box::new(state)))?;
                 if let Value::Object(id) = value
-                    && let Some(prototype) = self.helper_prototype
+                    && let Some(prototype) = self.intrinsics.helper_prototype
                 {
                     self.objects[id.0].prototype = Some(prototype);
                 }
@@ -663,7 +663,7 @@ impl Realm {
             source.next,
         ))))?;
         if let Value::Object(id) = value
-            && let Some(prototype) = self.helper_prototype
+            && let Some(prototype) = self.intrinsics.helper_prototype
         {
             self.objects[id.0].prototype = Some(prototype);
         }
@@ -969,7 +969,7 @@ impl Realm {
 
     pub(super) fn new_cursor(&mut self, cursor: Cursor) -> RuntimeResult<Value> {
         let id = self.object(ObjectKind::Iterator(cursor))?;
-        self.objects[id.0].prototype = self.cursor_prototype;
+        self.objects[id.0].prototype = self.intrinsics.cursor_prototype;
         Ok(Value::Object(id))
     }
 
@@ -1050,11 +1050,11 @@ impl Realm {
                 let index = *index;
                 let mode = *mode;
                 let value = Value::Object(object);
-                let length = self.read_property(&value, &"length".into())?;
-                let length = self
-                    .as_number(length)?
-                    .trunc()
-                    .clamp(0.0, 9_007_199_254_740_991.0);
+                let length = if let ObjectKind::TypedArray(view) = self.objects[object.0].kind {
+                    self.require_view(view)?.length as f64
+                } else {
+                    self.array_like_length(object)? as f64
+                };
                 let ObjectKind::Iterator(Cursor::Array {
                     object: source,
                     index: next,
@@ -1072,7 +1072,7 @@ impl Realm {
                 if matches!(mode, Method::ArrayKeys) {
                     return Ok(Some(key));
                 }
-                let entry = self.read_property(&value, &index.to_string().as_str().into())?;
+                let entry = self.indexed_read(&value, key.clone(), 0)?;
                 if matches!(mode, Method::ArrayEntries) {
                     return self.array_values([key, entry].into_iter()).map(Some);
                 }
@@ -1098,6 +1098,36 @@ impl Realm {
 }
 
 impl Iterator {
+    // Used only by consumers that cannot run user code while collecting.
+    // Resolve the iterator and its next method normally, including getters.
+    // A hole, a descriptor, a custom next or an already-started iterator
+    // requires the fully observable iteration path.
+    pub(super) fn dense_values(&self, realm: &mut Realm) -> RuntimeResult<Option<Vec<Value>>> {
+        let Value::Object(method) = self.next else { return Ok(None) };
+        if !matches!(realm.objects[method.0].kind, ObjectKind::Native(Native::Iterator(Method::Next))) {
+            return Ok(None);
+        }
+        let ObjectKind::Iterator(Cursor::Array {object: Some(id), index: 0, mode: Method::ArrayValues}) =
+            realm.objects[self.object.0].kind else { return Ok(None) };
+        let array = &realm.objects[id.0];
+        let ObjectKind::Array(length) = array.kind else { return Ok(None) };
+        if length < 8 || !array.descriptors.is_empty() || length as usize != array.properties.len() {
+            return Ok(None);
+        }
+        let mut result = Vec::with_capacity(length as usize);
+        for (index, (key, value)) in array.properties.iter().enumerate() {
+            if super::array_index(key.units()) != Some(index as u32) {
+                return Ok(None);
+            }
+            result.push(value.clone());
+        }
+        realm.charge(1 + result.len())?;
+        let ObjectKind::Iterator(Cursor::Array {object, index, ..}) = &mut realm.objects[self.object.0].kind else { unreachable!() };
+        *object = None;
+        *index = length as usize;
+        Ok(Some(result))
+    }
+
     pub(super) fn next(&mut self, realm: &mut Realm) -> RuntimeResult<Option<Value>> {
         realm.charge(1)?;
         if let Value::Object(next) = self.next

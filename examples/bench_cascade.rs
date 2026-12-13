@@ -4,7 +4,7 @@
 //! `cargo run --release --locked --example bench_cascade -- grouped 2000 2000 5 9`
 //! `cargo run --release --locked --example bench_cascade -- separate 2000 2000 5 9`
 //!
-//! Arguments: grouped|separate, nodes, selectors, iterations/sample, samples.
+//! Arguments: grouped|separate|adjacent|relative, nodes, selectors, iterations/sample, samples.
 //! Parsing is excluded; one complete cascade pass over all target nodes is
 //! timed. This is not an end-to-end page-load or Chrome comparison.
 
@@ -25,14 +25,26 @@ fn number(args: &[String], index: usize, fallback: usize) -> usize {
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let scenario = args.first().map_or("grouped", String::as_str);
-    assert!(matches!(scenario, "grouped" | "separate"));
+    assert!(matches!(
+        scenario,
+        "grouped" | "separate" | "adjacent" | "relative"
+    ));
     let nodes = number(&args, 1, 2000);
     let selectors = number(&args, 2, 2000);
+    let selectors = if matches!(scenario, "adjacent" | "relative") {
+        1
+    } else {
+        selectors
+    };
     let iterations = number(&args, 3, 5);
     let samples = number(&args, 4, 9);
     let mut source = String::from("<!doctype html><style>");
     for index in 0..selectors {
-        if scenario == "grouped" {
+        if scenario == "adjacent" {
+            source.push_str("p + p { color: green }");
+        } else if scenario == "relative" {
+            source.push_str("p:has(+ p) { color: green }");
+        } else if scenario == "grouped" {
             if index > 0 {
                 source.push(',');
             }
@@ -63,7 +75,10 @@ fn main() {
             matched += usize::from(declarations.contains_key("color"));
             black_box(declarations);
         }
-        assert_eq!(matched, nodes);
+        assert_eq!(
+            matched,
+            nodes - usize::from(matches!(scenario, "adjacent" | "relative"))
+        );
     };
     pass(); // Warm allocator and code paths before recording samples.
     let mut milliseconds = Vec::with_capacity(samples);

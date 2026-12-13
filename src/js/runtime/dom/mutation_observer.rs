@@ -277,7 +277,7 @@ impl Realm {
             if records.is_empty() {
                 continue;
             }
-            let id = ObjectId(key.object);
+            let id = ObjectId::new(key.object);
             let ObjectKind::MutationObserver(callback) = &self.objects[id.0].kind else {
                 unreachable!("observer registration must refer to a MutationObserver");
             };

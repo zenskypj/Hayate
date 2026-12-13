@@ -120,6 +120,7 @@ keywords!(ListStyleType: "none" => None, "disc" => Disc, "circle" => Circle, "sq
     "lower-roman" => LowerRoman, "upper-roman" => UpperRoman);
 keywords!(ListStylePosition: "outside" => Outside, "inside" => Inside);
 
+keywords!(UnicodeBidi: "normal" => Normal, "embed" => Embed, "isolate" => Isolate, "bidi-override" => Override, "isolate-override" => IsolateOverride, "plaintext" => Plaintext);
 keywords!(WritingMode: "horizontal-tb" => HorizontalTb, "vertical-lr" => VerticalLr, "vertical-rl" => VerticalRl);
 keywords!(Float: "none" => None, "left" => Left, "right" => Right);
 keywords!(Clear: "none" => None, "left" => Left, "right" => Right, "both" => Both);
@@ -289,6 +290,7 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     pub writing_mode: WritingMode,
     pub(crate) right_to_left: bool,
+    pub unicode_bidi: UnicodeBidi,
     pub text_align: TextAlign,
     pub text_align_last: TextAlignLast,
     pub(crate) user_select: UserSelect,
@@ -404,6 +406,7 @@ impl Default for ComputedStyle {
             word_break: WordBreak::Normal,
             writing_mode: WritingMode::HorizontalTb,
             right_to_left: false,
+            unicode_bidi: UnicodeBidi::Normal,
             text_align: TextAlign::Start,
             text_align_last: TextAlignLast::Auto,
             user_select: UserSelect::Auto,
@@ -487,6 +490,15 @@ impl Cascade {
     /// Computes (or reuses) the style for a node. Elements that match the same
     /// rules under the same parent style share one computed style, which is the
     /// common case for list rows, table cells and repeated components.
+    pub(crate) fn computed_for_host(
+        &self, shadow: &Cascade, document: &Document, node: NodeId, parent: &ComputedStyle,
+        root_font: f64, viewport: Viewport, forms: Option<&FormState>,
+    ) -> Rc<ComputedStyle> {
+        let entries = self.with_host_rules(shadow, document, node, forms);
+        let style = self.compute_entries(entries, document, node, parent, root_font, viewport, None);
+        self.sample_transitions(node, Rc::new(style))
+    }
+
     pub(crate) fn computed_shared(
         &self,
         document: &Document,
@@ -827,19 +839,19 @@ impl ComputedStyle {
         }
     }
 
-    pub(crate) fn physical_last_text_alignment(&self) -> TextAlign {
+    pub(crate) fn physical_last_text_alignment(&self, rtl: bool) -> TextAlign {
         let value = self.text_align_last;
         match value {
             TextAlignLast::Auto if self.text_align == TextAlign::Justify => {
-                if self.right_to_left {
+                if rtl {
                     TextAlign::Right
                 } else {
                     TextAlign::Left
                 }
             }
-            TextAlignLast::Auto => self.physical_text_alignment(),
-            TextAlignLast::Start if self.right_to_left => TextAlign::Right,
-            TextAlignLast::End if self.right_to_left => TextAlign::Left,
+            TextAlignLast::Auto => self.physical_text_alignment(rtl),
+            TextAlignLast::Start if rtl => TextAlign::Right,
+            TextAlignLast::End if rtl => TextAlign::Left,
             TextAlignLast::End | TextAlignLast::Right => TextAlign::Right,
             TextAlignLast::Center => TextAlign::Center,
             TextAlignLast::Justify => TextAlign::Justify,
@@ -847,10 +859,10 @@ impl ComputedStyle {
         }
     }
 
-    pub(crate) fn physical_text_alignment(&self) -> TextAlign {
+    pub(crate) fn physical_text_alignment(&self, rtl: bool) -> TextAlign {
         match self.text_align {
-            TextAlign::Start if self.right_to_left => TextAlign::Right,
-            TextAlign::End if self.right_to_left => TextAlign::Left,
+            TextAlign::Start if rtl => TextAlign::Right,
+            TextAlign::End if rtl => TextAlign::Left,
             TextAlign::Start => TextAlign::Left,
             TextAlign::End => TextAlign::Right,
             physical => physical,
@@ -989,9 +1001,11 @@ impl ComputedStyle {
                 };
                 let custom = Rc::clone(&self.custom);
                 let rtl = self.right_to_left;
+                let bidi = self.unicode_bidi;
                 *self = value;
                 self.custom = custom;
                 self.right_to_left = rtl;
+                self.unicode_bidi = bidi;
                 return true;
             }
             "display" => {
@@ -1457,6 +1471,7 @@ impl ComputedStyle {
             }
             "word-break" => field!(word_break, true, first.and_then(WordBreak::parse)),
             "writing-mode" => field!(writing_mode, true, first.and_then(WritingMode::parse)),
+            "unicode-bidi" => parsed!(unicode_bidi, UnicodeBidi),
             "direction" => field!(
                 right_to_left,
                 true,

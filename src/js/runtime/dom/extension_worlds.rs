@@ -161,7 +161,7 @@ impl Worlds {
         page_url: &url::Url,
         web: Option<&crate::browser::fetch::FetchContext>,
     ) -> Realm {
-        let mut realm = Realm::new(*limits);
+        let mut realm = Realm::new_web(*limits);
         realm.install_dom(user_agent, preferences.clone());
         realm.install_timers();
         if let Some(fetch) = web {
@@ -309,7 +309,7 @@ impl Worlds {
             }
             world.with_document(page, |realm| {
                 realm.reset_budget();
-                realm.dispatch_listeners(ObjectId(0), "load", false);
+                realm.dispatch_listeners(ObjectId::GLOBAL, "load", false);
             });
         }
     }

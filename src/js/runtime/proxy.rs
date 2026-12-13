@@ -118,62 +118,27 @@ impl Realm {
             ReflectMethod::Get => {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
-                let receiver = match arg(2) {
-                    Value::Undefined => Value::Object(target),
-                    value => value,
-                };
-                if let Some((inner, handler)) = self.proxy_parts(target) {
-                    return self.proxy_get(inner, handler, &key, &receiver);
+                let receiver = arguments.get(2).cloned().unwrap_or(Value::Object(target));
+                if receiver == Value::Object(target) && !self.is_proxy(target) {
+                    return self.get(&super::Reference::Property(receiver, key));
                 }
-                if let Value::Object(receiver_id) = &receiver
-                    && *receiver_id != target
-                    && let Some(owner) = self.property_owner(target, &key)?
-                    && let Some(attributes) = self.own_attributes(owner, &key)
-                    && let super::properties::AttributeKind::Accessor { get, .. } = attributes.kind
-                {
-                    return self.call(get, receiver.clone(), Vec::new());
-                }
-                Ok(self.read_property(&Value::Object(target), &key)?)
+                self.internal_get(target, &key, &receiver)
             }
             ReflectMethod::Set => {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
-                let value = arg(2);
-                let receiver = match arg(3) {
-                    Value::Undefined => Value::Object(target),
-                    value => value,
-                };
-                if let Some((inner, handler)) = self.proxy_parts(target) {
-                    return self
-                        .proxy_set(target, inner, handler, key, value)
-                        .map(Value::Boolean);
-                }
-                if let Value::Object(receiver_id) = receiver
-                    && receiver_id != target
-                {
-                    // OrdinarySet lands on the receiver, and a proxy receiver
-                    // forwards the definition to its own target.
-                    let landing = self
-                        .proxy_parts(receiver_id)
-                        .map_or(receiver_id, |(innermost, _)| innermost);
-                    self.set_property(landing, key, value)?;
-                    return Ok(Value::Boolean(true));
-                }
-                self.set_property(target, key, value)?;
-                Ok(Value::Boolean(true))
+                let receiver = arguments.get(3).cloned().unwrap_or(Value::Object(target));
+                self.internal_set(target, key, arg(2), receiver).map(Value::Boolean)
             }
             ReflectMethod::Has => {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
-                if let Some((inner, handler)) = self.proxy_parts(target) {
-                    return self.proxy_has(inner, handler, &key).map(Value::Boolean);
-                }
-                Ok(Value::Boolean(self.property_owner(target, &key)?.is_some()))
+                self.has_property(target, &key).map(Value::Boolean)
             }
             ReflectMethod::DeleteProperty => {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
-                Ok(Value::Boolean(self.delete_key(target, &key)))
+                self.internal_delete(target, &key).map(Value::Boolean)
             }
             ReflectMethod::Apply => {
                 let target = object_argument(arg(0))?;
@@ -201,23 +166,16 @@ impl Realm {
             }
             ReflectMethod::SetPrototypeOf => {
                 let target = object_argument(arg(0))?;
-                match arg(1) {
-                    Value::Object(prototype) => {
-                        self.objects[target.0].prototype = Some(prototype);
-                        Ok(Value::Boolean(true))
-                    }
-                    Value::Null => {
-                        self.objects[target.0].prototype = None;
-                        Ok(Value::Boolean(true))
-                    }
-                    _ => Err(
-                        Error::new(ErrorKind::Type, "prototype must be an object or null").into(),
-                    ),
-                }
+                let prototype = match arg(1) {
+                    Value::Object(prototype) => Some(prototype),
+                    Value::Null => None,
+                    _ => return Err(Error::new(ErrorKind::Type, "prototype must be an object or null").into()),
+                };
+                self.set_prototype_of(target, prototype).map(Value::Boolean)
             }
             ReflectMethod::IsExtensible => {
                 let target = object_argument(arg(0))?;
-                Ok(Value::Boolean(self.is_extensible(target)))
+                self.checked_extensible(target).map(Value::Boolean)
             }
             ReflectMethod::PreventExtensions => {
                 let target = object_argument(arg(0))?;
@@ -238,8 +196,7 @@ impl Realm {
                 let target = object_argument(arg(0))?;
                 let key = self.to_property_key(arg(1))?;
                 let definition = self.definition(arg(2))?;
-                self.apply_definition(target, key, definition)?;
-                Ok(Value::Boolean(true))
+                self.try_define_property(target, key, definition).map(Value::Boolean)
             }
         }
     }
@@ -323,83 +280,13 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "cannot operate on a revoked proxy").into());
         }
         let trap = self.read_property(handler, &name.into())?;
-        Ok(self.callable(&trap).then_some(trap))
-    }
-
-    pub(super) fn proxy_get(
-        &mut self,
-        target: ObjectId,
-        handler: Value,
-        name: &PropertyKey,
-        receiver: &Value,
-    ) -> RuntimeResult<Value> {
-        let handler_for_call = handler.clone();
-        if let Some(trap) = self.proxy_trap(&handler, "get")? {
-            return self.call(
-                trap,
-                handler_for_call,
-                vec![Value::Object(target), key_value(name), receiver.clone()],
-            );
+        if trap.nullish() {
+            Ok(None)
+        } else if self.callable(&trap) {
+            Ok(Some(trap))
+        } else {
+            Err(Error::new(ErrorKind::Type, "proxy trap is not callable").into())
         }
-        self.read_property(&Value::Object(target), name)
-    }
-
-    pub(super) fn proxy_set(
-        &mut self,
-        proxy: ObjectId,
-        target: ObjectId,
-        handler: Value,
-        name: PropertyKey,
-        value: Value,
-    ) -> RuntimeResult<bool> {
-        let handler_for_call = handler.clone();
-        if let Some(trap) = self.proxy_trap(&handler, "set")? {
-            let key = key_value(&name);
-            let result = self.call(
-                trap,
-                handler_for_call,
-                vec![Value::Object(target), key, value, Value::Object(proxy)],
-            )?;
-            return Ok(result.truthy());
-        }
-        self.set_property(target, name, value)?;
-        Ok(true)
-    }
-
-    pub(super) fn proxy_has(
-        &mut self,
-        target: ObjectId,
-        handler: Value,
-        name: &PropertyKey,
-    ) -> RuntimeResult<bool> {
-        let handler_for_call = handler.clone();
-        if let Some(trap) = self.proxy_trap(&handler, "has")? {
-            let result = self.call(
-                trap,
-                handler_for_call,
-                vec![Value::Object(target), key_value(name)],
-            )?;
-            return Ok(result.truthy());
-        }
-        Ok(self.property_owner(target, name)?.is_some())
-    }
-
-    pub(super) fn proxy_delete(
-        &mut self,
-        target: ObjectId,
-        handler: Value,
-        name: &PropertyKey,
-    ) -> RuntimeResult<bool> {
-        let handler_for_call = handler.clone();
-        if let Some(trap) = self.proxy_trap(&handler, "deleteProperty")? {
-            let result = self.call(
-                trap,
-                handler_for_call,
-                vec![Value::Object(target), key_value(name)],
-            )?;
-            return Ok(result.truthy());
-        }
-        Ok(self.delete_key(target, name))
     }
 
     pub(super) fn proxy_own_keys(
@@ -470,12 +357,85 @@ impl Realm {
         self.own_keys(target, false)
     }
 
+    pub(super) fn checked_extensible(&mut self, mut object: ObjectId) -> RuntimeResult<bool> {
+        // Each isExtensible trap must agree with its target, including when
+        // another proxy lies underneath. Iterate to avoid growing the Rust stack.
+        let mut reported = None;
+        while let Some((target, handler)) = self.proxy_parts(object) {
+            self.charge(1)?;
+            if let Some(trap) = self.proxy_trap(&handler, "isExtensible")? {
+                let result = self.call(trap, handler, vec![Value::Object(target)])?.truthy();
+                if reported.is_some_and(|previous| result != previous) {
+                    return Err(Error::new(ErrorKind::Type, "inconsistent isExtensible trap").into());
+                }
+                reported = Some(result);
+            }
+            object = target;
+        }
+        let actual = self.is_extensible(object);
+        if reported.is_some_and(|result| result != actual) {
+            return Err(Error::new(ErrorKind::Type, "inconsistent isExtensible trap").into());
+        }
+        Ok(actual)
+    }
+
+    pub(super) fn set_prototype_of(&mut self, mut object: ObjectId, prototype: Option<ObjectId>) -> RuntimeResult<bool> {
+        while let Some((target, handler)) = self.proxy_parts(object) {
+            self.charge(1)?;
+            if let Some(trap) = self.proxy_trap(&handler, "setPrototypeOf")? {
+                let proto = prototype.map_or(Value::Null, Value::Object);
+                let result = self.call(trap, handler, vec![Value::Object(target), proto])?;
+                if !result.truthy() {
+                    return Ok(false);
+                }
+                if !self.checked_extensible(target)? && self.get_prototype_of(target)? != prototype {
+                    return Err(Error::new(ErrorKind::Type, "invalid prototype for non-extensible target").into());
+                }
+                return Ok(true);
+            }
+            object = target;
+        }
+        let current = &self.objects[object.0];
+        if current.prototype == prototype {
+            return Ok(true);
+        }
+        if !current.extensible || self.realm_record(current.realm).object_prototype == Some(object) {
+            return Ok(false);
+        }
+        // OrdinarySetPrototypeOf must stop at an exotic [[GetPrototypeOf]].
+        let mut cursor = prototype;
+        while let Some(parent) = cursor {
+            self.charge(1)?;
+            if parent == object {
+                return Ok(false);
+            }
+            if self.is_proxy(parent) {
+                break;
+            }
+            cursor = self.objects[parent.0].prototype;
+        }
+        self.objects[object.0].prototype = prototype;
+        Ok(true)
+    }
+
+    pub(super) fn get_prototype_of(&mut self, object: ObjectId) -> RuntimeResult<Option<ObjectId>> {
+        if let Some((target, handler)) = self.proxy_parts(object) {
+            return Ok(match self.proxy_get_prototype(target, handler)? {
+                Value::Object(id) => Some(id),
+                _ => None,
+            });
+        }
+        Ok(self.objects[object.0].prototype)
+    }
+
     pub(super) fn proxy_get_prototype(
         &mut self,
         mut target: ObjectId,
         mut handler: Value,
     ) -> RuntimeResult<Value> {
+        let mut expected = None;
         loop {
+            self.charge(1)?;
             if let Some(trap) = self.proxy_trap(&handler, "getPrototypeOf")? {
                 let result = self.call(trap, handler, vec![Value::Object(target)])?;
                 if !matches!(result, Value::Object(_) | Value::Null) {
@@ -485,12 +445,20 @@ impl Realm {
                     )
                     .into());
                 }
-                return Ok(result);
+                if self.checked_extensible(target)? {
+                    return Ok(result);
+                }
+                if expected.as_ref().is_some_and(|value| value != &result) {
+                    return Err(Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into());
+                }
+                expected = Some(result);
             }
             let Some(inner) = self.proxy_parts(target) else {
-                return Ok(self.objects[target.0]
-                    .prototype
-                    .map_or(Value::Null, Value::Object));
+                let actual = self.objects[target.0].prototype.map_or(Value::Null, Value::Object);
+                if expected.is_some_and(|value| value != actual) {
+                    return Err(Error::new(ErrorKind::Type, "inconsistent getPrototypeOf trap").into());
+                }
+                return Ok(actual);
             };
             (target, handler) = inner;
         }
@@ -503,6 +471,9 @@ impl Realm {
         this: Value,
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        if !self.callable(&Value::Object(target)) {
+            return Err(Error::new(ErrorKind::Type, "proxy target is not callable").into());
+        }
         let handler_for_call = handler.clone();
         if let Some(trap) = self.proxy_trap(&handler, "apply")? {
             let arguments = self.array_values(arguments.into_iter())?;
@@ -526,11 +497,15 @@ impl Realm {
         if let Some(trap) = self.proxy_trap(&handler, "construct")? {
             let args = self.array_values(arguments.into_iter())?;
             let new_target = new_target.map_or(Value::Object(target), Value::Object);
-            return self.call(
+            let result = self.call(
                 trap,
                 handler_for_call,
                 vec![Value::Object(target), args, new_target],
-            );
+            )?;
+            if !matches!(result, Value::Object(_)) {
+                return Err(Error::new(ErrorKind::Type, "proxy construct trap must return an object").into());
+            }
+            return Ok(result);
         }
         self.construct_as(Value::Object(target), arguments, new_target)
     }

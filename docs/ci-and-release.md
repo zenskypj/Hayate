@@ -18,7 +18,7 @@ check. Actions use full commit pins and checkout does not preserve credentials.
 The default token permission is `contents: read`; no workflow uses
 `pull_request_target`.
 
-## Nightly upstream sample
+## Nightly upstream checks
 
 `nightly-conformance.yml` runs daily at 01:23 Japan time and can be dispatched
 manually. `tools/ci/corpora.json` records the full upstream commits:
@@ -27,6 +27,13 @@ manually. `tools/ci/corpora.json` records the full upstream commits:
 | --- | --- |
 | [WPT](https://github.com/web-platform-tests/wpt/commit/57bdb7f88a04f09d441ecb4eeebf23664884aa06) | `57bdb7f88a04f09d441ecb4eeebf23664884aa06` |
 | [Test262](https://github.com/tc39/test262/commit/d13898713a32f2078d86b3248e03c3dd5bd8fbcd) | `d13898713a32f2078d86b3248e03c3dd5bd8fbcd` |
+
+The independent `test262-full` job checks out the entire pinned Test262 tree
+and runs `tools/check_js.py` on `test` with `--run-async` and the release adapter.
+The job summary shows every outcome category. The `test262-full` artifact
+keeps variant records and provenance for 14 days. Engine failures, resource
+limits and unsupported cases are reported as coverage gaps. Harness errors,
+runner errors, crashes, timeouts, missing reports and zero passes fail the job.
 
 The three exact manifests are `tools/ci/html_cases.txt`, `js_cases.txt` and
 `layout_cases.txt`. They cover a bounded HTML tree sample, Object/Map groupBy,
@@ -83,6 +90,13 @@ records the exact installed package versions and transfers that snapshot with
 checksums. The action versions are pinned; the runtime packages are obtained
 from signed distribution repositories, so their version manifest must be
 reviewed for each release. They are not a permanently frozen binary runtime.
+
+Before tagging, follow the [benchmark reporting instructions](full-conformance.md)
+to generate and review `docs/releases/v<version>.benchmarks.md` alongside the
+existing change list. The release script appends that version's table to the
+draft. Missing reports are explicitly marked as unpublished. Review the selected
+WPT scope, Speedometer callback budget and headless measurement conditions before
+publishing.
 
 After starting a release, `packaging/wait-release.sh <version> [seconds]`
 polls GitHub until the draft is published and re-verifies `SHA256SUMS`, then

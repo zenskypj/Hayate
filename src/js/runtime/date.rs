@@ -19,7 +19,8 @@ pub(super) enum Method {
     Utc,
     GetTime,
     SetTime,
-    SetDate(bool),
+    SetCalendar(CalendarField, bool),
+    TemporalInstant,
     SetClock(ClockField, bool),
     Iso,
     Json,
@@ -37,6 +38,7 @@ pub(super) enum Method {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Field {
     Year,
+    LegacyYear,
     Month,
     Date,
     Day,
@@ -45,6 +47,14 @@ pub(super) enum Field {
     Seconds,
     Milliseconds,
     Offset,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CalendarField {
+    Year,
+    LegacyYear,
+    Month,
+    Day,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +68,7 @@ pub(super) enum ClockField {
 impl Realm {
     pub(super) fn install_date(&mut self) {
         let constructor = self.date_function("Date", 7, Method::Constructor);
-        let prototype = self.builtin(ObjectKind::Date(f64::NAN));
+        let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
         self.define_global("Date", constructor);
         for (owner, name, length, method) in [
@@ -67,12 +77,22 @@ impl Realm {
             (constructor, "UTC", 7, Method::Utc),
             (prototype, "getTime", 0, Method::GetTime),
             (prototype, "setTime", 1, Method::SetTime),
-            (prototype, "setDate", 1, Method::SetDate(false)),
-            (prototype, "setUTCDate", 1, Method::SetDate(true)),
+            (
+                prototype,
+                "getYear",
+                0,
+                Method::Get(Field::LegacyYear, false),
+            ),
+            (
+                prototype,
+                "setYear",
+                1,
+                Method::SetCalendar(CalendarField::LegacyYear, false),
+            ),
+            (prototype, "toTemporalInstant", 0, Method::TemporalInstant),
             (prototype, "toISOString", 0, Method::Iso),
             (prototype, "toJSON", 1, Method::Json),
             (prototype, "toString", 0, Method::ToString),
-            (prototype, "toUTCString", 0, Method::UtcString),
             (prototype, "toLocaleString", 0, Method::ToLocaleString),
             (
                 prototype,
@@ -88,7 +108,6 @@ impl Realm {
             ),
             (prototype, "toDateString", 0, Method::ToDateString),
             (prototype, "toTimeString", 0, Method::ToTimeString),
-            (prototype, "toGMTString", 0, Method::UtcString),
             (
                 prototype,
                 "getTimezoneOffset",
@@ -99,6 +118,9 @@ impl Realm {
             let function = self.date_function(name, length, method);
             self.install_builtin_method(owner, name, function);
         }
+        let utc_string = self.date_function("toUTCString", 0, Method::UtcString);
+        self.install_builtin_method(prototype, "toUTCString", utc_string);
+        self.install_builtin_method(prototype, "toGMTString", utc_string);
         let value_of = self.date_function("valueOf", 0, Method::GetTime);
         self.install_builtin_method(prototype, "valueOf", value_of);
         for (suffix, field) in [
@@ -114,6 +136,17 @@ impl Realm {
             for (prefix, utc) in [("get", false), ("getUTC", true)] {
                 let name = format!("{prefix}{suffix}");
                 let function = self.date_function(&name, 0, Method::Get(field, utc));
+                self.install_builtin_method(prototype, &name, function);
+            }
+        }
+        for (suffix, field, length) in [
+            ("FullYear", CalendarField::Year, 3),
+            ("Month", CalendarField::Month, 2),
+            ("Date", CalendarField::Day, 1),
+        ] {
+            for (prefix, utc) in [("set", false), ("setUTC", true)] {
+                let name = format!("{prefix}{suffix}");
+                let function = self.date_function(&name, length, Method::SetCalendar(field, utc));
                 self.install_builtin_method(prototype, &name, function);
             }
         }
@@ -193,6 +226,7 @@ impl Realm {
         self.charge(1 + text.units().len())?;
         let text = text.to_string_lossy();
         Ok(parse_iso(&text, self.web_time_zone.as_ref())
+            .or_else(|| parse_date_string(&text))
             .or_else(|| OffsetDateTime::parse(&text, &Rfc2822).ok().map(millis))
             .map_or(f64::NAN, time_clip))
     }
@@ -210,17 +244,8 @@ impl Realm {
         if (0.0..=99.0).contains(&year) {
             year += 1900.0;
         }
-        year += (month / 12.0).floor();
-        let month = month.rem_euclid(12.0) as u8 + 1;
-        let Some(first) =
-            Date::from_calendar_date(year as i32, Month::try_from(month).unwrap(), 1).ok()
-        else {
-            return Ok(f64::NAN);
-        };
-        let wall = millis(first.midnight().assume_utc())
-            + (day - 1.0) * DAY_MS
-            + (hour * 3600.0 + minute * 60.0 + second) * 1000.0
-            + millisecond;
+        let time = hour * 3_600_000.0 + minute * 60_000.0 + second * 1000.0 + millisecond;
+        let wall = calendar_millis(year, month, day, time);
         Ok(time_clip(if utc {
             wall
         } else {
@@ -296,30 +321,6 @@ impl Realm {
                 let text = self.format_date_locale(millis, locale, options, defaults)?;
                 return Ok(Value::String(text.as_str().into()));
             }
-            Method::ToDateString | Method::ToTimeString => {
-                let Some(millis) = self.date_value(&receiver) else {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "Date method called on incompatible receiver",
-                    )
-                    .into());
-                };
-                if !millis.is_finite() {
-                    return Ok(Value::String("Invalid Date".into()));
-                }
-                let locale = "en-US".to_owned();
-                let options = self.format_date_locale(
-                    millis,
-                    locale,
-                    None,
-                    if matches!(method, Method::ToDateString) {
-                        super::intl::DateDefaults::Date
-                    } else {
-                        super::intl::DateDefaults::Time
-                    },
-                )?;
-                return Ok(Value::String(options.as_str().into()));
-            }
             Method::ToPrimitive => {
                 if !matches!(receiver, Value::Object(_)) {
                     return Err(invalid_receiver());
@@ -353,34 +354,53 @@ impl Realm {
                 self.objects[id.0].kind = ObjectKind::Date(value);
                 Ok(Value::Number(value))
             }
-            Method::SetDate(utc) => {
-                let day = self.as_number(arguments.next().unwrap_or(Value::Undefined))?;
-                let value = if let Some(date) = timestamp(value) {
-                    let zone = self.web_time_zone.as_ref();
-                    let wall = if utc {
-                        value
-                    } else {
-                        value + f64::from(local_offset(date, zone).whole_seconds()) * 1000.0
-                    };
-                    let date = if utc {
-                        date
-                    } else {
-                        date.to_offset(local_offset(date, zone))
-                    };
-                    let adjusted = wall + (day.trunc() - f64::from(date.day())) * DAY_MS;
-                    time_clip(if utc {
-                        adjusted
-                    } else {
-                        wall_to_utc(adjusted, zone)
-                    })
-                } else {
-                    f64::NAN
+            Method::TemporalInstant => {
+                if !value.is_finite() {
+                    return Err(Error::new(ErrorKind::Range, "Invalid time value").into());
+                }
+                self.temporal_instant((value as i128) * 1_000_000)
+            }
+            Method::SetCalendar(field, utc) => {
+                let (first, end) = match field {
+                    CalendarField::Year => (0, 3),
+                    CalendarField::LegacyYear => (0, 1),
+                    CalendarField::Month => (1, 3),
+                    CalendarField::Day => (2, 3),
                 };
+                // Coercions can mutate the receiver. Take defaults from the original
+                // time, and don't overwrite a side effect on the invalid-date exit.
+                let mut supplied = [None; 3];
+                supplied[first] =
+                    Some(self.as_number(arguments.next().unwrap_or(Value::Undefined))?);
+                for (slot, argument) in supplied[first + 1..end].iter_mut().zip(arguments) {
+                    *slot = Some(self.as_number(argument)?);
+                }
+                let zone = self.web_time_zone.as_ref();
+                let date = match timestamp(value) {
+                    Some(time) if !utc => time.to_offset(local_offset(time, zone)),
+                    Some(time) => time,
+                    None if first == 0 => OffsetDateTime::UNIX_EPOCH,
+                    None => return Ok(Value::Number(f64::NAN)),
+                };
+                let mut year = supplied[0].unwrap_or(f64::from(date.year())).trunc();
+                if matches!(field, CalendarField::LegacyYear) && (0.0..=99.0).contains(&year) {
+                    year += 1900.0;
+                }
+                let month = supplied[1]
+                    .unwrap_or(f64::from(u8::from(date.month()) - 1))
+                    .trunc();
+                let day = supplied[2].unwrap_or(f64::from(date.day())).trunc();
+                let time = f64::from(date.hour()) * 3_600_000.0
+                    + f64::from(date.minute()) * 60_000.0
+                    + f64::from(date.second()) * 1000.0
+                    + f64::from(date.millisecond());
+                let wall = calendar_millis(year, month, day, time);
+                let clipped = time_clip(if utc { wall } else { wall_to_utc(wall, zone) });
                 let Value::Object(id) = receiver else {
                     unreachable!()
                 };
-                self.objects[id.0].kind = ObjectKind::Date(value);
-                Ok(Value::Number(value))
+                self.objects[id.0].kind = ObjectKind::Date(clipped);
+                Ok(Value::Number(clipped))
             }
             Method::SetClock(field, utc) => {
                 let first = match field {
@@ -441,6 +461,18 @@ impl Realm {
                 );
                 Ok(Value::String(iso.as_str().into()))
             }
+            Method::ToDateString | Method::ToTimeString => {
+                let Some(date) = timestamp(value) else {
+                    return Ok(Value::String("Invalid Date".into()));
+                };
+                let local = date.to_offset(local_offset(date, self.web_time_zone.as_ref()));
+                let text = if matches!(method, Method::ToDateString) {
+                    date_string(local)
+                } else {
+                    time_string(local)
+                };
+                Ok(Value::String(text.as_str().into()))
+            }
             Method::ToString => Ok(Value::String(
                 local_string(value, self.web_time_zone.as_ref())
                     .as_str()
@@ -459,6 +491,7 @@ impl Realm {
                     };
                     match field {
                         Field::Year => f64::from(date.year()),
+                        Field::LegacyYear => f64::from(date.year() - 1900),
                         Field::Month => f64::from(u8::from(date.month()) - 1),
                         Field::Date => f64::from(date.day()),
                         Field::Day => f64::from(date.weekday().number_days_from_sunday()),
@@ -484,6 +517,19 @@ pub(super) fn epoch_millis() -> f64 {
         |error| -(error.duration().as_secs_f64() * 1000.0),
         |time| time.as_secs_f64() * 1000.0,
     )
+}
+
+fn calendar_millis(year: f64, month: f64, day: f64, time: f64) -> f64 {
+    if !year.is_finite() || !month.is_finite() {
+        return f64::NAN;
+    }
+    let year = year + (month / 12.0).floor();
+    let month = month.rem_euclid(12.0) as u8 + 1;
+    let Ok(first) = Date::from_calendar_date(year as i32, Month::try_from(month).unwrap(), 1)
+    else {
+        return f64::NAN;
+    };
+    millis(first.midnight().assume_utc()) + (day - 1.0) * DAY_MS + time
 }
 
 fn time_clip(value: f64) -> f64 {
@@ -541,9 +587,13 @@ fn wall_to_utc(wall: f64, zone: Option<&jiff::tz::TimeZone>) -> f64 {
 }
 
 fn parse_iso(text: &str, zone: Option<&jiff::tz::TimeZone>) -> Option<f64> {
+    // Browsers also accept a space separator with unpadded fields.
+    // Keep the standard T-separated grammar strict.
+    let loose = !text.contains('T') && text.contains(' ');
     let (date, time) = text
-        .split_once('T')
+        .split_once(if loose { ' ' } else { 'T' })
         .map_or((text, None), |(date, time)| (date, Some(time)));
+    let field = |s: &str| fixed_digits(s, if loose && s.len() == 1 { 1 } else { 2 });
     let extended = date.starts_with(['+', '-']);
     let (year, rest) = date.split_at_checked(if extended { 7 } else { 4 })?;
     let digits = if extended { &year[1..] } else { year };
@@ -557,10 +607,7 @@ fn parse_iso(text: &str, zone: Option<&jiff::tz::TimeZone>) -> Option<f64> {
         let (month, day) = rest
             .split_once('-')
             .map_or((rest, None), |(month, day)| (month, Some(day)));
-        (
-            fixed_digits(month, 2)? as u8,
-            day.map_or(Some(1), |day| fixed_digits(day, 2))?,
-        )
+        (field(month)? as u8, day.map_or(Some(1), |day| field(day))?)
     };
     if !(1..=31).contains(&day) {
         return None;
@@ -575,9 +622,13 @@ fn parse_iso(text: &str, zone: Option<&jiff::tz::TimeZone>) -> Option<f64> {
         (time, Some(0))
     } else if let Some(index) = time.find(['+', '-']) {
         let (time, zone) = time.split_at(index);
-        let (hours, minutes) = zone[1..]
-            .split_once(':')
-            .or_else(|| zone[1..].split_at_checked(2))?;
+        let (hours, minutes) = if loose && zone.len() == 3 {
+            (&zone[1..], "00")
+        } else {
+            zone[1..]
+                .split_once(':')
+                .or_else(|| zone[1..].split_at_checked(2))?
+        };
         let hours = fixed_digits(hours, 2)?;
         let minutes = fixed_digits(minutes, 2)?;
         if hours > 23 || minutes > 59 {
@@ -592,15 +643,21 @@ fn parse_iso(text: &str, zone: Option<&jiff::tz::TimeZone>) -> Option<f64> {
     let (minute, tail) = rest
         .split_once(':')
         .map_or((rest, None), |(minute, tail)| (minute, Some(tail)));
-    let hour = fixed_digits(hour, 2)?;
-    let minute = fixed_digits(minute, 2)?;
+    let hour = field(hour)?;
+    let minute = field(minute)?;
     let (second, fraction) = if let Some(tail) = tail {
         let (second, fraction) = tail
             .split_once('.')
             .map_or((tail, None), |(second, fraction)| (second, Some(fraction)));
         (
-            fixed_digits(second, 2)?,
-            fraction.map_or(Some(0), |fraction| fixed_digits(fraction, 3))?,
+            field(second)?,
+            fraction.map_or(Some(0), |fraction| {
+                if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let digits = fraction.len().min(3);
+                Some(fixed_digits(&fraction[..digits], digits)? * 10u16.pow((3 - digits) as u32))
+            })?,
         )
     } else {
         (0, 0)
@@ -626,13 +683,78 @@ fn fixed_digits(text: &str, length: usize) -> Option<u16> {
     }
 }
 
+// Accept the English strings produced by Date.prototype.toString and
+// toUTCString, including years outside the RFC 2822 range.
+fn parse_date_string(text: &str) -> Option<f64> {
+    let mut parts = text.split_ascii_whitespace();
+    let weekday = parts.next()?;
+    let (day, month) = if weekday.ends_with(',') {
+        (parts.next()?, parts.next()?)
+    } else {
+        let month = parts.next()?;
+        (parts.next()?, month)
+    };
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|m| *m == month)? as u8
+        + 1;
+    let year = parts.next()?.parse().ok()?;
+    let date =
+        Date::from_calendar_date(year, Month::try_from(month).ok()?, day.parse().ok()?).ok()?;
+    if !date
+        .weekday()
+        .to_string()
+        .starts_with(weekday.trim_end_matches(','))
+    {
+        return None;
+    }
+    let mut fields = parts.next()?.split(':');
+    let time = date
+        .with_hms(
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+        )
+        .ok()?;
+    let zone = parts.next()?.strip_prefix("GMT")?;
+    if fields.next().is_some() || parts.next().is_some() {
+        return None;
+    }
+    let minutes = if zone.is_empty() {
+        0
+    } else {
+        let sign = match zone.as_bytes()[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        let (hour, minute) = zone[1..].split_at_checked(2)?;
+        let (hour, minute) = (fixed_digits(hour, 2)?, fixed_digits(minute, 2)?);
+        if hour > 23 || minute > 59 {
+            return None;
+        }
+        sign * i32::from(hour * 60 + minute)
+    };
+    Some(millis(time.assume_utc()) - f64::from(minutes) * 60_000.0)
+}
+
+fn year_string(year: i32) -> String {
+    if year < 0 {
+        format!("-{:04}", -year)
+    } else {
+        format!("{year:04}")
+    }
+}
+
 fn utc_string(date: OffsetDateTime) -> String {
     format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
         &date.weekday().to_string()[..3],
         date.day(),
         &date.month().to_string()[..3],
-        date.year(),
+        year_string(date.year()),
         date.hour(),
         date.minute(),
         date.second(),
@@ -645,14 +767,24 @@ fn local_string(value: f64, zone: Option<&jiff::tz::TimeZone>) -> String {
     };
     let offset = local_offset(date, zone);
     let date = date.to_offset(offset);
-    let minutes = offset.whole_minutes();
-    let sign = if minutes < 0 { '-' } else { '+' };
+    format!("{} {}", date_string(date), time_string(date))
+}
+
+fn date_string(date: OffsetDateTime) -> String {
     format!(
-        "{} {} {:02} {:04} {:02}:{:02}:{:02} GMT{sign}{:02}{:02}",
+        "{} {} {:02} {}",
         &date.weekday().to_string()[..3],
         &date.month().to_string()[..3],
         date.day(),
-        date.year(),
+        year_string(date.year())
+    )
+}
+
+fn time_string(date: OffsetDateTime) -> String {
+    let minutes = date.offset().whole_minutes();
+    let sign = if minutes < 0 { '-' } else { '+' };
+    format!(
+        "{:02}:{:02}:{:02} GMT{sign}{:02}{:02}",
         date.hour(),
         date.minute(),
         date.second(),

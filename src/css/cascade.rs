@@ -70,6 +70,197 @@ pub struct Cascade {
     trace: bool,
 }
 
+// These inputs retain the active sheets in cascade order. A freshly
+// parsed sheet is always a miss, even if a previous Arc reused its address.
+enum Source {
+    Parsed(std::sync::Arc<Stylesheet>),
+    Text(String),
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Parsed(a), Self::Parsed(b)) => std::sync::Arc::ptr_eq(a,b),
+            (Self::Text(a), Self::Text(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct SheetInputs {
+    viewport: Viewport,
+    font_context: Option<u64>,
+    isolated: bool,
+    inline_container_units: bool,
+    sheets: Vec<Source>,
+}
+
+impl SheetInputs {
+    fn gather(document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> Self {
+        Self::in_scope(document, Document::ROOT, viewport, resources)
+    }
+
+    fn in_scope(document: &Document, root: NodeId, viewport: Viewport, resources: &crate::resources::Resources) -> Self {
+        let mut sheets = Vec::new();
+        let mut inline_container_units = false;
+        if root == Document::ROOT {
+            for sheet in &resources.extension_styles {
+                sheets.push(Source::Parsed(sheet.clone()));
+            }
+        }
+        for (id, node) in document.walk(root) {
+            if !inline_container_units
+                && let Some(style) = node.attribute("style")
+            {
+                let style = style.to_ascii_lowercase();
+                inline_container_units =
+                    CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
+            }
+            if !matches!(node.name(), Some("style" | "link"))
+                || node.namespace() != Some(Namespace::Html)
+                || !node
+                    .attribute("type")
+                    .is_none_or(|value| value.is_empty() || value.eq_ignore_ascii_case("text/css"))
+                || !node.attribute("media").is_none_or(|value| {
+                    value.trim().is_empty() || media_matches(&group(value), viewport)
+                })
+            {
+                continue;
+            }
+            match node.name() {
+                Some("style") if node.attribute("disabled").is_none() => {
+                    let text = document.stylesheet_text(id);
+                    if let Some(source) = resources.styles.get(&id)
+                        && source.inline_source.as_deref() == Some(text.as_str())
+                    {
+                        sheets.push(Source::Parsed(source.sheet.clone()));
+                    } else {
+                        sheets.push(Source::Text(text));
+                    }
+                }
+                Some("link")
+                    if node.attribute("disabled").is_none()
+                        && node.attribute("rel").is_some_and(|rel| {
+                            rel.split_ascii_whitespace()
+                                .any(|word| word.eq_ignore_ascii_case("stylesheet"))
+                        }) =>
+                {
+                    if let Some(source) = resources.styles.get(&id) {
+                        sheets.push(Source::Parsed(source.sheet.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &node in document.adopted_style_sheets.iter().filter(|_| root == Document::ROOT) {
+            let (media, disabled) = &document.constructed_stylesheets[&node];
+            if !disabled
+                && media.as_deref().is_none_or(|media| {
+                    media.trim().is_empty() || media_matches(&group(media), viewport)
+                })
+            {
+                let text = document.stylesheet_text(node);
+                sheets.push(Source::Text(text));
+            }
+        }
+        Self {
+            viewport,
+            font_context: resources.web_fonts.as_ref().map(|fonts| fonts.id),
+            isolated: resources.isolate_stylesheets,
+            inline_container_units,
+            sheets,
+        }
+    }
+
+    fn build(&self) -> Cascade {
+        let mut cascade = Cascade {
+            viewport: Some(self.viewport),
+            web_font_context: self.font_context,
+            has_container_queries: self.inline_container_units,
+            share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
+            trace: std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some(),
+            ..Cascade::default()
+        };
+        for sheet in &self.sheets {
+            match sheet {
+                Source::Parsed(sheet) => cascade.add_sheet(sheet),
+                Source::Text(text) if self.isolated => {
+                    if let Ok(sheet) = super::parse_isolated_stylesheet(text) {
+                        cascade.add_sheet(&sheet);
+                    }
+                }
+                Source::Text(text) => cascade.add_css(text),
+            }
+        }
+        cascade
+    }
+}
+
+/// Cascade isolation and slot distribution are shared by rendering and
+/// getComputedStyle. Only the shadow tree's own styles apply to its nodes.
+/// Selectors continue to match in their original tree, before distribution.
+pub(crate) struct ShadowStyles {
+    pub document: Document,
+    scopes: HashMap<NodeId, NodeId>,
+    sheets: HashMap<NodeId, Rc<Cascade>>,
+}
+
+impl ShadowStyles {
+    pub fn new(document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> Option<Self> {
+        let (flat, scopes) = document.flat_tree()?;
+        let mut sheets = HashMap::new();
+        let mut compiled: Vec<(SheetInputs, Rc<Cascade>)> = Vec::new();
+        for (node, _) in flat.walk(Document::ROOT) {
+            let Some(root) = document.shadow_root(node) else { continue; };
+            let inputs = SheetInputs::in_scope(document, root, viewport, resources);
+            let sheet = if let Some((_, sheet)) = compiled.iter().find(|(entry, _)| *entry == inputs) {
+                Rc::clone(sheet)
+            } else {
+                let mut sheet = inputs.build();
+                sheet.add_user_agent_css(USER_AGENT_CSS);
+                let sheet = Rc::new(sheet);
+                if compiled.len() < 64 {
+                    compiled.push((inputs, Rc::clone(&sheet)));
+                }
+                sheet
+            };
+            sheets.insert(root, sheet);
+        }
+        Some(Self { document: flat, scopes, sheets })
+    }
+
+    pub fn scope(&self, node: NodeId) -> Option<&Cascade> {
+        self.sheets.get(self.scopes.get(&node)?).map(Rc::as_ref)
+    }
+
+    pub fn host(&self, document: &Document, node: NodeId) -> Option<&Cascade> {
+        self.sheets.get(&document.shadow_root(node)?).map(Rc::as_ref)
+    }
+}
+
+/// Reuse compiled rule indices across synchronous layout queries. Node
+/// matches, custom properties, container sizes and computed styles never
+/// survive the layout pass. A page retains at most one set of inputs.
+#[derive(Default)]
+pub(crate) struct LayoutCascade(Option<(SheetInputs, Cascade)>);
+
+impl LayoutCascade {
+    pub(crate) fn prepare(&mut self, document: &Document, viewport: Viewport, resources: &crate::resources::Resources) -> &mut Cascade {
+        let next = SheetInputs::gather(document, viewport, resources);
+        if self.0.as_ref().is_none_or(|(old, _)| *old != next) {
+            let mut cascade = next.build();
+            cascade.add_user_agent_css(USER_AGENT_CSS);
+            self.0 = Some((next, cascade));
+        }
+        let cascade = &mut self.0.as_mut().unwrap().1;
+        cascade.style_cache.get_mut().clear();
+        cascade.custom_cache.get_mut().clear();
+        cascade.containers.clear();
+        cascade
+    }
+}
+
 impl Cascade {
     // Valid only while layout holds the document immutably. A Cascade can
     // also be used outside layout, where we fall back to full matching.
@@ -452,81 +643,7 @@ impl Cascade {
         viewport: Viewport,
         resources: &crate::resources::Resources,
     ) -> Self {
-        let mut cascade = Self {
-            viewport: Some(viewport),
-            web_font_context: resources.web_fonts.as_ref().map(|fonts| fonts.id),
-            share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
-            trace: std::env::var_os("KAZE_TRACE").is_some(),
-            ..Self::default()
-        };
-        for sheet in &resources.extension_styles {
-            cascade.add_sheet(sheet);
-        }
-        for (id, node) in document.walk(Document::ROOT) {
-            if !cascade.has_container_queries
-                && let Some(style) = node.attribute("style")
-            {
-                let style = style.to_ascii_lowercase();
-                cascade.has_container_queries =
-                    CONTAINER_UNITS.iter().any(|unit| style.contains(unit));
-            }
-            if node.namespace() != Some(Namespace::Html)
-                || !node
-                    .attribute("type")
-                    .is_none_or(|value| value.is_empty() || value.eq_ignore_ascii_case("text/css"))
-                || !node.attribute("media").is_none_or(|value| {
-                    value.trim().is_empty() || media_matches(&group(value), viewport)
-                })
-            {
-                continue;
-            }
-            match node.name() {
-                Some("style") if node.attribute("disabled").is_none() => {
-                    let text = document.stylesheet_text(id);
-                    if let Some(source) = resources.styles.get(&id)
-                        && source.inline_source.as_deref() == Some(text.as_str())
-                    {
-                        cascade.add_sheet(&source.sheet);
-                    } else if resources.isolate_stylesheets {
-                        if let Ok(sheet) = super::parse_isolated_stylesheet(&text) {
-                            cascade.add_sheet(&sheet);
-                        }
-                    } else {
-                        cascade.add_css(&text);
-                    }
-                }
-                Some("link")
-                    if node.attribute("disabled").is_none()
-                        && node.attribute("rel").is_some_and(|rel| {
-                            rel.split_ascii_whitespace()
-                                .any(|word| word.eq_ignore_ascii_case("stylesheet"))
-                        }) =>
-                {
-                    if let Some(source) = resources.styles.get(&id) {
-                        cascade.add_sheet(&source.sheet);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for &node in &document.adopted_style_sheets {
-            let (media, disabled) = &document.constructed_stylesheets[&node];
-            if !disabled
-                && media.as_deref().is_none_or(|media| {
-                    media.trim().is_empty() || media_matches(&group(media), viewport)
-                })
-            {
-                let text = document.stylesheet_text(node);
-                if resources.isolate_stylesheets {
-                    if let Ok(sheet) = super::parse_isolated_stylesheet(&text) {
-                        cascade.add_sheet(&sheet);
-                    }
-                } else {
-                    cascade.add_css(&text);
-                }
-            }
-        }
-        cascade
+        SheetInputs::gather(document, viewport, resources).build()
     }
 
     pub fn add_user_agent_css(&mut self, source: &str) {
@@ -742,6 +859,31 @@ impl Cascade {
         forms: Option<&FormState>,
         pseudo: Option<super::PseudoElement>,
     ) -> Vec<Entry<'_>> {
+        self.ordered_in_scope(document, node, forms, pseudo, false)
+    }
+
+    pub(super) fn with_host_rules<'a>(
+        &'a self, host: &'a Cascade, document: &Document, node: NodeId, forms: Option<&FormState>,
+    ) -> Vec<Entry<'a>> {
+        let mut entries = self.ordered(document, node, forms);
+        let mut shadow = host.ordered_in_scope(document, node, forms, None, true);
+        // Encapsulation order reverses for important declarations.
+        let normal = shadow.partition_point(|entry| !entry.declaration.important);
+        let after_ua = entries.partition_point(|entry| matches!(entry.origin, Origin::UserAgent) && !entry.declaration.important);
+        entries.splice(after_ua..after_ua, shadow.drain(..normal));
+        let before_ua_important = entries.partition_point(|entry| !matches!(entry.origin, Origin::UserAgent) || !entry.declaration.important);
+        entries.splice(before_ua_important..before_ua_important, shadow);
+        entries
+    }
+
+    fn ordered_in_scope(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+        pseudo: Option<super::PseudoElement>,
+        host: bool,
+    ) -> Vec<Entry<'_>> {
         let started = self.trace.then(std::time::Instant::now);
         if self.trace {
             ORDERED_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -750,7 +892,7 @@ impl Cascade {
         let element = document.node(node);
         let svg_viewport =
             element.namespace() == Some(Namespace::Svg) && element.name() == Some("svg");
-        if pseudo.is_none() && (element.namespace() == Some(Namespace::Html) || svg_viewport) {
+        if !host && pseudo.is_none() && (element.namespace() == Some(Namespace::Html) || svg_viewport) {
             let tag = element.name().unwrap_or_default();
             let mut hint = |name: &str, value: &str| {
                 if let Some(declaration) = super::parse_inline_declaration(name, value.trim()) {
@@ -787,11 +929,8 @@ impl Cascade {
                     }
                 }
             }
-            if let Some(dir) = element
-                .attribute("dir")
-                .filter(|dir| dir.eq_ignore_ascii_case("rtl") || dir.eq_ignore_ascii_case("ltr"))
-            {
-                hint("direction", dir);
+            if let Some(rtl) = super::selectors::own_direction(document, node, forms) {
+                hint("direction", if rtl { "rtl" } else { "ltr" });
             }
             if matches!(
                 tag,
@@ -917,7 +1056,11 @@ impl Cascade {
                     if self.trace {
                         SELECTORS.with(|value| value.set(value.get() + 1));
                     }
-                    selector.matches_target(document, node, forms, pseudo)
+                    if host {
+                        selector.matches_shadow_host(document, node, forms)
+                    } else {
+                        selector.matches_target(document, node, forms, pseudo)
+                    }
                 })
                 .map(|selector| selector.specificity)
                 .max()
@@ -948,7 +1091,7 @@ impl Cascade {
             MATCH_NANOS
                 .with(|nanos| nanos.set(nanos.get() + match_started.elapsed().as_secs_f64() * 1e3));
         }
-        if pseudo.is_none()
+        if !host && pseudo.is_none()
             && let Some(inline) = document.node(node).attribute("style")
         {
             candidates.extend(

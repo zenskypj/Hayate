@@ -396,7 +396,7 @@ impl Realm {
             interfaces,
             free_surfaces: Vec::new(),
         }));
-        self.install_path2d(self.object_prototype.unwrap());
+        self.install_path2d(self.intrinsics.object_prototype.unwrap());
     }
 
     fn canvas_document(&self) -> &Document {
@@ -1714,6 +1714,7 @@ impl Realm {
         let length = width.saturating_mul(height).saturating_mul(4);
         let buffer = self.array_buffer(bytes)?;
         let data = self.byte_view(crate::js::runtime::binary::View {
+            tracking: false,
             buffer,
             offset: 0,
             length,
@@ -1875,7 +1876,7 @@ impl Realm {
             mime: mime.clone(),
         }))?;
         if let Value::Object(constructor) =
-            self.property(&Value::Object(ObjectId(0)), &"Blob".into())
+            self.property(&Value::Object(ObjectId::GLOBAL), &"Blob".into())
             && let Value::Object(prototype) =
                 self.property(&Value::Object(constructor), &"prototype".into())
         {

@@ -113,13 +113,29 @@ impl Realm {
         class: &Class,
         inferred: &str,
     ) -> RuntimeResult<Value> {
+        let scope = self.class_scope(outer, class)?;
+        let parent = class.heritage.as_ref().map(|base| self.eval(scope, base)).transpose()?;
+        self.finish_class(scope, class, inferred, parent)
+    }
+
+    pub(super) fn class_scope(&mut self, outer: ScopeId, class: &Class) -> RuntimeResult<ScopeId> {
         let scope = self.scope(outer, None)?;
         if let Some(name) = &class.name {
             self.bind(scope, name, BindingKind::Const, None)?;
         }
-        let (static_parent, instance_parent) = if let Some(heritage) = &class.heritage {
-            match self.eval(scope, heritage)? {
-                Value::Null => (self.function_prototype, None),
+        Ok(scope)
+    }
+
+    pub(super) fn finish_class(
+        &mut self,
+        scope: ScopeId,
+        class: &Class,
+        inferred: &str,
+        parent: Option<Value>,
+    ) -> RuntimeResult<Value> {
+        let (static_parent, instance_parent) = if let Some(value) = parent {
+            match value {
+                Value::Null => (self.intrinsics.function_prototype, None),
                 Value::Object(parent) if self.class_superclass(parent)? => {
                     let prototype =
                         self.read_property(&Value::Object(parent), &"prototype".into())?;
@@ -145,7 +161,10 @@ impl Realm {
                 }
             }
         } else {
-            (self.function_prototype, self.object_prototype)
+            (
+                self.intrinsics.function_prototype,
+                self.intrinsics.object_prototype,
+            )
         };
         self.declare_private_names(scope, class)?;
         let function = class.constructor.clone().unwrap_or_else(|| {
@@ -156,6 +175,7 @@ impl Realm {
                 rest: None,
                 body: Arc::from([]),
                 arrow: false,
+                strict: true,
                 constructible: true,
                 needs_arguments: false,
                 kind: crate::js::parser::FunctionKind::Ordinary,
@@ -231,6 +251,7 @@ impl Realm {
                 rest: method.rest.clone(),
                 body: Arc::clone(&method.body),
                 arrow: false,
+                strict: true,
                 constructible: false,
                 needs_arguments: method.needs_arguments,
                 kind: method.kind,
@@ -302,12 +323,7 @@ impl Realm {
         &mut self,
         id: ObjectId,
     ) -> RuntimeResult<Option<ObjectId>> {
-        Ok(
-            match self.read_property(&Value::Object(id), &"prototype".into())? {
-                Value::Object(prototype) => Some(prototype),
-                _ => self.object_prototype,
-            },
-        )
+        self.prototype_with_default(id, self.intrinsics.object_prototype)
     }
 
     pub(super) fn construct_class(
@@ -560,6 +576,9 @@ impl Realm {
         name: PrivateName,
         element: PrivateElement,
     ) -> RuntimeResult<()> {
+        if matches!(self.objects[object.0].kind, ObjectKind::ModuleNamespace { .. }) {
+            return Err(Error::new(ErrorKind::Type, "private elements are forbidden on module namespaces").into());
+        }
         self.allocate()?;
         use std::collections::hash_map::Entry;
         match self

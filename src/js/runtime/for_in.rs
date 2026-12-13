@@ -7,6 +7,58 @@ use super::{
     primitive_kind, with_default,
 };
 
+/// Snapshot names one prototype at a time. Descriptors and prototypes
+/// are queried lazily because the loop body can delete or shadow keys.
+#[derive(Debug)]
+pub(super) struct Enumeration {
+    pub(super) object: Option<ObjectId>,
+    keys: std::vec::IntoIter<JsString>,
+    // Own keys of an ordinary object are already unique. Defer hashing
+    // until there are prototype keys that could actually be shadowed.
+    first_keys: Option<Vec<JsString>>,
+    visited: HashSet<JsString>,
+}
+
+impl Enumeration {
+    pub(super) fn next(&mut self, realm: &mut Realm) -> RuntimeResult<Option<Value>> {
+        while let Some(id) = self.object {
+            for key in self.keys.by_ref() {
+                realm.charge(1)?;
+                if self.first_keys.is_none() && self.visited.contains(&key) {
+                    continue;
+                }
+                let Some(enumerable) = realm.own_property_enumerability(id, &key.clone().into())?
+                else {
+                    continue;
+                };
+                if let Some(names) = &mut self.first_keys {
+                    names.push(key.clone());
+                } else {
+                    self.visited.insert(key.clone());
+                }
+                if enumerable {
+                    return Ok(Some(Value::String(key)));
+                }
+            }
+            self.object = if let Some((target, handler)) = realm.proxy_parts(id) {
+                match realm.proxy_get_prototype(target, handler)? {
+                    Value::Object(prototype) => Some(prototype),
+                    _ => None,
+                }
+            } else {
+                realm.objects[id.0].prototype
+            };
+            if let Some(parent) = self.object {
+                self.keys = realm.for_in_own_keys(parent)?.into_iter();
+                if self.keys.len() != 0 && let Some(names) = self.first_keys.take() {
+                    self.visited.extend(names);
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl Realm {
     pub(super) fn for_in_statement(
         &mut self,
@@ -17,61 +69,59 @@ impl Realm {
         labels: &[u32],
     ) -> RuntimeResult<Completion> {
         let value = self.iteration_input(outer, target, input)?;
-        let mut object = match value {
+        let mut keys = self.enumerate(value)?;
+
+        // `for (const x in o)` reuses one binding slot until a closure in the
+        // body captures it; creating a scope per key dominated the loop cost.
+        let mut reusable = self.simple_iteration_scope(outer, target)?;
+        let mut last = Value::Undefined;
+        while let Some(value) = keys.next(self)? {
+            let scope = self.iteration_scope_for(outer, target, value, &mut reusable)?;
+            match self.execute(scope, body)? {
+                Completion::Normal(value) => last = value.unwrap_or(last),
+                Completion::Continue(value, label)
+                    if label.is_none_or(|label| labels.contains(&label)) =>
+                {
+                    last = value.unwrap_or(last);
+                }
+                Completion::Break(value, None) => {
+                    return Ok(Completion::Normal(Some(value.unwrap_or(last))));
+                }
+                completion => return Ok(with_default(completion, last)),
+            }
+        }
+        Ok(Completion::Normal(Some(last)))
+    }
+
+    pub(super) fn enumerate(&mut self, value: Value) -> RuntimeResult<Enumeration> {
+        let object = match value {
             Value::Object(id) => Some(id),
             Value::Null | Value::Undefined => None,
             value => {
-                let prototype = self.primitive_prototypes[primitive_kind(&value).unwrap()];
+                let prototype =
+                    self.intrinsics.primitive_prototypes[primitive_kind(&value).unwrap()];
                 let id = self.object(ObjectKind::Boxed(value))?;
                 self.objects[id.0].prototype = prototype;
                 Some(id)
             }
         };
 
-        // `for (const x in o)` reuses one binding slot until a closure in the
-        // body captures it; creating a scope per key dominated the loop cost.
-        let mut reusable = self.simple_iteration_scope(outer, target)?;
-        let mut last = Value::Undefined;
-        let mut visited = HashSet::new();
-        while let Some(id) = object {
-            for key in self.for_in_own_keys(id)? {
-                self.charge(1)?;
-                if visited.contains(&key) {
-                    continue;
-                }
-                let Some(enumerable) = self.own_property_enumerability(id, &key.clone().into())?
-                else {
-                    continue;
-                };
-                visited.insert(key.clone());
-                if !enumerable {
-                    continue;
-                }
-                let value = Value::String(key);
-                let scope = self.iteration_scope_for(outer, target, value, &mut reusable)?;
-                match self.execute(scope, body)? {
-                    Completion::Normal(value) => last = value.unwrap_or(last),
-                    Completion::Continue(value, label)
-                        if label.is_none_or(|label| labels.contains(&label)) =>
-                    {
-                        last = value.unwrap_or(last);
-                    }
-                    Completion::Break(value, None) => {
-                        return Ok(Completion::Normal(Some(value.unwrap_or(last))));
-                    }
-                    completion => return Ok(with_default(completion, last)),
-                }
-            }
-            object = if let Some((target, handler)) = self.proxy_parts(id) {
-                match self.proxy_get_prototype(target, handler)? {
-                    Value::Object(prototype) => Some(prototype),
-                    _ => None,
-                }
-            } else {
-                self.objects[id.0].prototype
-            };
-        }
-        Ok(Completion::Normal(Some(last)))
+        let keys = match object {
+            Some(id) => self.for_in_own_keys(id)?,
+            None => Vec::new(),
+        };
+        let first_keys = object
+            .filter(|id| {
+                matches!(self.objects[id.0].kind, ObjectKind::Ordinary)
+                    && self.global_scope_of(*id).is_none()
+            })
+            .map(|_| Vec::with_capacity(keys.len()));
+        Ok(Enumeration {
+            first_keys,
+            object,
+            keys: keys.into_iter(),
+            visited: HashSet::new(),
+        })
     }
 
     pub(super) fn for_of_statement(
@@ -228,7 +278,7 @@ impl Realm {
     }
 
     fn for_in_own_keys(&mut self, id: ObjectId) -> RuntimeResult<Vec<JsString>> {
-        if self.is_proxy(id) {
+        if self.is_proxy(id) || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) {
             let keys = self.own_keys(id, false)?;
             return Ok(keys
                 .into_iter()
@@ -236,27 +286,46 @@ impl Realm {
                 .collect());
         }
         let entry = &self.objects[id.0];
+        // Object.prototype usually terminates the chain with no enumerable
+        // names. Never skip a non-terminal object: its own keys can mask
+        // enumerable properties further up the chain.
+        if entry.prototype.is_none()
+            && matches!(entry.kind, ObjectKind::Ordinary)
+            && self.global_scope_of(id).is_none()
+            && entry.descriptors.iter().all(|(key, attr)| !attr.enumerable || key.as_string().is_none())
+            && entry.properties.keys().all(|key| {
+                key.as_string().is_none()
+                    || entry
+                        .descriptors
+                        .get(key)
+                        .is_some_and(|attr| !attr.enumerable)
+            })
+        {
+            self.charge(1 + entry.properties.len() + entry.descriptors.len())?;
+            return Ok(Vec::new());
+        }
         let indexed = match &entry.kind {
             ObjectKind::Boxed(Value::String(text)) => text.units().len(),
-            ObjectKind::TypedArray(view) => view.length,
+            ObjectKind::TypedArray(view) => self.view_length(*view),
             ObjectKind::DomTokenList(node) => self.token_count(*node),
             _ => 0,
         };
-        let global = if id == ObjectId(0) {
-            self.scopes[0].bindings.len()
+        let global = if let Some(scope) = self.global_scope_of(id) {
+            self.scopes[scope].bindings.len()
         } else {
             0
         };
-        self.charge(1 + entry.properties.len() + indexed + global)?;
+        self.charge(1 + entry.properties.len() + entry.descriptors.len() + indexed + global)?;
         let entry = &self.objects[id.0];
         let mut keys = entry
             .properties
             .keys()
+            .chain(entry.descriptors.keys().filter(|key| !entry.properties.contains_key(*key)))
             .filter_map(|key| key.as_string().cloned())
             .collect::<Vec<_>>();
-        if id == ObjectId(0) {
+        if let Some(scope) = self.global_scope_of(id) {
             keys.extend(
-                self.scopes[0]
+                self.scopes[scope]
                     .bindings
                     .iter()
                     .filter_map(|(name, binding)| {
@@ -275,7 +344,9 @@ impl Realm {
             ObjectKind::Storage(_) => keys.extend(self.enumerable_own_keys(id)),
             _ => (),
         }
-        keys.sort_by_key(|key| array_index(key.units()).unwrap_or(u32::MAX));
+        if keys.iter().any(|key| array_index(key.units()).is_some()) {
+            keys.sort_by_key(|key| array_index(key.units()).unwrap_or(u32::MAX));
+        }
         Ok(keys)
     }
 }

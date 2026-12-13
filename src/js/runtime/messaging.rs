@@ -49,12 +49,12 @@ pub(super) fn next_endpoint() -> u64 {
 
 impl Realm {
     pub(super) fn install_messaging(&mut self) {
-        if let Some(prototype) = self.message_port_prototype {
+        if let Some(prototype) = self.intrinsics.message_port_prototype {
             self.chain_message_port(prototype);
             return;
         }
         let prototype = self.builtin(ObjectKind::Ordinary);
-        self.message_port_prototype = Some(prototype);
+        self.intrinsics.message_port_prototype = Some(prototype);
         self.chain_message_port(prototype);
         for (name, method) in [
             ("postMessage", Method::Post),
@@ -99,7 +99,7 @@ impl Realm {
     fn new_port(&mut self, peer: Option<PeerEndpoint>) -> RuntimeResult<ObjectId> {
         let endpoint = next_endpoint();
         let object = self.object(ObjectKind::EventTarget)?;
-        self.objects[object.0].prototype = self.message_port_prototype;
+        self.objects[object.0].prototype = self.intrinsics.message_port_prototype;
         self.message_ports.insert(
             object,
             Port {
@@ -336,7 +336,7 @@ impl Realm {
             .collect::<std::collections::HashSet<_>>();
         for transferred in transferred {
             let object = self.object(ObjectKind::EventTarget)?;
-            self.objects[object.0].prototype = self.message_port_prototype;
+            self.objects[object.0].prototype = self.intrinsics.message_port_prototype;
             self.message_ports.insert(
                 object,
                 Port {
@@ -453,7 +453,7 @@ mod tests {
         let copied = graph.restore(&mut receiver.realm).unwrap();
         receiver
             .realm
-            .set_property(ObjectId(0), "ports".into(), copied)
+            .set_property(ObjectId::GLOBAL, "ports".into(), copied)
             .unwrap();
         receiver.evaluate("let received = false; ports[1].onmessage = event => received = event.data === 'ok'; ports[0].postMessage('ok');").unwrap();
         receiver.poll_timer();

@@ -470,6 +470,7 @@ impl Realm {
             }
             let buffer = self.array_buffer(raw)?;
             let view = self.byte_view(View {
+                tracking: false,
                 buffer,
                 offset: 0,
                 length: frames,

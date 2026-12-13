@@ -1,0 +1,403 @@
+//! Live references into a child browsing context. InlineFrames owns the Page.
+//! Every use checks its current document, origin and attachment. A reference
+//! for an old document cannot become a reference to a new occupant of the
+//! same iframe, even if the heaps happen to reuse the same object index.
+use super::super::{PropertyKey, gc::Mark, structured_clone::Graph};
+use super::{
+    Fault, MAX_BYTES, Native, ObjectId, ObjectKind, Realm, RuntimeResult, ScriptPage, Value,
+    Windows,
+};
+use crate::{
+    browser::Page,
+    html::{Document, NodeId},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+use url::Origin;
+
+#[derive(Default)]
+pub(super) struct Binding {
+    page: Weak<RefCell<Page>>,
+    generation: u64,
+    wrappers: HashMap<ObjectId, ObjectId>,
+}
+
+#[derive(Clone, Copy)]
+struct Reference {
+    node: NodeId,
+    generation: u64,
+    object: ObjectId,
+}
+
+#[derive(Default)]
+pub(super) struct Access {
+    generation: u64,
+    handles: HashMap<ObjectId, (Reference, Rc<()>)>,
+    roots: HashMap<ObjectId, Weak<()>>,
+    parent_activity: bool,
+}
+
+impl Windows {
+    pub(in crate::js::runtime) fn sweep(&mut self, mark: &Mark) {
+        self.access.handles.retain(|&id, _| mark.live_object(id));
+        self.access
+            .roots
+            .retain(|_, token| token.strong_count() > 0);
+        for child in self.children.values_mut() {
+            child.binding.wrappers.retain(|_, id| mark.live_object(*id));
+        }
+    }
+
+    pub(super) fn trace_exported(&self, mark: &mut Mark) {
+        for (&object, token) in &self.access.roots {
+            if token.strong_count() > 0 {
+                mark.object(object);
+            }
+        }
+    }
+}
+
+impl ScriptPage {
+    pub(crate) fn set_frame_page(&mut self, node: NodeId, page: Option<&Rc<RefCell<Page>>>) {
+        let windows = &mut self.realm.windows;
+        if let Some(child) = windows.children.get_mut(&node) {
+            windows.access.generation += 1;
+            child.binding = Binding {
+                page: page.map(Rc::downgrade).unwrap_or_default(),
+                generation: windows.access.generation,
+                wrappers: HashMap::new(),
+            };
+        }
+    }
+
+    /// Flush promise reactions only once the parent has returned to the
+    /// event loop. Resource refresh and rendering still use the live Page.
+    pub(crate) fn take_parent_activity(&mut self) -> bool {
+        let active = std::mem::take(&mut self.realm.windows.access.parent_activity);
+        if active {
+            let errors = self.realm.microtask_checkpoint();
+            self.realm.dom.as_mut().unwrap().errors.extend(errors);
+        }
+        active
+    }
+}
+
+impl Realm {
+    fn live_frame(&self, reference: Reference) -> Option<Rc<RefCell<Page>>> {
+        let dom = self.dom.as_ref()?;
+        let node = reference.node;
+        let child = self.windows.children.get(&node)?;
+        if child.binding.generation != reference.generation
+            || dom.tree_root(node, true) != Document::ROOT
+            || dom.document.node(node).attribute("sandbox").is_some()
+            || dom.document.node(node).attribute("srcdoc").is_some()
+        {
+            return None;
+        }
+        let origin = self.windows.own.lock().unwrap().origin.clone();
+        if !matches!(origin, Origin::Tuple(..)) || origin != dom.location.origin() {
+            return None;
+        }
+        let endpoint = child.endpoint.lock().unwrap();
+        if !endpoint.active || endpoint.origin != origin {
+            return None;
+        }
+        drop(endpoint);
+        let page = child.binding.page.upgrade()?;
+        if page.try_borrow().ok()?.url().origin() != origin {
+            return None;
+        }
+        Some(page)
+    }
+
+    fn frame_global(&self, node: NodeId) -> Option<Reference> {
+        let generation = self.windows.children.get(&node)?.binding.generation;
+        Some(Reference {
+            node,
+            generation,
+            object: ObjectId::GLOBAL,
+        })
+    }
+
+    fn reference_for(&self, id: ObjectId) -> Option<Reference> {
+        match self.objects[id.0].kind {
+            ObjectKind::FrameReference | ObjectKind::Native(Native::FrameFunction(_)) => self
+                .windows
+                .access
+                .handles
+                .get(&id)
+                .map(|(reference, _)| *reference),
+            ObjectKind::WindowProxy => {
+                let window = self.windows.references.get(&id)?.upgrade()?;
+                let (&node, _) = self
+                    .windows
+                    .children
+                    .iter()
+                    .find(|(_, entry)| Arc::ptr_eq(&window, &entry.endpoint))?;
+                let reference = self.frame_global(node)?;
+                self.live_frame(reference)?;
+                Some(reference)
+            }
+            _ => None,
+        }
+    }
+
+    fn frame_security_error(&mut self) -> Fault {
+        match self.dom_exception(
+            "SecurityError".into(),
+            "The frame document is inaccessible".into(),
+        ) {
+            Ok(err) => Fault::Throw(err),
+            Err(err) => err,
+        }
+    }
+
+    fn export_from_frame(
+        &mut self,
+        child: &mut Realm,
+        reference: Reference,
+        value: Value,
+    ) -> RuntimeResult<Value> {
+        let Value::Object(object) = value else {
+            return Ok(value);
+        };
+        let binding = &self.windows.children[&reference.node];
+        if object == ObjectId::GLOBAL {
+            let window = Arc::downgrade(&binding.endpoint);
+            return self.window_proxy(window).map(Value::Object);
+        }
+        if let Some(&id) = binding.binding.wrappers.get(&object) {
+            return Ok(Value::Object(id));
+        }
+        let id = self.object(ObjectKind::FrameReference)?;
+        if child.callable(&value) {
+            self.objects[id.0].kind = ObjectKind::Native(Native::FrameFunction(id));
+            self.objects[id.0].prototype = self.intrinsics.function_prototype;
+        }
+        let token = Rc::new(());
+        child
+            .windows
+            .access
+            .roots
+            .insert(object, Rc::downgrade(&token));
+        self.windows
+            .children
+            .get_mut(&reference.node)
+            .unwrap()
+            .binding
+            .wrappers
+            .insert(object, id);
+        self.windows.access.handles.insert(
+            id,
+            (
+                Reference {
+                    object,
+                    ..reference
+                },
+                token,
+            ),
+        );
+        Ok(Value::Object(id))
+    }
+
+    fn import_to_frame(
+        &mut self,
+        child: &mut Realm,
+        reference: Reference,
+        value: Value,
+    ) -> RuntimeResult<Value> {
+        let Value::Object(id) = value else {
+            return Ok(value);
+        };
+        // The child is already exclusively borrowed during a call. Resolve
+        // its own WindowProxy by endpoint identity without re-borrowing it.
+        if matches!(self.objects[id.0].kind, ObjectKind::WindowProxy) {
+            if self
+                .windows
+                .references
+                .get(&id)
+                .is_some_and(|target| target.ptr_eq(&Arc::downgrade(&child.windows.own)))
+            {
+                return Ok(Value::Object(ObjectId::GLOBAL));
+            }
+            return Err(self.frame_security_error());
+        }
+        if let Some(source) = self.reference_for(id) {
+            if source.node == reference.node && source.generation == reference.generation {
+                return Ok(Value::Object(source.object));
+            }
+            return Err(self.frame_security_error());
+        }
+        if matches!(self.objects[id.0].kind, ObjectKind::DomEvent(_)) {
+            return self.copy_event_to(id, child).map(Value::Object);
+        }
+        // Data dictionaries (for example constructor init records) must not
+        // carry raw indices into a different heap.
+        let record = Graph::capture(self, value, MAX_BYTES)?;
+        record
+            .restore(child)
+            .map_err(|fault| child.public_error(fault).into())
+    }
+
+    fn access_frame(
+        &mut self,
+        reference: Reference,
+        op: impl FnOnce(&mut Self, &mut Self) -> RuntimeResult<Value>,
+    ) -> RuntimeResult<Value> {
+        let Some(page) = self.live_frame(reference) else {
+            return Err(self.frame_security_error());
+        };
+        let Ok(mut page) = page.try_borrow_mut() else {
+            return Err(self.frame_security_error());
+        };
+        let child = &mut page.scripts().realm;
+        if !Arc::ptr_eq(
+            &child.windows.own,
+            &self.windows.children[&reference.node].endpoint,
+        ) {
+            return Err(self.frame_security_error());
+        }
+        if !child.windows.access.parent_activity {
+            child.reset_budget();
+            child.windows.access.parent_activity = true;
+        }
+        if let Some(end) = self.deadline {
+            child.deadline = Some(child.deadline.map_or(end, |d| d.min(end)));
+        }
+        let before = child.steps;
+        let result = op(self, child);
+        let charge = self.charge(before.saturating_sub(child.steps));
+        // The child watchdog zeros its step counter when it fires. Keep the
+        // original diagnostic even if charging that task exhausted our budget.
+        let value = result?;
+        charge?;
+        Ok(value)
+    }
+
+    pub(super) fn active_frame_document(&mut self, node: NodeId) -> RuntimeResult<Value> {
+        let Some(reference) = self.frame_global(node) else {
+            return Ok(Value::Null);
+        };
+        if self.live_frame(reference).is_none() {
+            return Ok(Value::Null);
+        }
+        self.access_frame(reference, |parent, child| {
+            let document = child
+                .dom_wrapper(Document::ROOT)
+                .map_err(|f| child.public_error(f))?;
+            parent.export_from_frame(child, reference, Value::Object(document))
+        })
+    }
+
+    pub(in crate::js::runtime) fn frame_property(
+        &mut self,
+        id: ObjectId,
+        key: &PropertyKey,
+    ) -> Option<RuntimeResult<Value>> {
+        let reference = self.reference_for(id)?;
+        if reference.object == ObjectId::GLOBAL
+            && matches!(
+                key.as_string().map(|s| s.to_string_lossy()).as_deref(),
+                Some("postMessage" | "closed" | "window" | "self" | "frames" | "document")
+            )
+        {
+            return None;
+        }
+        Some(self.access_frame(reference, |parent, child| {
+            let value = child
+                .get(&super::super::Reference::Property(
+                    Value::Object(reference.object),
+                    key.clone(),
+                ))
+                .map_err(|f| child.public_error(f))?;
+            parent.export_from_frame(child, reference, value)
+        }))
+    }
+
+    pub(in crate::js::runtime) fn set_frame_property(
+        &mut self,
+        id: ObjectId,
+        key: &PropertyKey,
+        value: &Value,
+        strict: bool,
+    ) -> Option<RuntimeResult<()>> {
+        let reference = self.reference_for(id)?;
+        Some(
+            self.access_frame(reference, |parent, child| {
+                let value = parent.import_to_frame(child, reference, value.clone())?;
+                child
+                    .assign_property_inner(reference.object, key.clone(), value, strict)
+                    .map_err(|f| child.public_error(f))?;
+                Ok(Value::Undefined)
+            })
+            .map(|_| ()),
+        )
+    }
+
+    pub(in crate::js::runtime) fn frame_call(
+        &mut self,
+        id: ObjectId,
+        receiver: Option<Value>,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let Some(reference) = self.reference_for(id) else {
+            return Err(self.frame_security_error());
+        };
+        self.access_frame(reference, |parent, child| {
+            let mut args = Vec::with_capacity(arguments.len());
+            let mut events = Vec::new();
+            for argument in arguments {
+                let event = if let Value::Object(id) = argument
+                    && matches!(parent.objects[id.0].kind, ObjectKind::DomEvent(_))
+                {
+                    Some(id)
+                } else {
+                    None
+                };
+                let value = parent.import_to_frame(child, reference, argument)?;
+                if let (Some(source), Value::Object(target)) = (event, &value) {
+                    events.push((source, *target))
+                }
+                args.push(value)
+            }
+            let function = Value::Object(reference.object);
+            let result = if let Some(receiver) = receiver {
+                let receiver = parent.import_to_frame(child, reference, receiver)?;
+                child.call(function, receiver, args)
+            } else {
+                child.construct(function, args)
+            };
+            for (source, target) in events {
+                parent.sync_frame_event(source, child, target);
+            }
+            match result {
+                Ok(value) => parent.export_from_frame(child, reference, value),
+                Err(Fault::Throw(thrown)) => Err(Fault::Throw(
+                    parent.export_from_frame(child, reference, thrown)?,
+                )),
+                Err(err) => Err(err),
+            }
+        })
+    }
+
+    pub(in crate::js::runtime) fn frame_constructor(
+        &mut self,
+        id: ObjectId,
+    ) -> RuntimeResult<bool> {
+        let Some(reference) = self.reference_for(id) else {
+            return Ok(false);
+        };
+        self.access_frame(reference, |_, child| {
+            Ok(Value::Boolean(
+                child
+                    .is_constructible(reference.object)
+                    .map_err(|f| child.public_error(f))?,
+            ))
+        })
+        .map(|v| v == Value::Boolean(true))
+    }
+}

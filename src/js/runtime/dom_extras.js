@@ -10,24 +10,11 @@
     const required = (count, args) => { if (args.length < count) throw new TypeError('Not enough arguments'); };
     const node = value => cursor(7, value);
     const doc = value => cursor(8, value);
-    const indexOf = value => {
-        let index = 0;
-        while (value.previousSibling) { index++; value = value.previousSibling; }
-        return index;
-    };
-    const rootOf = value => {
-        while (value.parentNode) value = value.parentNode;
-        return value;
-    };
-    const contains = (ancestor, value) => {
-        while (value) {
-            if (ancestor === value) return true;
-            value = value.parentNode;
-        }
-        return false;
-    };
+    const indexOf = value => cursor(9, value);
+    const rootOf = value => cursor(10, value);
+    const contains = (ancestor, value) => !!ancestor && !!value && cursor(11, ancestor, value);
     const character = value => value.nodeType === 3 || value.nodeType === 4 || value.nodeType === 7 || value.nodeType === 8;
-    const lengthOf = value => character(value) ? value.length : value.childNodes.length;
+    const lengthOf = value => character(value) ? value.length : cursor(12, value);
     const owner = value => value.nodeType === 9 ? value : value.ownerDocument;
     const boundary = (value, offset) => {
         node(value);
@@ -60,13 +47,6 @@
         return null;
     };
     const following = (value, root) => value.firstChild || afterSubtree(value, root);
-    const preceding = (value, root) => {
-        if (value === root) return null;
-        if (!value.previousSibling) return value.parentNode;
-        value = value.previousSibling;
-        while (value.lastChild) value = value.lastChild;
-        return value;
-    };
     const key = {};
     const NodeFilter = {
         FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
@@ -94,9 +74,11 @@
             if (this.#filter === null) return 1;
             this.#active = true;
             try {
-                const callback = typeof this.#filter === 'function' ? this.#filter : this.#filter.acceptNode;
-                if (typeof callback !== 'function') throw new TypeError('acceptNode must be callable');
-                return callback.call(this.#filter, value) & 0xffff;
+                const filter = this.#filter;
+                // A callback function receives undefined as thisArg. A
+                // callback interface invokes the method on its owner.
+                const result = typeof filter === 'function' ? filter(value) : filter.acceptNode(value);
+                return result & 0xffff;
             } finally { this.#active = false; }
         }
     }
@@ -166,8 +148,10 @@
             let value = this.#current;
             let result = 1;
             for (;;) {
-                while (result !== 2 && value.firstChild) {
-                    value = value.firstChild;
+                while (result !== 2) {
+                    const child = value.firstChild;
+                    if (!child) break;
+                    value = child;
                     result = this.#test.accept(value);
                     if (result === 1) return this.#current = value;
                 }
@@ -223,13 +207,14 @@
                     let value = cursor(2, this.#state, 2);
                     const before = cursor(2, this.#state, 3);
                     if (before === reverse) {
-                        value = reverse ? preceding(value, this.root) : following(value, this.root);
+                        value = cursor(13, value, this.root, reverse);
                         if (!value) return null;
                     }
                     cursor(5, this.#state, value, reverse);
                     if (this.#test.accept(value) === 1) {
                         accepted = true;
-                        return cursor(2, this.#state, 2);
+                        // Removal can retarget the live position while filtering.
+                        return value;
                     }
                 }
             } finally { cursor(6, this.#state, accepted); }

@@ -93,7 +93,58 @@ impl Axis {
     }
 }
 
+// Column flex layout may need each child's intrinsic height both when
+// measuring the parent and when placing it. Keep only this scalar per set
+// of constraints. The final layout still produces its own fragments, grid
+// tracks and positioned descendants, and no data crosses layout passes.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct HeightRequest {
+    node: NodeId,
+    width: u64,
+    height: Option<u64>,
+    depth: usize,
+}
+
 impl<M: TextMeasurer> Engine<'_, M> {
+    fn flex_base_height(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        space: Space,
+        depth: usize,
+        frame: f64,
+    ) -> f64 {
+        // A different available block size only matters if it changes a
+        // resolved dimension or supplies the orthogonal fallback size.
+        let basis = space.height.filter(|_| {
+            style.writing_mode != WritingMode::HorizontalTb
+                || [style.height, style.min_height, style.max_height]
+                    .iter()
+                    .any(|size| size.definite(space.height) != size.definite(None))
+        });
+        let key = HeightRequest {
+            node,
+            width: space.width.to_bits(),
+            height: basis.map(f64::to_bits),
+            depth,
+        };
+        let independent = self.subgrids.is_empty();
+        if independent && let Some(&height) = self.flex_heights.get(&key) {
+            return height;
+        }
+        let previous = self.measuring_height.replace(node);
+        let child = self.element(node, space, Override::default(), depth);
+        self.measuring_height = previous;
+        let Some(child) = child else {
+            return frame;
+        };
+        let height = child.fragment.rect.height;
+        if independent && self.budget > 0 {
+            self.flex_heights.insert(key, height);
+        }
+        height
+    }
+
     pub(super) fn orthogonal_flex_size(
         &mut self,
         node: NodeId,
@@ -212,6 +263,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .sum::<f64>()
                 + gap_count(items.len()) * gap
         });
+        // The caller is measuring just the border-box height. In a column
+        // the main size is known before placement. Horizontal overflow can
+        // add a scrollbar, in which case the actual fragments are required.
+        let probing = self.measuring_height == Some(node)
+            && !matches!(style.overflow_x, crate::css::Overflow::Scroll | crate::css::Overflow::Auto);
+        if probing && !axis.row {
+            return Content { height: main.max(0.0), fragments: Vec::new() };
+        }
         let mut lines = make_lines(
             &items,
             main,
@@ -246,7 +305,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 } else {
                     None
                 };
+                let previous = self.measuring_height;
+                if probing && let Subject::Element(child) = item.subject {
+                    self.measuring_height = Some(child);
+                }
                 let placement = self.layout_flex_subject(item, axis, space, force_cross, depth);
+                self.measuring_height = previous;
                 line.cross = line.cross.max(placement.cross + axis.cross_margins(item));
                 placed.push(placement);
             }
@@ -265,6 +329,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 intrinsic_cross
             }
         });
+        if probing {
+            return Content { height: available_cross.max(0.0), fragments: Vec::new() };
+        }
         let free_cross = available_cross - intrinsic_cross;
         let align_content = if style.align_content == Alignment::Normal {
             Alignment::Stretch
@@ -352,8 +419,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                             item.style.box_sizing,
                         )
                     };
-                    let needs_percent_base = matches!(item.subject, Subject::Element(node)
-                        if self.percent_height_subtree(node));
+                    // Single-line items with a definite cross size were already
+                    // stretched in the first pass, including percentage children.
+                    let needs_percent_base = (style.flex_wrap != FlexWrap::NoWrap
+                        || definite_cross.is_none())
+                        && matches!(item.subject, Subject::Element(node) if self.percent_height_subtree(node));
                     if (within_limits - placement.cross).abs() > 0.001 || needs_percent_base {
                         let stretched =
                             self.layout_flex_subject(item, axis, space, Some(within_limits), depth);
@@ -498,7 +568,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
             } else {
                 super::Intrinsic::default()
             };
-            let auto_base = if axis.row {
+            let basis = box_dimension(style.flex_basis, definite_main, frame, style.box_sizing)
+                .or(specified);
+            let explicit_min = box_dimension(min, definite_main, frame, style.box_sizing);
+            let auto_base = if !axis.row
+                && basis.is_some()
+                && (explicit_min.is_some() || style.scrolls_content())
+            {
+                // Neither the flex base nor the minimum needs an intrinsic height.
+                frame
+            } else if axis.row {
                 let svg_base = match &subject {
                     Subject::Element(node) if svg::is_root(self.document.node(*node)) => {
                         let natural = self.svg_intrinsic_size(self.document.node(*node), &style);
@@ -531,14 +610,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let metrics = self.measure.measure(&style.font, "");
                 inline::line_metrics(&style, metrics).1
             } else if let Subject::Element(child) = subject {
-                self.element(child, space, Override::default(), depth + 1)
-                    .map_or(frame, |child| child.fragment.rect.height)
+                self.flex_base_height(child, &style, space, depth + 1, frame)
             } else {
                 frame
             };
-            let base = box_dimension(style.flex_basis, definite_main, frame, style.box_sizing)
-                .or(specified)
-                .unwrap_or(auto_base);
+            let base = basis.unwrap_or(auto_base);
             let maximum =
                 box_dimension(max, definite_main, frame, style.box_sizing).unwrap_or(f64::INFINITY);
             let automatic_min = if !style.scrolls_content() {
@@ -552,8 +628,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             } else {
                 frame
             };
-            let minimum =
-                box_dimension(min, definite_main, frame, style.box_sizing).unwrap_or(automatic_min);
+            let minimum = explicit_min.unwrap_or(automatic_min);
             let maximum = maximum.max(minimum);
             items.push(Item {
                 subject,

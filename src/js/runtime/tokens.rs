@@ -57,11 +57,11 @@ impl Realm {
             .descriptors
             .insert(tag, Attributes::data(false, false, true));
         let iterator = self.builtin(ObjectKind::Ordinary);
-        self.objects[iterator.0].prototype = self.iterator_prototype;
+        self.objects[iterator.0].prototype = self.intrinsics.iterator_prototype;
         for (name, proto) in [("DOMTokenList", prototype), ("Element", element)] {
             let constructor = self.token_function(name, 0, Method::Constructor);
             self.link_constructor(constructor, proto);
-            self.install_builtin_method(ObjectId(0), name, constructor);
+            self.install_builtin_method(ObjectId::GLOBAL, name, constructor);
         }
         for (owner, name, method, setter) in [
             (

@@ -36,9 +36,9 @@ impl Realm {
             "URIError",
             "AggregateError",
         ] {
-            let constructor = self.property(&Value::Object(ObjectId(0)), &name.into());
+            let constructor = self.property(&Value::Object(self.intrinsics.global), &name.into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
-                self.clone_prototypes.insert(name, prototype);
+                self.intrinsics.clone_prototypes.insert(name, prototype);
             }
         }
         let clone = self.function_builtin(
@@ -50,7 +50,7 @@ impl Realm {
 
         self.install_weak_references();
 
-        let global = Value::Object(ObjectId(0));
+        let global = Value::Object(self.intrinsics.global);
         let object = self.read_property(&global, &"Object".into())?;
         if let Value::Object(id) = object {
             let group = self.function_builtin("groupBy", 2, Native::Modern(Method::GroupBy));
@@ -99,7 +99,7 @@ impl Realm {
                 let promise = self.object(ObjectKind::Promise(super::promises::State::Pending(
                     Vec::new(),
                 )))?;
-                self.objects[promise.0].prototype = self.promises.prototype;
+                self.objects[promise.0].prototype = self.intrinsics.promise_prototype;
                 let (resolve, reject) = self.resolvers(promise)?;
                 let result = self.object(ObjectKind::Ordinary)?;
                 self.set_property(result, "promise".into(), Value::Object(promise))?;

@@ -3,6 +3,7 @@ mod array_methods;
 mod audio;
 mod bigint;
 mod binary;
+mod bytecode;
 mod classes;
 mod collections;
 mod crypto;
@@ -35,8 +36,10 @@ mod point;
 mod promises;
 mod properties;
 mod proxy;
+mod realms;
 pub(super) mod regexp;
 mod resumable;
+pub(super) use resumable::parameters_suspend;
 #[cfg(any(target_os = "linux", windows))]
 mod rtc_peer;
 mod screen;
@@ -50,6 +53,7 @@ mod stylesheet;
 mod symbols;
 mod templates;
 mod temporal;
+mod test_host;
 mod text_encoding;
 mod timers;
 mod tokens;
@@ -188,6 +192,7 @@ enum Native {
     NodeFirstChild,
     DocumentReferrer,
     DocumentImages,
+    DocumentAll,
     Proxy(proxy::Method),
     Reflect(proxy::ReflectMethod),
     Modern(modern::Method),
@@ -231,6 +236,7 @@ enum Native {
     Object,
     Array,
     ObjectToString,
+    ObjectToLocaleString,
     ObjectValueOf,
     BoxedToString,
     ArrayToString,
@@ -245,6 +251,8 @@ enum Native {
     Screen(screen::Method),
     IsArray,
     ArrayFrom,
+    ArrayFromAsync,
+    PrepareArrayFromAsync,
     ArrayPush,
     ArrayPop,
     ArrayJoin,
@@ -260,12 +268,16 @@ enum Native {
     ExtensionApi(extensions_api::ApiMethod),
     ExtensionStorage(crate::extensions::storage::Operation),
     WebAssemblyValidate,
+    WasmReflect(wasm::Reflection),
     Eval,
     Symbol(symbols::Method),
     Iterator(iterators::Method),
     PerformanceNow,
     Performance(timers::PerformanceMethod),
     ModuleBinding(usize),
+    ModuleComplete(usize, bool),
+    AbstractModuleSource,
+    ModuleSourceTag,
     History(history::Method),
     IntlLocale(intl::Method),
     IntlFormat(intl::FormatMethod),
@@ -322,7 +334,11 @@ enum Native {
     WasmGlobalValueOf,
     WasmFunction(wasmi::Func),
     ArrayBuffer,
-    TransferArrayBuffer,
+    TransferArrayBuffer(bool),
+    Shared(binary::shared::Method),
+    Atomic(binary::atomics::Method),
+    TestHost(test_host::Method),
+    FrameFunction(ObjectId),
     DataViewConstructor,
     TypedArrayConstructor(binary::Element),
     Error(&'static str),
@@ -333,6 +349,7 @@ enum ObjectKind {
     Temporal(Box<temporal::TemporalValue>),
     Global,
     WindowProxy,
+    FrameReference,
     Math,
     WebUrl(Box<url_api::WebUrl>),
     SearchParams(Box<url_api::SearchParams>),
@@ -389,6 +406,7 @@ enum ObjectKind {
     DomAttributes(NodeId),
     DomAttribute(dom::AttributeNode),
     Ordinary,
+    ModuleNamespace { module: usize, deferred: bool },
     Proxy {
         target: ObjectId,
         handler: Value,
@@ -416,10 +434,11 @@ enum ObjectKind {
     TextEncoder,
     TextDecoder(text_encoding::Decoder),
     ArrayBuffer(Vec<u8>),
+    SharedArrayBuffer(std::sync::Arc<binary::shared::Shared>),
     DetachedArrayBuffer,
     DataView(binary::View),
     TypedArray(binary::View),
-    WasmModule(wasmi::Module),
+    WasmModule(std::rc::Rc<wasm::Compiled>),
     WasmInstance(ObjectId),
     FormData(Vec<(String, form::Entry)>),
     FileReader(form::FileReader),
@@ -457,6 +476,11 @@ struct Object {
     descriptors: BTreeMap<PropertyKey, properties::Attributes>,
     prototype: Option<ObjectId>,
     extensible: bool,
+    immutable_buffer: bool,
+    // Function metadata is synthesized lazily until deleted.
+    deleted_name: bool,
+    deleted_length: bool,
+    realm: u32,
 }
 
 impl Object {
@@ -468,6 +492,10 @@ impl Object {
             descriptors: BTreeMap::new(),
             prototype: None,
             extensible,
+            immutable_buffer: false,
+            deleted_name: false,
+            deleted_length: false,
+            realm: 0,
         }
     }
 }
@@ -533,7 +561,11 @@ enum Completion {
 }
 
 pub struct Realm {
+    intrinsics: Box<realms::Intrinsics>,
+    inactive_realms: Vec<Option<Box<realms::Intrinsics>>>,
     limits: Limits,
+    string_units: usize,
+    callback_budget: std::time::Duration,
     dom: Option<dom::DomState>,
     steps: usize,
     charge_ticks: u32,
@@ -584,36 +616,10 @@ pub struct Realm {
     /// Heap cost of the installed standard library, excluded from limits.
     gc_baseline: usize,
     output: Vec<String>,
-    object_prototype: Option<ObjectId>,
-    function_prototype: Option<ObjectId>,
-    array_prototype: Option<ObjectId>,
-    collection_iterator_prototype: Option<ObjectId>,
-    url_prototypes: Option<[ObjectId; 3]>,
-    stream_prototypes: Option<[ObjectId; 3]>,
-    error_constructors: HashMap<&'static str, ObjectId>,
-    primitive_prototypes: [Option<ObjectId>; 5],
     symbols: symbols::Registry,
-    iterator_prototype: Option<ObjectId>,
-    generator_prototype: Option<ObjectId>,
-    cursor_prototype: Option<ObjectId>,
-    helper_prototype: Option<ObjectId>,
-    temporal_instant_prototype: Option<ObjectId>,
-    temporal_duration_prototype: Option<ObjectId>,
-    temporal_plain_date_prototype: Option<ObjectId>,
-    temporal_plain_time_prototype: Option<ObjectId>,
-    temporal_plain_date_time_prototype: Option<ObjectId>,
-    fetch_headers_prototype: Option<ObjectId>,
-    fetch_responses_prototype: Option<ObjectId>,
-    fetch_request_prototype: Option<ObjectId>,
-    message_port_prototype: Option<ObjectId>,
-    point_prototypes: [ObjectId; 2],
     message_ports: HashMap<ObjectId, messaging::Port>,
     message_endpoints: HashMap<u64, ObjectId>,
     screen_orientation: Option<ObjectId>,
-    regexp_prototype: Option<ObjectId>,
-    regexp_captures: [JsString; 9],
-    locale_prototype: Option<ObjectId>,
-    segments_prototype: Option<ObjectId>,
     clipboard_item_prototype: Option<ObjectId>,
     path2d_prototype: Option<ObjectId>,
     animation_prototype: Option<ObjectId>,
@@ -639,10 +645,9 @@ pub struct Realm {
     audio: audio::Audio,
     template_sites: templates::Sites,
     wasm: Option<wasmi::Store<wasmi::StoreLimits>>,
-    wasm_constructors: Option<[ObjectId; 5]>,
-    binary_prototypes: [Option<ObjectId>; 10],
-    clone_prototypes: HashMap<&'static str, ObjectId>,
-    data_view_prototype: Option<ObjectId>,
+    test_host: Option<Box<test_host::Host>>,
+    agent: binary::atomics::Agent,
+    buffer_maxima: std::collections::BTreeMap<usize, usize>,
     extension: Option<(JsString, JsString)>,
     extension_storage: Option<crate::extensions::storage::Local>,
     extension_events:
@@ -659,8 +664,24 @@ impl Default for Realm {
 
 impl Realm {
     pub fn new(limits: Limits) -> Self {
+        Self::new_with_agent(limits, binary::atomics::Agent::standalone())
+    }
+
+    // A web document must not inherit the standalone agent's shared-memory
+    // capability. Non-isolated window and extension globals use this path.
+    fn new_web(limits: Limits) -> Self {
+        Self::new_with_agent(limits, binary::atomics::Agent::default())
+    }
+
+    fn new_with_agent(limits: Limits, agent: binary::atomics::Agent) -> Self {
         let mut realm = Self {
+            intrinsics: Box::new(realms::Intrinsics::new(0, ObjectId::GLOBAL, 0)),
+            inactive_realms: Vec::new(),
+            agent,
+            test_host: None,
             limits,
+            string_units: limits.value_units(),
+            callback_budget: std::time::Duration::from_secs(6),
             dom: None,
             steps: limits.steps,
             charge_ticks: 0,
@@ -696,7 +717,7 @@ impl Realm {
                 outer: None,
                 variable_scope: 0,
                 bindings: IndexMap::new(),
-                this: Some(Value::Object(ObjectId(0))),
+                this: Some(Value::Object(ObjectId::GLOBAL)),
                 new_target: Some(Value::Undefined),
                 method: None,
                 object: None,
@@ -718,36 +739,10 @@ impl Realm {
                 .and_then(|v| v.parse().ok()),
             gc_baseline: 0,
             output: Vec::new(),
-            object_prototype: None,
-            function_prototype: None,
-            array_prototype: None,
-            collection_iterator_prototype: None,
-            url_prototypes: None,
-            stream_prototypes: None,
-            error_constructors: HashMap::new(),
-            primitive_prototypes: [None; 5],
             symbols: symbols::Registry::default(),
-            iterator_prototype: None,
-            generator_prototype: None,
-            cursor_prototype: None,
-            helper_prototype: None,
-            temporal_instant_prototype: None,
-            temporal_duration_prototype: None,
-            temporal_plain_date_prototype: None,
-            temporal_plain_time_prototype: None,
-            temporal_plain_date_time_prototype: None,
-            fetch_headers_prototype: None,
-            fetch_responses_prototype: None,
-            fetch_request_prototype: None,
-            message_port_prototype: None,
-            point_prototypes: [ObjectId(0); 2],
             message_ports: HashMap::new(),
             message_endpoints: HashMap::new(),
             screen_orientation: None,
-            regexp_prototype: None,
-            regexp_captures: std::array::from_fn(|_| "".into()),
-            locale_prototype: None,
-            segments_prototype: None,
             clipboard_item_prototype: None,
             path2d_prototype: None,
             animation_prototype: None,
@@ -773,26 +768,36 @@ impl Realm {
             audio: Default::default(),
             template_sites: templates::Sites::default(),
             wasm: None,
-            wasm_constructors: None,
-            binary_prototypes: [None; 10],
-            clone_prototypes: HashMap::new(),
-            data_view_prototype: None,
+            buffer_maxima: Default::default(),
             extension: None,
             extension_storage: None,
             extension_events: Default::default(),
             extension_messages: None,
             extension_action: Default::default(),
         };
+        realm.install_intrinsics();
+        realm.installing = false;
+        realm.allocations = 0;
+        // The limit describes page allocations, so the installed standard
+        // library is not charged against it.
+        realm.gc_baseline = realm.heap_cost();
+        realm
+    }
+
+    fn install_intrinsics(&mut self) {
+        let realm = self;
         let object_prototype = realm.builtin(ObjectKind::Ordinary);
-        realm.object_prototype = Some(object_prototype);
-        realm.objects[0].prototype = Some(object_prototype);
+        realm.intrinsics.object_prototype = Some(object_prototype);
+        realm.objects[realm.intrinsics.global.0].prototype = Some(object_prototype);
         let function_prototype = realm.builtin(ObjectKind::Native(Native::FunctionPrototype));
-        realm.function_prototype = Some(function_prototype);
+        realm.intrinsics.function_prototype = Some(function_prototype);
         let call = realm.builtin(ObjectKind::Native(Native::FunctionCall));
         realm.install_builtin_method(function_prototype, "call", call);
         realm.install_function_methods(function_prototype);
         let to_string = realm.builtin(ObjectKind::Native(Native::ObjectToString));
         realm.install_builtin_method(object_prototype, "toString", to_string);
+        let locale = realm.function_builtin("toLocaleString", 0, Native::ObjectToLocaleString);
+        realm.install_builtin_method(object_prototype, "toLocaleString", locale);
         let value_of = realm.builtin(ObjectKind::Native(Native::ObjectValueOf));
         realm.install_builtin_method(object_prototype, "valueOf", value_of);
         let function_to_string = realm.builtin(ObjectKind::Native(Native::FunctionToString));
@@ -802,7 +807,7 @@ impl Realm {
             realm.define_accessor(function_prototype, name, Value::Object(getter), None, false);
         }
         let array_prototype = realm.builtin(ObjectKind::Array(0));
-        realm.array_prototype = Some(array_prototype);
+        realm.intrinsics.array_prototype = Some(array_prototype);
         let array_to_string = realm.builtin(ObjectKind::Native(Native::ArrayToString));
         realm.install_builtin_method(array_prototype, "toString", array_to_string);
         let boxed_to_string = realm.builtin(ObjectKind::Native(Native::BoxedToString));
@@ -811,9 +816,9 @@ impl Realm {
             ("undefined", Value::Undefined),
             ("NaN", Value::Number(f64::NAN)),
             ("Infinity", Value::Number(f64::INFINITY)),
-            ("globalThis", Value::Object(ObjectId(0))),
+            ("globalThis", Value::Object(realm.intrinsics.global)),
         ] {
-            realm.scopes[0].bindings.insert(
+            realm.scopes[realm.intrinsics.scope].bindings.insert(
                 name.to_string(),
                 Binding {
                     value: Some(value),
@@ -843,7 +848,7 @@ impl Realm {
                 realm.install_string_raw(object);
             }
             if let Native::Error(name) = native {
-                realm.error_constructors.insert(name, object);
+                realm.intrinsics.error_constructors.insert(name, object);
                 let prototype = realm.builtin(ObjectKind::Ordinary);
                 realm.link_constructor(object, prototype);
                 for (key, value) in [("name", name), ("message", "")] {
@@ -857,7 +862,7 @@ impl Realm {
                 if name == "Error" {
                     realm.install_builtin_method(prototype, "toString", error_to_string);
                 } else {
-                    let base = realm.error_constructors["Error"];
+                    let base = realm.intrinsics.error_constructors["Error"];
                     realm.objects[object.0].prototype = Some(base);
                     if let Some(Value::Object(base_prototype)) =
                         realm.object_property(base, &"prototype".into())
@@ -875,7 +880,7 @@ impl Realm {
             if let Some(value) = value {
                 let index = primitive_kind(&value).unwrap();
                 let prototype = realm.builtin(ObjectKind::Boxed(value));
-                realm.primitive_prototypes[index] = Some(prototype);
+                realm.intrinsics.primitive_prototypes[index] = Some(prototype);
                 realm.link_constructor(object, prototype);
                 if matches!(native, Native::ToNumber) {
                     realm.install_number_methods(object, prototype);
@@ -886,7 +891,7 @@ impl Realm {
         }
         realm.install_proxy();
         let console = realm.builtin(ObjectKind::Ordinary);
-        for name in ["log", "info", "debug", "warn", "error"] {
+        for name in ["log", "info", "debug", "warn", "error", "assert"] {
             let log = realm.builtin(ObjectKind::Native(Native::Log(name)));
             realm.objects[log.0]
                 .properties
@@ -930,6 +935,8 @@ impl Realm {
             .properties
             .insert("length".into(), Value::Number(1.0));
         realm.install_builtin_method(array, "from", array_from);
+        let from_async = realm.function_builtin("fromAsync", 1, Native::ArrayFromAsync);
+        realm.install_builtin_method(array, "fromAsync", from_async);
         realm.define_global("Array", array);
         for (name, native) in [
             ("push", Native::ArrayPush),
@@ -1005,8 +1012,20 @@ impl Realm {
             realm.install_builtin_method(webassembly, name, constructor);
             (constructor, prototype)
         });
-        realm.wasm_constructors = Some(wasm_constructors.map(|(constructor, _)| constructor));
+        realm.install_module_source(wasm_constructors[0].1);
+        realm.intrinsics.wasm_constructors =
+            Some(wasm_constructors.map(|(constructor, _)| constructor));
+        for (name, arity, method) in [
+            ("exports", 1, wasm::Reflection::Exports),
+            ("imports", 1, wasm::Reflection::Imports),
+            ("customSections", 2, wasm::Reflection::CustomSections),
+        ] {
+            let function = realm.function_builtin(name, arity, Native::WasmReflect(method));
+            realm.install_builtin_method(wasm_constructors[0].0, name, function);
+        }
         for (prototype, name) in [
+            (wasm_constructors[0].1, "WebAssembly.Module"),
+            (wasm_constructors[1].1, "WebAssembly.Instance"),
             (wasm_constructors[2].1, "WebAssembly.Memory"),
             (wasm_constructors[3].1, "WebAssembly.Table"),
             (wasm_constructors[4].1, "WebAssembly.Global"),
@@ -1058,7 +1077,7 @@ impl Realm {
         for name in ["CompileError", "LinkError", "RuntimeError"] {
             let constructor = realm.builtin(ObjectKind::Native(Native::Error(name)));
             let prototype = realm.builtin(ObjectKind::Ordinary);
-            let error_constructor = realm.error_constructors["Error"];
+            let error_constructor = realm.intrinsics.error_constructors["Error"];
             if let Some(Value::Object(error_prototype)) =
                 realm.object_property(error_constructor, &"prototype".into())
             {
@@ -1066,38 +1085,42 @@ impl Realm {
             }
             realm.link_constructor(constructor, prototype);
             realm.install_builtin_method(webassembly, name, constructor);
-            realm.error_constructors.insert(name, constructor);
+            realm
+                .intrinsics
+                .error_constructors
+                .insert(name, constructor);
         }
         realm.install_typed_array();
+        realm.install_shared_buffer();
+        realm.install_atomics();
         realm.install_text_encoding();
         realm.install_streams();
         realm.install_crypto();
         realm
             .install_modern()
             .expect("the standard library installs cleanly");
-        realm.installing = false;
-        realm.allocations = 0;
-        // The limit describes page allocations, so the installed standard
-        // library is not charged against it.
-        realm.gc_baseline = realm.heap_cost();
-        realm
     }
 
     fn builtin(&mut self, kind: ObjectKind) -> ObjectId {
         let prototype = match &kind {
-            ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => {
-                self.function_prototype.or(self.object_prototype)
-            }
-            ObjectKind::Array(_) => self.array_prototype.or(self.object_prototype),
-            _ => self.object_prototype,
+            ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => self
+                .intrinsics
+                .function_prototype
+                .or(self.intrinsics.object_prototype),
+            ObjectKind::Array(_) => self
+                .intrinsics
+                .array_prototype
+                .or(self.intrinsics.object_prototype),
+            _ => self.intrinsics.object_prototype,
         };
         let mut object = Object::new(kind);
+        object.realm = self.intrinsics.id;
         object.prototype = prototype;
         if let Some(id) = self.free_objects.pop() {
             self.objects[id.0] = object;
             id
         } else {
-            let id = ObjectId(self.objects.len());
+            let id = ObjectId::new(self.objects.len());
             self.objects.push(object);
             id
         }
@@ -1185,7 +1208,7 @@ impl Realm {
     }
 
     fn define_global(&mut self, name: &str, id: ObjectId) {
-        self.scopes[0].bindings.insert(
+        self.scopes[self.intrinsics.scope].bindings.insert(
             name.to_string(),
             Binding {
                 value: Some(Value::Object(id)),
@@ -1226,22 +1249,26 @@ impl Realm {
         source: &str,
         parse: impl FnOnce() -> scripts::Parsed,
     ) -> Result<Value, Error> {
+        self.execute_parsed(source, parse).map_err(|fault| self.public_error(fault))
+    }
+
+    fn execute_parsed(
+        &mut self,
+        source: &str,
+        parse: impl FnOnce() -> scripts::Parsed,
+    ) -> RuntimeResult<Value> {
         if source.len() > self.limits.source_bytes {
             return Err(Error::new(
                 ErrorKind::Limit,
                 "source exceeds the byte limit",
-            ));
+            ).into());
         }
         let statements = parse()?;
-        let run = (|| {
-            self.schedule_mutation_observers()?;
-            self.instantiate(0, &statements, true)?;
-            self.execute_list(0, &statements)
-        })();
-        match run {
-            Ok(Completion::Normal(value)) => Ok(value.unwrap_or(Value::Undefined)),
-            Ok(_) => unreachable!("non-locally completed top-level statement"),
-            Err(fault) => Err(self.public_error(fault)),
+        self.schedule_mutation_observers()?;
+        self.instantiate(self.intrinsics.scope, &statements, true)?;
+        match self.execute_list(self.intrinsics.scope, &statements)? {
+            Completion::Normal(value) => Ok(value.unwrap_or(Value::Undefined)),
+            _ => unreachable!("non-locally completed top-level statement"),
         }
     }
 
@@ -1284,7 +1311,7 @@ impl Realm {
                     _ => self.describe(&value),
                 };
                 let mut message = message;
-                if self.trace_enabled
+                if (self.trace_enabled || self.profile.is_some())
                     && let Value::String(stack) = self.property(&value, &"stack".into())
                 {
                     let stack = stack.to_string_lossy();
@@ -1293,7 +1320,16 @@ impl Realm {
                         message.push_str(&stack);
                     }
                 }
-                Error::new(ErrorKind::Thrown, message)
+                let mut error = Error::new(ErrorKind::Thrown, message);
+                // Don't run getters while reporting an uncaught exception.
+                // A display name, message or string value is not type evidence.
+                if matches!(value, Value::Object(_))
+                    && let Value::Object(constructor) = self.property(&value, &"constructor".into())
+                {
+                    error.thrown_constructor = self.intrinsics.error_constructors.iter()
+                        .find_map(|(&name, &id)| (constructor == id).then_some(name));
+                }
+                error
             }
         }
     }
@@ -1324,20 +1360,36 @@ impl Realm {
     /// animation frame, promise job, event listener). Page scripts keep the
     /// full budget, but a runaway callback must not freeze input for that
     /// long.
-    pub(super) fn cap_task_budget(&mut self, budget: std::time::Duration) {
+    pub(super) fn cap_task_budget(&mut self) {
         if self.extension.is_some() {
             return;
         }
         if let Some(deadline) = self.deadline.as_mut() {
-            let limit = std::time::Instant::now() + budget;
+            let limit = std::time::Instant::now() + self.callback_budget;
             if *deadline > limit {
                 *deadline = limit;
             }
         }
     }
 
+    #[inline]
     fn charge(&mut self, cost: usize) -> RuntimeResult<()> {
         self.charge_ticks = self.charge_ticks.wrapping_add(1);
+        if self.charge_ticks % 128 == 0
+            && (self.profile.is_some() || self.charge_ticks % 4096 == 0)
+        {
+            self.check_time_budget()?;
+        }
+        let Some(remaining) = self.steps.checked_sub(cost) else {
+            self.steps = 0;
+            return Err(Error::new(ErrorKind::Limit, "execution step limit exceeded").into());
+        };
+        self.steps = remaining;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn check_time_budget(&mut self) -> RuntimeResult<()> {
         if self.profile.is_some() {
             let now = std::time::Instant::now();
             if self
@@ -1366,7 +1418,7 @@ impl Realm {
         {
             self.steps = 0;
             let mut message = String::from("script exceeded its time budget");
-            if self.trace_enabled {
+            if self.trace_enabled || self.profile.is_some() {
                 for (frame, offset) in self.stack.iter().rev().take(12) {
                     message.push_str(&format!(
                         "\n    at {} @{}",
@@ -1377,11 +1429,6 @@ impl Realm {
             }
             return Err(Error::new(ErrorKind::Limit, message).into());
         }
-        let Some(remaining) = self.steps.checked_sub(cost) else {
-            self.steps = 0;
-            return Err(Error::new(ErrorKind::Limit, "execution step limit exceeded").into());
-        };
-        self.steps = remaining;
         Ok(())
     }
 
@@ -1473,7 +1520,15 @@ impl Realm {
                     return Ok(Some(Reference::Property(Value::Object(object), key)));
                 }
             }
-            if let Some(index) = self.scopes[scope].bindings.get_index_of(name) {
+            // Most loop scopes have zero to four slots. Compare their names
+            // directly, keeping the same indices for module aliases and writes.
+            let bindings = &self.scopes[scope].bindings;
+            let slot = if bindings.len() <= 4 {
+                bindings.keys().position(|key| key == name)
+            } else {
+                bindings.get_index_of(name)
+            };
+            if let Some(index) = slot {
                 return Ok(Some(Reference::Binding(scope, index)));
             }
             match self.scopes[scope].outer {
@@ -1673,11 +1728,18 @@ impl Realm {
         Ok(())
     }
 
+    fn bind_catch_pattern(&mut self, scope: ScopeId, pattern: &ParameterPattern, reason: Value) -> RuntimeResult<()> {
+        for name in pattern.names() {
+            self.bind(scope, name, BindingKind::Let, None)?;
+        }
+        self.bind_pattern(scope, scope, BindingKind::Let, pattern, reason)
+    }
+
     fn scoped_list(
         &mut self,
         outer: ScopeId,
         statements: &[Stmt],
-        parameter: Option<(&str, Value)>,
+        parameter: Option<(&ParameterPattern, Value)>,
     ) -> RuntimeResult<Completion> {
         if parameter.is_none()
             && !statements.iter().any(|statement| {
@@ -1690,8 +1752,8 @@ impl Realm {
             return self.execute_list(outer, statements);
         }
         let scope = self.scope(outer, None)?;
-        if let Some((name, value)) = parameter {
-            self.bind(scope, name, BindingKind::Let, Some(value))?;
+        if let Some((pattern, value)) = parameter {
+            self.bind_catch_pattern(scope, pattern, value)?;
         }
         self.instantiate(scope, statements, false)?;
         // Annex B: entering the block also assigns its function declarations to
@@ -1875,7 +1937,7 @@ impl Realm {
                     result = self.scoped_list(
                         scope,
                         handler,
-                        parameter.as_deref().map(|name| (name, error)),
+                        parameter.as_ref().map(|name| (name, error)),
                     );
                 }
                 if matches!(&result, Err(Fault::Error(error)) if error.kind == ErrorKind::Limit) {
@@ -1892,6 +1954,47 @@ impl Realm {
         }
     }
 
+    fn binding_initializer(
+        &mut self, scope: ScopeId, pattern: &ParameterPattern, expr: &Expr,
+    ) -> RuntimeResult<Value> {
+        match pattern {
+            ParameterPattern::Name(name) => self.named_initializer(scope, name, expr),
+            _ => self.eval(scope, expr),
+        }
+    }
+
+    fn assignment_initializer(
+        &mut self, scope: ScopeId, target: &Expr, expr: &Expr,
+    ) -> RuntimeResult<Value> {
+        match target {
+            Expr::Name(name) => self.named_initializer(scope, name, expr),
+            _ => self.eval(scope, expr),
+        }
+    }
+
+    fn named_initializer(
+        &mut self, scope: ScopeId, name: &str, expr: &Expr,
+    ) -> RuntimeResult<Value> {
+        let mut candidate = expr;
+        while let Expr::Group(inner) = candidate {
+            candidate = inner;
+        }
+        if let Expr::Class(class) = candidate && class.name.is_none() {
+            // Static initializers must see the inferred name.
+            self.charge(1)?;
+            return self.evaluate_class(scope, class, name);
+        }
+        let value = self.eval(scope, expr)?;
+        if let Expr::Function(function) = candidate
+            && function.name.is_none()
+            && let Value::Object(id) = value
+        {
+            // Do not introduce the immutable inner binding of a named expression.
+            self.objects[id.0].properties.insert("name".into(), Value::String(name.into()));
+        }
+        Ok(value)
+    }
+
     fn initialize(
         &mut self,
         scope: ScopeId,
@@ -1905,19 +2008,7 @@ impl Realm {
                 scope
             };
             let value = if let Some(expr) = &declaration.init {
-                let mut candidate = expr;
-                while let Expr::Group(inner) = candidate {
-                    candidate = inner;
-                }
-                if let Expr::Class(class) = candidate
-                    && let ParameterPattern::Name(name) = &declaration.pattern
-                    && class.name.is_none()
-                {
-                    self.charge(1)?;
-                    self.evaluate_class(scope, class, name)?
-                } else {
-                    self.eval(scope, expr)?
-                }
+                self.binding_initializer(scope, &declaration.pattern, expr)?
             } else if kind == BindingKind::Var {
                 continue;
             } else {
@@ -2009,19 +2100,24 @@ impl Realm {
         Ok(next)
     }
 
-    fn reference(&mut self, scope: ScopeId, expr: &Expr) -> RuntimeResult<Reference> {
-        match expr {
-            Expr::Name(name) => {
+    fn name_reference(&mut self, scope: ScopeId, name: &str) -> RuntimeResult<Reference> {
                 if let Some(reference) = self.resolve(scope, name)? {
                     return Ok(reference);
                 }
-                let key = name.as_str().into();
-                if self.property_owner(ObjectId(0), &key)?.is_some() {
-                    Ok(Reference::Property(Value::Object(ObjectId(0)), key))
+                let key = name.into();
+                if self.property_owner(self.intrinsics.global, &key)?.is_some() {
+                    Ok(Reference::Property(
+                        Value::Object(self.intrinsics.global),
+                        key,
+                    ))
                 } else {
-                    Ok(Reference::Unresolved(name.clone(), scope))
+                    Ok(Reference::Unresolved(name.to_owned(), scope))
                 }
-            }
+    }
+
+    fn reference(&mut self, scope: ScopeId, expr: &Expr) -> RuntimeResult<Reference> {
+        match expr {
+            Expr::Name(name) => self.name_reference(scope, name),
             Expr::Group(expr) => self.reference(scope, expr),
             Expr::SuperMember(key) => self.super_reference(scope, key),
             Expr::Member(base, key, offset) => {
@@ -2072,6 +2168,7 @@ impl Realm {
             return Err(Error {
                 kind: ErrorKind::Type,
                 message: format!("cannot access property{name} of {receiver}"),
+                thrown_constructor: None,
                 offset: Some(offset),
             }
             .into());
@@ -2132,6 +2229,20 @@ impl Realm {
         Ok(operand)
     }
 
+    // Keep property reads made by bytecode and AST references identical,
+    // including the virtual IDL attributes that have no stored property.
+    #[inline]
+    fn get_member_value(&mut self, base: &Value, key: &PropertyKey) -> RuntimeResult<Value> {
+        if let Value::Object(id) = *base && let Some(name) = key.as_string() {
+            match self.objects[id.0].kind {
+                ObjectKind::DomAttribute(..) => return self.dom_attribute_get(id, name),
+                ObjectKind::DomNode(node) => return self.dom_get(id, node, name),
+                _ => {}
+            }
+        }
+        self.read_property(base, key)
+    }
+
     fn get(&mut self, reference: &Reference) -> RuntimeResult<Value> {
         match reference {
             Reference::Binding(scope, index) => {
@@ -2162,28 +2273,49 @@ impl Realm {
             Reference::Unresolved(name, _) => {
                 Err(Error::new(ErrorKind::Reference, format!("{name} is not defined")).into())
             }
-            Reference::Property(base, name) => {
-                if let Value::Object(id) = *base
-                    && let Some(name) = name.as_string()
-                {
-                    match self.objects[id.0].kind {
-                        ObjectKind::DomAttribute(..) => return self.dom_attribute_get(id, name),
-                        _ => {}
-                    }
-                }
-                if let Value::Object(id) = *base
-                    && let ObjectKind::DomNode(node) = self.objects[id.0].kind
-                    && let Some(name) = name.as_string()
-                {
-                    return self.dom_get(id, node, name);
-                }
-                self.read_property(base, name)
-            }
+            Reference::Property(base, name) => self.get_member_value(base, name),
             Reference::Private(receiver, key) => self.get_private_element(receiver, *key),
             Reference::Super(receiver, base, name) => {
                 self.read_super_property(receiver, *base, name)
             }
         }
+    }
+
+    fn set_assignment(
+        &mut self,
+        reference: Reference,
+        value: Value,
+        mode: parser::AssignmentMode,
+    ) -> RuntimeResult<()> {
+        use parser::AssignmentMode;
+        if mode == AssignmentMode::StrictProperty {
+            match reference {
+                Reference::Property(Value::Object(id), key) => {
+                    return self.assign_property_checked(id, key, value, true);
+                }
+                Reference::Property(_, _) => {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "cannot assign property on a primitive",
+                    )
+                    .into());
+                }
+                _ => {}
+            }
+        }
+        if mode == AssignmentMode::StrictBinding
+            && let Reference::Unresolved(name, _) = &reference
+        {
+            return Err(Error::new(ErrorKind::Reference, format!("{name} is not defined")).into());
+        }
+        // A getter, coercion or the right-hand side may delete the binding.
+        if mode == AssignmentMode::StrictBinding
+            && let Reference::Property(Value::Object(id), key) = &reference
+            && self.property_owner(*id, key)?.is_none()
+        {
+            return Err(Error::new(ErrorKind::Reference, "binding deleted during update").into());
+        }
+        self.set(reference, value)
     }
 
     fn set(&mut self, reference: Reference, value: Value) -> RuntimeResult<()> {
@@ -2219,7 +2351,7 @@ impl Realm {
                     );
                 }
                 self.allocate()?;
-                self.scopes[0].bindings.insert(
+                self.scopes[self.intrinsics.scope].bindings.insert(
                     name,
                     Binding {
                         value: Some(value),
@@ -2248,7 +2380,7 @@ impl Realm {
                 let object = &self.objects[id.0];
                 if let ObjectKind::Global = object.kind
                     && let Some(value) = self
-                        .global_binding(name)
+                        .global_binding(*id, name)
                         .and_then(|(_, binding)| binding.value.clone())
                 {
                     return value;
@@ -2262,7 +2394,7 @@ impl Realm {
                 if let Some(&unit) =
                     array_index(property).and_then(|index| text.units().get(index as usize))
                 {
-                    Value::String(JsString::from_units(vec![unit]))
+                    Value::String(JsString::from_code_unit(unit))
                 } else {
                     self.primitive_property(base, name)
                 }
@@ -2273,7 +2405,7 @@ impl Realm {
 
     fn primitive_property(&self, value: &Value, name: &PropertyKey) -> Value {
         primitive_kind(value)
-            .and_then(|kind| self.primitive_prototypes[kind])
+            .and_then(|kind| self.intrinsics.primitive_prototypes[kind])
             .and_then(|prototype| self.object_property(prototype, name))
             .unwrap_or(Value::Undefined)
     }
@@ -2283,6 +2415,11 @@ impl Realm {
             let object = &self.objects[id.0];
             if let Some(value) = self.own_property(id, name) {
                 return Some(value);
+            }
+            if matches!(object.kind, ObjectKind::TypedArray(_))
+                && properties::typed_index(name).is_some()
+            {
+                return None;
             }
             id = object.prototype?;
         }
@@ -2313,7 +2450,7 @@ impl Realm {
             ObjectKind::Boxed(Value::String(text)) => {
                 return array_index(property)
                     .and_then(|index| text.units().get(index as usize))
-                    .map(|unit| Value::String(JsString::from_units(vec![*unit])));
+                    .map(|unit| Value::String(JsString::from_code_unit(*unit)));
             }
             ObjectKind::Array(length) if is_ascii(property, "length") => {
                 return Some(Value::Number(f64::from(*length)));
@@ -2325,17 +2462,9 @@ impl Realm {
                         .is_some_and(|body| self.stream_disturbed(body)),
                 ));
             }
-            ObjectKind::ArrayBuffer(bytes) if is_ascii(property, "byteLength") => {
-                return Some(Value::Number(bytes.len() as f64));
-            }
-            ObjectKind::DetachedArrayBuffer if is_ascii(property, "byteLength") => {
-                return Some(Value::Number(0.0));
-            }
             ObjectKind::TypedArray(view) => {
                 if let Some(index) = array_index(property) {
-                    return self
-                        .typed_element(id, *view, index as usize)
-                        .map(Value::Number);
+                    return self.typed_element(*view, index as usize);
                 }
             }
             ObjectKind::WasmModule(_) if is_ascii(property, "exports") => {
@@ -2344,7 +2473,7 @@ impl Realm {
             ObjectKind::WasmInstance(exports) if is_ascii(property, "exports") => {
                 return Some(Value::Object(*exports));
             }
-            ObjectKind::Function(closure) if is_ascii(property, "length") => {
+            ObjectKind::Function(closure) if !object.deleted_length && is_ascii(property, "length") => {
                 let length = closure
                     .function
                     .parameters
@@ -2353,7 +2482,7 @@ impl Realm {
                     .count();
                 return Some(Value::Number(length as f64));
             }
-            ObjectKind::Function(closure) if is_ascii(property, "name") => {
+            ObjectKind::Function(closure) if !object.deleted_name && is_ascii(property, "name") => {
                 return Some(Value::String(
                     closure.function.name.as_deref().unwrap_or("").into(),
                 ));
@@ -2366,9 +2495,10 @@ impl Realm {
         None
     }
 
-    fn global_binding(&self, property: &PropertyKey) -> Option<(String, &Binding)> {
+    fn global_binding(&self, id: ObjectId, property: &PropertyKey) -> Option<(String, &Binding)> {
+        let scope = self.global_scope_of(id)?;
         let name = String::from_utf16(property.as_string()?.units()).ok()?;
-        let binding = self.scopes[0].bindings.get(&name)?;
+        let binding = self.scopes[scope].bindings.get(&name)?;
         (binding.kind == BindingKind::Var
             || matches!(
                 name.as_str(),
@@ -2378,8 +2508,8 @@ impl Realm {
     }
 
     fn set_property(&mut self, id: ObjectId, name: PropertyKey, value: Value) -> RuntimeResult<()> {
-        if let Some((target, handler)) = self.proxy_parts(id) {
-            if self.proxy_set(id, target, handler, name, value)? {
+        if self.is_proxy(id) {
+            if self.internal_set(id, name, value, Value::Object(id))? {
                 return Ok(());
             }
             return Err(Error::new(ErrorKind::Type, "proxy set trap returned false").into());
@@ -2400,19 +2530,19 @@ impl Realm {
             self.run_custom_element_reactions()?;
             return result;
         }
-        if matches!(self.objects[id.0].kind, ObjectKind::Global) {
-            if let Some((key, binding)) = self.global_binding(&name) {
+        if let Some(scope) = self.global_scope_of(id) {
+            if let Some((key, binding)) = self.global_binding(id, &name) {
                 if binding.kind != BindingKind::Const {
-                    self.scopes[0].bindings.get_mut(&key).unwrap().value = Some(value);
+                    self.scopes[scope].bindings.get_mut(&key).unwrap().value = Some(value);
                 }
                 return Ok(());
             }
             if let Some(name) = name.as_string()
                 && let Ok(key) = String::from_utf16(name.units())
-                && !self.scopes[0].bindings.contains_key(&key)
+                && !self.scopes[scope].bindings.contains_key(&key)
             {
                 self.allocate()?;
-                self.scopes[0].bindings.insert(
+                self.scopes[scope].bindings.insert(
                     key,
                     Binding {
                         value: Some(value),
@@ -2427,8 +2557,7 @@ impl Realm {
         if let ObjectKind::TypedArray(view) = self.objects[id.0].kind
             && let Some(index) = array_index(name.units())
         {
-            let number = self.as_number(value)?;
-            self.write_typed_element(view, index as usize, number);
+            self.write_typed_element(view, index as usize, value)?;
             return Ok(());
         }
         if matches!(self.objects[id.0].kind, ObjectKind::Array(_))
@@ -2510,7 +2639,7 @@ impl Realm {
                     .is_some_and(|(_, binding)| binding.deletable);
                 if deletable {
                     self.scopes[scope].bindings.shift_remove_index(index);
-                    if scope != 0 {
+                    if self.scopes[scope].outer.is_some() {
                         self.allocations -= 1;
                     }
                     true
@@ -2529,8 +2658,8 @@ impl Realm {
     }
 
     fn delete_key(&mut self, id: ObjectId, name: &PropertyKey) -> bool {
-        if let Some((target, handler)) = self.proxy_parts(id) {
-            return self.proxy_delete(target, handler, name).unwrap_or(false);
+        if self.is_proxy(id) {
+            return self.internal_delete(id, name).unwrap_or(false);
         }
         if self.objects[id.0]
             .descriptors
@@ -2541,10 +2670,11 @@ impl Realm {
         }
         match &self.objects[id.0].kind {
             ObjectKind::Global => {
-                if let Some((name, _)) = self.global_binding(name)
-                    && let Some(index) = self.scopes[0].bindings.get_index_of(&name)
+                let scope = self.global_scope_of(id).unwrap();
+                if let Some((name, _)) = self.global_binding(id, name)
+                    && let Some(index) = self.scopes[scope].bindings.get_index_of(&name)
                 {
-                    return self.delete(Reference::Binding(0, index));
+                    return self.delete(Reference::Binding(scope, index));
                 }
             }
             ObjectKind::Array(_) if is_ascii(name.units(), "length") => return false,
@@ -2556,7 +2686,7 @@ impl Realm {
             }
             ObjectKind::TypedArray(view)
                 if array_index(name.units())
-                    .is_some_and(|index| (index as usize) < view.length) =>
+                    .is_some_and(|index| (index as usize) < self.view_length(*view)) =>
             {
                 return false;
             }
@@ -2568,8 +2698,13 @@ impl Realm {
             }
             _ => {}
         }
-        self.objects[id.0].properties.shift_remove(name);
-        self.objects[id.0].descriptors.remove(name);
+        let object = &mut self.objects[id.0];
+        if matches!(object.kind, ObjectKind::Function(_)) {
+            object.deleted_name |= is_ascii(name.units(), "name");
+            object.deleted_length |= is_ascii(name.units(), "length");
+        }
+        object.properties.shift_remove(name);
+        object.descriptors.remove(name);
         if array_index(name.units()).is_some() {
             self.update_adopted_styles_array(id);
         }
@@ -2580,6 +2715,29 @@ impl Realm {
         if self.expression_depth >= 32768 {
             return Err(Error::new(ErrorKind::Limit, "expression depth limit exceeded").into());
         }
+        self.charge(1)?;
+        // Literals cannot recurse or invoke user code. Keep them outside
+        // the stack-growth check, but still count them against both limits.
+        match expr {
+            Expr::Number(n) => return Ok(Value::Number(*n)),
+            Expr::String(s) => return Ok(Value::String(s.clone())),
+            Expr::Boolean(b) => return Ok(Value::Boolean(*b)),
+            Expr::Null => return Ok(Value::Null),
+            Expr::Name(name) if self.scopes[scope].object.is_none()
+                && !self.has_module_aliases(scope) =>
+            {
+                let bindings = &self.scopes[scope].bindings;
+                let binding = if bindings.len() <= 4 {
+                    bindings.iter().find(|(key, _)| key.as_str() == name).map(|(_, value)| value)
+                } else {
+                    bindings.get(name)
+                };
+                if let Some(value) = binding.and_then(|binding| binding.value.as_ref()) {
+                    return Ok(value.clone());
+                }
+            }
+            _ => {}
+        }
         self.expression_depth += 1;
         let result = super::with_js_stack(|| self.eval_expression(scope, expr));
         self.expression_depth -= 1;
@@ -2587,18 +2745,16 @@ impl Realm {
     }
 
     fn eval_expression(&mut self, scope: ScopeId, expr: &Expr) -> RuntimeResult<Value> {
-        self.charge(1)?;
         match expr {
-            Expr::Number(value) => Ok(Value::Number(*value)),
+            Expr::Number(_) | Expr::String(_) | Expr::Boolean(_) | Expr::Null => {
+                unreachable!("literal handled by eval")
+            }
             Expr::BigInt(value) => Ok(Value::BigInt(value.clone())),
-            Expr::String(value) => Ok(Value::String(value.clone())),
             Expr::RegExp(pattern) => self.regexp_value(pattern.as_ref().clone()),
             Expr::Template(template) => self.evaluate_template(scope, template),
             Expr::TaggedTemplate(tag, template) => {
                 self.evaluate_tagged_template(scope, tag, template)
             }
-            Expr::Boolean(value) => Ok(Value::Boolean(*value)),
-            Expr::Null => Ok(Value::Null),
             Expr::This => self.this(scope),
             Expr::NewTarget => Ok(
                 std::iter::successors(Some(scope), |&id| self.scopes[id].outer)
@@ -2606,12 +2762,18 @@ impl Realm {
                     .unwrap_or(Value::Undefined),
             ),
             Expr::ImportMeta => self.module_meta(scope),
-            Expr::Import(specifier) => {
+            Expr::Import(phase, specifier, options) => {
                 let specifier = self.eval(scope, specifier)?;
-                self.dynamic_module_import(scope, specifier)
+                let options = options.as_ref().map(|expr| self.eval(scope, expr)).transpose()?.unwrap_or(Value::Undefined);
+                self.dynamic_module_import(scope, *phase, specifier, options)
             }
             Expr::Class(class) => self.evaluate_class(scope, class, ""),
             Expr::SuperCall(arguments) => self.call_super(scope, arguments),
+            Expr::Member(base, key, offset) if !matches!(key.as_ref(), Expr::PrivateName(_)) => {
+                let base = self.eval(scope, base)?;
+                let key = self.eval(scope, key)?;
+                self.indexed_read(&base, key, *offset)
+            }
             Expr::Name(_) | Expr::Member(..) | Expr::SuperMember(_) => {
                 let reference = self.reference(scope, expr)?;
                 self.get(&reference)
@@ -2684,7 +2846,7 @@ impl Realm {
                 let right = self.eval(scope, right)?;
                 self.binary(op, left, right)
             }
-            Expr::Assignment(op, target, right) => {
+            Expr::Assignment(op, strict_binding, target, right) => {
                 if *op == "=" && matches!(target.as_ref(), Expr::Array(_) | Expr::Object(_)) {
                     let value = self.eval(scope, right)?;
                     self.assign_pattern(scope, target, value.clone())?;
@@ -2692,7 +2854,7 @@ impl Realm {
                 }
                 let reference = self.reference(scope, target)?;
                 let value = if *op == "=" {
-                    self.eval(scope, right)?
+                    self.assignment_initializer(scope, target, right)?
                 } else {
                     let left = self.get(&reference)?;
                     let operator = op.strip_suffix('=').unwrap();
@@ -2700,16 +2862,16 @@ impl Realm {
                         if !right_needed {
                             return Ok(left);
                         }
-                        self.eval(scope, right)?
+                        self.assignment_initializer(scope, target, right)?
                     } else {
                         let right = self.eval(scope, right)?;
                         self.binary(operator, left, right)?
                     }
                 };
-                self.set(reference, value.clone())?;
+                self.set_assignment(reference, value.clone(), *strict_binding)?;
                 Ok(value)
             }
-            Expr::Update(op, prefix, target) => {
+            Expr::Update(op, prefix, strict_binding, target) => {
                 let reference = self.reference(scope, target)?;
                 let before = self.get(&reference)?;
                 match before {
@@ -2720,13 +2882,17 @@ impl Realm {
                         } else {
                             big.sub(&one)
                         };
-                        self.set(reference, Value::BigInt(after.clone()))?;
+                        self.set_assignment(
+                            reference,
+                            Value::BigInt(after.clone()),
+                            *strict_binding,
+                        )?;
                         Ok(Value::BigInt(if *prefix { after } else { big }))
                     }
                     other => {
                         let before = self.as_number(other)?;
                         let after = before + if *op == "++" { 1.0 } else { -1.0 };
-                        self.set(reference, Value::Number(after))?;
+                        self.set_assignment(reference, Value::Number(after), *strict_binding)?;
                         Ok(Value::Number(if *prefix { after } else { before }))
                     }
                 }
@@ -2756,25 +2922,38 @@ impl Realm {
         let array = self.object(ObjectKind::Array(0))?;
         let mut index = 0;
         for item in values {
-            match item {
-                Some(Expr::Spread(value)) => {
-                    let value = self.eval(scope, value)?;
-                    let mut items = self.iterate(value)?;
-                    while let Some(value) = items.next(self)? {
-                        self.set_property(array, index.to_string().as_str().into(), value)?;
-                        index += 1;
-                    }
-                }
-                Some(value) => {
-                    let value = self.eval(scope, value)?;
-                    self.set_property(array, index.to_string().as_str().into(), value)?;
-                    index += 1;
-                }
-                None => index += 1,
+            if let Some(expr) = item {
+                let (value, spread) = match expr {
+                    Expr::Spread(inner) => (self.eval(scope, inner)?, true),
+                    _ => (self.eval(scope, expr)?, false),
+                };
+                self.append_literal_value(array, &mut index, value, spread)?;
+            } else {
+                index += 1
             }
         }
         self.objects[array.0].kind = ObjectKind::Array(index);
         Ok(Value::Object(array))
+    }
+
+    fn append_literal_value(
+        &mut self,
+        array: ObjectId,
+        index: &mut u32,
+        value: Value,
+        spread: bool,
+    ) -> RuntimeResult<()> {
+        if spread {
+            let mut items = self.iterate(value)?;
+            while let Some(value) = items.next(self)? {
+                self.set_property(array, index.to_string().as_str().into(), value)?;
+                *index += 1;
+            }
+        } else {
+            self.set_property(array, index.to_string().as_str().into(), value)?;
+            *index += 1;
+        }
+        Ok(())
     }
 
     fn eval_object_literal(
@@ -2789,79 +2968,110 @@ impl Realm {
                 self.copy_data_properties(object, key, &HashSet::new())?;
                 continue;
             }
-            if let Property::Proto(value) = property {
-                let prototype = self.eval(scope, value)?;
-                match prototype {
-                    Value::Object(prototype) => {
-                        self.objects[object.0].prototype = Some(prototype);
-                    }
-                    Value::Null => self.objects[object.0].prototype = None,
-                    _ => {}
-                }
-                continue;
-            }
-            let key = self.to_property_key(key)?;
-            match property {
-                Property::Spread | Property::Proto(_) => unreachable!(),
-                Property::Data(value) => {
-                    let value = self.eval(scope, value)?;
-                    self.objects[object.0].descriptors.remove(&key);
-                    self.set_property(object, key, value)?;
-                }
-                Property::Method(function) | Property::Accessor { function, .. } => {
-                    let prefix = match property {
-                        Property::Accessor { get: true, .. } => "get ",
-                        Property::Accessor { get: false, .. } => "set ",
-                        _ => "",
-                    };
-                    let display_name = match &key {
-                        PropertyKey::String(name) => name.to_string_lossy(),
-                        PropertyKey::Symbol(symbol) => symbol
-                            .description
-                            .as_ref()
-                            .map_or_else(String::new, |name| {
-                                format!("[{}]", name.to_string_lossy())
-                            }),
-                    };
-                    let name = format!("{prefix}{display_name}");
-                    let closure = Closure {
-                        scope,
-                        function: Arc::new(Function {
-                            offset: 0,
-                            name: Some(name),
-                            parameters: function.parameters.clone(),
-                            rest: function.rest.clone(),
-                            body: Arc::clone(&function.body),
-                            arrow: false,
-                            constructible: false,
-                            needs_arguments: function.needs_arguments,
-                            kind: function.kind,
-                        }),
-                    };
-                    let value = self.function_object(closure)?;
-                    if let Property::Accessor { get, .. } = property {
-                        self.literal_accessor(object, key, *get, value)?;
-                    } else {
-                        self.objects[object.0].descriptors.remove(&key);
-                        self.set_property(object, key, value)?;
-                    }
-                }
+            let key = if matches!(property, Property::Proto(_)) {
+                None
+            } else {
+                Some(self.to_property_key(key)?)
+            };
+            if let Property::Data(value) | Property::Proto(value) = property {
+                let value = self.eval(scope, value)?;
+                self.literal_value(object, key, value)?;
+            } else {
+                self.literal_method(scope, object, key.unwrap(), property)?;
             }
         }
         Ok(Value::Object(object))
     }
 
+    fn literal_value(
+        &mut self,
+        object: ObjectId,
+        key: Option<PropertyKey>,
+        value: Value,
+    ) -> RuntimeResult<()> {
+        if let Some(key) = key {
+            self.objects[object.0].descriptors.remove(&key);
+            self.set_property(object, key, value)?;
+        } else {
+            match value {
+                Value::Object(prototype) => self.objects[object.0].prototype = Some(prototype),
+                Value::Null => self.objects[object.0].prototype = None,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn literal_method(
+        &mut self,
+        scope: ScopeId,
+        object: ObjectId,
+        key: PropertyKey,
+        property: &Property,
+    ) -> RuntimeResult<()> {
+        match property {
+            Property::Method(function) | Property::Accessor { function, .. } => {
+                let prefix = match property {
+                    Property::Accessor { get: true, .. } => "get ",
+                    Property::Accessor { get: false, .. } => "set ",
+                    _ => "",
+                };
+                let display_name = match &key {
+                    PropertyKey::String(name) => name.to_string_lossy(),
+                    PropertyKey::Symbol(symbol) => symbol
+                        .description
+                        .as_ref()
+                        .map_or_else(String::new, |name| format!("[{}]", name.to_string_lossy())),
+                };
+                let name = format!("{prefix}{display_name}");
+                let closure = Closure {
+                    scope,
+                    function: Arc::new(Function {
+                        offset: 0,
+                        name: Some(name),
+                        parameters: function.parameters.clone(),
+                        rest: function.rest.clone(),
+                        body: Arc::clone(&function.body),
+                        arrow: false,
+                        strict: function.strict,
+                        constructible: false,
+                        needs_arguments: function.needs_arguments,
+                        kind: function.kind,
+                    }),
+                };
+                let value = self.function_object(closure)?;
+                if let Value::Object(id) = value {
+                    self.method_homes.insert(id, object);
+                }
+                if let Property::Accessor { get, .. } = property {
+                    self.literal_accessor(object, key, *get, value)?;
+                } else {
+                    self.objects[object.0].descriptors.remove(&key);
+                    self.set_property(object, key, value)?;
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
     fn unary(&mut self, scope: ScopeId, op: &str, expr: &Expr) -> RuntimeResult<Value> {
-        if op == "delete" {
+        if matches!(op, "delete" | "delete.strict") {
             let result = match self.operand(scope, expr)? {
                 Operand::Reference(Reference::Super(..)) => {
                     return Err(
                         Error::new(ErrorKind::Reference, "cannot delete a super property").into(),
                     );
                 }
+                Operand::Reference(Reference::Property(Value::Object(id), name)) if self.is_proxy(id) || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) => {
+                    self.internal_delete(id, &name)?
+                }
                 Operand::Reference(reference) => self.delete(reference),
                 Operand::Value(_) => true,
             };
+            if !result && op == "delete.strict" {
+                return Err(Error::new(ErrorKind::Type, "cannot delete non-configurable property").into());
+            }
             return Ok(Value::Boolean(result));
         }
         let value = if op == "typeof" && referencable(expr) {
@@ -2890,10 +3100,11 @@ impl Realm {
             },
             "!" => Value::Boolean(!value.truthy()),
             "void" => Value::Undefined,
-            "delete" => Value::Boolean(true),
+            "delete" | "delete.strict" => Value::Boolean(true),
             "typeof" => Value::String(
                 match value {
                     Value::Undefined => "undefined",
+                    Value::Object(id) if id.is_html_dda() => "undefined",
                     Value::Null => "object",
                     Value::Boolean(_) => "boolean",
                     Value::Number(_) => "number",
@@ -2904,6 +3115,7 @@ impl Realm {
                         if matches!(
                             self.target_kind(id),
                             ObjectKind::Function(_)
+                                | ObjectKind::DomCollection(dom::Collection::All(_))
                                 | ObjectKind::BoundFunction(_)
                                 | ObjectKind::Native(_)
                         ) =>
@@ -3002,7 +3214,7 @@ impl Realm {
                             depth + 1,
                         )?);
                         if units.len().saturating_add(text.units().len())
-                            > self.limits.value_units()
+                            > self.string_units
                         {
                             return Err(Error::new(
                                 ErrorKind::Limit,
@@ -3077,11 +3289,16 @@ impl Realm {
             )
         })?;
         let id = self.object(ObjectKind::Boxed(value))?;
-        self.objects[id.0].prototype = self.primitive_prototypes[kind];
+        self.objects[id.0].prototype = self.intrinsics.primitive_prototypes[kind];
         Ok(id)
     }
 
     fn to_property_key(&mut self, value: Value) -> RuntimeResult<PropertyKey> {
+        match value {
+            Value::String(key) => return Ok(PropertyKey::String(key)),
+            Value::Number(n) if f64::from(n as u32) == n => return Ok(PropertyKey::index(n as usize)),
+            _ => {}
+        }
         let value = self.normalized(value, true)?;
         Ok(match value {
             Value::Symbol(symbol) => PropertyKey::Symbol(symbol),
@@ -3116,7 +3333,9 @@ impl Realm {
                 return Ok(left == right);
             }
             if left.nullish() || right.nullish() {
-                return Ok(left.nullish() && right.nullish());
+                return Ok(left.nullish() && right.nullish()
+                    || matches!(left, Value::Object(id) if id.is_html_dda())
+                    || matches!(right, Value::Object(id) if id.is_html_dda()));
             }
             if matches!(left, Value::Boolean(_)) {
                 left = Value::Number(self.as_number(left)?);
@@ -3160,14 +3379,14 @@ impl Realm {
                     .into());
                 };
                 let key = self.to_property_key(left)?;
-                if let Some((target, handler)) = self.proxy_parts(id) {
-                    return self.proxy_has(target, handler, &key).map(Value::Boolean);
-                }
-                let found = self.property_owner(id, &key)?.is_some();
+                let found = self.has_property(id, &key)?;
                 return Ok(Value::Boolean(found));
             }
             "instanceof" => return self.instance_of(left, right).map(Value::Boolean),
             _ => {}
+        }
+        if let (Value::Number(a), Value::Number(b)) = (&left, &right) {
+            return Ok(Self::number_binary(op, *a, *b));
         }
         let (left, right) = if op == "+" || matches!(op, "<" | "<=" | ">" | ">=") {
             let hint = if op == "+" { "default" } else { "number" };
@@ -3185,7 +3404,7 @@ impl Realm {
             let left = self.as_string(left)?;
             let right = self.as_string(right)?;
             let len = left.units().len().saturating_add(right.units().len());
-            if len > self.limits.value_units() {
+            if len > self.string_units {
                 return Err(
                     Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into(),
                 );
@@ -3198,23 +3417,29 @@ impl Realm {
         if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
             return self.bigint_binary(op, left, right);
         }
-        if matches!(op, "<" | "<=" | ">" | ">=") {
-            let order = match (&left, &right) {
-                (Value::String(left), Value::String(right)) => Some(left.cmp(right)),
-                _ => self.as_number(left)?.partial_cmp(&self.as_number(right)?),
-            };
-            return Ok(Value::Boolean(order.is_some_and(|order| match op {
-                "<" => order.is_lt(),
-                "<=" => order.is_le(),
-                ">" => order.is_gt(),
-                ">=" => order.is_ge(),
+        if let (Value::String(a), Value::String(b)) = (&left, &right) {
+            return Ok(Value::Boolean(match op {
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                ">=" => a >= b,
                 _ => unreachable!(),
-            })));
+            }));
         }
-        let left = self.as_number(left)?;
-        let right = self.as_number(right)?;
+        Ok(Self::number_binary(
+            op,
+            self.as_number(left)?,
+            self.as_number(right)?,
+        ))
+    }
+
+    fn number_binary(op: &str, left: f64, right: f64) -> Value {
         let shift = || to_u32(right) & 31;
-        Ok(Value::Number(match op {
+        Value::Number(match op {
+            "<" => return Value::Boolean(left < right),
+            "<=" => return Value::Boolean(left <= right),
+            ">" => return Value::Boolean(left > right),
+            ">=" => return Value::Boolean(left >= right),
             "+" => left + right,
             "-" => left - right,
             "*" => left * right,
@@ -3229,7 +3454,7 @@ impl Realm {
             ">>" => f64::from((to_u32(left) as i32) >> shift()),
             ">>>" => f64::from(to_u32(left) >> shift()),
             _ => unreachable!(),
-        }))
+        })
     }
 
     fn call(
@@ -3359,6 +3584,7 @@ impl Realm {
     fn object_kind_label(kind: &ObjectKind) -> &'static str {
         match kind {
             ObjectKind::Ordinary => "Ordinary",
+            ObjectKind::ModuleNamespace { .. } => "ModuleNamespace",
             ObjectKind::Native(_) => "Native",
             ObjectKind::Function(_) => "Function",
             ObjectKind::BoundFunction(_) => "BoundFunction",
@@ -3381,6 +3607,13 @@ impl Realm {
         let (function, receiver, arguments) =
             self.unbind(function, Some(receiver), arguments, None)?;
         let receiver = receiver.expect("call always has a receiver");
+        if let Value::Object(id) = function
+            && self.objects[id.0].realm != self.intrinsics.id
+        {
+            return self.in_realm(self.objects[id.0].realm, |realm| {
+                realm.call(function, receiver, arguments)
+            });
+        }
         self.charge(1)?;
         if self.call_depth >= self.limits.call_depth {
             return Err(Error::new(ErrorKind::Limit, "call depth limit exceeded").into());
@@ -3395,11 +3628,20 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "class constructor requires new").into());
         }
         let closure = match &self.objects[id.0].kind {
+            ObjectKind::DomCollection(dom::Collection::All(_)) => {
+                self.call_depth += 1;
+                let result = self.all_item(id, arguments.into_iter().next(), false);
+                self.call_depth -= 1;
+                return result;
+            }
             ObjectKind::Native(function) => {
                 let function = *function;
                 self.call_depth += 1;
                 let result = if matches!(function, Native::Eval) {
-                    self.eval_source(direct_eval_scope.unwrap_or(0), arguments)
+                    self.eval_source(
+                        direct_eval_scope.unwrap_or(self.intrinsics.scope),
+                        arguments,
+                    )
                 } else {
                     self.native(function, receiver, arguments)
                 };
@@ -3533,7 +3775,7 @@ impl Realm {
         mut object: ObjectId,
         prototype: ObjectId,
     ) -> RuntimeResult<bool> {
-        while let Some(parent) = self.objects[object.0].prototype {
+        while let Some(parent) = self.get_prototype_of(object)? {
             self.charge(1)?;
             if parent == prototype {
                 return Ok(true);
@@ -3548,6 +3790,12 @@ impl Realm {
     }
 
     fn is_constructible(&mut self, id: ObjectId) -> RuntimeResult<bool> {
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Native(Native::FrameFunction(_))
+        ) {
+            return self.frame_constructor(id);
+        }
         if self.classes.contains_key(&id) {
             return Ok(true);
         }
@@ -3574,6 +3822,7 @@ impl Realm {
                 // and BigInt are constructors too, although their bodies
                 // throw when invoked with a non-undefined NewTarget.
                 constructible: match native {
+                    Native::TestHost(test_host::Method::IsHtmlDda) => false,
                     Native::Proxy(proxy::Method::Construct) => true,
                     _ => has_prototype,
                 },
@@ -3603,6 +3852,17 @@ impl Realm {
             }
             return Err(Error::new(ErrorKind::Type, "value is not a constructor").into());
         };
+        if self.objects[id.0].realm != self.intrinsics.id {
+            return self.in_realm(self.objects[id.0].realm, |realm| {
+                realm.construct_as(function, arguments, new_target)
+            });
+        }
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Native(Native::FrameFunction(_))
+        ) {
+            return self.frame_call(id, None, arguments);
+        }
         if let Some(target) = new_target
             && target != id
             && !self.is_constructible(target)?
@@ -3633,7 +3893,10 @@ impl Realm {
             return Ok(Value::Object(receiver));
         }
         if let Some((target, handler)) = self.proxy_parts(id) {
-            return self.proxy_construct(target, handler, arguments, new_target);
+            if !self.is_constructible(target)? {
+                return Err(Error::new(ErrorKind::Type, "proxy target is not a constructor").into());
+            }
+            return self.proxy_construct(target, handler, arguments, new_target.or(Some(id)));
         }
         if self.classes.contains_key(&id) {
             return self.construct_class(id, new_target.unwrap_or(id), arguments);
@@ -3652,10 +3915,42 @@ impl Realm {
         {
             return self.construct_weak_reference(*method, new_target.unwrap_or(id), arguments);
         }
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Native(Native::Shared(binary::shared::Method::Constructor))
+        ) {
+            return self.construct_shared(new_target.unwrap_or(id), arguments);
+        }
+        if let ObjectKind::Native(
+            native @ (Native::ArrayBuffer
+            | Native::DataViewConstructor
+            | Native::TypedArrayConstructor(_)),
+        ) = self.objects[id.0].kind
+        {
+            return self.construct_binary(native, new_target, arguments);
+        }
         if let Some(target) = new_target
             && matches!(self.objects[id.0].kind, ObjectKind::Native(_))
         {
-            let prototype = self.constructor_prototype(target)?;
+            let default = self
+                .intrinsics
+                .by_constructor
+                .get(&id)
+                .copied()
+                .or_else(|| {
+                    self.objects[id.0]
+                        .properties
+                        .get(&crate::js::value::PropertyKey::from("prototype"))
+                        .and_then(|v| {
+                            if let Value::Object(p) = v {
+                                Some(*p)
+                            } else {
+                                None
+                            }
+                        })
+                })
+                .or(self.intrinsics.object_prototype);
+            let prototype = self.prototype_with_default(target, default)?;
             if matches!(self.objects[id.0].kind, ObjectKind::Native(Native::Object)) {
                 let object = self.object(ObjectKind::Ordinary)?;
                 self.objects[object.0].prototype = prototype;
@@ -3674,6 +3969,9 @@ impl Realm {
             ObjectKind::Native(Native::CssSheet(stylesheet::Method::Constructor)) => {
                 return self
                     .construct_stylesheet(arguments.first().cloned().unwrap_or(Value::Undefined));
+            }
+            ObjectKind::Native(Native::Temporal(temporal::Method::Constructor(kind))) => {
+                return self.construct_temporal(*kind, arguments);
             }
             ObjectKind::Native(Native::Date(date::Method::Constructor)) => {
                 return self.construct_date(id, arguments);
@@ -3827,13 +4125,6 @@ impl Realm {
                 );
             }
             ObjectKind::Native(
-                native @ (Native::ArrayBuffer
-                | Native::DataViewConstructor
-                | Native::TypedArrayConstructor(_)),
-            ) => {
-                return self.construct_binary(*native, arguments);
-            }
-            ObjectKind::Native(
                 native @ (Native::WebAssemblyModule
                 | Native::WebAssemblyInstance
                 | Native::WebAssemblyMemory
@@ -3900,7 +4191,8 @@ impl Realm {
                 } else {
                     self.native(*native, Value::Undefined, arguments)?
                 };
-                let prototype = self.primitive_prototypes[primitive_kind(&value).unwrap()];
+                let prototype =
+                    self.intrinsics.primitive_prototypes[primitive_kind(&value).unwrap()];
                 let object = self.object(ObjectKind::Boxed(value))?;
                 self.objects[object.0].prototype = prototype;
                 return Ok(Value::Object(object));
@@ -3961,7 +4253,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let checkpoint = self.call_scopes.len();
         self.frames.push(callee);
-        if self.trace_enabled {
+        if self.trace_enabled || self.profile.is_some() {
             self.stack
                 .push((closure.function.name.clone(), closure.function.offset));
         }
@@ -3990,7 +4282,7 @@ impl Realm {
         };
         self.scope_frame_depth -= 1;
         self.release_call_scopes(checkpoint);
-        if self.trace_enabled {
+        if self.trace_enabled || self.profile.is_some() {
             self.stack.pop();
         }
         self.frames.pop();
@@ -4011,11 +4303,18 @@ impl Realm {
         let plan = self.function_plans.prepare(function);
         let this = if function.arrow {
             None
-        } else if receiver.nullish() && method.is_none() {
-            Some(Value::Object(ObjectId(0)))
-        } else {
+        } else if function.strict || matches!(receiver, Value::Object(_)) || method.is_some_and(|context| context.derived.is_some()) {
             Some(receiver)
+        } else if receiver.nullish() {
+            Some(Value::Object(self.intrinsics.global))
+        } else {
+            Some(Value::Object(self.to_object(receiver)?))
         };
+        if let Some(program) = &plan.program
+            && !method.is_some_and(|context| context.derived.is_some())
+        {
+            return self.execute_program(program, closure.scope, this, arguments, callee);
+        }
         let mut scope = self.scope(closure.scope, this)?;
         self.scopes[scope].variable_scope = scope;
         self.scopes[scope].method = method;
@@ -4104,7 +4403,7 @@ impl Realm {
         if value == Value::Undefined
             && let Some(default) = &parameter.default
         {
-            value = self.eval(scope, default)?;
+            value = self.binding_initializer(scope, &parameter.pattern, default)?;
         }
         self.bind_pattern(scope, target, kind, &parameter.pattern, value)
     }
@@ -4146,7 +4445,7 @@ impl Realm {
                             }
                         }
                         let value = self.array_values(values.into_iter())?;
-                        self.initialize_name(target, kind, rest, value)?;
+                        self.bind_pattern(scope, target, kind, rest, value)?;
                     }
                     Ok(())
                 })();
@@ -4189,9 +4488,9 @@ impl Realm {
 
     fn assign_pattern(&mut self, scope: ScopeId, target: &Expr, value: Value) -> RuntimeResult<()> {
         match target {
-            Expr::Assignment("=", target, default) => {
+            Expr::Assignment("=", _, target, default) => {
                 let value = if value == Value::Undefined {
-                    self.eval(scope, default)?
+                    self.assignment_initializer(scope, target, default)?
                 } else {
                     value
                 };
@@ -4326,10 +4625,22 @@ impl Realm {
 
     fn array_values(&mut self, values: impl Iterator<Item = Value>) -> RuntimeResult<Value> {
         let array = self.object(ObjectKind::Array(0))?;
-        for (index, value) in values.enumerate() {
-            self.set_property(array, index.to_string().as_str().into(), value)?;
-        }
+        self.populate_array(array, values)?;
         Ok(Value::Object(array))
+    }
+
+    fn populate_array(&mut self, array: ObjectId, values: impl Iterator<Item = Value>) -> RuntimeResult<()> {
+        let capacity = values.size_hint().0.min(self.limits.allocations.saturating_sub(self.allocations));
+        self.objects[array.0].properties.reserve(capacity);
+        // Nothing observes the fresh array until this operation finishes. Its
+        // own numeric data keys are unique and never invoke a prototype setter.
+        for (index, value) in values.enumerate() {
+            self.allocate()?;
+            self.objects[array.0].properties.insert(PropertyKey::index(index), value);
+        }
+        let object = &mut self.objects[array.0];
+        object.kind = ObjectKind::Array(object.properties.len() as u32);
+        Ok(())
     }
 
     fn native(
@@ -4401,6 +4712,7 @@ impl Realm {
             }
             Native::ExtensionApi(method) => self.extension_api(method, receiver, arguments),
             Native::ExtensionStorage(operation) => self.extension_storage(operation, arguments),
+            Native::WasmReflect(method) => self.wasm_reflect(method, arguments),
             Native::WebAssemblyValidate => self.wasm_validate(first()),
             native @ (Native::WasmMemoryBuffer
             | Native::WasmMemoryGrow
@@ -4416,6 +4728,13 @@ impl Realm {
             Native::PerformanceNow => self.performance_now(receiver),
             Native::Performance(method) => self.performance_native(method, receiver, arguments),
             Native::ModuleBinding(index) => self.module_getter(index),
+            Native::ModuleComplete(id, rejected) => self.module_completed(id, rejected, first()),
+            Native::AbstractModuleSource => Err(Error::new(ErrorKind::Type, "AbstractModuleSource cannot be constructed").into()),
+            Native::ModuleSourceTag => Ok(if matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::WasmModule(_))) {
+                Value::String("WebAssembly.Module".into())
+            } else {
+                Value::Undefined
+            }),
             Native::History(method) => self.history_native(method, receiver, arguments),
             Native::IntlLocale(method) => self.locale_native(method, receiver),
             Native::IntlFormat(method) => self.intl_format_native(method, receiver, arguments),
@@ -4437,6 +4756,7 @@ impl Realm {
             Native::NodeFirstChild => self.node_first_child(receiver),
             Native::DocumentReferrer => self.document_referrer(receiver),
             Native::DocumentImages => self.document_images(receiver),
+            Native::DocumentAll => self.document_all(receiver),
             Native::ScriptProperty(field, write) => self.script_property(
                 receiver,
                 field,
@@ -4493,11 +4813,24 @@ impl Realm {
                 Ok(Value::Undefined)
             }
             Native::Log(level) => {
-                let line = arguments
-                    .into_iter()
+                let mut arguments = arguments.into_iter();
+                if level == "assert" && arguments.next().is_some_and(|v| v.truthy()) {
+                    return Ok(Value::Undefined);
+                }
+                let mut line = arguments
                     .map(|value| self.as_string(value).map(|text| text.to_string_lossy()))
                     .collect::<RuntimeResult<Vec<_>>>()?
                     .join(" ");
+                if level == "assert" {
+                    line.insert_str(
+                        0,
+                        if line.is_empty() {
+                            "Assertion failed"
+                        } else {
+                            "Assertion failed: "
+                        },
+                    );
+                }
                 self.charge(1 + line.len() / 16)?;
                 crate::console_log::event(level, &line);
                 self.output.push(line);
@@ -4539,7 +4872,13 @@ impl Realm {
             }
             Native::TypedArray(method) => self.typed_array_native(method, receiver, arguments),
             Native::DataView(method) => self.data_view_native(method, receiver, arguments),
-            Native::TransferArrayBuffer => self.transfer_array_buffer(receiver, first()),
+            Native::Shared(method) => self.shared_native(method, receiver, arguments),
+            Native::Atomic(method) => self.atomic_native(method, arguments),
+            Native::TestHost(method) => self.test_native(method, arguments),
+            Native::FrameFunction(id) => self.frame_call(id, Some(receiver), arguments),
+            Native::TransferArrayBuffer(fixed) => {
+                self.transfer_array_buffer(receiver, first(), fixed)
+            }
             Native::IsBufferView => Ok(Value::Boolean(matches!(
                 arguments.first(),
                 Some(Value::Object(id)) if matches!(self.objects[id.0].kind, ObjectKind::DataView(_) | ObjectKind::TypedArray(_))
@@ -4596,6 +4935,10 @@ impl Realm {
                 }
                 Ok(Value::Object(array))
             }
+            Native::ObjectToLocaleString => {
+                let method = self.read_property(&receiver, &"toString".into())?;
+                self.call(method, receiver, Vec::new())
+            }
             Native::ObjectToString => {
                 if !receiver.nullish()
                     && let Value::String(tag) = self.read_property(
@@ -4637,6 +4980,7 @@ impl Realm {
                                 "[object ArrayBuffer]"
                             }
                             ObjectKind::DataView(_) => "[object DataView]",
+                            ObjectKind::SharedArrayBuffer(_) => "[object SharedArrayBuffer]",
                             ObjectKind::TypedArray(view) => view.element.tag(),
                             ObjectKind::Boxed(Value::Number(_)) => "[object Number]",
                             ObjectKind::Boxed(Value::String(_)) => "[object String]",
@@ -4720,6 +5064,8 @@ impl Realm {
                 Value::Object(id) if matches!(self.target_kind(id), ObjectKind::Array(_))
             ))),
             Native::ArrayFrom => self.array_from(receiver, arguments),
+            Native::ArrayFromAsync => self.array_from_async(receiver, arguments),
+            Native::PrepareArrayFromAsync => self.prepare_array_from_async(arguments),
             Native::Sequence(method) => self.sequence_native(method, receiver, arguments),
             Native::ArrayMethod(method) => self.array_method(method, receiver, arguments),
             Native::DomParser(method) => self.dom_parser_native(method, arguments),
@@ -4776,7 +5122,7 @@ impl Realm {
                 .len()
                 .saturating_add(separator.len())
                 .saturating_add(text.units().len())
-                > self.limits.value_units()
+                > self.string_units
             {
                 return Err(Error::new(
                     ErrorKind::Limit,
@@ -4818,7 +5164,7 @@ impl Realm {
 
     fn error_object(&mut self, name: &'static str, message: &str) -> RuntimeResult<Value> {
         let id = self.object(ObjectKind::Error)?;
-        if let Some(&constructor) = self.error_constructors.get(name)
+        if let Some(&constructor) = self.intrinsics.error_constructors.get(name)
             && let Some(Value::Object(prototype)) =
                 self.object_property(constructor, &"prototype".into())
         {
@@ -4826,7 +5172,7 @@ impl Realm {
         }
         self.set_property(id, "name".into(), Value::String(name.into()))?;
         self.set_property(id, "message".into(), Value::String(message.into()))?;
-        if self.trace_enabled && !self.stack.is_empty() {
+        if (self.trace_enabled || self.profile.is_some()) && !self.stack.is_empty() {
             let mut text = if message.is_empty() {
                 name.to_string()
             } else {

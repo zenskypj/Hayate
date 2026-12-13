@@ -73,7 +73,7 @@ impl Realm {
     pub(super) fn install_intl(&mut self) {
         let intl = self.builtin(ObjectKind::Ordinary);
         let prototype = self.builtin(ObjectKind::Ordinary);
-        self.locale_prototype = Some(prototype);
+        self.intrinsics.locale_prototype = Some(prototype);
         let constructor = self.locale_function("Locale", Method::Constructor, 1.0);
         self.link_constructor(constructor, prototype);
         self.objects[constructor.0]
@@ -462,7 +462,7 @@ impl Realm {
 
     fn locale_object(&mut self, locale: Locale) -> RuntimeResult<Value> {
         let id = self.object(ObjectKind::IntlLocale(Box::new(locale)))?;
-        self.objects[id.0].prototype = self.locale_prototype;
+        self.objects[id.0].prototype = self.intrinsics.locale_prototype;
         Ok(Value::Object(id))
     }
 

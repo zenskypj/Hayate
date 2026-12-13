@@ -390,7 +390,7 @@ impl Realm {
     pub(super) fn report_resize_loop(&mut self) {
         const MESSAGE: &str = "ResizeObserver loop completed with undelivered notifications.";
         self.dispatch_event_with(
-            ObjectId(0),
+            ObjectId::GLOBAL,
             "error",
             false,
             None,

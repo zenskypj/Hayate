@@ -54,6 +54,7 @@ impl Realm {
             ("expm1", Unary(f64::exp_m1)),
             ("floor", Unary(f64::floor)),
             ("f16round", Unary(round_binary16)),
+            ("f16round", Unary(super::binary::float16::round)),
             ("fround", Unary(|x| f64::from(x as f32))),
             ("hypot", Hypot),
             (

@@ -60,6 +60,40 @@ fn escape_pattern_text(text: &JsString) -> JsString {
     JsString::from_units(escaped)
 }
 
+// Keep the same UCD version as the identifier tables. Do not pass names
+// directly to the backend, which also accepts loose Unicode aliases.
+fn property_class(name: &str, invert: bool) -> Option<String> {
+    use std::{collections::HashMap, sync::OnceLock};
+    static CLASSES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let classes = CLASSES.get_or_init(|| {
+        include_str!("regexp_unicode.txt")
+            .lines()
+            .skip(1)
+            .flat_map(|line| {
+                let (aliases, ranges) = line.split_once(':').expect("generated property table");
+                aliases
+                    .split_ascii_whitespace()
+                    .map(move |alias| (alias, ranges))
+            })
+            .collect()
+    });
+    let ranges = match name.split_once('=') {
+        Some(("General_Category" | "gc", value)) => classes.get(format!("gc={value}").as_str())?,
+        Some(("Script" | "sc", value)) => classes.get(format!("sc={value}").as_str())?,
+        Some(("Script_Extensions" | "scx", value)) => {
+            classes.get(format!("scx={value}").as_str())?
+        }
+        Some(_) => return None,
+        None => classes
+            .get(name)
+            .or_else(|| classes.get(format!("gc={name}").as_str()))?,
+    };
+    if ranges.is_empty() {
+        return Some(if invert { r"[\s\S]" } else { r"[^\s\S]" }.into());
+    }
+    Some(format!("[{}{ranges}]", if invert { "^" } else { "" }))
+}
+
 fn capture_count(source: &str) -> usize {
     let mut chars = source.chars().peekable();
     let mut in_class = false;
@@ -135,6 +169,8 @@ impl Pattern {
         let mut translated = String::with_capacity(source.len());
         let mut chars = source.chars().peekable();
         let mut in_class = false;
+        let mut class_start = 0;
+        let mut string_sets = false;
         let unicode_sets = flags.contains('v');
         let unicode = unicode_sets || flags.contains('u');
         let captures = if !unicode && source.contains('\\') {
@@ -144,10 +180,20 @@ impl Pattern {
         };
         while let Some(ch) = chars.next() {
             if ch != '\\' {
-                if !unicode_sets {
+                if unicode_sets {
+                    match ch {
+                        '[' => {
+                            in_class = true;
+                            class_start = translated.len() + 1;
+                        }
+                        ']' => in_class = false,
+                        _ => {}
+                    }
+                } else {
                     match ch {
                         '[' if in_class => translated.push('\\'),
                         '[' => {
+                            class_start = translated.len() + 1;
                             if chars.next_if_eq(&']').is_some() {
                                 translated.push_str(r"[^\s\S]");
                                 continue;
@@ -158,6 +204,7 @@ impl Pattern {
                                     continue;
                                 }
                                 translated.push_str("[^");
+                                class_start += 1;
                                 in_class = true;
                                 continue;
                             }
@@ -181,6 +228,34 @@ impl Pattern {
                     "incomplete regular expression escape",
                 ));
             };
+            // A class escape represents a set, never an endpoint. Validate
+            // before translating escapes into the backend's nested classes.
+            if unicode
+                && !unicode_sets
+                && in_class
+                && matches!(escaped, 's' | 'S' | 'd' | 'D' | 'w' | 'W' | 'p' | 'P')
+            {
+                let prefix = &translated[class_start..];
+                let follows_dash = prefix.len() > 1
+                    && prefix.ends_with('-')
+                    && prefix[..prefix.len() - 1]
+                        .bytes()
+                        .rev()
+                        .take_while(|&b| b == b'\\')
+                        .count()
+                        % 2
+                        == 0;
+                let mut after = chars.clone();
+                if matches!(escaped, 'p' | 'P') {
+                    after.by_ref().find(|c| *c == '}');
+                }
+                if follows_dash || (after.next() == Some('-') && after.next() != Some(']')) {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        "invalid character class range",
+                    ));
+                }
+            }
             match escaped {
                 '/' => translated.push('/'),
                 '0' if !chars.peek().is_some_and(char::is_ascii_digit) => {
@@ -219,6 +294,56 @@ impl Pattern {
                         translated.push_str(&format!("\\x{value:02x}"));
                     }
                 }
+                'p' | 'P' if unicode => {
+                    let invalid =
+                        || Error::new(ErrorKind::Syntax, "invalid Unicode property escape");
+                    chars.next_if_eq(&'{').ok_or_else(invalid)?;
+                    let name: String =
+                        std::iter::from_fn(|| chars.next_if(|c| *c != '}')).collect();
+                    chars.next_if_eq(&'}').ok_or_else(invalid)?;
+                    let negative = escaped == 'P';
+                    if unicode_sets
+                        && matches!(
+                            name.as_str(),
+                            "Basic_Emoji"
+                                | "Emoji_Keycap_Sequence"
+                                | "RGI_Emoji"
+                                | "RGI_Emoji_Flag_Sequence"
+                                | "RGI_Emoji_Modifier_Sequence"
+                                | "RGI_Emoji_Tag_Sequence"
+                                | "RGI_Emoji_ZWJ_Sequence"
+                        )
+                    {
+                        if negative
+                            || (in_class
+                                && translated
+                                    .get(class_start..)
+                                    .is_some_and(|s| s.starts_with('^')))
+                        {
+                            return Err(invalid());
+                        }
+                        string_sets = true;
+                        continue;
+                    }
+                    let class = property_class(&name, negative).ok_or_else(invalid)?;
+                    if translated.len() + class.len() > 8 * 1024 * 1024 {
+                        return Err(Error::new(
+                            ErrorKind::Limit,
+                            "regular expression expansion limit",
+                        ));
+                    }
+                    translated.push_str(&class);
+                }
+                'q' if unicode_sets && in_class => {
+                    string_sets = true;
+                }
+                'p' | 'P' => translated.push(escaped),
+                's' => translated.push_str(
+                    r"[\x09-\x0d\x20\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+                ),
+                'S' => translated.push_str(
+                    r"[^\x09-\x0d\x20\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+                ),
                 'd' => translated.push_str("[0-9]"),
                 'D' => translated.push_str("[^0-9]"),
                 'w' => translated.push_str("[a-zA-Z0-9_]"),
@@ -242,7 +367,7 @@ impl Pattern {
                 }
             }
         }
-        let matching = if unicode_sets {
+        let matching = if string_sets {
             None
         } else {
             Some(
@@ -289,7 +414,7 @@ impl Realm {
         let constructor = self.builtin(ObjectKind::Native(Native::RegExp(Method::Constructor)));
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
-        self.regexp_prototype = Some(prototype);
+        self.intrinsics.regexp_prototype = Some(prototype);
         let escape = self.function_builtin("escape", 1, Native::RegExp(Method::Escape));
         self.install_builtin_method(constructor, "escape", escape);
         for (name, method) in [
@@ -355,7 +480,7 @@ impl Realm {
         let flags = pattern.flags.clone();
         let id = self.object(ObjectKind::RegExp(Box::new(pattern)))?;
         let object = &mut self.objects[id.0];
-        object.prototype = self.regexp_prototype;
+        object.prototype = self.intrinsics.regexp_prototype;
         for (name, value) in [
             ("source", Value::String(source.as_str().into())),
             ("flags", Value::String(flags.as_str().into())),
@@ -393,7 +518,9 @@ impl Realm {
             return Ok(Value::String(escape_pattern_text(&text)));
         }
         if let Method::LegacyCapture(index) = method {
-            return Ok(Value::String(self.regexp_captures[index].clone()));
+            return Ok(Value::String(
+                self.intrinsics.regexp_captures[index].clone(),
+            ));
         }
         if matches!(method, Method::Constructor) {
             let flags = args.get(1).cloned().unwrap_or(Value::Undefined);
@@ -472,7 +599,7 @@ impl Realm {
             .into());
         };
         let original = self.as_string(input)?;
-        let unicode = pattern.flags.contains('u');
+        let unicode = pattern.flags.contains(['u', 'v']);
         if matches!(method, Method::Split) {
             let limit = self.split_limit(args.get(1).cloned().unwrap_or(Value::Undefined))?;
             return self.split_regexp(matching, original, unicode, limit);
@@ -534,7 +661,7 @@ impl Realm {
             self.set_property(id, "lastIndex".into(), Value::Number(end as f64))?;
         }
         if let Some(captures) = &captures {
-            self.regexp_captures = std::array::from_fn(|index| {
+            self.intrinsics.regexp_captures = std::array::from_fn(|index| {
                 if let Some(hit) = captures.get(index + 1)
                     && let Value::String(text) = capture_value(hit)
                 {
@@ -697,6 +824,43 @@ impl Realm {
                 self.array_values(std::iter::once(Value::String(original)))
             };
         }
+        // Captures may span text outside the matched separator. Without
+        // captures we only need a forward cursor, even for non-ASCII strings.
+        if matching.captures_len() == 1 {
+            let mut parts = Vec::new();
+            let ascii = text.is_ascii();
+            let count = |slice: &str| {
+                if ascii {
+                    slice.len()
+                } else if unicode {
+                    slice.encode_utf16().count()
+                } else {
+                    slice.chars().count()
+                }
+            };
+            let mut start = 0;
+            let mut unit_start = 0;
+            for separator in matching.find_iter(&text) {
+                self.charge(2)?;
+                let separator = separator.map_err(matching_error)?;
+                if separator.end() == start || separator.start() == text.len() {
+                    continue;
+                }
+                let unit_end = unit_start + count(&text[start..separator.start()]);
+                parts.push(Value::String(JsString::from_slice(
+                    &original.units()[unit_start..unit_end],
+                )));
+                if parts.len() == limit {
+                    return self.array_values(parts.into_iter());
+                }
+                start = separator.end();
+                unit_start = unit_end + count(separator.as_str());
+            }
+            parts.push(Value::String(JsString::from_slice(
+                &original.units()[unit_start..],
+            )));
+            return self.array_values(parts.into_iter());
+        }
         let offsets = offsets_in_units(&text, unicode);
         let part = |start, end| {
             Value::String(JsString::from_units(
@@ -746,7 +910,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let global = flags.contains('g');
         let sticky = flags.contains('y');
-        let unicode = flags.contains('u');
+        let unicode = flags.contains(['u', 'v']);
         self.charge(1 + original.units().len())?;
         let text = matching_text(&original, unicode);
         let offsets = offsets_in_units(&text, unicode);

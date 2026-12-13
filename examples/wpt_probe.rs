@@ -64,7 +64,7 @@ fn probe(
                     let errors: Vec<_> = page
                         .embedded_script_errors()
                         .take(5)
-                        .map(ToString::to_string)
+                        .map(|error| error.to_string())
                         .collect();
                     if !errors.is_empty() {
                         return Ok(

@@ -51,6 +51,60 @@ impl Document {
         let state = self.custom_elements.get_or_insert_with(Box::default);
         state.shadows.insert(host, root);
         state.hosts.insert(root, host);
+        self.revision += 1;
+    }
+
+    pub(crate) fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.custom_elements.as_ref()?.shadows.get(&host).copied()
+    }
+
+    /// Make a private flat-tree snapshot for layout. The original parent links
+    /// and selector scopes remain intact for DOM queries and event delivery.
+    pub(crate) fn flat_tree(&self) -> Option<(Document, HashMap<NodeId, NodeId>)> {
+        let roots = &self.custom_elements.as_ref()?.shadows;
+        if roots.is_empty() {
+            return None;
+        }
+        let mut flat = self.clone();
+        flat.translations.clone_from(&self.translations);
+        let mut scopes = HashMap::new();
+        for (&host, &root) in roots {
+            let mut assignments: HashMap<&str, Vec<NodeId>> = HashMap::new();
+            for &child in &self.node(host).children {
+                let node = self.node(child);
+                if matches!(node.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
+                    assignments
+                        .entry(node.attribute("slot").unwrap_or(""))
+                        .or_default()
+                        .push(child);
+                }
+                flat.nodes[child.0].parent = None;
+            }
+            flat.nodes[host.0]
+                .children
+                .clone_from(&self.node(root).children);
+            for &child in &self.node(root).children {
+                flat.nodes[child.0].parent = Some(host);
+            }
+            flat.nodes[root.0].children.clear();
+            for (id, node) in self.walk(root).skip(1) {
+                scopes.insert(id, root);
+                if node.namespace() != Some(Namespace::Html) || node.name() != Some("slot") {
+                    continue;
+                }
+                // Only the first slot of a given name receives assigned nodes.
+                if let Some(assigned) = assignments.remove(node.attribute("name").unwrap_or("")) {
+                    for &fallback in &node.children {
+                        flat.nodes[fallback.0].parent = None;
+                    }
+                    for &child in &assigned {
+                        flat.nodes[child.0].parent = Some(id);
+                    }
+                    flat.nodes[id.0].children = assigned;
+                }
+            }
+        }
+        Some((flat, scopes))
     }
 
     pub(crate) fn take_custom_element_mutations(&mut self) -> Vec<CustomElementMutation> {

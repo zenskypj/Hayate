@@ -1,8 +1,8 @@
 use std::{collections::HashSet, sync::Arc};
 
 use super::{
-    BindingKind, Context, Declarator, Error, Expr, FunctionKind, Kind, ParameterPattern, Parser,
-    Stmt, collect_var_names_without_functions,
+    BindingKind, Context, Declarator, Error, Expr, FunctionKind, ImportPhase, Kind,
+    ParameterPattern, Parser, Stmt, collect_var_names_without_functions,
 };
 
 pub(in crate::js) struct Module {
@@ -15,6 +15,7 @@ pub(in crate::js) struct Module {
 #[derive(Clone)]
 pub(in crate::js) struct ModuleRequest {
     pub specifier: String,
+    pub phase: ImportPhase,
     pub attributes: Vec<(crate::js::JsString, crate::js::JsString)>,
 }
 
@@ -27,6 +28,7 @@ pub(in crate::js) struct Import {
 pub(in crate::js) enum ImportName {
     Named(String),
     Namespace,
+    DeferredNamespace,
 }
 
 pub(in crate::js) enum Export {
@@ -36,15 +38,18 @@ pub(in crate::js) enum Export {
     },
     Indirect {
         name: String,
-        source: String,
+        source: ModuleRequest,
         import: ImportName,
     },
-    Star(String),
+    Star(ModuleRequest),
 }
 
 pub(in crate::js) fn parse(source: &str) -> Result<Module, Error> {
     let mut parser = Parser::new(source);
     parser.module_goal = true;
+    // The outermost module grammar allows AwaitExpression and for-await.
+    // Nested functions install their own grammar on entry.
+    parser.function_kind = FunctionKind::Async;
     parser.strict = true;
     let mut module = Module {
         body: Arc::from([]),
@@ -97,6 +102,9 @@ fn check_declarations(
         _ => Vec::new(),
     });
     for name in imports.chain(declarations) {
+        if matches!(name, "arguments" | "eval") {
+            return Err(parser.error("invalid strict mode binding"));
+        }
         if variables.contains(&name) || !lexical.insert(name) {
             return Err(parser.error(format!("duplicate module declaration of {name}")));
         }
@@ -131,7 +139,8 @@ impl Parser<'_> {
 
     fn module_name(&mut self) -> Result<String, Error> {
         let name = match self.current().kind.clone() {
-            Kind::String(text) => text.to_string_lossy(),
+            Kind::String(text) => String::from_utf16(text.units())
+                .map_err(|_| self.error("invalid Unicode module export name"))?,
             Kind::Word { value, .. } => value,
             _ => return Err(self.error("expected an import or export name")),
         };
@@ -166,12 +175,43 @@ impl Parser<'_> {
             }
         }
         Ok(ModuleRequest {
+            phase: ImportPhase::Evaluation,
             specifier,
             attributes,
         })
     }
 
     fn module_import(&mut self) -> Result<Import, Error> {
+        if self.word("defer")
+            && self
+                .look(1)
+                .is_some_and(|token| matches!(token.kind, Kind::Punct("*")))
+        {
+            self.bump();
+            self.expect("*")?;
+            self.expect("as")?;
+            let local = self.identifier()?;
+            self.expect("from")?;
+            let mut request = self.module_request()?;
+            request.phase = ImportPhase::Deferred;
+            self.semicolon()?;
+            return Ok(Import {
+                request,
+                bindings: vec![(ImportName::DeferredNamespace, local)],
+            });
+        }
+        // "source" remains a valid default binding in import source from "x".
+        if self.word("source") && self.look(2).is_some_and(|token| {
+            matches!(&token.kind, Kind::Word { value, escaped: false } if value == "from")
+        }) {
+            self.bump();
+            let local = self.identifier()?;
+            self.expect("from")?;
+            let mut request = self.module_request()?;
+            request.phase = ImportPhase::Source;
+            self.semicolon()?;
+            return Ok(Import { request, bindings: vec![(ImportName::Named("source".into()), local)] });
+        }
         let mut bindings = Vec::new();
         if !matches!(self.current().kind, Kind::String(_)) {
             let more = if !self.punct("{") && !self.punct("*") {
@@ -223,17 +263,19 @@ impl Parser<'_> {
             exports.push(match name {
                 Some(name) => Export::Indirect {
                     name,
-                    source: request.specifier.clone(),
+                    source: request.clone(),
                     import: ImportName::Namespace,
                 },
-                None => Export::Star(request.specifier.clone()),
+                None => Export::Star(request.clone()),
             });
             self.semicolon()?;
             return Ok(Some(request));
         }
         if self.eat("{") {
             let mut names = Vec::new();
+            let mut quoted_binding = false;
             while !self.eat("}") {
+                quoted_binding |= matches!(self.current().kind, Kind::String(_));
                 let local = self.module_name()?;
                 let name = if self.eat("as") {
                     self.module_name()?
@@ -250,10 +292,13 @@ impl Parser<'_> {
                 .eat("from")
                 .then(|| self.module_request())
                 .transpose()?;
+            if request.is_none() && quoted_binding {
+                return Err(self.error("a local export must reference an identifier"));
+            }
             exports.extend(names.into_iter().map(|(local, name)| match &request {
                 Some(request) => Export::Indirect {
                     name,
-                    source: request.specifier.clone(),
+                    source: request.clone(),
                     import: ImportName::Named(local),
                 },
                 None => Export::Local { name, local },

@@ -61,7 +61,7 @@ impl HistoryState {
             return Ok(Self::default());
         }
         Ok(Self(Some(Arc::new(
-            super::structured_clone::Graph::capture(realm, value, STATE_BYTES)?,
+            super::structured_clone::Graph::capture_for_storage(realm, value, STATE_BYTES)?,
         ))))
     }
 
@@ -85,7 +85,6 @@ impl Realm {
             ("forward", Method::Forward, 0),
             ("go", Method::Go, 0),
             ("scrollRestoration", Method::ScrollRestoration, 0),
-            ("set scrollRestoration", Method::SetScrollRestoration, 1),
         ] {
             let function = self.builtin(ObjectKind::Native(Native::History(method)));
             self.objects[function.0]
@@ -98,9 +97,20 @@ impl Realm {
                 method,
                 Method::State | Method::Length | Method::ScrollRestoration
             ) {
+                let get = Value::Object(function);
+                let descriptor = if matches!(method, Method::ScrollRestoration) {
+                    let set = self.function_builtin(
+                        "set scrollRestoration",
+                        1,
+                        Native::History(Method::SetScrollRestoration),
+                    );
+                    Attributes::accessor(get, Value::Object(set))
+                } else {
+                    Attributes::getter(get)
+                };
                 self.objects[object.0]
                     .descriptors
-                    .insert(name.into(), Attributes::getter(Value::Object(function)));
+                    .insert(name.into(), descriptor);
             } else {
                 self.install_builtin_method(object, name, function);
             }
@@ -158,22 +168,20 @@ impl Realm {
         receiver: Value,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        if receiver != Value::Object(self.dom.as_ref().unwrap().history.object) {
+            return Err(Error::new(ErrorKind::Type, "History receiver required").into());
+        }
         if matches!(method, Method::SetScrollRestoration) {
-            let value = self
-                .as_string(args.into_iter().next().unwrap_or(Value::Undefined))?
-                .to_string_lossy();
-            self.dom.as_mut().unwrap().history.scroll_restoration =
-                if value.eq_ignore_ascii_case("manual") {
-                    "manual"
-                } else {
-                    "auto"
-                };
+            let value = self.as_string(args.into_iter().next().unwrap_or(Value::Undefined))?;
+            let mode = match value.to_string_lossy().as_str() {
+                "manual" => "manual",
+                "auto" => "auto",
+                _ => return Ok(Value::Undefined),
+            };
+            self.dom.as_mut().unwrap().history.scroll_restoration = mode;
             return Ok(Value::Undefined);
         }
         let dom = self.dom.as_ref().unwrap();
-        if receiver != Value::Object(dom.history.object) {
-            return Err(Error::new(ErrorKind::Type, "History receiver required").into());
-        }
         match method {
             Method::State => return Ok(dom.history.state.clone()),
             Method::Length => return Ok(Value::Number(dom.history.length as f64)),
@@ -273,7 +281,7 @@ impl ScriptPage {
         if popstate {
             let state = self.realm.dom.as_ref().unwrap().history.state.clone();
             self.realm.dispatch_event_with(
-                ObjectId(0),
+                ObjectId::GLOBAL,
                 "popstate",
                 false,
                 None,
@@ -282,7 +290,7 @@ impl ScriptPage {
         }
         if hashchange && old_url.fragment() != seed.url.fragment() {
             self.realm.dispatch_event_with(
-                ObjectId(0),
+                ObjectId::GLOBAL,
                 "hashchange",
                 false,
                 None,

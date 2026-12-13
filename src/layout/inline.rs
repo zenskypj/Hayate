@@ -41,7 +41,10 @@ struct Line {
     alignment: TextAlign,
 }
 
+mod bidi;
+#[derive(Clone)]
 struct Piece {
+    scope: Option<Rc<bidi::Scope>>,
     fragment: Fragment,
     baseline: f64,
     outer_height: f64,
@@ -54,8 +57,10 @@ pub(super) struct Inline {
     lines: Vec<Line>,
     parent: Rc<ComputedStyle>,
     line: Vec<Piece>,
+    paragraph_rtl: Option<bool>,
+    scope: Option<Rc<bidi::Scope>>,
     fragments: Vec<Fragment>,
-    collapsed: Option<(NodeId, Rc<ComputedStyle>)>,
+    collapsed: Option<(NodeId, Rc<ComputedStyle>, Option<Rc<bidi::Scope>>)>,
     trailing: Option<char>,
     can_break: bool,
     search_space: bool,
@@ -72,6 +77,8 @@ impl Inline {
             lines: Vec::new(),
             parent,
             line: Vec::new(),
+            paragraph_rtl: None,
+            scope: None,
             fragments: Vec::new(),
             collapsed: None,
             trailing: None,
@@ -166,7 +173,7 @@ impl Inline {
                         if style.white_space == WhiteSpace::PreLine && first == '\n' {
                             self.line_break(measure);
                         } else if !self.line.is_empty() && self.collapsed.is_none() {
-                            self.collapsed = Some((owner, Rc::clone(&style)));
+                            self.collapsed = Some((owner, Rc::clone(&style), self.scope.clone()));
                         }
                         rest = &rest[first.len_utf8()..];
                         continue;
@@ -195,10 +202,9 @@ impl Inline {
         if breaks.peek().is_some_and(|&(end, _)| end < text.len()) {
             let transformed = style.text_transform.transform(text);
             let advance = measure.measure(&style.font, &transformed).advance;
-            let space = self
-                .collapsed
-                .as_ref()
-                .map_or(0.0, |(_, style)| measure.measure(&style.font, " ").advance);
+            let space = self.collapsed.as_ref().map_or(0.0, |(_, style, _)| {
+                measure.measure(&style.font, " ").advance
+            });
             // Keep the same shaping as intrinsic width measurement when
             // the text fits without taking any of its soft wrap opportunities.
             if self.used + space + advance <= self.current_width() + super::LAYOUT_EPSILON {
@@ -242,7 +248,7 @@ impl Inline {
         let pending = self.collapsed.take();
         let spacing = pending
             .as_ref()
-            .map(|(_, style)| measure.measure(&style.font, " "));
+            .map(|(_, style, _)| measure.measure(&style.font, " "));
         if wrap
             && style.word_break != WordBreak::BreakAll
             && !self.line.is_empty()
@@ -253,8 +259,9 @@ impl Inline {
             self.flush(false, false, measure);
             self.search_space = pending.is_some();
             self.clear_for(metrics.advance);
-        } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
+        } else if let (Some((owner, style, scope)), Some(metrics)) = (pending, spacing) {
             self.glyph(owner, " ", &style, metrics, true);
+            self.line.last_mut().unwrap().scope = scope;
         }
         if wrap
             && overflow_wrap(style) != OverflowWrap::Normal
@@ -331,6 +338,7 @@ impl Inline {
     ) {
         let (baseline, height) = line_metrics(style, metrics);
         self.line.push(Piece {
+            scope: self.scope.clone(),
             fragment: Fragment {
                 node: Some(owner),
                 pointer_events: style.pointer_events && style.visible,
@@ -343,6 +351,8 @@ impl Inline {
                 },
                 kind: FragmentKind::Text(TextPaint {
                     text: text.to_owned(),
+                    rtl: style.right_to_left,
+                    override_direction: false,
                     font: style.font.clone(),
                     color: if style.visible {
                         style.color
@@ -400,7 +410,7 @@ impl Inline {
         let pending = self.collapsed.take();
         let spacing = pending
             .as_ref()
-            .map(|(_, style)| measure.measure(&style.font, " "));
+            .map(|(_, style, _)| measure.measure(&style.font, " "));
         if self.allows_wrapping()
             && !self.line.is_empty()
             && self.used + width + spacing.map_or(0.0, |metrics| metrics.advance)
@@ -408,12 +418,14 @@ impl Inline {
         {
             self.flush(false, false, measure);
             self.clear_for(width);
-        } else if let (Some((owner, style)), Some(metrics)) = (pending, spacing) {
+        } else if let (Some((owner, style, scope)), Some(metrics)) = (pending, spacing) {
             self.glyph(owner, " ", &style, metrics, true);
+            self.line.last_mut().unwrap().scope = scope;
         }
         let outer_height = fragment.rect.height + top + bottom;
         fragment.rect = fragment.rect.offset(self.used + left, top);
         self.line.push(Piece {
+            scope: self.scope.clone(),
             fragment,
             baseline: baseline + top,
             outer_height,
@@ -451,6 +463,7 @@ impl Inline {
 
     pub fn line_break(&mut self, measure: &mut impl TextMeasurer) {
         self.flush(true, true, measure);
+        self.paragraph_rtl = None;
         self.search_space = true;
     }
 
@@ -496,6 +509,7 @@ impl Inline {
                     let outer_height = fragment.rect.height;
                     fragment.rect.y = 0.0;
                     Piece {
+                        scope: None,
                         fragment,
                         baseline,
                         outer_height,
@@ -508,10 +522,11 @@ impl Inline {
         } else {
             0.0
         };
+        let rtl = self.paragraph_direction();
         let mut alignment = if last {
-            self.parent.physical_last_text_alignment()
+            self.parent.physical_last_text_alignment(rtl)
         } else {
-            self.parent.physical_text_alignment()
+            self.parent.physical_text_alignment(rtl)
         };
         // Expand collapsible inter-word spaces; the fragments on either side retain
         // their own shaping and styling.
@@ -537,7 +552,7 @@ impl Inline {
                     }
                 }
                 self.used += available;
-            } else if self.parent.right_to_left {
+            } else if rtl {
                 alignment = TextAlign::Right;
             }
         }
@@ -550,7 +565,7 @@ impl Inline {
         // In an RTL line the first inline box sits at the right edge, so the
         // left-to-right placement is mirrored inside the line box.
         let content = self.used;
-        let right_to_left = self.parent.right_to_left;
+        let right_to_left = !self.position_bidi(measure, rtl) && rtl;
         let start = self.fragments.len();
         for mut piece in self.line.drain(..) {
             if right_to_left {
@@ -711,6 +726,8 @@ fn ellipsize(
         },
         kind: FragmentKind::Text(TextPaint {
             text: "…".to_owned(),
+            rtl: style.right_to_left,
+            override_direction: false,
             font: style.font.clone(),
             color: style.color,
             gradient: style.text_gradient.clone(),

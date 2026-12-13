@@ -100,9 +100,9 @@ impl ParamsIterator {
 impl Realm {
     pub(super) fn install_url_api(&mut self) {
         let prototypes = std::array::from_fn(|_| self.builtin(ObjectKind::Ordinary));
-        self.url_prototypes = Some(prototypes);
+        self.intrinsics.url_prototypes = Some(prototypes);
         let [url, params, iterator] = prototypes;
-        self.objects[iterator.0].prototype = self.iterator_prototype;
+        self.objects[iterator.0].prototype = self.intrinsics.iterator_prototype;
         for (name, interface, prototype, length) in [
             ("URL", Interface::Url, url, 1),
             ("URLSearchParams", Interface::Params, params, 0),
@@ -290,7 +290,7 @@ impl Realm {
     fn new_url(&mut self, value: Url) -> RuntimeResult<Value> {
         let params = self.new_params(parse_pairs(value.query().unwrap_or_default()))?;
         let id = self.object(ObjectKind::WebUrl(Box::new(WebUrl { value, params })))?;
-        self.objects[id.0].prototype = Some(self.url_prototypes.unwrap()[0]);
+        self.objects[id.0].prototype = Some(self.intrinsics.url_prototypes.unwrap()[0]);
         self.params_mut(params).owner = Some(id);
         Ok(Value::Object(id))
     }
@@ -300,7 +300,7 @@ impl Realm {
             pairs,
             owner: None,
         })))?;
-        self.objects[id.0].prototype = Some(self.url_prototypes.unwrap()[1]);
+        self.objects[id.0].prototype = Some(self.intrinsics.url_prototypes.unwrap()[1]);
         Ok(id)
     }
 
@@ -314,7 +314,7 @@ impl Realm {
             kind,
             next: 0,
         }))?;
-        self.objects[id.0].prototype = Some(self.url_prototypes.unwrap()[2]);
+        self.objects[id.0].prototype = Some(self.intrinsics.url_prototypes.unwrap()[2]);
         Ok(id)
     }
 

@@ -26,8 +26,10 @@ use crate::{
 pub(super) mod animation;
 pub(super) mod canvas;
 pub(super) mod custom_elements;
+mod document_all;
 mod extension_worlds;
 mod geometry;
+mod scroll;
 pub(super) mod image;
 pub(super) mod intersection_observer;
 pub(super) mod mutation_observer;
@@ -113,6 +115,7 @@ pub(super) enum DomMethod {
     CreateAttributeNs,
     CreateEvent,
     CreateTextNode,
+    CreateCdataSection,
     GetAttribute,
     HasAttribute,
     SetAttribute,
@@ -145,6 +148,9 @@ pub(super) enum DomMethod {
     RequestSubmit,
     GetBoundingClientRect,
     ScrollIntoView,
+    Scroll,
+    ScrollTo,
+    ScrollBy,
     ElementFromPoint,
     Animate,
     GetAnimations,
@@ -217,6 +223,7 @@ impl DomMethod {
             Self::CreateElementNs => "createElementNS",
             Self::CreateAttributeNs => "createAttributeNS",
             Self::CreateEvent => "createEvent",
+            Self::CreateCdataSection => "createCDATASection",
             Self::CreateTextNode => "createTextNode",
             Self::GetAttribute => "getAttribute",
             Self::HasAttribute => "hasAttribute",
@@ -250,6 +257,9 @@ impl DomMethod {
             Self::RequestSubmit => "requestSubmit",
             Self::GetBoundingClientRect => "getBoundingClientRect",
             Self::ScrollIntoView => "scrollIntoView",
+            Self::Scroll => "scroll",
+            Self::ScrollTo => "scrollTo",
+            Self::ScrollBy => "scrollBy",
             Self::ElementFromPoint => "elementFromPoint",
             Self::XmlSerializer => "XMLSerializer",
             Self::SerializeHtml => "serializeToString",
@@ -289,6 +299,7 @@ impl DomMethod {
                             | Self::CreateElementNs
                             | Self::CreateAttributeNs
                             | Self::CreateTextNode
+                            | Self::CreateCdataSection
                             | Self::CreateComment
                             | Self::CreateDocumentFragment
                             | Self::CreateEvent
@@ -349,6 +360,7 @@ impl DomMethod {
             | Self::CreateElementNs
             | Self::CreateAttributeNs
             | Self::CreateTextNode
+            | Self::CreateCdataSection
             | Self::CreateComment
             | Self::CreateDocumentFragment
             | Self::GetElementsByName
@@ -412,6 +424,9 @@ impl DomMethod {
             | Self::Blur
             | Self::GetBoundingClientRect
             | Self::ScrollIntoView
+            | Self::Scroll
+            | Self::ScrollTo
+            | Self::ScrollBy
             | Self::Animate => matches!(node.kind, NodeKind::Element { .. }),
             Self::GetAnimations => {
                 matches!(node.kind, NodeKind::Element { .. } | NodeKind::Document)
@@ -462,6 +477,8 @@ pub(super) enum Collection {
         local: String,
     },
     Images(NodeId),
+    All(NodeId),
+    AllNamed(NodeId, String),
     Class {
         root: NodeId,
         names: Vec<String>,
@@ -541,6 +558,8 @@ pub(super) struct DomState {
     canvas_contexts: HashMap<NodeId, ObjectId>,
     webgl_contexts: HashMap<NodeId, ObjectId>,
     geometry: Option<geometry::Geometry>,
+    measurement: Option<Box<geometry::Measurement>>,
+    scroll: scroll::ScrollState,
     pub(super) style_snapshot: std::cell::RefCell<Option<super::styles::Snapshot>>,
     resize_interfaces: resize_observer::Interfaces,
     resize_observers: indexmap::IndexSet<ObjectId>,
@@ -566,6 +585,9 @@ pub(super) struct DomState {
     element_prototype: ObjectId,
     html_element_prototype: ObjectId,
     text_prototype: ObjectId,
+    cdata_prototype: ObjectId,
+    cdata_sections: HashSet<NodeId>,
+    xml_documents: HashSet<NodeId>,
     comment_prototype: ObjectId,
     doctype_prototype: ObjectId,
     instruction_prototype: ObjectId,
@@ -573,6 +595,7 @@ pub(super) struct DomState {
     svg_element_prototype: ObjectId,
     node_list_prototype: ObjectId,
     html_collection_prototype: ObjectId,
+    all_prototype: ObjectId,
     named_node_map_prototype: ObjectId,
     input_prototype: ObjectId,
     iframe_prototype: ObjectId,
@@ -604,6 +627,7 @@ pub(super) struct DomState {
     pub(super) extension_install_callbacks: Option<[Value; 2]>,
     collections: HashMap<(NodeId, bool), ObjectId>,
     image_collections: HashMap<NodeId, ObjectId>,
+    all_collections: HashMap<NodeId, ObjectId>,
     option_collections: HashMap<(NodeId, bool), ObjectId>,
     form_collections: HashMap<NodeId, ObjectId>,
     pub(super) file_lists: HashMap<NodeId, ObjectId>,
@@ -617,6 +641,7 @@ pub(super) struct DomState {
     pub(super) errors: ConsoleErrors,
     script_steps: usize,
     write_buffer: Option<String>,
+    body_error_checked: bool,
     written_bytes: usize,
     inserted_scripts: HashSet<NodeId>,
     deferred_external_scripts: bool,
@@ -673,7 +698,7 @@ impl DomState {
         }
         self.custom_elements.trace(mark);
         for object in self.document.observer_objects() {
-            mark.object(ObjectId(object));
+            mark.object(ObjectId::new(object));
         }
         mark.object(self.mutation_observers.record_prototype);
         self.canvas.trace(mark);
@@ -709,12 +734,14 @@ impl DomState {
             self.element_prototype,
             self.html_element_prototype,
             self.text_prototype,
+            self.cdata_prototype,
             self.comment_prototype,
             self.doctype_prototype,
             self.instruction_prototype,
             self.svg_element_prototype,
             self.node_list_prototype,
             self.html_collection_prototype,
+            self.all_prototype,
             self.named_node_map_prototype,
             self.input_prototype,
             self.iframe_prototype,
@@ -754,6 +781,7 @@ impl DomState {
         for &id in self
             .image_collections
             .values()
+            .chain(self.all_collections.values())
             .chain(self.option_collections.values())
             .chain(self.form_collections.values())
             .chain(self.file_lists.values())
@@ -833,7 +861,7 @@ pub(crate) trait ParserResources {
         _: &str,
         _: &ScriptPolicy,
         _: &ScriptAttributes,
-    ) -> Option<String> {
+    ) -> Option<(String, url::Url)> {
         None
     }
     fn script_policy(&self) -> ScriptPolicy {
@@ -857,6 +885,21 @@ pub(crate) trait ParserResources {
     }
     fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
         true
+    }
+    fn module_data(
+        &mut self,
+        _: &url::Url,
+        _: &ScriptPolicy,
+        _: &ScriptAttributes,
+        _: &str,
+    ) -> Result<(url::Url, Vec<u8>, ScriptDigests), String> {
+        Err("data modules require a document loader".into())
+    }
+    /// A JavaScript source-text module has no source-phase representation.
+    fn module_source(
+        &mut self, url: &url::Url, policy: &ScriptPolicy, attributes: &ScriptAttributes,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.module(url, policy, attributes).map(|_| None)
     }
     fn module(
         &mut self,
@@ -887,6 +930,7 @@ impl ParserResources for () {
 enum DeferredPageScript {
     Classic {
         source: Arc<String>,
+        url: url::Url,
         label: String,
         task: Option<ParseTask>,
     },
@@ -1009,6 +1053,7 @@ impl ScriptPage {
     pub(crate) fn set_resources(&mut self, resources: &Resources) {
         let dom = self.realm.dom.as_mut().unwrap();
         dom.css_resources = resources.clone();
+        dom.style_snapshot.get_mut().take();
         dom.query_containers.get_mut().take();
         dom.image_sources_changed = false;
         for &node in &dom.document.script_images {
@@ -1041,7 +1086,7 @@ impl ScriptPage {
         cookies: Option<DocumentCookies>,
         storage: (Area, Area),
     ) -> Self {
-        let mut realm = Realm::new(limits);
+        let mut realm = Realm::new_web(limits);
         realm.install_dom(crate::browser::USER_AGENT, Default::default());
         realm.install_timers();
         realm.install_storage(Some(storage));
@@ -1063,7 +1108,7 @@ impl ScriptPage {
         viewport: Viewport,
         mut loader: impl ParserResources,
     ) -> Self {
-        let mut realm = Realm::new(limits);
+        let mut realm = Realm::new_web(limits);
         let user_agent = web
             .as_ref()
             .map_or(crate::browser::USER_AGENT, |(fetch, _)| fetch.user_agent);
@@ -1184,13 +1229,14 @@ impl ScriptPage {
                     return None;
                 }
                 script_number += 1;
-                let (source, label) = if let Some(url) = src {
-                    let source = Arc::new(loader.script(
+                let (source, label, script_url) = if let Some(url) = src {
+                    let (source, script_url) = loader.script(
                         document,
                         url,
                         &realm.script_policy,
                         &attributes,
-                    )?);
+                    )?;
+                    let source = Arc::new(source);
                     let basename = url
                         .split(['?', '#'])
                         .next()
@@ -1207,6 +1253,7 @@ impl ScriptPage {
                         deferred.push((
                             script,
                             DeferredPageScript::Classic {
+                                url: script_url,
                                 source,
                                 label,
                                 task,
@@ -1214,9 +1261,9 @@ impl ScriptPage {
                         ));
                         return None;
                     }
-                    (source, label)
+                    (source, label, Some(script_url))
                 } else {
-                    (Arc::new(inline?), format!("inline script #{script_number}"))
+                    (Arc::new(inline?), format!("inline script #{script_number}"), None)
                 };
                 std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
                 let remaining = realm.dom.as_ref().unwrap().script_steps;
@@ -1231,7 +1278,7 @@ impl ScriptPage {
                     realm.steps = remaining;
                     let errors = realm.microtask_checkpoint();
                     realm.dom.as_mut().unwrap().errors.extend(errors);
-                    realm.evaluate_page_script(script, &source, &label, task);
+                    realm.evaluate_page_script(script, &source, &label, task, script_url);
                     realm.dom.as_mut().unwrap().script_steps = realm.steps;
                 }
                 std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
@@ -1280,11 +1327,12 @@ impl ScriptPage {
             }
             match pending {
                 DeferredPageScript::Classic {
+                    url,
                     source,
                     label,
                     task,
                 } => {
-                    realm.evaluate_page_script(script, &source, &label, task);
+                    realm.evaluate_page_script(script, &source, &label, task, Some(url));
                 }
                 DeferredPageScript::Module { base, input } => {
                     realm.evaluate_module_element(script, base, input, &mut loader);
@@ -1335,16 +1383,19 @@ impl ScriptPage {
                     .flatten()
             });
         if let Some((body, source)) = body_handler
-            && self.realm.global_binding(&"onload".into()).is_none()
+            && self
+                .realm
+                .global_binding(ObjectId::GLOBAL, &"onload".into())
+                .is_none()
             && self.realm.script_policy.allows_inline(&source, None, true)
         {
             let handler = format!("window.onload = function(event) {{\n{source}\n}};");
             self.realm
-                .evaluate_page_script(body, &handler, "body onload", None);
+                .evaluate_page_script(body, &handler, "body onload", None, None);
         }
         self.realm
             .navigation_milestone("loadEventStart", std::time::Instant::now());
-        self.realm.dispatch_listeners(ObjectId(0), "load", false);
+        self.realm.dispatch_listeners(ObjectId::GLOBAL, "load", false);
         self.realm
             .navigation_milestone("loadEventEnd", std::time::Instant::now());
         self.realm.run_inserted_scripts(loader);
@@ -1358,8 +1409,8 @@ impl ScriptPage {
             && self.realm.worker_delay().is_none()
             && !self
                 .realm
-                .has_event_subscription(ObjectId(0), "beforeunload")
-            && !self.realm.has_event_subscription(ObjectId(0), "unload")
+                .has_event_subscription(ObjectId::GLOBAL, "beforeunload")
+            && !self.realm.has_event_subscription(ObjectId::GLOBAL, "unload")
             && !self.has_pending_window_tasks()
     }
 
@@ -1392,9 +1443,15 @@ impl ScriptPage {
         self.realm.window_task_pending()
     }
 
+    /// Adjust this page's callback cap without extending the overall task deadline.
+    pub fn set_callback_budget(&mut self, duration: std::time::Duration) {
+        self.realm.callback_budget = duration.min(std::time::Duration::from_secs(10));
+    }
+
     pub fn next_timer_delay(&self) -> Option<std::time::Duration> {
         (self.realm.pending_intersection_notifications()
             || self.realm.window_task_pending()
+            || self.realm.dom.as_ref().unwrap().has_scroll_events()
             || !self.realm.dom.as_ref().unwrap().image_events.is_empty())
         .then_some(std::time::Duration::ZERO)
         .into_iter()
@@ -1407,6 +1464,7 @@ impl ScriptPage {
 
     pub fn poll_timer(&mut self) -> bool {
         let window_changed = self.realm.poll_window_task();
+        let scroll_changed = self.realm.poll_scroll_event();
         let image_changed = self.realm.poll_image_event();
         let intersections_changed = self.realm.notify_intersection_observers();
         let page_changed = self.realm.poll_timer();
@@ -1417,6 +1475,7 @@ impl ScriptPage {
             .borrow_mut()
             .poll_timer(self.realm.dom.as_mut().unwrap());
         window_changed
+            || scroll_changed
             || image_changed
             || intersections_changed
             || page_changed
@@ -1543,6 +1602,19 @@ impl ScriptPage {
         scale: f64,
         transparent_canvas: bool,
     ) -> (crate::layout::LayoutPage, bool) {
+        let (mut layout, retry) = self.layout_before_scroll(viewport, resources, measure, scale, transparent_canvas);
+        self.apply_element_scroll(&mut layout);
+        (layout, retry)
+    }
+
+    fn layout_before_scroll(
+        &mut self,
+        viewport: Viewport,
+        resources: &Resources,
+        measure: &mut impl crate::layout::TextMeasurer,
+        scale: f64,
+        transparent_canvas: bool,
+    ) -> (crate::layout::LayoutPage, bool) {
         use resize_observer::Broadcast;
         let layout = |page: &Self, measure: &mut _| {
             page.layout_for_paint(viewport, resources, measure, transparent_canvas)
@@ -1622,6 +1694,7 @@ impl ScriptPage {
     }
 
     pub fn take_output(&mut self) -> Vec<String> {
+        self.realm.print_profile("page tasks");
         self.realm.take_output()
     }
 
@@ -2087,6 +2160,21 @@ fn classic_javascript(media: Option<&str>) -> bool {
 }
 
 impl Realm {
+    fn print_profile(&mut self, label: &str) {
+        if let Some(profile) = self.profile.as_mut() && !profile.is_empty() {
+            let total: u32 = profile.values().sum();
+            let mut rows: Vec<_> = profile.drain().collect();
+            rows.sort_by(|left, right| right.1.cmp(&left.1));
+            eprintln!("KAZE_PROFILE {} samples for {}", total, label);
+            for ((name, offset), count) in rows.into_iter().take(12) {
+                eprintln!(
+                    "KAZE_PROFILE   {count:5} {:>5.1}% {name}@{offset}",
+                    count as f64 * 100.0 / total.max(1) as f64
+                );
+            }
+        }
+    }
+
     pub(super) fn set_document_location(&mut self, url: &url::Url) {
         if let Some(dom) = &mut self.dom {
             dom.location.clone_from(url);
@@ -2098,12 +2186,77 @@ impl Realm {
         self.update_storage_source(Arc::from(url.as_str()));
     }
 
+    fn install_body_error_handler(&mut self) {
+        let dom = self.dom.as_mut().unwrap();
+        if dom.body_error_checked {
+            return;
+        }
+        let Some((_, body)) = dom.document.walk(Document::ROOT)
+            .find(|(_, node)| forms::is_html(node, "body")) else { return; };
+        dom.body_error_checked = true;
+        let Some(source) = body.attribute("onerror") else { return; };
+        if source.len() > self.limits.source_bytes || !self.script_policy.allows_inline(source, None, true) {
+            return;
+        }
+        // The legacy Window error handler receives five arguments.
+        let handler = match super::parser::parse_dynamic_function(
+            "event,source,lineno,colno,error", source,
+        ) {
+            Ok(function) => self.function_object(super::Closure {
+                function, scope: self.intrinsics.scope,
+            }),
+            Err(_) => Ok(Value::Null),
+        };
+        let result = handler.and_then(|handler| self.assign_property(ObjectId::GLOBAL, "onerror".into(), handler));
+        if let Err(fault) = result {
+            let error = self.public_error(fault);
+            self.dom.as_mut().unwrap().errors.push(error);
+        }
+    }
+
+    pub(super) fn report_page_result(
+        &mut self,
+        result: RuntimeResult<Value>,
+        script_url: Option<url::Url>,
+    ) -> Result<Value, Error> {
+        // Report the original thrown value before converting it to console text.
+        // The final response URL matters when a classic script was redirected.
+        match result {
+            Ok(value) => Ok(value),
+            Err(fault) => {
+                let error = self.public_error(fault.clone());
+                let location = &self.dom.as_ref().unwrap().location;
+                let muted = script_url.as_ref().is_some_and(|url| {
+                    url.scheme() != "data" && url.origin() != location.origin()
+                });
+                let url = script_url.unwrap_or_else(|| location.clone());
+                let report = if error.kind == ErrorKind::Limit
+                    || !self.has_event_subscription(ObjectId::GLOBAL, "error")
+                {
+                    Ok(true)
+                } else if muted {
+                    self.dispatch_script_error(Value::Null, "Script error.", "")
+                } else {
+                    self.rejection_reason(fault).and_then(|value| {
+                        self.dispatch_script_error(value, &format!("Uncaught {error}"), url.as_str())
+                    })
+                };
+                match report {
+                    Ok(false) => Ok(Value::Undefined),
+                    Ok(true) => Err(error),
+                    Err(fault) => Err(self.public_error(fault)),
+                }
+            }
+        }
+    }
+
     fn evaluate_page_script(
         &mut self,
         script: NodeId,
         source: &str,
         label: &str,
         task: Option<ParseTask>,
+        script_url: Option<url::Url>,
     ) {
         if self.allocation_profile.is_some() {
             eprintln!("{label}, allocated {}", self.allocations);
@@ -2114,10 +2267,11 @@ impl Realm {
             eprintln!("KAZE_SCRIPT {} {} {}", source.len(), path, label);
         }
         let previous = self.dom.as_mut().unwrap().current_script.replace(script);
+        self.install_body_error_handler();
         self.reset_budget();
         crate::console_log::event("script", format_args!("start {} bytes", source.len()));
         let started = std::time::Instant::now();
-        let result = self.evaluate_parsed(source, || {
+        let result = self.execute_parsed(source, || {
             task.and_then(ParseTask::finish)
                 .unwrap_or_else(|| super::parser::parse(source))
         });
@@ -2137,19 +2291,9 @@ impl Realm {
                 label
             );
         }
-        if let Some(profile) = self.profile.as_mut() {
-            let total: u32 = profile.values().sum();
-            let mut rows: Vec<_> = profile.drain().collect();
-            rows.sort_by(|left, right| right.1.cmp(&left.1));
-            eprintln!("KAZE_PROFILE {} samples for {}", total, label);
-            for ((name, offset), count) in rows.into_iter().take(12) {
-                eprintln!(
-                    "KAZE_PROFILE   {count:5} {:>5.1}% {name}@{offset}",
-                    count as f64 * 100.0 / total.max(1) as f64
-                );
-            }
-        }
+        self.print_profile(label);
         self.dom.as_mut().unwrap().current_script = previous;
+        let result = self.report_page_result(result, script_url);
         if let Err(mut error) = self.complete_evaluation(result) {
             if std::env::var_os("KAZE_TRACE").is_some() {
                 if let Some(offset) = error.offset {
@@ -2277,17 +2421,18 @@ impl Realm {
             let source = match src {
                 Some(src) if !src.trim().is_empty() => {
                     loader.script(&dom.document, src, &self.script_policy, &attributes)
+                        .map(|(text, url)| (text, Some(url)))
                 }
                 Some(_) => None,
-                None => Some(dom.document.text_content(id)),
+                None => Some((dom.document.text_content(id), None)),
             };
             self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
-            if let Some(source) = &source {
+            if let Some((source, url)) = &source {
                 let label = label.as_ref().map_or_else(
                     || "dynamically inserted script".to_owned(),
                     |name| format!("dynamically inserted script {name:?}"),
                 );
-                self.evaluate_page_script(id, source, &label, None);
+                self.evaluate_page_script(id, source, &label, None, url.clone());
             } else if self.charge(1).is_err() {
                 break;
             }
@@ -2476,13 +2621,13 @@ impl Realm {
         self.install_navigator(user_agent, preferences);
         let root = self.builtin(ObjectKind::DomNode(Document::ROOT));
         self.define_global("document", root);
-        self.define_global("window", ObjectId(0));
-        self.define_global("self", ObjectId(0));
-        self.define_global("parent", ObjectId(0));
-        self.define_global("top", ObjectId(0));
+        self.define_global("window", ObjectId::GLOBAL);
+        self.define_global("self", ObjectId::GLOBAL);
+        self.define_global("parent", ObjectId::GLOBAL);
+        self.define_global("top", ObjectId::GLOBAL);
         self.install_window_api();
         for name in ["onhashchange", "onpopstate", "onunload"] {
-            let _ = self.set_property(ObjectId(0), name.into(), Value::Null);
+            let _ = self.set_property(ObjectId::GLOBAL, name.into(), Value::Null);
         }
         let location = self.builtin(ObjectKind::Location);
         for (name, method, length) in [
@@ -2593,6 +2738,7 @@ impl Realm {
             DomMethod::CreateAttributeNs,
             DomMethod::CreateEvent,
             DomMethod::CreateTextNode,
+            DomMethod::CreateCdataSection,
             DomMethod::GetAttribute,
             DomMethod::HasAttribute,
             DomMethod::SetAttribute,
@@ -2625,13 +2771,16 @@ impl Realm {
             DomMethod::RequestSubmit,
             DomMethod::GetBoundingClientRect,
             DomMethod::ScrollIntoView,
+            DomMethod::Scroll,
+            DomMethod::ScrollTo,
+            DomMethod::ScrollBy,
             DomMethod::ElementFromPoint,
             DomMethod::Animate,
             DomMethod::GetAnimations,
         ];
         for method in all {
             let arity = match method {
-                DomMethod::Animate | DomMethod::SetCustomValidity => 1,
+                DomMethod::Animate | DomMethod::SetCustomValidity | DomMethod::CreateCdataSection => 1,
                 DomMethod::GetElementsByTagNameNs
                 | DomMethod::CreateProcessingInstruction
                 | DomMethod::IsSameNode
@@ -2687,6 +2836,8 @@ impl Realm {
             None,
             true,
         );
+        let all = self.function_builtin("get all", 0, Native::DocumentAll);
+        self.define_accessor(document_prototype, "all", Value::Object(all), None, true);
         let images = self.function_builtin("get images", 0, Native::DocumentImages);
         self.define_accessor(
             document_prototype,
@@ -2743,14 +2894,16 @@ impl Realm {
         }
         let node_list_prototype = self.builtin(ObjectKind::Ordinary);
         let html_collection_prototype = self.builtin(ObjectKind::Ordinary);
+        let all_prototype = self.builtin(ObjectKind::Ordinary);
         let named_node_map_prototype = self.builtin(ObjectKind::Ordinary);
-        let array = self.array_prototype.unwrap();
+        let array = self.intrinsics.array_prototype.unwrap();
         let Some(Value::Object(values)) = self.own_property(array, &"values".into()) else {
             unreachable!("array iterator installed before the DOM");
         };
         for (name, prototype) in [
             ("NodeList", node_list_prototype),
             ("HTMLCollection", html_collection_prototype),
+            ("HTMLAllCollection", all_prototype),
             ("NamedNodeMap", named_node_map_prototype),
         ] {
             let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
@@ -2759,6 +2912,10 @@ impl Realm {
             self.install_iterator_alias(prototype, values);
         }
         self.dom_interface_tag(named_node_map_prototype, "NamedNodeMap");
+        self.dom_interface_tag(all_prototype, "HTMLAllCollection");
+        for name in ["item", "namedItem"] {
+            self.install_builtin_method(all_prototype, name, methods[name].1);
+        }
         for name in ["keys", "values", "entries", "forEach"] {
             let Some(Value::Object(method)) = self.own_property(array, &name.into()) else {
                 unreachable!("array method installed before the DOM");
@@ -3051,7 +3208,7 @@ impl Realm {
                 );
             }
         }
-        for prototype in [document_prototype, ObjectId(0)] {
+        for prototype in [document_prototype, ObjectId::GLOBAL] {
             for name in ["onbeforeinput", "oninput", "onchange"] {
                 self.objects[prototype.0]
                     .properties
@@ -3245,6 +3402,8 @@ impl Realm {
             canvas_contexts: HashMap::new(),
             webgl_contexts: HashMap::new(),
             geometry: None,
+            measurement: None,
+            scroll: Default::default(),
             style_snapshot: std::cell::RefCell::new(None),
             resize_interfaces,
             resize_observers: Default::default(),
@@ -3271,6 +3430,9 @@ impl Realm {
             element_prototype,
             html_element_prototype,
             text_prototype,
+            cdata_prototype,
+            cdata_sections: HashSet::new(),
+            xml_documents: HashSet::new(),
             comment_prototype,
             doctype_prototype,
             instruction_prototype,
@@ -3278,6 +3440,7 @@ impl Realm {
             svg_element_prototype,
             node_list_prototype,
             html_collection_prototype,
+            all_prototype,
             named_node_map_prototype,
             input_prototype,
             iframe_prototype,
@@ -3308,6 +3471,7 @@ impl Realm {
             extension_install_callbacks: None,
             collections: HashMap::new(),
             image_collections: HashMap::new(),
+            all_collections: HashMap::new(),
             option_collections: HashMap::new(),
             form_collections: HashMap::new(),
             file_lists: HashMap::new(),
@@ -3321,6 +3485,7 @@ impl Realm {
             errors: ConsoleErrors::default(),
             script_steps: self.limits.steps,
             write_buffer: None,
+            body_error_checked: false,
             written_bytes: 0,
             inserted_scripts: HashSet::new(),
             deferred_external_scripts: false,
@@ -3402,6 +3567,7 @@ impl Realm {
                 ..
             } => dom.svg_element_prototype,
             NodeKind::Element { .. } => dom.element_prototype,
+            NodeKind::Text(_) if dom.cdata_sections.contains(&node) => dom.cdata_prototype,
             NodeKind::Text(_) => dom.text_prototype,
             NodeKind::Comment(_) => dom.comment_prototype,
             NodeKind::Doctype { .. } => dom.doctype_prototype,
@@ -3689,6 +3855,12 @@ impl Realm {
                         .map_or_else(|_| src.into(), |url| url.as_str().into()),
                 )
             }
+            "name" if document_all::reflects_name(entry) => {
+                Value::String(entry.attribute("name").unwrap_or_default().into())
+            }
+            "content" if forms::is_html(entry, "meta") => {
+                Value::String(entry.attribute("content").unwrap_or_default().into())
+            }
             "srcdoc" | "name" if forms::is_html(entry, "iframe") => {
                 Value::String(entry.attribute(name.as_str()).unwrap_or("").into())
             }
@@ -3736,6 +3908,7 @@ impl Realm {
             }
             "nodeType" => Value::Number(match &entry.kind {
                 NodeKind::Element { .. } => 1.0,
+                NodeKind::Text(_) if dom.cdata_sections.contains(&node) => 4.0,
                 NodeKind::Text(_) => 3.0,
                 NodeKind::ProcessingInstruction { .. } => 7.0,
                 NodeKind::Comment(_) => 8.0,
@@ -3760,12 +3933,18 @@ impl Realm {
             "nodeName" => Value::String(match &entry.kind {
                 NodeKind::Document => "#document".into(),
                 NodeKind::Fragment => "#document-fragment".into(),
+                NodeKind::Text(_) if dom.cdata_sections.contains(&node) => "#cdata-section".into(),
                 NodeKind::Text(_) => "#text".into(),
                 NodeKind::Comment(_) => "#comment".into(),
                 NodeKind::Doctype { name, .. } => name.as_str().into(),
                 NodeKind::ProcessingInstruction { target, .. } => target.as_str().into(),
                 NodeKind::Element { .. } => return self.dom_get(id, node, &"tagName".into()),
             }),
+            "scrollTop" | "scrollLeft" if element => {
+                let position = self.element_scroll_position(node)?;
+                Value::Number(position[usize::from(name == "scrollTop")])
+            }
+            "scrollingElement" if is_document => return self.dom_value(dom.document.document_element(node)),
             "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" | "scrollWidth"
             | "scrollHeight" | "clientLeft" | "clientTop"
                 if element =>
@@ -3824,8 +4003,16 @@ impl Realm {
                 )
             }
             "id" if element => Value::String(entry.attribute("id").unwrap_or("").into()),
-            "dir" if entry.namespace() == Some(Namespace::Html) && element => {
-                let value = entry.attribute("dir").unwrap_or("");
+            "dir" if is_document || entry.namespace() == Some(Namespace::Html) => {
+                let target = if is_document {
+                    dom.document
+                        .document_element(node)
+                        .map(|id| dom.document.node(id))
+                        .filter(|n| forms::is_html(n, "html"))
+                } else {
+                    Some(entry)
+                };
+                let value = target.and_then(|n| n.attribute("dir")).unwrap_or("");
                 let direction = ["ltr", "rtl", "auto"]
                     .into_iter()
                     .find(|direction| direction.eq_ignore_ascii_case(value))
@@ -4107,6 +4294,19 @@ impl Realm {
                 let document = &self.dom.as_ref().unwrap().document;
                 Value::String(serialize_html(document, node, true).as_str().into())
             }
+            "innerText" if entry.namespace() == Some(Namespace::Html) => {
+                self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 32)?;
+                let document = &self.dom.as_ref().unwrap().document;
+                let mut text = String::new();
+                for (child, entry) in document.walk(node) {
+                    match &entry.kind {
+                        NodeKind::Text(value) => text.push_str(value),
+                        _ if child != node && entry.name() == Some("br") => text.push('\n'),
+                        _ => {}
+                    }
+                }
+                Value::String(text.as_str().into())
+            }
             "textContent" => match &entry.kind {
                 NodeKind::Document | NodeKind::Doctype { .. } => Value::Null,
                 NodeKind::Comment(text) | NodeKind::ProcessingInstruction { data: text, .. } => {
@@ -4165,43 +4365,16 @@ impl Realm {
                         .count() as f64,
                 ));
             }
-            "nextElementSibling" | "previousElementSibling" => {
-                let sibling = dom.document.dom_parent(node).and_then(|parent| {
-                    let nodes = dom.document.dom_children(parent);
-                    let index = nodes.iter().position(|&child| child == node)?;
-                    let forward = name == "nextElementSibling";
-                    let mut cursor = index;
-                    while let Some(next) = if forward {
-                        nodes.get(cursor + 1).copied()
-                    } else {
-                        cursor
-                            .checked_sub(1)
-                            .and_then(|index| nodes.get(index).copied())
-                    } {
-                        if Self::is_element_node(&dom.document, next) {
-                            return Some(next);
-                        }
-                        cursor = if forward {
-                            cursor + 1
-                        } else {
-                            cursor.checked_sub(1)?
-                        };
-                    }
-                    None
-                });
-                return self.dom_value(sibling);
-            }
-            "nextSibling" | "previousSibling" => {
-                let sibling = dom.document.dom_parent(node).and_then(|parent| {
-                    let nodes = dom.document.dom_children(parent);
-                    let index = nodes.iter().position(|&child| child == node)?;
-                    let index = if name == "nextSibling" {
-                        index + 1
-                    } else {
-                        index.checked_sub(1)?
-                    };
-                    nodes.get(index).copied()
-                });
+            "nextElementSibling" | "previousElementSibling" | "nextSibling" | "previousSibling" => {
+                let (before, after) = dom.document.sibling_slices(node);
+                let element = |id: &&NodeId| Self::is_element_node(&dom.document, **id);
+                let sibling = match name.as_str() {
+                    "nextSibling" => after.first(),
+                    "previousSibling" => before.last(),
+                    "nextElementSibling" => after.iter().find(element),
+                    _ => before.iter().rev().find(element),
+                }
+                .copied();
                 return self.dom_value(sibling);
             }
             "children" | "childNodes" => {
@@ -4367,7 +4540,7 @@ impl Realm {
             "location" if node == Document::ROOT => Value::Object(dom.location_object),
             "defaultView" if is_document => {
                 if node == Document::ROOT {
-                    Value::Object(ObjectId(0))
+                    Value::Object(ObjectId::GLOBAL)
                 } else {
                     self.blank_frame_view(id)
                 }
@@ -4466,7 +4639,7 @@ impl Realm {
             && let ObjectKind::DomAttribute(node) = &object.kind
             && std::sync::Arc::ptr_eq(&node.state, &state)
         {
-            return Ok(Value::Object(ObjectId(existing)));
+            return Ok(Value::Object(ObjectId::new(existing)));
         }
         let node = AttributeNode {
             attribute,
@@ -4574,16 +4747,25 @@ impl Realm {
             let (node, _) = self.dom_collection_lookup(id, Some(index as usize))?;
             return node.map(|node| self.dom_value(Some(node))).transpose();
         }
+        if id.is_html_dda() && let Some(name) = key.as_string()
+            && self.own_property(id, key).is_none()
+            && self.object_property(self.dom.as_ref().unwrap().all_prototype, key).is_none()
+        {
+            let value = self.all_named(id, &name.to_string_lossy())?;
+            return Ok((value != Value::Null).then_some(value));
+        }
         Ok(None)
     }
 
     fn new_dom_collection(&mut self, collection: Collection) -> RuntimeResult<ObjectId> {
         let dom = self.dom.as_ref().unwrap();
         let prototype = match collection {
+            Collection::All(_) => dom.all_prototype,
             Collection::Static(_) | Collection::Children(_, false) | Collection::Name(..) => {
                 dom.node_list_prototype
             }
             Collection::Tag(..)
+            | Collection::AllNamed(..)
             | Collection::TagNs { .. }
             | Collection::Named(_)
             | Collection::Images(_)
@@ -4727,6 +4909,9 @@ impl Realm {
             let (node, _) = self.dom_collection_lookup(id, Some(index as usize))?;
             return Ok(node.is_some());
         }
+        if id.is_html_dda() {
+            return Ok(self.dom_collection_property(id, key)?.is_some());
+        }
         Ok(false)
     }
 
@@ -4784,8 +4969,10 @@ impl Realm {
             Collection::Children(_, false) => 1,
             Collection::Children(root, true) => 1 + document.dom_children(*root).len(),
             Collection::Tag(..)
+            | Collection::AllNamed(..)
             | Collection::TagNs { .. }
             | Collection::Images(_)
+            | Collection::All(_)
             | Collection::Name(..)
             | Collection::FormControls(_) => document.node_count(),
             Collection::Static(_)
@@ -4846,6 +5033,15 @@ impl Realm {
                 } else {
                     (None, nodes.count())
                 }
+            }
+            Collection::All(root) | Collection::AllNamed(root, _) => {
+                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
+                    node.name()?;
+                    if let Collection::AllNamed(_, name) = collection
+                        && !document_all::matches(node, name) { return None; }
+                    Some(id)
+                });
+                if let Some(i) = index { (nodes.nth(i), 0) } else { (None, nodes.count()) }
             }
             Collection::Images(root) => {
                 let mut nodes = doc
@@ -5012,6 +5208,12 @@ impl Realm {
             .name()
             .is_some();
         match name.as_str() {
+            "scrollTop" | "scrollLeft" if element => {
+                let number = self.as_number(value)?;
+                let mut position = self.element_scroll_position(node)?;
+                position[usize::from(name == "scrollTop")] = if number.is_finite() { number } else { 0.0 };
+                return self.move_element_scroll(node, position);
+            }
             "srcObject"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "video")
                     || forms::is_html(self.dom.as_ref().unwrap().document.node(node), "audio") =>
@@ -5040,11 +5242,12 @@ impl Realm {
             "baseURI" => {}
             "contentWindow" | "contentDocument"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") => {}
-            "src" | "srcdoc" | "name"
+            "src" | "srcdoc" | "name" | "content"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
-                    forms::is_html(entry, "iframe")
-                        || (name == "name" && forms::is_html(entry, "form"))
+                    (name != "content" && forms::is_html(entry, "iframe"))
+                        || (name == "name" && document_all::reflects_name(entry))
+                        || (name == "content" && forms::is_html(entry, "meta"))
                 } =>
             {
                 let text = self.as_string(value)?.to_string_lossy();
@@ -5314,6 +5517,27 @@ impl Realm {
                 self.dom.as_mut().unwrap().document.replace_text(node, text);
             }
             "nodeValue" => {}
+            "innerText"
+                if self.dom.as_ref().unwrap().document.node(node).namespace()
+                    == Some(Namespace::Html) =>
+            {
+                let text = if value == Value::Null {
+                    String::new()
+                } else {
+                    self.as_string(value)?.to_string_lossy()
+                };
+                self.charge(1 + text.len() / 16)?;
+                self.allocate()?;
+                for _ in text.matches(['\r', '\n']) {
+                    self.allocate()?;
+                    self.allocate()?;
+                }
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .replace_inner_text(node, text);
+            }
             "textContent"
                 if !matches!(
                     self.dom.as_ref().unwrap().document.node(node).kind,
@@ -5327,6 +5551,22 @@ impl Realm {
                 };
                 self.allocate()?;
                 self.dom.as_mut().unwrap().document.replace_text(node, text);
+            }
+            "dir"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document
+                ) =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                let doc = &self.dom.as_ref().unwrap().document;
+                if let Some(root) = doc
+                    .document_element(node)
+                    .filter(|&id| forms::is_html(doc.node(id), "html"))
+                {
+                    self.allocate()?;
+                    self.set_dom_attribute(root, name, Some(text));
+                }
             }
             "dir"
                 if element
@@ -5506,6 +5746,9 @@ impl Realm {
             };
             if !matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_)) {
                 return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
+            }
+            if id.is_html_dda() {
+                return self.all_item(id, arguments.first().cloned(), matches!(method, DomMethod::CollectionNamedItem));
             }
             if arguments.is_empty() {
                 return Err(Error::new(ErrorKind::Type, "an index or name is required").into());
@@ -5952,6 +6195,28 @@ impl Realm {
                     state,
                 )
             }
+            DomMethod::CreateCdataSection => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "CDATA data is required").into());
+                }
+                let data = self.as_string(arg(0))?.to_string_lossy();
+                let dom = self.dom.as_ref().unwrap();
+                if !(dom.xml_documents.contains(&node)
+                    || node == Document::ROOT && !dom.document.is_html())
+                {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "NotSupportedError".into(), "HTML documents do not support CDATA".into(),
+                    )?));
+                }
+                if data.contains("]]>") {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "InvalidCharacterError".into(), "CDATA contains the closing delimiter".into(),
+                    )?));
+                }
+                let section = self.create_dom_node(NodeKind::Text(data), node)?;
+                self.dom.as_mut().unwrap().cdata_sections.insert(section);
+                self.dom_value(Some(section))
+            }
             DomMethod::CreateElement
             | DomMethod::CreateElementNs
             | DomMethod::CreateTextNode
@@ -6065,6 +6330,16 @@ impl Realm {
                 }
                 let dom = self.dom.as_mut().unwrap();
                 let clone = dom.document.clone_dom(node, deep, &mut dom.forms);
+                if dom.xml_documents.contains(&node) {
+                    dom.xml_documents.insert(clone);
+                }
+                if !dom.cdata_sections.is_empty() {
+                    for ((source, _), (copy, _)) in dom.document.walk(node).zip(dom.document.walk(clone)) {
+                        if dom.cdata_sections.contains(&source) {
+                            dom.cdata_sections.insert(copy);
+                        }
+                    }
+                }
                 self.upgrade_custom_element_subtree(clone, None)?;
                 self.dom_value(Some(clone))
             }
@@ -6210,7 +6485,7 @@ impl Realm {
                 Ok(Value::Boolean(!attributes.is_empty()))
             }
             DomMethod::GetClientRects => {
-                let rect = self.node_geometry(node)?.border;
+                let rect = self.client_rect(node)?;
                 let list = self.layout_rect_value(rect, false)?;
                 self.array_values(std::iter::once(list))
             }
@@ -6466,10 +6741,16 @@ impl Realm {
                 Ok(Value::Undefined)
             }
             DomMethod::GetBoundingClientRect => {
-                let rect = self.node_geometry(node)?.border;
+                let rect = self.client_rect(node)?;
                 self.layout_rect_value(rect, false)
             }
             DomMethod::ScrollIntoView => Ok(Value::Undefined),
+            DomMethod::Scroll | DomMethod::ScrollTo | DomMethod::ScrollBy => {
+                let current = self.element_scroll_position(node)?;
+                let next = self.scroll_arguments(current, !matches!(method, DomMethod::ScrollBy), &arguments)?;
+                self.move_element_scroll(node, next)?;
+                Ok(Value::Undefined)
+            }
             DomMethod::Animate => {
                 return self.animation_native(animation::Method::Animate, receiver, arguments);
             }
@@ -6584,7 +6865,7 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         let kind = match method {
-            DomMethod::Document => NodeKind::Document,
+            DomMethod::Document => return self.create_xml_document(Vec::new()),
             DomMethod::DocumentFragment => NodeKind::Fragment,
             _ => return Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
         };
@@ -6872,6 +7153,7 @@ impl Realm {
             _ => None,
         };
         let document = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
+        self.dom.as_mut().unwrap().xml_documents.insert(document);
         if let Some(doctype) = doctype {
             self.dom.as_mut().unwrap().document.detach(doctype);
             let result = self.dom.as_mut().unwrap().document.insert_dom(
@@ -6881,7 +7163,7 @@ impl Realm {
             );
             self.dom_tree_result(result)?;
         }
-        let Some(qualified) = qualified else {
+        let Some(qualified) = qualified.filter(|name| !name.is_empty()) else {
             return self.dom_value(Some(document));
         };
         if !valid_name(&qualified) {
@@ -7116,7 +7398,7 @@ impl Realm {
         self.set_document_location(&url);
         self.record_fragment_entry(url.clone());
         self.dispatch_event_with(
-            ObjectId(0),
+            ObjectId::GLOBAL,
             "hashchange",
             false,
             None,
@@ -7389,6 +7671,18 @@ impl Realm {
                 return self.dom_tree_result(Err(TreeError::Hierarchy));
             }
         }
+        // A fragment is emptied by insert_dom. Snapshot candidates first,
+        // then run post-connection steps after every sibling is in the tree.
+        let scripts = if let Some(root) = node
+            && !dom.inserted_scripts.is_empty()
+            && dom.tree_root(parent, false) == Document::ROOT
+        {
+            document.walk(root)
+                .filter_map(|(id, _)| dom.inserted_scripts.contains(&id).then_some(id))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let moving = node.map_or(0, |id| document.dom_children(id).len());
         self.charge(1 + (document.dom_children(parent).len() + moving) / 8)?;
         let result = self
@@ -7397,7 +7691,44 @@ impl Realm {
             .unwrap()
             .document
             .insert_dom(parent, node, position);
-        self.dom_tree_result(result)
+        self.dom_tree_result(result)?;
+        for script in scripts {
+            self.run_connected_inline_script(script)?;
+        }
+        Ok(())
+    }
+
+    fn run_connected_inline_script(&mut self, script: NodeId) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        let node = dom.document.node(script);
+        // Earlier scripts can remove, move or change a later candidate.
+        if !dom.inserted_scripts.contains(&script)
+            || dom.tree_root(script, false) != Document::ROOT
+            || node.attribute("src").is_some()
+            || node.attribute("nomodule").is_some()
+            || !classic_javascript(node.attribute("type"))
+        {
+            return Ok(());
+        }
+        let source = dom.document.text_content(script);
+        if source.is_empty() {
+            return Ok(());
+        }
+        dom.inserted_scripts.remove(&script);
+        if !self.script_policy.allows_inline(&source, node.attribute("nonce"), false) {
+            return Ok(());
+        }
+        // Nested scripts share the caller's watchdog and microtask checkpoint.
+        let previous = dom.current_script.replace(script);
+        let result = self.execute_parsed(&source, || super::parser::parse(&source));
+        self.dom.as_mut().unwrap().current_script = previous;
+        if let Err(error) = self.report_page_result(result, None) {
+            if error.kind == ErrorKind::Limit {
+                return Err(error.into());
+            }
+            self.dom.as_mut().unwrap().errors.push(error);
+        }
+        Ok(())
     }
 
     fn dom_insert_variadic(
@@ -7485,7 +7816,7 @@ impl Realm {
         area: ObjectId,
         change: &crate::browser::storage::Change,
     ) -> bool {
-        let window = ObjectId(0);
+        let window = ObjectId::GLOBAL;
         if !self.has_event_subscription(window, "storage") {
             return false;
         }
@@ -7750,7 +8081,7 @@ mod tests {
                 src: &str,
                 _: &ScriptPolicy,
                 _: &ScriptAttributes,
-            ) -> Option<String> {
+            ) -> Option<(String, url::Url)> {
                 let body = match src {
                     "first.js" => {
                         "order.push(document.currentScript.id); Promise.resolve().then(()=>order.push('job'));"
@@ -7759,7 +8090,7 @@ mod tests {
                     "last.js" => "order.push(document.currentScript.id);",
                     _ => return None,
                 };
-                Some(format!("{}{}", " ".repeat(40 * 1024), body))
+                Some((format!("{}{}", " ".repeat(40 * 1024), body), url::Url::parse("https://example.org/").unwrap()))
             }
         }
         let mut page = ScriptPage::parse_with_loader(

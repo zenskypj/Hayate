@@ -533,6 +533,10 @@ impl Page {
             }
         }
     }
+    pub(crate) fn element_scroll(&self, node: NodeId) -> [f64; 2] {
+        self.document.element_scroll(node)
+    }
+
     pub fn document(&self) -> &Document {
         self.document.document()
     }
@@ -1783,9 +1787,37 @@ impl ParserResources for PageResources<'_, '_> {
         src: &str,
         policy: &ScriptPolicy,
         attributes: &ScriptAttributes,
-    ) -> Option<String> {
+    ) -> Option<(String, Url)> {
         let base = document_base(document, self.url);
-        let address = resource_address(&base, src)?;
+        let address = base.join(src).ok()?;
+        if address.scheme() == "data" {
+            // Local classic scripts still consume the document request budget
+            // and must satisfy CSP, MIME and integrity checks before execution.
+            if address.as_str().len() > 64 * 1024 * 1024
+                || self.loading.cancel.load(Ordering::Relaxed)
+                || Instant::now() >= self.loading.deadline
+                || !policy.allows_external(self.url, &address, attributes)
+            {
+                return None;
+            }
+            self.loading.requests_left
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+                .ok()?;
+            let data = data_url::DataUrl::process(address.as_str()).ok()?;
+            let media = Media::parse(&data.mime_type().to_string());
+            if !javascript_mime(&media.mime) {
+                return None;
+            }
+            let (bytes, _) = data.decode_to_vec().ok()?;
+            if !script_policy::integrity_matches(attributes.integrity.as_deref(), &bytes) {
+                return None;
+            }
+            return Some((media.text(&bytes, self.encoding).into_owned(), address));
+        }
+        let address = validate(address).ok()?;
+        if !matches!(address.scheme(), "http" | "https") {
+            return None;
+        }
         let response = self
             .loading
             .fetch_script(address, Kind::Script, self.url, policy, attributes)
@@ -1796,12 +1828,13 @@ impl ParserResources for PageResources<'_, '_> {
         {
             return None;
         }
-        Some(
+        Some((
             response
                 .media
                 .text(&response.data, self.encoding)
                 .into_owned(),
-        )
+            response.url,
+        ))
     }
 
     fn module_base(&self, document: &Document) -> Url {
@@ -1823,6 +1856,51 @@ impl ParserResources for PageResources<'_, '_> {
         attributes: &ScriptAttributes,
     ) -> bool {
         policy.allows_external(self.url, url, attributes)
+    }
+
+    fn module_data(
+        &mut self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+        kind: &str,
+    ) -> Result<(Url, Vec<u8>, ScriptDigests), String> {
+        let response = self
+            .loading
+            .fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
+            .map_err(|error| error.to_string())?;
+        let mime = response.media.mime.as_str();
+        let accepted = match kind {
+            "json" => matches!(mime, "application/json" | "text/json") || mime.ends_with("+json"),
+            "text" | "bytes" => true,
+            _ => false,
+        };
+        if !(200..300).contains(&response.status) || !accepted {
+            return Err(format!(
+                "expected a {kind} module, received HTTP {} ({mime})", response.status
+            ));
+        }
+        Ok((
+            response.url,
+            response.data.to_vec(),
+            ScriptDigests::new(&response.data),
+        ))
+    }
+
+    fn module_source(
+        &mut self, url: &Url, policy: &ScriptPolicy, attributes: &ScriptAttributes,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let response = self.loading.fetch_script(url.clone(), Kind::Module, self.url, policy, attributes)
+            .map_err(|error| error.to_string())?;
+        if (200..300).contains(&response.status) {
+            if response.media.mime == "application/wasm" {
+                return Ok(Some(response.data.to_vec()));
+            }
+            if javascript_mime(&response.media.mime) {
+                return Ok(None);
+            }
+        }
+        Err(format!("expected a module, received HTTP {} ({})", response.status, response.media.mime))
     }
 
     fn module(
@@ -3153,6 +3231,29 @@ mod loading_tests {
             crate::js::Value::String("complete:ready,script,load".into()),
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn classic_data_scripts_require_allowed_source_mime_and_integrity() {
+        use std::{io::Write, net::TcpListener};
+
+        for (policy, expected) in [("data:", "loaded"), ("'self'", "initial")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.read(&mut [0; 4096]).unwrap();
+                let body = r#"<!doctype html><title>initial</title>
+                    <script src="data:text/javascript,document.title='loaded'"></script>
+                    <script src="data:text/plain,document.title='wrong-mime'"></script>
+                    <script integrity="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                        src="data:text/javascript,document.title='wrong-hash'"></script>"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src {policy}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let page = Network::default().load(url, &AtomicBool::new(false)).unwrap();
+            server.join().unwrap();
+            assert_eq!(page.title(), expected);
+        }
     }
 
     #[test]

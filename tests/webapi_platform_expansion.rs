@@ -304,3 +304,223 @@ fn selection_tracks_direction_extends_deletes_and_replaces_ranges() {
     "#,
     );
 }
+
+#[test]
+fn sibling_indexes_are_invalidated_on_tree_changes() {
+    check(
+        r#"
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    box.innerHTML = "<i></i>".repeat(24) + "a<!--x--><b></b>";
+    const b = box.lastChild, prev = b.previousElementSibling;
+    assert(b.matches("i + b") && prev.matches("i:has(+ b)"),"adjacent");
+    assert(b.previousSibling.nodeType === 8 && prev.nextSibling.data === 'a', "all nodes");
+    const span = document.createElement("span");
+    box.insertBefore(span,b);
+    assert(b.previousElementSibling===span && prev.nextElementSibling===span, "insert");
+    assert(!b.matches("i + b") && !prev.matches("i:has(+ b)"),"changed adjacent");
+    box.appendChild(span);
+    assert(b.nextElementSibling===span && b.matches("i + b"),"move");
+    b.remove();
+    assert(b.previousElementSibling===null && prev.nextElementSibling===span, "detach");
+    "#,
+    );
+}
+
+#[test]
+fn html_direction_tracks_text_controls_and_isolation() {
+    check(
+        r#"
+    const box=document.createElement('div');
+    document.body.appendChild(box);
+    document.dir='RTL';
+    assert(document.dir==='rtl' && box.matches(':dir(rtl)'), 'document direction');
+    box.dir='auto'; box.textContent='@123!';
+    assert(box.matches(':dir(ltr)'), 'neutral text defaults to ltr');
+    document.dir='ltr';
+    box.dir='auto';
+    box.innerHTML='<bdi>A</bdi><span dir=ltr>B</span><i>123 א</i>';
+    assert(box.matches(':dir(RTL)') && box.matches(':has(i:dir(rtl))'), 'first strong');
+    box.lastChild.innerText='abc\r\n<br>\n';
+    assert(box.matches(':dir(ltr)') && box.lastChild.innerHTML==='abc<br>&lt;br&gt;<br>', 'literal and breaks');
+    assert(box.lastChild.innerText==='abc\n<br>\n', 'breaks');
+    assert(!box.matches(':dir(auto)') && raises('SyntaxError',()=>box.matches(':dir("ltr")')), 'syntax');
+    box.innerHTML='<input dir=auto>';
+    box.firstChild.value='23 العربية';
+    assert(box.firstChild.matches(':dir(rtl)'), 'live value');
+    "#,
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn webgl_tracks_attachment_lifetime_and_context_ownership() {
+    check(
+        r#"
+    const gl=document.createElement('canvas').getContext('webgl2');
+    const other=document.createElement('canvas').getContext('webgl');
+    const p=gl.createProgram(), v=gl.createShader(gl.VERTEX_SHADER);
+    assert(gl.isShader(v) && gl.isProgram(p) && !other.isProgram(p) && !other.isShader(v), 'owner');
+    gl.attachShader(p,v);
+    gl.attachShader(p,v);
+    assert(gl.getError()===gl.INVALID_OPERATION && gl.getProgramParameter(p,gl.ATTACHED_SHADERS)===1,'duplicate');
+    gl.deleteShader(v);
+    assert(gl.getShaderParameter(v,gl.DELETE_STATUS) && gl.isShader(v),'pending');
+    gl.detachShader(p,v);
+    assert(!gl.isShader(v) && gl.getProgramParameter(p,gl.ATTACHED_SHADERS)===0,'detach');
+    const f=gl.createShader(gl.FRAGMENT_SHADER);
+    gl.attachShader(p,f);
+    gl.deleteShader(f);
+    gl.deleteProgram(p);
+    gl.deleteProgram(p);
+    assert(!gl.isProgram(p) && !gl.isShader(f) && gl.getError()===gl.NO_ERROR, 'delete');
+    "#,
+    );
+}
+
+#[test]
+fn bidi_properties_preserve_valid_values_across_invalid_writes() {
+    check(
+        r#"
+        const node = document.createElement('span');
+        document.body.appendChild(node);
+        node.style.direction = 'rtl';
+        node.style.unicodeBidi = 'isolate-override';
+        node.style.unicodeBidi = 'wrong';
+        const style = getComputedStyle(node);
+        assert(style.unicodeBidi === 'isolate-override', 'override');
+        assert(style.direction === 'rtl', 'direction');
+    "#,
+    );
+}
+
+#[test]
+fn element_scrolling_clamps_preserves_axes_and_coalesces_scroll_events() {
+    let mut page = ScriptPage::parse(r#"<!doctype html><body>
+        <div id="box" style="width:100px;height:80px;overflow:auto">
+            <div id="content" style="width:300px;height:500px">item</div>
+        </div></body>"#, Limits::default());
+    assert_eq!(page.evaluate(r#"
+        var box = document.getElementById("box");
+        var content = document.getElementById("content");
+        var start = content.getBoundingClientRect();
+        var events = 0;
+        box.addEventListener("scroll", function(e){ if (!e.bubbles && e.target === box) events++; });
+        var ok = box.scrollLeft === 0 && box.scrollTop === 0;
+        box.scrollTop = 25.5;
+        box.scrollTo({left: 35});
+        box.scrollBy(5, 4.5);
+        var moved = content.getBoundingClientRect();
+        ok && events === 0 && box.scrollLeft === 40 && box.scrollTop === 30 &&
+           start.left - moved.left === 40 && start.top - moved.top === 30 &&
+           document.scrollingElement === document.documentElement;
+    "#).unwrap(), Value::Boolean(true));
+    assert!(page.poll_timer());
+    assert_eq!(page.evaluate(r#"
+        var count = events;
+        box.scrollTop = 10000;
+        var clamped = box.scrollTop === box.scrollHeight - box.clientHeight;
+        box.scroll(-20, Infinity);
+        count === 1 && clamped && box.scrollLeft === 0 && box.scrollTop === 0;
+    "#).unwrap(), Value::Boolean(true));
+}
+
+#[test]
+fn shadow_layout_distributes_slots_without_leaking_selectors_or_dom_access() {
+    check(
+        r#"
+        const outside = document.createElement("style");
+        outside.textContent = "body {margin:0} .inner {width:400px} .light {height:12px}";
+        document.head.append(outside);
+        const host = document.createElement("div");
+        document.body.append(host);
+        const light = document.createElement("div");
+        light.className = "light";
+        light.setAttribute("slot","main");
+        host.append(light);
+        const root = host.attachShadow({mode:"closed"});
+        root.innerHTML = '<style>:host {display:block;width:240px}.inner {width:50%}.light {height:200px}</style><div class="inner"><slot name="main"><div style="height:20px"></div></slot></div>';
+        const inner = root.querySelector(".inner");
+        assert(host.shadowRoot === null && !document.querySelector(".inner") &&
+            host.firstChild === light && light.parentNode === host, "separate DOM trees");
+        assert(host.clientWidth === 240 && inner.clientWidth === 120, "shadow sizes " + host.clientWidth + " " + inner.clientWidth);
+        assert(getComputedStyle(inner).display === "block" && light.clientHeight === 12 &&
+            host.clientHeight === 12, "distributed child height " + host.clientHeight);
+        light.setAttribute("slot","other");
+        assert(host.clientHeight === 20 && light.clientHeight === 0, "unassigned node and fallback");
+    "#,
+    );
+}
+
+#[test]
+fn mouse_offsets_are_relative_to_the_targets_padding_edge_while_dispatching() {
+    check(
+        r#"
+        const div = document.createElement("div");
+        div.style.cssText = "position:absolute;left:40px;top:20px;border:2px solid black;width:120px;height:80px";
+        document.body.append(div);
+        const mouse = new MouseEvent("mousemove", {clientX:52, clientY:42});
+        let coords;
+        div.addEventListener("mousemove", event => {
+            coords = [event.offsetX, event.offsetY, event.pageX, event.pageY].join();
+        });
+        div.dispatchEvent(mouse);
+        assert(coords === "10,20,52,42", "coordinates " + coords);
+        assert(mouse.offsetX === mouse.pageX && mouse.offsetY === mouse.pageY, "outside dispatch");
+    "#,
+    );
+}
+
+#[test]
+fn document_all_is_falsy_callable_and_live() {
+    check(r#"
+        let all = document.all;
+        assert(all === document.all && all instanceof HTMLAllCollection, "identity");
+        assert(!all && typeof all === "undefined" && all == null && all !== null, "legacy equality");
+        assert((all ?? 9) === all && all(0) === document.documentElement, "access");
+        assert(all() === null && all.item(undefined) === null && all[""] === undefined, "missing");
+        assert(raises("TypeError", () => new all()), "not a constructor");
+        let a = document.createElement("a");
+        let b = document.createElement("img");
+        a.setAttribute("name", "group");
+        b.id = "group";
+        document.body.append(a,b);
+        let group = all.group;
+        assert(group instanceof HTMLCollection && group.length === 2, "named group");
+        a.remove();
+        assert(group.length === 1 && group[0] === b, "live");
+        assert(all("group") === b && all.namedItem("group") === b, "single name");
+        b.id = "0";
+        assert(all[0] === document.documentElement && all.namedItem("0") === b, "numeric name");
+    "#);
+}
+
+#[test]
+fn removing_a_filter_candidate_preserves_the_returned_node() {
+    check(r#"
+        const root = document.createElement("div");
+        const removed = root.appendChild(document.createElement("span"));
+        const after = root.appendChild(document.createTextNode("next"));
+        const it = document.createNodeIterator(root, 0xffffffff, node => {
+            if (node === removed) removed.remove();
+            return NodeFilter.FILTER_ACCEPT;
+        });
+        assert(it.nextNode() === root && it.nextNode() === removed, "filtered node");
+        assert(it.referenceNode === root && it.nextNode() === after, "live position");
+        const range = document.createRange();
+        range.selectNode(after);
+        assert(range.startOffset === 0 && range.endOffset === 1, "text sibling offset");
+    "#);
+}
+
+#[test]
+fn traversal_distinguishes_callback_functions_and_objects() {
+    check(r#"
+        const root = document.createElement('div');
+        const child = root.appendChild(document.createTextNode('x'));
+        const filter = { acceptNode() { return this === filter ? 1 : 2; } };
+        function accept() { 'use strict'; return this === undefined ? 1 : 2; }
+        assert(document.createTreeWalker(root, 4, accept).nextNode() === child, 'strict filter');
+        assert(document.createNodeIterator(root, 4, filter).nextNode() === child, 'filter object');
+    "#);
+}

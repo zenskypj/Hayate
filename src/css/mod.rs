@@ -19,7 +19,7 @@ mod selectors;
 mod supports;
 pub(crate) use supports::{supports_property, supports_text};
 
-pub(crate) use cascade::USER_AGENT_CSS;
+pub(crate) use cascade::{LayoutCascade, ShadowStyles, USER_AGENT_CSS};
 pub(crate) use cascade::{CANDIDATES, MATCH_NANOS, ORDERED_CALLS, ORDERED_NANOS, SELECTORS};
 pub use cascade::{Cascade, Viewport};
 pub(crate) use selectors::PseudoElement;
@@ -32,6 +32,9 @@ pub fn compile_selectors(selector: &str) -> Option<Vec<Selector>> {
 pub fn parse_inline_declarations(text: &str) -> Vec<Declaration> {
     let mut declarations = parse_declarations(&syntax::group(text));
     declarations.retain_mut(|declaration| match declaration.name.as_str() {
+        "direction" | "unicode-bidi" | "writing-mode" => {
+            computed::supports_declaration(&declaration.name, &declaration.value)
+        }
         "overflow-wrap" | "word-wrap" => {
             declaration.name = "overflow-wrap".into();
             computed::supports_declaration(&declaration.name, &declaration.value)
@@ -78,7 +81,7 @@ pub use computed::{
     FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Length,
     LineHeight, LinearGradient, ListStylePosition, ListStyleType, ObjectFit, Overflow,
     OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp,
-    WhiteSpace, WordBreak, WritingMode,
+    UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
 pub(crate) use computed::{Cursor, TransitionState};
 

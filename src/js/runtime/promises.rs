@@ -84,8 +84,6 @@ enum Job {
 
 #[derive(Default)]
 pub(super) struct Host {
-    constructor: Option<ObjectId>,
-    pub(super) prototype: Option<ObjectId>,
     queue: VecDeque<Job>,
     running: bool,
 }
@@ -190,9 +188,6 @@ impl Job {
 
 impl Host {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
-        for id in self.constructor.into_iter().chain(self.prototype) {
-            mark.object(id);
-        }
         for job in &self.queue {
             job.trace(mark);
         }
@@ -204,8 +199,8 @@ impl Realm {
         let constructor = self.promise_builtin(Method::Constructor, "Promise", 1);
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
-        self.promises.constructor = Some(constructor);
-        self.promises.prototype = Some(prototype);
+        self.intrinsics.promise_constructor = Some(constructor);
+        self.intrinsics.promise_prototype = Some(prototype);
         self.define_global("Promise", constructor);
         let species = self.promise_builtin(Method::Species, "get [Symbol.species]", 0);
         let key = self.symbol_key(super::symbols::WellKnown::Species);
@@ -252,6 +247,7 @@ impl Realm {
         let aggregate_error = self.promise_builtin(Method::AggregateError, "AggregateError", 2);
         let aggregate_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[aggregate_prototype.0].prototype = self
+            .intrinsics
             .error_constructors
             .get("Error")
             .and_then(|&id| match self.object_property(id, &"prototype".into()) {
@@ -263,7 +259,8 @@ impl Realm {
             .insert("name".into(), Value::String("AggregateError".into()));
         self.link_constructor(aggregate_error, aggregate_prototype);
         self.define_global("AggregateError", aggregate_error);
-        self.error_constructors
+        self.intrinsics
+            .error_constructors
             .insert("AggregateError", aggregate_error);
     }
 
@@ -285,7 +282,7 @@ impl Realm {
             return false;
         };
         match &self.objects[id.0].kind {
-            ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => true,
+            ObjectKind::DomCollection(super::dom::Collection::All(_)) | ObjectKind::Function(_) | ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => true,
             ObjectKind::Proxy { target, .. } => self.callable(&Value::Object(*target)),
             _ => false,
         }
@@ -303,7 +300,7 @@ impl Realm {
         let prototype = self.read_property(&Value::Object(constructor), &"prototype".into())?;
         self.objects[promise.0].prototype = match prototype {
             Value::Object(id) => Some(id),
-            _ => self.promises.prototype,
+            _ => self.intrinsics.promise_prototype,
         };
         let (resolve, reject) = self.resolvers(promise)?;
         if let Err(fault) = self.call(executor, Value::Undefined, vec![resolve, reject.clone()]) {
@@ -324,9 +321,9 @@ impl Realm {
     }
 
     fn capability(&mut self, constructor: Value) -> RuntimeResult<Capability> {
-        if constructor == Value::Object(self.promises.constructor.unwrap()) {
+        if constructor == Value::Object(self.intrinsics.promise_constructor.unwrap()) {
             let id = self.object(ObjectKind::Promise(State::Pending(Vec::new())))?;
-            self.objects[id.0].prototype = self.promises.prototype;
+            self.objects[id.0].prototype = self.intrinsics.promise_prototype;
             let (resolve, reject) = self.resolvers(id)?;
             return Ok(Capability {
                 promise: Value::Object(id),
@@ -365,7 +362,7 @@ impl Realm {
 
     pub(super) fn host_promise(&mut self) -> RuntimeResult<ObjectId> {
         let id = self.object(ObjectKind::Promise(State::Pending(Vec::new())))?;
-        self.objects[id.0].prototype = self.promises.prototype;
+        self.objects[id.0].prototype = self.intrinsics.promise_prototype;
         Ok(id)
     }
 
@@ -376,7 +373,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let source = self.host_promise()?;
         self.resolve_promise(source, value)?;
-        let next = self.capability(Value::Object(self.promises.constructor.unwrap()))?;
+        let next = self.capability(Value::Object(self.intrinsics.promise_constructor.unwrap()))?;
         let result = next.promise.clone();
         self.add_reaction(
             source,
@@ -406,20 +403,22 @@ impl Realm {
         fulfilled: Value,
         rejected: Value,
     ) -> RuntimeResult<()> {
-        let constructor = Value::Object(self.promises.constructor.unwrap());
+        let constructor = Value::Object(self.intrinsics.promise_constructor.unwrap());
         let source = self.promise_resolve(constructor.clone(), value)?;
         let Value::Object(source) = source else {
             unreachable!()
         };
-        let next = self.capability(constructor)?;
-        self.add_reaction(
-            source,
-            Reaction {
-                fulfilled,
-                rejected,
-                next,
-            },
-        )
+        self.observe_host_promise(source, fulfilled, rejected)
+    }
+
+    pub(super) fn observe_host_promise(
+        &mut self,
+        source: ObjectId,
+        fulfilled: Value,
+        rejected: Value,
+    ) -> RuntimeResult<()> {
+        let next = self.capability(Value::Object(self.intrinsics.promise_constructor.unwrap()))?;
+        self.add_reaction(source, Reaction { fulfilled, rejected, next })
     }
 
     pub(super) fn settle_host_promise(
@@ -541,13 +540,14 @@ impl Realm {
             return vec![self.public_error(fault)];
         }
         self.promises.running = true;
+        self.poll_atomic_waits();
         let mut errors = Vec::new();
         loop {
             // Cleanup is deferred past collection and behind ordinary promise
             // jobs, including jobs enqueued by another cleanup callback.
             let result = if let Some(job) = self.promises.queue.pop_front() {
                 if limit_jobs {
-                    self.cap_task_budget(std::time::Duration::from_secs(2));
+                    self.cap_task_budget();
                 }
                 self.charge(1).and_then(|()| self.run_job(job))
             } else if let Some(id) = self.weak_refs.pending.pop_front() {
@@ -663,7 +663,7 @@ impl Realm {
                 );
             }
         }
-        Ok(Value::Object(self.promises.constructor.unwrap()))
+        Ok(Value::Object(self.intrinsics.promise_constructor.unwrap()))
     }
 
     pub(super) fn promise_native(

@@ -182,7 +182,7 @@ impl Realm {
         self.install_worker_method(prototype, "postMessage", 1, Method::Post);
         self.install_worker_method(prototype, "terminate", 0, Method::Terminate);
         self.define_global("Worker", constructor);
-        if let Value::Object(url) = self.property(&Value::Object(ObjectId(0)), &"URL".into()) {
+        if let Value::Object(url) = self.property(&Value::Object(ObjectId::GLOBAL), &"URL".into()) {
             self.install_worker_method(url, "createObjectURL", 1, Method::CreateUrl);
             self.install_worker_method(url, "revokeObjectURL", 1, Method::RevokeUrl);
         }
@@ -243,7 +243,7 @@ impl Realm {
                 self.objects[prototype.0].prototype = self.objects[0].prototype;
             }
             self.define_global(name, constructor);
-            self.objects[ObjectId(0).0].prototype = Some(prototype);
+            self.objects[ObjectId::GLOBAL.0].prototype = Some(prototype);
             parent = Some((constructor, prototype));
         }
     }
@@ -456,6 +456,7 @@ impl Realm {
             let (messages, output) = mpsc::sync_channel(QUEUE);
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
+            let agent = self.agent.worker(stop.clone());
             ACTIVE
                 .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
                     (count < 48).then_some(count + 1)
@@ -481,6 +482,7 @@ impl Realm {
                 .spawn(move || {
                     let _permit = permit;
                     run_worker(
+                        agent,
                         source,
                         commands,
                         messages,
@@ -809,7 +811,7 @@ impl Realm {
             self.function_builtin("toString", 0, Native::Worker(Method::LocationString));
         self.set_property(location, "toString".into(), Value::Object(to_string))?;
         self.define_global("location", location);
-        self.set_property(ObjectId(0), "location".into(), Value::Object(location))?;
+        self.set_property(ObjectId::GLOBAL, "location".into(), Value::Object(location))?;
         Ok(())
     }
 
@@ -916,6 +918,7 @@ fn javascript_mime(value: &str) -> bool {
 }
 
 fn run_worker(
+    agent: super::binary::atomics::Agent,
     source: Source,
     commands: Receiver<WorkerMessage>,
     messages: SyncSender<Event>,
@@ -961,7 +964,7 @@ fn run_worker(
             }
         },
     };
-    let mut realm = Realm::new(super::Limits::default());
+    let mut realm = Realm::new_with_agent(super::Limits::default(), agent);
     realm.windows.own = mailbox;
     if let Ok(mut own) = realm.windows.own.lock() {
         own.active = true;
@@ -981,7 +984,7 @@ fn run_worker(
     realm.install_worker_canvas();
     realm.install_blob_api();
     realm
-        .set_property(ObjectId(0), "self".into(), Value::Object(ObjectId(0)))
+        .set_property(ObjectId::GLOBAL, "self".into(), Value::Object(ObjectId::GLOBAL))
         .unwrap();
     for (name, arity, method) in [
         ("postMessage", 1, Method::WorkerPost),
@@ -994,9 +997,9 @@ fn run_worker(
         realm.define_global(name, function);
         // Workers reach their API through `self`, so the global object needs
         // the same names as properties, not only scope bindings.
-        let _ = realm.set_property(ObjectId(0), name.into(), Value::Object(function));
+        let _ = realm.set_property(ObjectId::GLOBAL, name.into(), Value::Object(function));
     }
-    if let Some(prototype) = realm.message_port_prototype {
+    if let Some(prototype) = realm.intrinsics.message_port_prototype {
         for (name, listen) in [("addEventListener", true), ("removeEventListener", false)] {
             let function =
                 realm.function_builtin(name, 2, Native::Worker(Method::PortListen(listen)));
@@ -1050,7 +1053,7 @@ fn run_worker(
                     realm.set_property(event, "data".into(), data)?;
                     realm.set_property(event, "ports".into(), ports)?;
                     realm.set_property(event, "type".into(), Value::String("message".into()))?;
-                    let global = Value::Object(ObjectId(0));
+                    let global = Value::Object(ObjectId::GLOBAL);
                     let handler = realm.read_property(&global, &"onmessage".into())?;
                     for callback in
                         std::iter::once(handler).chain(realm.workers.message_listeners.clone())
@@ -1076,6 +1079,10 @@ fn run_worker(
             }
         }
         while realm.poll_worker_port() {}
+        if realm.poll_atomic_waits() {
+            let errors = realm.microtask_checkpoint();
+            realm.workers.report_errors(errors);
+        }
         let (_, errors) = realm.poll_fetch();
         realm.workers.report_errors(errors);
     }

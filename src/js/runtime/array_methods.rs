@@ -26,6 +26,8 @@ pub(super) enum Method {
     Unshift,
     Reverse,
     Fill,
+    CopyWithin,
+    ToLocaleString,
     Flat,
     FlatMap,
     LastIndexOf,
@@ -60,6 +62,8 @@ impl Realm {
             ("unshift", Unshift),
             ("reverse", Reverse),
             ("fill", Fill),
+            ("copyWithin", CopyWithin),
+            ("toLocaleString", ToLocaleString),
             ("flat", Flat),
             ("flatMap", FlatMap),
             ("lastIndexOf", LastIndexOf),
@@ -76,8 +80,8 @@ impl Realm {
             object.properties.insert(
                 "length".into(),
                 Value::Number(match method {
-                    Slice | Splice | ToSpliced => 2.0,
-                    Shift | Reverse | Flat | ToReversed => 0.0,
+                    CopyWithin | Slice | Splice | ToSpliced => 2.0,
+                    Shift | Reverse | Flat | ToReversed | ToLocaleString => 0.0,
                     With => 2.0,
                     _ => 1.0,
                 }),
@@ -161,6 +165,28 @@ impl Realm {
         let first = args.next().unwrap_or(Value::Undefined);
         let second = args.next();
         match method {
+            Method::ToLocaleString => self.array_locale_string(
+                object,
+                length as usize,
+                first,
+                second.unwrap_or(Value::Undefined),
+            ),
+            Method::CopyWithin => {
+                let target = self.array_slice_index(first, length)?;
+                let start = self.array_slice_index(second.unwrap_or(Value::Undefined), length)?;
+                let end = match args.next() {
+                    None | Some(Value::Undefined) => length,
+                    Some(value) => self.array_slice_index(value, length)?,
+                };
+                let count = (end - start).min(length - target).max(0);
+                self.charge(usize::try_from(count).unwrap_or(usize::MAX))?;
+                let backwards = start < target && target < start + count;
+                for i in 0..count {
+                    let offset = if backwards { count - 1 - i } else { i };
+                    self.move_array_index(object, start + offset, target + offset)?;
+                }
+                Ok(receiver)
+            }
             Method::Fill => {
                 let start = self.array_slice_index(second.unwrap_or(Value::Undefined), length)?;
                 let end = match args.next() {
@@ -226,6 +252,39 @@ impl Realm {
         Ok(integer_or_zero(self.as_number(length)?).clamp(0.0, 9_007_199_254_740_991.0) as i64)
     }
 
+    pub(super) fn array_locale_string(
+        &mut self,
+        object: ObjectId,
+        length: usize,
+        locales: Value,
+        options: Value,
+    ) -> RuntimeResult<Value> {
+        if !self.joining_arrays.insert(object.0) {
+            return Ok(Value::String("".into()));
+        }
+        let result = (|| {
+            let mut units = Vec::new();
+            for i in 0..length {
+                self.charge(1)?;
+                if i > 0 {
+                    units.push(u16::from(b','));
+                }
+                let value = self.read_property(&Value::Object(object), &index_key(i as i64))?;
+                if !value.nullish() {
+                    let method = self.read_property(&value, &"toLocaleString".into())?;
+                    let text = self.call(method, value, vec![locales.clone(), options.clone()])?;
+                    units.extend_from_slice(self.as_string(text)?.units());
+                }
+                if units.len() > self.limits.value_units() {
+                    return Err(Error::new(ErrorKind::Limit, "string exceeds limit").into());
+                }
+            }
+            Ok(Value::String(super::JsString::from_units(units)))
+        })();
+        self.joining_arrays.remove(&object.0);
+        result
+    }
+
     fn reverse_array(&mut self, object: ObjectId, length: i64) -> RuntimeResult<Value> {
         let receiver = Value::Object(object);
         self.charge(usize::try_from(length / 2).unwrap_or(usize::MAX))?;
@@ -262,6 +321,98 @@ impl Realm {
         Ok(receiver)
     }
 
+    fn array_from_target(
+        &mut self,
+        constructor: Value,
+        iterable: bool,
+        length: i64,
+    ) -> RuntimeResult<ObjectId> {
+        let array = if let Value::Object(id) = constructor
+            && !(matches!(self.objects[id.0].kind, ObjectKind::Native(Native::Array))
+                && self.objects[id.0].realm == self.intrinsics.id)
+            && self.is_constructible(id)?
+        {
+            let args = if iterable {
+                Vec::new()
+            } else {
+                vec![Value::Number(length as f64)]
+            };
+            let Value::Object(array) = self.construct(constructor, args)? else {
+                unreachable!()
+            };
+            array
+        } else {
+            let length = u32::try_from(length)
+                .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
+            self.object(ObjectKind::Array(length))?
+        };
+        Ok(array)
+    }
+
+    pub(super) fn array_from_async(
+        &mut self,
+        constructor: Value,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let tree = super::scripts::ARRAY_FROM_ASYNC.parse()?;
+        let [super::Stmt::Function(function)] = tree.as_ref() else {
+            unreachable!("expected one async helper")
+        };
+        let helper = self.function_object(super::Closure {
+            function: function.clone(),
+            scope: self.intrinsics.scope,
+        })?;
+        let mut params = vec![constructor];
+        params.extend(args.into_iter().take(3));
+        params.resize(4, Value::Undefined);
+        for native in [
+            Native::PrepareArrayFromAsync,
+            Native::Reflect(super::proxy::ReflectMethod::Apply),
+            Native::ObjectProperty(super::properties::Method::Define),
+        ] {
+            params.push(Value::Object(self.object(ObjectKind::Native(native))?));
+        }
+        params.push(Value::Object(self.intrinsics.error_constructors["TypeError"]));
+        self.call(helper, Value::Undefined, params)
+    }
+
+    // Run setup inside the async function so lookup and construction errors
+    // reject its promise, even before the first suspension.
+    pub(super) fn prepare_array_from_async(&mut self, args: Vec<Value>) -> RuntimeResult<Value> {
+        let [constructor, input, mapper] = args.as_slice() else {
+            return Err(Error::new(ErrorKind::Type, "invalid Array.fromAsync arguments").into());
+        };
+        if *mapper != Value::Undefined && !self.callable(mapper) {
+            return Err(Error::new(ErrorKind::Type, "mapper is not callable").into());
+        }
+        let mut method = self.read_property(input, &self.symbol_key(WellKnown::AsyncIterator))?;
+        let asynchronous = !method.nullish();
+        if !asynchronous {
+            method = self.read_property(input, &self.symbol_key(WellKnown::Iterator))?;
+        }
+        let iterable = !method.nullish();
+        if iterable && !self.callable(&method) {
+            return Err(Error::new(ErrorKind::Type, "iterator method is not callable").into());
+        }
+        let length = if iterable {
+            0
+        } else {
+            let source = self.to_object(input.clone())?;
+            self.array_like_length(source)?
+        };
+        let output = self.array_from_target(constructor.clone(), iterable, length)?;
+        let (iterator, next) = if iterable {
+            let it = self.iterate_with_method(input.clone(), method)?;
+            (Value::Object(it.object), it.next)
+        } else {
+            (Value::Undefined, Value::Undefined)
+        };
+        self.array_from_values(vec![
+            Value::Object(output), Value::Number(length as f64), iterator, next,
+            Value::Boolean(asynchronous),
+        ])
+    }
+
     pub(super) fn array_from(
         &mut self,
         constructor: Value,
@@ -285,23 +436,8 @@ impl Realm {
         } else {
             self.array_like_length(source)?
         };
-        let array = if let Value::Object(id) = constructor
-            && self.class_superclass(id)?
-        {
-            let args = if iterable {
-                Vec::new()
-            } else {
-                vec![Value::Number(length as f64)]
-            };
-            let Value::Object(array) = self.construct(constructor, args)? else {
-                unreachable!()
-            };
-            array
-        } else {
-            let length = u32::try_from(length)
-                .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
-            self.object(ObjectKind::Array(length))?
-        };
+        let intrinsic = matches!(constructor, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Native(Native::Array)) && self.objects[id.0].realm == self.intrinsics.id);
+        let array = self.array_from_target(constructor, iterable, length)?;
         let put = |realm: &mut Self, index: i64, value: Value| {
             let value = if mapper == Value::Undefined {
                 value
@@ -317,6 +453,10 @@ impl Realm {
         let length = if iterable {
             let mut index = 0;
             let mut iterator = self.iterate_with_method(input, method)?;
+            if intrinsic && mapper == Value::Undefined && let Some(values) = iterator.dense_values(self)? {
+                self.populate_array(array, values.into_iter())?;
+                return Ok(Value::Object(array));
+            }
             while let Some(value) = iterator.next(self)? {
                 if let Err(error) = put(self, index, value) {
                     let _ = iterator.close(self);
@@ -478,7 +618,8 @@ impl Realm {
         target: i64,
     ) -> RuntimeResult<()> {
         let key = index_key(source);
-        if self.property_owner(object, &key)?.is_some() {
+        let present = self.has_property(object, &key)?;
+        if present {
             let value = self.read_property(&Value::Object(object), &key)?;
             self.assign_property_checked(object, index_key(target), value, true)
         } else {
@@ -487,7 +628,9 @@ impl Realm {
     }
 
     fn delete_array_index(&mut self, object: ObjectId, index: i64) -> RuntimeResult<()> {
-        if self.delete(Reference::Property(Value::Object(object), index_key(index))) {
+        let key = index_key(index);
+        let deleted = self.internal_delete(object, &key)?;
+        if deleted {
             Ok(())
         } else {
             Err(Error::new(ErrorKind::Type, "cannot delete an array index").into())
@@ -970,7 +1113,7 @@ impl Realm {
     }
 }
 
-fn stable_sort(
+pub(super) fn stable_sort(
     values: &mut [Value],
     scratch: &mut [Value],
     before: &mut impl FnMut(&Value, &Value) -> RuntimeResult<bool>,
@@ -1005,7 +1148,8 @@ fn stable_sort(
 }
 
 fn index_key(index: i64) -> PropertyKey {
-    index.to_string().as_str().into()
+    if let Ok(index) = usize::try_from(index) { PropertyKey::index(index) }
+    else { index.to_string().as_str().into() }
 }
 
 fn integer_or_zero(number: f64) -> f64 {

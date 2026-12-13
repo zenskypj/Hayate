@@ -26,6 +26,7 @@ impl Builtin {
     }
 }
 
+pub(super) static ARRAY_FROM_ASYNC: Builtin = Builtin::new(include_str!("array_from_async.js"));
 pub(super) static STREAMS: Builtin = Builtin::new(include_str!("streams_extras.js"));
 pub(super) static DOM: Builtin = Builtin::new(include_str!("dom_extras.js"));
 pub(super) static CHARACTER_DATA: Builtin = Builtin::new(include_str!("dom_character_data.js"));

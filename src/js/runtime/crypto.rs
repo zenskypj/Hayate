@@ -100,6 +100,8 @@ impl Realm {
                     )
                     .into());
                 }
+                let view = self.require_view(view)?;
+                self.require_mutable_buffer(view.buffer)?;
                 self.require_attached_buffer(view.buffer)?;
                 if view.byte_length() > 65_536 {
                     let error = self.dom_exception(

@@ -1,3 +1,5 @@
+mod same_origin;
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, Weak},
@@ -78,13 +80,16 @@ pub(crate) struct FrameWindow {
     top: WindowRef,
 }
 
+#[derive(Default)]
 struct Child {
+    binding: same_origin::Binding,
     endpoint: Endpoint,
     blank_document: Option<ObjectId>,
 }
 
 #[derive(Default)]
 pub(super) struct Windows {
+    access: same_origin::Access,
     pub(super) own: Endpoint,
     top: Option<WindowRef>,
     children: HashMap<NodeId, Child>,
@@ -96,6 +101,7 @@ pub(super) struct Windows {
 
 impl Windows {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        self.trace_exported(mark);
         for child in self.children.values() {
             if let Some(document) = child.blank_document {
                 mark.object(document);
@@ -141,10 +147,7 @@ impl ScriptPage {
                     .windows
                     .children
                     .entry(node)
-                    .or_insert_with(|| Child {
-                        endpoint: Endpoint::default(),
-                        blank_document: None,
-                    })
+                    .or_default()
                     .endpoint,
             ),
             parent,
@@ -183,11 +186,11 @@ impl Realm {
     pub(super) fn install_window_api(&mut self) {
         let post = self.function_builtin("postMessage", 1, Native::Window(Method::PostMessage));
         self.define_global("postMessage", post);
-        for (name, absolute) in [("scrollTo", true), ("scrollBy", false), ("scroll", false)] {
+        for (name, absolute) in [("scrollTo", true), ("scrollBy", false), ("scroll", true)] {
             let function = self.function_builtin(name, 2, Native::Window(Method::Scroll(absolute)));
             self.define_global(name, function);
         }
-        self.define_global("frames", ObjectId(0));
+        self.define_global("frames", ObjectId::GLOBAL);
         self.windows.own.lock().unwrap().active = true;
     }
 
@@ -275,7 +278,7 @@ impl Realm {
 
     fn window_proxy(&mut self, reference: WindowRef) -> RuntimeResult<ObjectId> {
         if Weak::ptr_eq(&reference, &Arc::downgrade(&self.windows.own)) {
-            return Ok(ObjectId(0));
+            return Ok(ObjectId::GLOBAL);
         }
         if let Some(&id) = self.windows.proxies.get(&(reference.as_ptr() as usize)) {
             return Ok(id);
@@ -293,10 +296,7 @@ impl Realm {
             .windows
             .children
             .entry(node)
-            .or_insert_with(|| Child {
-                endpoint: Endpoint::default(),
-                blank_document: None,
-            })
+            .or_default()
             .endpoint
             .clone();
         let proxy = self.window_proxy(Arc::downgrade(&endpoint))?;
@@ -308,13 +308,15 @@ impl Realm {
     }
 
     fn blank_frame_document(&mut self, node: NodeId, proxy: ObjectId) -> RuntimeResult<Value> {
+        if self.windows.children[&node].endpoint.lock().unwrap().active {
+            return self.active_frame_document(node);
+        }
         let doc = &self.dom.as_ref().unwrap().document;
         let element = doc.node(node);
         let child = &self.windows.children[&node];
         if self.dom.as_ref().unwrap().tree_root(node, true) != Document::ROOT
             || element.attribute("sandbox").is_some()
             || element.attribute("srcdoc").is_some()
-            || child.endpoint.lock().unwrap().active
         {
             return Ok(Value::Null);
         }
@@ -342,37 +344,8 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         if let Method::Scroll(absolute) = method {
-            let mut position = [0.0; 2];
-            if let Some(Value::Object(_)) = arguments.first() {
-                for (index, name) in ["left", "top"].into_iter().enumerate() {
-                    let value = self.read_property(&arguments[0], &name.into())?;
-                    let number = if value.nullish() {
-                        0.0
-                    } else {
-                        self.as_number(value)?
-                    };
-                    position[index] = if number.is_finite() { number } else { 0.0 };
-                }
-            } else {
-                for (index, slot) in position.iter_mut().enumerate() {
-                    let argument = arguments.get(index).cloned().unwrap_or(Value::Undefined);
-                    let number = if argument.nullish() {
-                        0.0
-                    } else {
-                        self.as_number(argument)?
-                    };
-                    *slot = if number.is_finite() { number } else { 0.0 };
-                }
-            }
-            let base = if absolute {
-                [0.0, 0.0]
-            } else {
-                self.window_scroll
-            };
-            self.window_scroll = [
-                (base[0] + position[0]).max(0.0),
-                (base[1] + position[1]).max(0.0),
-            ];
+            let next = self.scroll_arguments(self.window_scroll, absolute, &arguments)?;
+            self.request_window_scroll(next);
             return Ok(Value::Undefined);
         }
         if matches!(
@@ -405,13 +378,13 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "HTMLIFrameElement receiver required").into());
         }
         let receiver = match receiver {
-            Value::Undefined | Value::Null => ObjectId(0),
-            Value::Object(id) if id == ObjectId(0) || self.windows.references.contains_key(&id) => {
+            Value::Undefined | Value::Null => ObjectId::GLOBAL,
+            Value::Object(id) if id == ObjectId::GLOBAL || self.windows.references.contains_key(&id) => {
                 id
             }
             _ => return Err(Error::new(ErrorKind::Type, "Window receiver required").into()),
         };
-        let target = if receiver == ObjectId(0) {
+        let target = if receiver == ObjectId::GLOBAL {
             Some(Arc::clone(&self.windows.own))
         } else {
             self.windows.references[&receiver].upgrade()
@@ -576,7 +549,7 @@ impl Realm {
             let ports = self.attach_transferred_ports(&message.ports, &sender)?;
             let data = self.unpack(message.data)?;
             self.dispatch_event_with(
-                ObjectId(0),
+                ObjectId::GLOBAL,
                 "message",
                 false,
                 None,
@@ -619,7 +592,7 @@ mod tests {
             _: &str,
             _: &crate::browser::script_policy::ScriptPolicy,
             _: &crate::browser::script_policy::ScriptAttributes,
-        ) -> Option<String> {
+        ) -> Option<(String, Url)> {
             None
         }
 

@@ -9,7 +9,87 @@ use crate::js::{
     value::{ObjectId, to_u32},
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Reflection {
+    Imports,
+    Exports,
+    CustomSections,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Compiled {
+    module: Module,
+    // wasmi groups imports by kind and exposes exports through a map.
+    // Reflection must preserve the order of both sections in the binary.
+    imports: Vec<(String, String, &'static str)>,
+    exports: Vec<(String, &'static str)>,
+}
+
 impl Realm {
+    pub(super) fn wasm_reflect(
+        &mut self,
+        method: Reflection,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let compiled = match args.first() {
+            Some(Value::Object(id)) => match &self.objects[id.0].kind {
+                ObjectKind::WasmModule(compiled) => Some(compiled.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or_else(|| Error::new(ErrorKind::Type, "WebAssembly.Module required"))?;
+        let mut values = Vec::new();
+        match method {
+            Reflection::CustomSections => {
+                let name = args
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "section name required"))?;
+                let name = self.as_string(name)?;
+                for section in compiled.module.custom_sections() {
+                    self.charge(1 + section.name().len().min(name.units().len()) / 16)?;
+                    if section
+                        .name()
+                        .encode_utf16()
+                        .eq(name.units().iter().copied())
+                    {
+                        self.charge(1 + section.data().len() / 8)?;
+                        values.push(Value::Object(self.array_buffer(section.data().to_vec())?));
+                    }
+                }
+            }
+            Reflection::Imports => {
+                for (module, name, kind) in compiled.imports.iter() {
+                    values.push(self.wasm_descriptor(Some(module), name, kind)?);
+                }
+            }
+            Reflection::Exports => {
+                for (name, kind) in compiled.exports.iter() {
+                    values.push(self.wasm_descriptor(None, name, kind)?);
+                }
+            }
+        }
+        self.array_values(values.into_iter())
+    }
+
+    fn wasm_descriptor(
+        &mut self,
+        module: Option<&str>,
+        name: &str,
+        kind: &str,
+    ) -> RuntimeResult<Value> {
+        self.charge(1 + (name.len() + module.map_or(0, str::len)) / 16)?;
+        let id = self.object(ObjectKind::Ordinary)?;
+        let props = &mut self.objects[id.0].properties;
+        if let Some(module) = module {
+            props.insert("module".into(), Value::String(module.into()));
+        }
+        props.insert("name".into(), Value::String(name.into()));
+        props.insert("kind".into(), Value::String(kind.into()));
+        Ok(Value::Object(id))
+    }
+
     fn wasm_store(&mut self) -> &mut Store<StoreLimits> {
         self.wasm.get_or_insert_with(|| {
             let mut config = Config::default();
@@ -45,7 +125,8 @@ impl Realm {
     }
 
     fn wasm_operation(&mut self, native: Native, input: Value) -> RuntimeResult<Value> {
-        let [module_constructor, instance_constructor, ..] = self.wasm_constructors.unwrap();
+        let [module_constructor, instance_constructor, ..] =
+            self.intrinsics.wasm_constructors.unwrap();
         let compile = |realm: &mut Realm, input| {
             realm.construct_wasm(module_constructor, Native::WebAssemblyModule, vec![input])
         };
@@ -79,7 +160,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let bytes = self.wasm_response_bytes(response)?;
         self.charge(1 + bytes.len() / 8)?;
-        let constructor = self.wasm_constructors.unwrap()[0];
+        let constructor = self.intrinsics.wasm_constructors.unwrap()[0];
         let module = self.wasm_compile(constructor, &bytes)?;
         if instantiate {
             self.wasm_module_and_instance(module)
@@ -89,7 +170,7 @@ impl Realm {
     }
 
     fn wasm_module_and_instance(&mut self, module: Value) -> RuntimeResult<Value> {
-        let constructor = self.wasm_constructors.unwrap()[1];
+        let constructor = self.intrinsics.wasm_constructors.unwrap()[1];
         let instance = self.construct_wasm(
             constructor,
             Native::WebAssemblyInstance,
@@ -158,7 +239,7 @@ impl Realm {
             Native::WebAssemblyInstance => {
                 let module = match input {
                     Value::Object(id) => match &self.objects[id.0].kind {
-                        ObjectKind::WasmModule(module) => Some(module.clone()),
+                        ObjectKind::WasmModule(module) => Some(module.module.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -352,17 +433,62 @@ impl Realm {
     }
 
     fn wasm_prototype(&mut self, index: usize) -> Option<ObjectId> {
-        let constructor = *self.wasm_constructors.as_ref()?.get(index)?;
+        let constructor = *self.intrinsics.wasm_constructors.as_ref()?.get(index)?;
         match self.read_property(&Value::Object(constructor), &"prototype".into()) {
             Ok(Value::Object(prototype)) => Some(prototype),
             _ => None,
         }
     }
 
-    fn wasm_compile(&mut self, constructor: ObjectId, bytes: &[u8]) -> RuntimeResult<Value> {
+    pub(super) fn wasm_compile(&mut self, constructor: ObjectId, bytes: &[u8]) -> RuntimeResult<Value> {
         let module = Module::new(self.wasm_store().engine(), bytes)
             .map_err(|error| Error::new(ErrorKind::WasmCompile, error.to_string()))?;
-        self.wasm_object(constructor, ObjectKind::WasmModule(module))
+        use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
+        let invalid =
+            |e: wasmparser::BinaryReaderError| Error::new(ErrorKind::WasmCompile, e.to_string());
+        let mut imports = Vec::new();
+        let mut exports = Vec::new();
+        for payload in Parser::new(0).parse_all(bytes) {
+            match payload.map_err(invalid)? {
+                Payload::ImportSection(section) => {
+                    for entry in section {
+                        let entry = entry.map_err(invalid)?;
+                        let kind = match entry.ty {
+                            TypeRef::Func(_) => "function",
+                            TypeRef::Memory(_) => "memory",
+                            TypeRef::Global(_) => "global",
+                            TypeRef::Table(_) => "table",
+                            TypeRef::Tag(_) => "tag",
+                        };
+                        imports.push((entry.module.to_owned(), entry.name.to_owned(), kind));
+                    }
+                }
+                Payload::ExportSection(section) => {
+                    for entry in section {
+                        let entry = entry.map_err(invalid)?;
+                        let kind = match entry.kind {
+                            ExternalKind::Func => "function",
+                            ExternalKind::Memory => "memory",
+                            ExternalKind::Global => "global",
+                            ExternalKind::Table => "table",
+                            ExternalKind::Tag => "tag",
+                        };
+                        exports.push((entry.name.to_owned(), kind));
+                    }
+                    break;
+                }
+                Payload::CodeSectionStart { .. } | Payload::DataSection(_) => break,
+                _ => {}
+            }
+        }
+        self.wasm_object(
+            constructor,
+            ObjectKind::WasmModule(std::rc::Rc::new(Compiled {
+                module,
+                imports,
+                exports,
+            })),
+        )
     }
 
     fn wasm_object(&mut self, constructor: ObjectId, kind: ObjectKind) -> RuntimeResult<Value> {
@@ -669,7 +795,10 @@ impl Realm {
         let length = match kind {
             ObjectKind::Array(length) => *length as usize,
             ObjectKind::ArrayBuffer(_) | ObjectKind::DataView(_) | ObjectKind::TypedArray(_) => {
-                let bytes = self.buffer_source(id).unwrap().to_vec();
+                let bytes = self
+                    .buffer_source(id)
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "invalid buffer source"))?
+                    .to_vec();
                 self.charge(1 + bytes.len() / 8)?;
                 return Ok(bytes);
             }

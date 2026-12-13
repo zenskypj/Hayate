@@ -124,7 +124,7 @@ impl Realm {
             Some(self.codec_view(&receiver)?)
         };
         if matches!(codec, ToBase64 | ToHex) {
-            let (id, view) = target.unwrap();
+            let (_, view) = target.unwrap();
             let (url, omit_padding) = if matches!(codec, ToBase64) {
                 let options = argument(0);
                 (
@@ -135,9 +135,10 @@ impl Realm {
                 (false, false)
             };
             // Accessors on options can detach the receiver's buffer.
-            self.require_attached_buffer(view.buffer)?;
+            let view = self.require_view(view)?;
             self.charge(1 + view.length / 8)?;
-            let bytes = self.buffer_source(id).unwrap();
+            let bytes = self.view_bytes(view);
+            let bytes = bytes.as_ref();
             let encoded = if matches!(codec, ToHex) {
                 const HEX: &[u8] = b"0123456789abcdef";
                 let mut result = String::with_capacity(bytes.len() * 2);
@@ -156,6 +157,9 @@ impl Realm {
             };
             return Ok(Value::String(encoded.as_str().into()));
         }
+        if let Some((_, view)) = target {
+            self.require_mutable_buffer(view.buffer)?;
+        }
         let Value::String(input) = argument(0) else {
             return Err(Error::new(ErrorKind::Type, "codec input must be a string").into());
         };
@@ -170,7 +174,7 @@ impl Realm {
             (false, LastChunk::Loose)
         };
         let maximum = if let Some((_, view)) = target {
-            self.require_attached_buffer(view.buffer)?;
+            let view = self.require_view(view)?;
             view.length
         } else {
             input.units().len()
@@ -184,7 +188,7 @@ impl Realm {
         if let Some((_, view)) = target {
             // Complete chunks preceding invalid input are observable even
             // when the operation subsequently throws SyntaxError.
-            self.byte_view_mut(view)[..decoded.bytes.len()].copy_from_slice(&decoded.bytes);
+            self.write_view_bytes(view, 0, &decoded.bytes);
         }
         if decoded.error {
             return Err(Error::new(ErrorKind::Syntax, "invalid encoded byte string").into());

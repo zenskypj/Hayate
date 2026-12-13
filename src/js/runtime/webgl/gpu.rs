@@ -9,10 +9,17 @@ use crate::js::runtime::{
 const VERTEX_SHADER: u32 = 0x8b31;
 const FRAGMENT_SHADER: u32 = 0x8b30;
 const SHADER_TYPE: u32 = 0x8b4f;
+const DELETE_STATUS: u32 = 0x8b80;
+const ATTACHED_SHADERS: u32 = 0x8b85;
 const TRIANGLES: u32 = 0x0004;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::js::runtime) enum Method {
+    IsShader,
+    IsProgram,
+    DeleteProgram,
+    DeleteShader,
+    Detach,
     CreateShader,
     Source,
     Compile,
@@ -43,6 +50,8 @@ pub(in crate::js::runtime) enum Resource {
 
 #[derive(Debug)]
 pub(in crate::js::runtime) struct Shader {
+    deleted: bool,
+    attachments: usize,
     stage: u32,
     source: String,
     module: Option<wgpu::ShaderModule>,
@@ -51,6 +60,7 @@ pub(in crate::js::runtime) struct Shader {
 
 #[derive(Debug, Default)]
 pub(in crate::js::runtime) struct Program {
+    deleted: bool,
     vertex: Option<Rc<RefCell<Shader>>>,
     fragment: Option<Rc<RefCell<Shader>>>,
     pipeline: Option<wgpu::RenderPipeline>,
@@ -91,7 +101,59 @@ impl State {
     }
 }
 
+impl Shader {
+    fn live(&self) -> bool {
+        !self.deleted || self.attachments != 0
+    }
+
+    fn detach(&mut self) {
+        self.attachments -= 1;
+        self.release_if_unused();
+    }
+
+    fn release_if_unused(&mut self) {
+        if !self.live() {
+            self.module = None;
+            self.source = String::new();
+            self.log = String::new();
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        for shader in self.vertex.iter().chain(self.fragment.iter()) {
+            shader.borrow_mut().detach();
+        }
+    }
+}
+
+impl State {
+    fn bind_program(&mut self, next: Option<Rc<RefCell<Program>>>) {
+        if let Some(old) = self.current.take()
+            && !next.as_ref().is_some_and(|p| Rc::ptr_eq(p, &old))
+        {
+            let mut old = old.borrow_mut();
+            if old.deleted {
+                old.release();
+            }
+        }
+        self.current = next;
+    }
+}
+
 impl Program {
+    fn release(&mut self) {
+        *self = Self {
+            deleted: true,
+            vertex: None,
+            fragment: None,
+            pipeline: None,
+            color_mask: None,
+            log: String::new(),
+        };
+    }
+
     fn pipeline(&self, device: &Device, mask: [bool; 4]) -> Result<wgpu::RenderPipeline, String> {
         let vertex = self
             .vertex
@@ -197,6 +259,11 @@ fn shader_source(shader: &Shader, webgl2: bool) -> Result<String, String> {
 impl Realm {
     pub(super) fn install_webgl_gpu_methods(&mut self, webgl: ObjectId, webgl2: ObjectId) {
         for (name, method, arity) in [
+            ("isShader", Method::IsShader, 1),
+            ("isProgram", Method::IsProgram, 1),
+            ("deleteShader", Method::DeleteShader, 1),
+            ("deleteProgram", Method::DeleteProgram, 1),
+            ("detachShader", Method::Detach, 2),
             ("createShader", Method::CreateShader, 1),
             ("shaderSource", Method::Source, 2),
             ("compileShader", Method::Compile, 1),
@@ -240,7 +307,46 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let arg = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         let context = self.webgl_state_mut(id).clone();
+        let current = |program: &Rc<RefCell<Program>>| {
+            context
+                .gpu
+                .current
+                .as_ref()
+                .is_some_and(|bound| Rc::ptr_eq(bound, program))
+        };
         match method {
+            Method::IsProgram | Method::IsShader => {
+                let live = match (method, self.gl_resource(arg(0), &context)) {
+                    (Method::IsProgram, Some(Resource::Program(_, p))) => {
+                        !p.borrow().deleted || current(&p)
+                    }
+                    (Method::IsShader, Some(Resource::Shader(_, s))) => {
+                        let s = s.borrow();
+                        s.live()
+                    }
+                    _ => false,
+                };
+                return Ok(Value::Boolean(live));
+            }
+            Method::DeleteProgram | Method::DeleteShader if arg(0).nullish() => {}
+            Method::DeleteProgram => {
+                let Some(Resource::Program(_, p)) = self.gl_resource(arg(0), &context) else {
+                    return self.webgl_error(id, INVALID_OPERATION);
+                };
+                if current(&p) {
+                    p.borrow_mut().deleted = true;
+                } else {
+                    p.borrow_mut().release();
+                }
+            }
+            Method::DeleteShader => {
+                let Some(Resource::Shader(_, shader)) = self.gl_resource(arg(0), &context) else {
+                    return self.webgl_error(id, INVALID_OPERATION);
+                };
+                let mut shader = shader.borrow_mut();
+                shader.deleted = true;
+                shader.release_if_unused();
+            }
             Method::CreateShader => {
                 let stage = crate::js::runtime::to_u32(self.as_number(arg(0))?);
                 if !matches!(stage, VERTEX_SHADER | FRAGMENT_SHADER) {
@@ -250,6 +356,8 @@ impl Realm {
                 let resource = Resource::Shader(
                     context.gpu.owner,
                     Rc::new(RefCell::new(Shader {
+                        deleted: false,
+                        attachments: 0,
                         stage,
                         source: String::new(),
                         module: None,
@@ -275,6 +383,10 @@ impl Realm {
                     self.webgl_error(id, INVALID_OPERATION)?;
                     return Ok(Value::Null);
                 };
+                if !shader.borrow().live() {
+                    self.webgl_error(id, INVALID_VALUE)?;
+                    return Ok(Value::Null);
+                }
                 match method {
                     Method::Source => {
                         let source = self.as_string(arg(1))?.to_string_lossy();
@@ -321,6 +433,7 @@ impl Realm {
                         let name = crate::js::runtime::to_u32(self.as_number(arg(1))?);
                         let shader = shader.borrow();
                         return Ok(match name {
+                            DELETE_STATUS => Value::Boolean(shader.deleted),
                             super::COMPILE_STATUS => Value::Boolean(shader.module.is_some()),
                             SHADER_TYPE => Value::Number(f64::from(shader.stage)),
                             _ => Value::Null,
@@ -335,8 +448,9 @@ impl Realm {
                     _ => unreachable!(),
                 }
             }
-            Method::Use if arg(0) == Value::Null => self.webgl_state_mut(id).gpu.current = None,
+            Method::Use if arg(0) == Value::Null => self.webgl_state_mut(id).gpu.bind_program(None),
             Method::Attach
+            | Method::Detach
             | Method::Link
             | Method::ProgramParameter
             | Method::ProgramInfo
@@ -345,18 +459,35 @@ impl Realm {
                     self.webgl_error(id, INVALID_OPERATION)?;
                     return Ok(Value::Null);
                 };
+                if program.borrow().deleted && !current(&program) {
+                    self.webgl_error(id, INVALID_VALUE)?;
+                    return Ok(Value::Null);
+                }
                 match method {
-                    Method::Attach => {
+                    Method::Attach | Method::Detach => {
                         let Some(Resource::Shader(_, shader)) = self.gl_resource(arg(1), &context)
                         else {
                             return self.webgl_error(id, INVALID_OPERATION);
                         };
                         let stage = shader.borrow().stage;
                         let mut program = program.borrow_mut();
-                        if stage == VERTEX_SHADER {
-                            program.vertex = Some(shader);
+                        let slot = if stage == VERTEX_SHADER {
+                            &mut program.vertex
                         } else {
-                            program.fragment = Some(shader);
+                            &mut program.fragment
+                        };
+                        if matches!(method, Method::Detach) {
+                            if !slot.as_ref().is_some_and(|s| Rc::ptr_eq(s, &shader)) {
+                                return self.webgl_error(id, INVALID_OPERATION);
+                            }
+                            *slot = None;
+                            shader.borrow_mut().detach();
+                        } else {
+                            if slot.is_some() || (!shader.borrow().live()) {
+                                return self.webgl_error(id, INVALID_OPERATION);
+                            }
+                            shader.borrow_mut().attachments += 1;
+                            *slot = Some(shader);
                         }
                     }
                     Method::Link => {
@@ -377,6 +508,15 @@ impl Realm {
                     Method::ProgramParameter => {
                         let name = crate::js::runtime::to_u32(self.as_number(arg(1))?);
                         return Ok(match name {
+                            DELETE_STATUS => Value::Boolean(program.borrow().deleted),
+                            ATTACHED_SHADERS => {
+                                let p = program.borrow();
+                                Value::Number(
+                                    (usize::from(p.vertex.is_some())
+                                        + usize::from(p.fragment.is_some()))
+                                        as f64,
+                                )
+                            }
                             super::LINK_STATUS => {
                                 Value::Boolean(program.borrow().pipeline.is_some())
                             }
@@ -391,7 +531,7 @@ impl Realm {
                         if program.borrow().pipeline.is_none() {
                             return self.webgl_error(id, INVALID_OPERATION);
                         }
-                        self.webgl_state_mut(id).gpu.current = Some(program);
+                        self.webgl_state_mut(id).gpu.bind_program(Some(program));
                     }
                     _ => unreachable!(),
                 }
@@ -621,6 +761,9 @@ mod tests {
             gl.linkProgram(program);
             if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw gl.getProgramInfoLog(program);
             gl.useProgram(program);
+            gl.deleteShader(vertex);
+            gl.deleteProgram(program);
+            if (!gl.getProgramParameter(program, gl.DELETE_STATUS) || !gl.isShader(vertex)) throw "pending deletion";
             gl.clearColor(1, 0, 0, 1);
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -629,6 +772,8 @@ mod tests {
             gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
             const center = Array.from(out).join();
             gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+            gl.useProgram(null);
+            if (gl.isProgram(program) || gl.isShader(vertex) || !gl.isShader(fragment)) throw "released resources";
             center + ":" + Array.from(out).join();
         "#).unwrap();
         assert_eq!(result, Value::String("0,255,0,255:255,0,0,255".into()));

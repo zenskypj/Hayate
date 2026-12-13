@@ -213,9 +213,10 @@ impl Realm {
     }
 
     fn mark_roots(&self, mark: &mut Mark) {
-        // The global object and the global scope are the roots every page has.
-        mark.object(ObjectId(0));
-        mark.scope(0);
+        self.intrinsics.trace(mark);
+        for realm in self.inactive_realms.iter().flatten() {
+            realm.trace(mark);
+        }
         for &scope in &self.call_scopes {
             mark.scope(scope);
         }
@@ -224,33 +225,12 @@ impl Realm {
         }
 
         for id in [
-            self.object_prototype,
-            self.function_prototype,
-            self.array_prototype,
-            self.collection_iterator_prototype,
-            self.iterator_prototype,
-            self.generator_prototype,
-            self.cursor_prototype,
-            self.helper_prototype,
-            self.temporal_instant_prototype,
-            self.temporal_duration_prototype,
-            self.temporal_plain_date_prototype,
-            self.temporal_plain_time_prototype,
-            self.temporal_plain_date_time_prototype,
-            self.fetch_headers_prototype,
-            self.fetch_responses_prototype,
-            self.fetch_request_prototype,
-            self.message_port_prototype,
             self.screen_orientation,
-            self.regexp_prototype,
-            self.locale_prototype,
-            self.segments_prototype,
             self.clipboard_item_prototype,
             self.path2d_prototype,
             self.animation_prototype,
             self.websocket_prototype,
             self.xml_serializer_prototype,
-            self.data_view_prototype,
             self.image_data_prototype,
             self.image_bitmap_prototype,
             self.canvas_gradient,
@@ -264,29 +244,9 @@ impl Realm {
         if let Some(canvas) = &self.worker_canvas {
             canvas.trace(mark);
         }
-        for id in self.primitive_prototypes.into_iter().flatten() {
-            mark.object(id);
-        }
-        for &id in self.clone_prototypes.values() {
-            mark.object(id);
-        }
-        for id in self.binary_prototypes.into_iter().flatten() {
-            mark.object(id);
-        }
-        for id in self.point_prototypes {
-            mark.object(id);
-        }
-        for id in self.url_prototypes.into_iter().flatten() {
-            mark.object(id);
-        }
-        for id in self.stream_prototypes.into_iter().flatten() {
-            mark.object(id);
-        }
-        for id in self.wasm_constructors.into_iter().flatten() {
-            mark.object(id);
-        }
-        for &id in self.error_constructors.values() {
-            mark.object(id);
+        self.agent.trace(mark);
+        if let Some(host) = &self.test_host {
+            host.trace(mark);
         }
         for id in self.storage_wrappers.into_iter().flatten() {
             mark.object(id);
@@ -471,6 +431,7 @@ impl Realm {
             ObjectKind::Temporal(_)
             | ObjectKind::Global
             | ObjectKind::WindowProxy
+            | ObjectKind::FrameReference
             | ObjectKind::Math
             | ObjectKind::DomNode(_)
             | ObjectKind::DomCursor(_)
@@ -502,6 +463,7 @@ impl Realm {
             | ObjectKind::DomAttributes(_)
             | ObjectKind::DomAttribute(_)
             | ObjectKind::Ordinary
+            | ObjectKind::ModuleNamespace { .. }
             | ObjectKind::RawJson(_)
             | ObjectKind::RegExp(_)
             | ObjectKind::Storage(_)
@@ -513,6 +475,7 @@ impl Realm {
             | ObjectKind::Array(_)
             | ObjectKind::TextEncoder
             | ObjectKind::TextDecoder(_)
+            | ObjectKind::SharedArrayBuffer(_)
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::DetachedArrayBuffer
             | ObjectKind::WasmModule(_)
@@ -613,6 +576,7 @@ impl Realm {
     fn sweep(&mut self, mark: Mark) {
         // Clear weak targets before any arena index can become reusable.
         self.weak_refs.sweep(&mark);
+        self.windows.sweep(&mark);
         if let Some(dom) = &mut self.dom {
             dom.events.sweep_listeners(&mark.objects);
         } else if let Some(events) = &mut self.workers.events {
@@ -639,7 +603,8 @@ impl Realm {
                 canvas.release(node);
             }
             *object = Object::new(ObjectKind::Dead);
-            self.free_objects.push(ObjectId(index));
+            self.buffer_maxima.remove(&index);
+            self.free_objects.push(ObjectId::new(index));
         }
         let mut dead_scope = vec![false; self.scopes.len()];
         for &id in &self.free_scopes {

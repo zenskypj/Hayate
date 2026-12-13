@@ -14,6 +14,17 @@ impl JsString {
         Self(units.into())
     }
 
+    pub(super) fn from_slice(units: &[u16]) -> Self {
+        match units {
+            [] => {
+                static EMPTY: OnceLock<JsString> = OnceLock::new();
+                EMPTY.get_or_init(|| Self(Arc::new([]))).clone()
+            }
+            [unit] => Self::from_code_unit(*unit),
+            _ => Self(Arc::from(units)),
+        }
+    }
+
     pub(super) fn from_code_unit(unit: u16) -> Self {
         static ASCII: [OnceLock<JsString>; 128] = [const { OnceLock::new() }; 128];
         if let Some(entry) = ASCII.get(usize::from(unit)) {
@@ -56,7 +67,25 @@ impl fmt::Debug for JsString {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectId(pub(super) usize);
+pub struct ObjectId(pub(super) usize, bool);
+
+impl ObjectId {
+    pub(super) const GLOBAL: Self = Self::new(0);
+
+    pub(super) const fn new(index: usize) -> Self {
+        Self(index, false)
+    }
+
+    // ToBoolean is also used outside a realm. Keep the immutable
+    // [[IsHTMLDDA]] bit on the handle, never on a proxy wrapping it.
+    pub(super) fn with_html_dda(self) -> Self {
+        Self(self.0, true)
+    }
+
+    pub(super) fn is_html_dda(self) -> bool {
+        self.1
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Symbol {
@@ -97,6 +126,28 @@ pub(super) enum PropertyKey {
 }
 
 impl PropertyKey {
+    /// Common array indices are reused by indexed reads, iterator operations
+    /// and new arrays. Store their canonical decimal spelling only once.
+    pub(super) fn index(index: usize) -> Self {
+        const COUNT: usize = 4096;
+        static SMALL: [OnceLock<JsString>; COUNT] = [const { OnceLock::new() }; COUNT];
+        fn decimal(mut number: usize) -> JsString {
+            let mut units = [0u16; 20];
+            let mut cursor = units.len();
+            loop {
+                cursor -= 1;
+                units[cursor] = b'0' as u16 + (number % 10) as u16;
+                number /= 10;
+                if number == 0 { break; }
+            }
+            JsString::from_slice(&units[cursor..])
+        }
+        Self::String(match SMALL.get(index) {
+            Some(slot) => slot.get_or_init(|| decimal(index)).clone(),
+            None => decimal(index),
+        })
+    }
+
     pub(super) fn as_string(&self) -> Option<&JsString> {
         match self {
             Self::String(value) => Some(value),
@@ -142,7 +193,8 @@ impl Value {
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::BigInt(value) => !value.is_zero(),
             Self::String(value) => !value.units().is_empty(),
-            Self::Object(_) | Self::Symbol(_) => true,
+            Self::Object(id) => !id.is_html_dda(),
+            Self::Symbol(_) => true,
         }
     }
 

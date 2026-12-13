@@ -746,6 +746,7 @@ fn set_source(context: &Context, value: Color, alpha: f64) {
 }
 
 struct Shaper {
+    paint_direction: Option<bool>,
     layout: NonNull<PangoLayout>,
     font: Option<Font>,
     web_fonts: Option<std::sync::Arc<crate::fonts::WebFonts>>,
@@ -838,6 +839,7 @@ impl Shaper {
         }
         Ok(Self {
             layout,
+            paint_direction: None,
             font: None,
             web_fonts: None,
             font_map: None,
@@ -2235,7 +2237,25 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             ) {
                 return;
             }
-            shaper.configure(&text.font, &text.text);
+            if shaper.paint_direction != Some(text.rtl) {
+                let layout = shaper.layout.as_ptr();
+                unsafe {
+                    pango_layout_set_auto_dir(layout, 0);
+                    pango_context_set_base_dir(
+                        pango_layout_get_context(layout),
+                        i32::from(text.rtl),
+                    );
+                    pango_layout_context_changed(layout);
+                }
+                shaper.paint_direction = Some(text.rtl);
+            }
+            if text.override_direction {
+                let control = if text.rtl { '\u{202e}' } else { '\u{202d}' };
+                shaper.configure(&text.font, &format!("{control}{}\u{202c}", text.text));
+            } else {
+                shaper.configure(&text.font, &text.text);
+            }
+
             let ascent = f64::from(unsafe { pango_layout_get_baseline(shaper.layout.as_ptr()) })
                 / Shaper::SCALE;
             if let Some(gradient) = &text.gradient {

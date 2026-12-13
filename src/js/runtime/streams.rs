@@ -152,7 +152,7 @@ impl Realm {
             self.literal_accessor(prototype, name.into(), true, Value::Object(getter))
                 .expect("intrinsic stream accessor");
         }
-        self.stream_prototypes = Some([stream, reader, controller]);
+        self.intrinsics.stream_prototypes = Some([stream, reader, controller]);
     }
 
     pub(super) fn construct_stream(
@@ -194,7 +194,8 @@ impl Realm {
         if size != Value::Undefined && (bytes || !self.callable(&size)) {
             return Err(Error::new(ErrorKind::Type, "invalid stream size algorithm").into());
         }
-        let [stream_prototype, _, controller_prototype] = self.stream_prototypes.unwrap();
+        let [stream_prototype, _, controller_prototype] =
+            self.intrinsics.stream_prototypes.unwrap();
         let controller = self.object(ObjectKind::Ordinary)?;
         self.objects[controller.0].prototype = Some(controller_prototype);
         let stream = self.object(ObjectKind::Stream(Box::new(Stream {
@@ -274,7 +275,7 @@ impl Realm {
             reads: VecDeque::new(),
             reader: None,
             source: Value::Undefined,
-            controller: ObjectId(0),
+            controller: ObjectId::GLOBAL,
             pull: Value::Undefined,
             cancel: Value::Undefined,
             high_water_mark: 0.0,
@@ -283,7 +284,7 @@ impl Realm {
             disturbed: false,
             signal,
         })))?;
-        self.objects[stream.0].prototype = Some(self.stream_prototypes.unwrap()[0]);
+        self.objects[stream.0].prototype = Some(self.intrinsics.stream_prototypes.unwrap()[0]);
         Ok(stream)
     }
 
@@ -572,7 +573,8 @@ impl Realm {
                     stream: Some(id),
                     closed,
                 }))?;
-                self.objects[reader.0].prototype = Some(self.stream_prototypes.unwrap()[1]);
+                self.objects[reader.0].prototype =
+                    Some(self.intrinsics.stream_prototypes.unwrap()[1]);
                 self.stream(id).reader = Some(reader);
                 return Ok(Value::Object(reader));
             }

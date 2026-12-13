@@ -1,0 +1,188 @@
+{
+  "before": {
+    "test262_revision": "6688321c936914503983d6145cd88f8ab3f3ec5a",
+    "pinned_files_verified": false,
+    "adapter_sha256": "a671f4ba038dabe5bc5d6210633d0603460446ce69daf3607b95939eeb944f98",
+    "runner_sha256": "bc6059d41414f5ba03d112202d2fb0adb72401381e1217964a0a63b422aa40af",
+    "capabilities": {
+      "async": "promise-jobs",
+      "host_bindings": [
+        "print"
+      ],
+      "module": true,
+      "module_syntax": true,
+      "name": "hayate-test262",
+      "protocol": 1,
+      "script": true,
+      "thrown_constructor": false
+    },
+    "variants": 4560,
+    "counts": {
+      "passed": 673,
+      "failed": 3449,
+      "unsupported": 436,
+      "harness_error": 0,
+      "runner_error": 0,
+      "timeout": 0,
+      "limit": 2,
+      "crash": 0
+    }
+  },
+  "indices": {
+    "test262_revision": "6688321c936914503983d6145cd88f8ab3f3ec5a",
+    "pinned_files_verified": false,
+    "adapter_sha256": "62fface62777252ff8f138da4b1f648328fe6aaa544c6c682c6f111d2bfba925",
+    "runner_sha256": "bc6059d41414f5ba03d112202d2fb0adb72401381e1217964a0a63b422aa40af",
+    "capabilities": {
+      "async": "promise-jobs",
+      "host_bindings": [
+        "print"
+      ],
+      "module": true,
+      "module_syntax": true,
+      "name": "hayate-test262",
+      "protocol": 1,
+      "script": true,
+      "thrown_constructor": false
+    },
+    "variants": 4560,
+    "counts": {
+      "passed": 3896,
+      "failed": 224,
+      "unsupported": 436,
+      "harness_error": 0,
+      "runner_error": 0,
+      "timeout": 0,
+      "limit": 4,
+      "crash": 0
+    }
+  },
+  "final": {
+    "test262_revision": "6688321c936914503983d6145cd88f8ab3f3ec5a",
+    "pinned_files_verified": false,
+    "adapter_sha256": "56ec16cee93d7d3191dfa76e7fae24b6188a73b0690d9825b84ca6c9753d9789",
+    "runner_sha256": "cf264db7165be452f937d43a85aa782b05c82cd8ec0cf5ff8a4ff967d970e81f",
+    "capabilities": {
+      "async": "promise-jobs",
+      "host_bindings": [
+        "print",
+        "$262.detachArrayBuffer"
+      ],
+      "module": true,
+      "module_syntax": true,
+      "name": "hayate-test262",
+      "protocol": 1,
+      "script": true,
+      "thrown_constructor": false
+    },
+    "variants": 4560,
+    "counts": {
+      "passed": 4276,
+      "failed": 226,
+      "unsupported": 48,
+      "harness_error": 0,
+      "runner_error": 0,
+      "timeout": 0,
+      "limit": 10,
+      "crash": 0
+    }
+  },
+  "extra2": {
+    "test262_revision": "6688321c936914503983d6145cd88f8ab3f3ec5a",
+    "pinned_files_verified": false,
+    "adapter_sha256": "56ec16cee93d7d3191dfa76e7fae24b6188a73b0690d9825b84ca6c9753d9789",
+    "runner_sha256": "cf264db7165be452f937d43a85aa782b05c82cd8ec0cf5ff8a4ff967d970e81f",
+    "capabilities": {
+      "async": "promise-jobs",
+      "host_bindings": [
+        "print",
+        "$262.detachArrayBuffer"
+      ],
+      "module": true,
+      "module_syntax": true,
+      "name": "hayate-test262",
+      "protocol": 1,
+      "script": true,
+      "thrown_constructor": false
+    },
+    "variants": 479,
+    "counts": {
+      "passed": 441,
+      "failed": 36,
+      "unsupported": 0,
+      "harness_error": 0,
+      "runner_error": 0,
+      "timeout": 0,
+      "limit": 2,
+      "crash": 0
+    }
+  },
+  "gate7": {
+    "test262_revision": "2e72a642e5e17e8d8a96387ff7e21a1352ab19e4",
+    "pinned_files_verified": true,
+    "adapter_sha256": "56ec16cee93d7d3191dfa76e7fae24b6188a73b0690d9825b84ca6c9753d9789",
+    "runner_sha256": "cf264db7165be452f937d43a85aa782b05c82cd8ec0cf5ff8a4ff967d970e81f",
+    "capabilities": {
+      "async": "promise-jobs",
+      "host_bindings": [
+        "print",
+        "$262.detachArrayBuffer"
+      ],
+      "module": true,
+      "module_syntax": true,
+      "name": "hayate-test262",
+      "protocol": 1,
+      "script": true,
+      "thrown_constructor": false
+    },
+    "variants": 167,
+    "counts": {
+      "passed": 165,
+      "failed": 0,
+      "unsupported": 2,
+      "harness_error": 0,
+      "runner_error": 0,
+      "timeout": 0,
+      "limit": 0,
+      "crash": 0
+    }
+  },
+  "comparison": {
+    "failed": {
+      "passed": 3221,
+      "failed": 224,
+      "limit": 4
+    },
+    "limit": {
+      "passed": 2
+    },
+    "passed": {
+      "passed": 673
+    },
+    "unsupported": {
+      "passed": 380,
+      "limit": 6,
+      "failed": 2,
+      "unsupported": 48
+    }
+  },
+  "by_group": {
+    "Array": {
+      "passed": 78
+    },
+    "DataView": {
+      "passed": 134,
+      "failed": 4
+    },
+    "TypedArray": {
+      "passed": 2836,
+      "limit": 10,
+      "failed": 44
+    },
+    "TypedArrayConstructors": {
+      "passed": 1228,
+      "failed": 178,
+      "unsupported": 48
+    }
+  }
+}

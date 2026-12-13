@@ -498,7 +498,7 @@ impl Realm {
     pub(super) fn sample_intersections(&mut self, layout: &LayoutPage, viewport: Rect) {
         let now = std::time::Instant::now();
         let time = match self
-            .performance_now(self.property(&Value::Object(ObjectId(0)), &"performance".into()))
+            .performance_now(self.property(&Value::Object(ObjectId::GLOBAL), &"performance".into()))
         {
             Ok(Value::Number(value)) => value,
             _ => 0.0,

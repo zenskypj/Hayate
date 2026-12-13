@@ -5146,3 +5146,264 @@ fn performance_observer_delivers_real_buffered_and_new_entries() {
         ["2", "true early@4,elapsed@4,later@8,discarded@9 1 1"]
     );
 }
+
+#[test]
+fn wasm_module_reflection_respects_binary_order_and_copies_custom_data() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const M = WebAssembly.Module;
+        const module = new M(new Uint8Array([
+            0,97,115,109,1,0,0,0,
+            0,4,1,120,42,43,
+            2,15,2,1,109,1,103,3,127,0,1,109,1,97,2,0,1,
+            7,9,2,1,122,3,0,1,97,2,0
+        ]));
+        const a=M.imports(module), b=M.exports(module);
+        const first=new Uint8Array(M.customSections(module,'x')[0]);
+        first[0]=0;
+        a[0].name='changed';
+        M.imports(module)[0].name==='g' && a[0].module==='m' &&
+        a[0].kind==='global' && a[1].kind==='memory' &&
+        b[0].name==='z' && b[1].name==='a' &&
+        new Uint8Array(M.customSections(module,'x')[0])[0]===42 &&
+        Object.prototype.toString.call(module)==='[object WebAssembly.Module]'
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn date_calendar_updates_preserve_wall_time_and_coercion_order() {
+    let mut realm = Realm::new(Limits::default());
+    let result = realm.evaluate(r#"
+        const d = new Date("2024-03-31T01:02:03.456Z");
+        d.setUTCMonth(-1);
+        const rollover = d.toISOString() === "2023-12-31T01:02:03.456Z";
+        d.setUTCFullYear(4, 1, 29);
+        const full = d.toISOString() === "0004-02-29T01:02:03.456Z";
+        const local = new Date(NaN);
+        local.setFullYear(2024, 0, 31);
+        local.setMonth(1);
+        const march = local.getMonth() === 2 && local.getDate() === 2 && local.getHours() === 0;
+        local.setYear(74.5);
+        const invalid = new Date(NaN);
+        const calls = [];
+        const v = invalid.setUTCMonth({valueOf(){ calls.push(1); invalid.setTime(7); return 2; }},
+            {valueOf(){ calls.push(2); return 1; }});
+        const epoch = new Date(0);
+        rollover && full && march && local.getYear() === 74 && local.getFullYear() === 1974 &&
+            calls.join() === "1,2" && Number.isNaN(v) && invalid.getTime() === 7 &&
+            Number.isNaN(epoch.setUTCMonth(0, undefined)) &&
+            epoch.setUTCFullYear(1970) === 0 && Date.parse(epoch.toString()) === 0 &&
+            Date.parse(epoch.toUTCString()) === 0 && epoch.toUTCString === epoch.toGMTString &&
+            d.toTemporalInstant().epochMilliseconds === d.getTime();
+    "#).unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn default_initializers_infer_names_only_for_anonymous_definitions() {
+    let mut realm = Realm::new(Limits::default());
+    assert_eq!(realm.evaluate(r#"
+        const [arrow = () => 1, cls = class { static label = this.name }] = [];
+        const {source: gen = function*(){}, fn = function explicit(){}} = {};
+        let assigned;
+        [assigned = (function(){})] = [];
+        let fallback;
+        fallback ??= class {};
+        const existing = [function(){}][0];
+        const [alias = existing] = [];
+        function f(arg = async () => 2) { return arg.name; }
+        arrow.name === 'arrow' && cls.label === 'cls' && gen.name === 'gen' &&
+            fn.name === 'explicit' && assigned.name === 'assigned' &&
+            fallback.name === 'fallback' && alias.name === '' && f() === 'arg'
+    "#).unwrap(), Value::Boolean(true));
+}
+
+#[test]
+fn async_yield_star_forwards_arguments_and_awaits_iterator_values() {
+    let mut page = ScriptPage::parse(r#"<script>
+        async function* inner() { const x = yield 1; return x; }
+        async function* outer() {
+            yield* [Promise.resolve(0)];
+            const result = yield* inner();
+            yield result;
+            try { yield* { [Symbol.asyncIterator]() {return this}, next() {return 1} }; }
+            catch (e) { yield e.name; }
+        }
+        const it = outer();
+        Promise.all([it.next(), it.next(), it.next(42), it.next(), it.next()])
+            .then(results => console.log(results.map(r => r.done ? 'end' : r.value).join(',')));
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["0,1,42,TypeError,end"]);
+}
+
+#[test]
+fn history_scroll_restoration_is_a_writable_enum() {
+    let mut page = ScriptPage::parse(r#"<script>
+        'use strict';
+        history.scrollRestoration = 'manual';
+        history.scrollRestoration = 'AUTO';
+        console.log(history.scrollRestoration, 'set scrollRestoration' in history);
+        history.scrollRestoration = 'auto';
+        console.log(history.scrollRestoration);
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["manual false", "auto"]);
+}
+
+#[test]
+fn window_error_events_preserve_thrown_values_and_allow_cancellation() {
+    let mut page = ScriptPage::parse(r#"<script>
+        const token = {};
+        window.addEventListener('error', event => {
+            console.log(event.isTrusted, event.cancelable, event.error === token, event.error === null);
+            event.preventDefault();
+        });
+        throw token;
+    </script><script>
+        const div = document.createElement('div');
+        div.addEventListener('click', () => { throw null; });
+        div.dispatchEvent(new Event('click'));
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["true true true false", "true true false true"]);
+}
+
+#[test]
+fn invalid_body_onerror_clears_the_previous_handler() {
+    let mut page = ScriptPage::parse(r#"<head><script>
+        window.onerror = () => { console.log('old'); return true; };
+    </script></head><body onerror="{"><script>throw 123;</script>"#, Limits::default());
+    assert_eq!(page.errors().len(), 1);
+    assert!(page.take_output().is_empty());
+}
+
+#[test]
+fn lexical_redeclaration_is_an_early_error_even_in_unexecuted_code() {
+    for source in [
+        "if (false) { let a; if (true) { var a; } }",
+        "function f(){ const x = 1; let x; }",
+        "switch (0) { case 1: let a; break; default: class a {} }",
+    ] {
+        assert!(hayate::js::check_script(source).is_err(), "{source}");
+    }
+    hayate::js::check_script("let a; { let a; } function f() { var a; }").unwrap();
+}
+
+#[test]
+fn for_in_visits_accessor_keys_once_and_respects_hidden_shadows() {
+    assert_eq!(Realm::new(Limits::default()).evaluate(r#"
+        const proto = { visible: 1, hidden: 2 };
+        const obj = Object.create(proto);
+        Object.defineProperty(obj, 'visible', { enumerable: true, get() { throw 0; } });
+        Object.defineProperty(obj, 'hidden', { value: 3 });
+        const keys = [];
+        for (const k in obj) keys.push(k);
+        keys.join(',') === 'visible'
+    "#).unwrap(), Value::Boolean(true));
+}
+
+#[test]
+fn array_from_async_observes_async_iterator_values_and_closes_on_mapping_failure() {
+    let mut page = ScriptPage::parse(r#"<script>
+        async function check() {
+            const token = Promise.resolve(9);
+            let closed = 0;
+            const source = { [Symbol.asyncIterator]() {
+                let done = false;
+                return {
+                    next() {
+                        if (done) return { done };
+                        done = true;
+                        return { value: token };
+                    },
+                    return() { closed++; return {}; }
+                };
+            }};
+            for await (const item of source) console.log(item === token);
+            const arr = await Array.fromAsync(source);
+            console.log(arr[0] === token);
+            try { await Array.fromAsync(source, () => { throw 42; }); }
+            catch (err) { console.log(err, closed); }
+            const mapped = await Array.fromAsync([token, 1], async (n, index) => n + index);
+            console.log(mapped.join(','));
+            console.log((await Array.fromAsync({length: 1, 0: token}))[0]);
+        }
+        check().catch(e => console.log(e));
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["true", "true", "42 1", "9,2", "9"]);
+}
+
+#[test]
+fn queued_async_generator_abrupt_completions_delegate_and_run_finally() {
+    let mut page = ScriptPage::parse(r#"<script>
+        async function* outer(it) {
+            try { yield* it; } finally { console.log('cleanup'); }
+            yield 'after';
+        }
+        async function check() {
+            const it = outer({
+                [Symbol.asyncIterator]() { return this; },
+                next() { return { value: 1 }; },
+                throw(e) { return Promise.resolve({ value: e }); },
+                return(v) { return { value: v + 1, done: true }; }
+            });
+            const results = await Promise.all([
+                it.next(), it.throw(2), it.return(Promise.resolve(3)), it.return(5)
+            ]);
+            console.log(results.map(r => r.value + '/' + r.done).join(','));
+            const second = outer([1]);
+            await second.next();
+            try { await second.throw(7); } catch (error) { console.log(error.name); }
+            console.log((await second.next()).done);
+            const third = outer([]);
+            try { await third.throw(8); } catch (error) { console.log(error); }
+        }
+        check().catch(e => console.log(e));
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), [
+        "cleanup", "1/false,2/false,4/true,5/true", "cleanup", "TypeError", "true", "8"
+    ]);
+}
+
+#[test]
+fn dom_collection_presence_tracks_live_indices_without_own_length() {
+    let mut page = ScriptPage::parse(r#"<body><div id="root"><b></b></div><script>
+        const root = document.getElementById('root');
+        const live = root.children, snapshot = root.querySelectorAll('b');
+        for (const list of [live, snapshot]) {
+            console.log('length' in list, 'item' in list, Reflect.has(list, '0'),
+                Object.hasOwn(list, 'length'), Object.keys(list).join(','));
+        }
+        root.removeChild(root.firstChild);
+        console.log(0 in live, 0 in snapshot);
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), [
+        "true true true false 0", "true true true false 0", "false true"
+    ]);
+}
+
+#[test]
+fn inserted_inline_scripts_see_all_siblings_and_skip_disconnected_candidates() {
+    let mut page = ScriptPage::parse(r#"<body><script>
+        const outer = document.currentScript;
+        const first = document.createElement('script');
+        const second = document.createElement('script');
+        first.textContent = 'console.log(document.currentScript === first, second.isConnected); second.remove()';
+        second.textContent = 'console.log("removed")';
+        const fragment = document.createDocumentFragment();
+        fragment.append(first, second);
+        console.log('before');
+        document.body.append(fragment);
+        console.log('after', document.currentScript === outer);
+    </script>"#, Limits::default());
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["before", "true true", "after true"]);
+}

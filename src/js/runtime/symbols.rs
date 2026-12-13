@@ -139,7 +139,7 @@ impl Realm {
         self.objects[constructor.0]
             .descriptors
             .insert("prototype".into(), Attributes::data(false, false, false));
-        self.primitive_prototypes[3] = Some(prototype);
+        self.intrinsics.primitive_prototypes[3] = Some(prototype);
         self.define_global("Symbol", constructor);
 
         for (well_known, name) in WellKnown::ALL {
@@ -148,7 +148,9 @@ impl Realm {
                 id,
                 description: Some(format!("Symbol.{name}").as_str().into()),
             };
-            self.symbols.well_known.push(symbol.clone());
+            if self.symbols.well_known.len() == id as usize {
+                self.symbols.well_known.push(symbol.clone());
+            }
             self.symbol_property(
                 constructor,
                 name.into(),

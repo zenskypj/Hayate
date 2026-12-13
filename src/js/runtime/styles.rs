@@ -583,18 +583,6 @@ impl Realm {
                 return Ok(Some(style));
             }
         }
-        let mut chain = Vec::new();
-        {
-            let dom = self.dom.as_ref().unwrap();
-            let mut cursor = node;
-            while cursor != Document::ROOT {
-                let Some(parent) = dom.document.node(cursor).parent else {
-                    return Ok(None);
-                };
-                chain.push(cursor);
-                cursor = parent;
-            }
-        }
         if cacheable {
             let stale = {
                 let dom = self.dom.as_ref().unwrap();
@@ -650,6 +638,7 @@ impl Realm {
                     forms: forms_revision,
                     viewport,
                     cascade,
+                    shadow: crate::css::ShadowStyles::new(&dom.document, dom.viewport, &dom.css_resources),
                     styles: std::collections::HashMap::new(),
                 });
             }
@@ -657,8 +646,12 @@ impl Realm {
                 let dom = self.dom.as_ref().unwrap();
                 let mut slot = dom.style_snapshot.borrow_mut();
                 let snapshot = slot.as_mut().unwrap();
+                let Some(chain) = style_chain(&dom.document, snapshot.shadow.as_ref(), node) else {
+                    return Ok(None);
+                };
                 let result = style_for_chain(
                     &snapshot.cascade,
+                    snapshot.shadow.as_ref(),
                     &dom.document,
                     &dom.forms,
                     dom.viewport,
@@ -669,10 +662,10 @@ impl Realm {
                 snapshot
                     .styles
                     .insert((node, pseudo), std::rc::Rc::new(result.clone()));
-                result
+                (result, chain.len())
             };
-            self.charge(2 + chain.len())?;
-            return Ok(Some(result));
+            self.charge(2 + result.1)?;
+            return Ok(Some(result.0));
         }
         // While a CSS animation is running the computed style changes every
         // frame, so there is nothing to reuse.
@@ -719,8 +712,13 @@ impl Realm {
                 }
             }
         }
+        let shadow = crate::css::ShadowStyles::new(&dom.document, dom.viewport, &dom.css_resources);
+        let Some(chain) = style_chain(&dom.document, shadow.as_ref(), node) else {
+            return Ok(None);
+        };
         Ok(Some(style_for_chain(
             &cascade,
+            shadow.as_ref(),
             &dom.document,
             &dom.forms,
             dom.viewport,
@@ -738,12 +736,25 @@ pub(super) struct Snapshot {
     pub(super) forms: u64,
     pub(super) viewport: crate::css::Viewport,
     pub(super) cascade: Cascade,
+    shadow: Option<crate::css::ShadowStyles>,
     pub(super) styles:
         std::collections::HashMap<(NodeId, Option<PseudoElement>), std::rc::Rc<ComputedStyle>>,
 }
 
+fn style_chain(document: &Document, shadow: Option<&crate::css::ShadowStyles>, node: NodeId) -> Option<Vec<NodeId>> {
+    let mut chain = Vec::new();
+    let mut cursor = node;
+    let flat = shadow.map_or(document, |tree| &tree.document);
+    while cursor != Document::ROOT {
+        chain.push(cursor);
+        cursor = flat.node(cursor).parent?;
+    }
+    Some(chain)
+}
+
 fn style_for_chain(
-    cascade: &Cascade,
+    outer: &Cascade,
+    shadow: Option<&crate::css::ShadowStyles>,
     document: &Document,
     forms: &crate::html::forms::FormState,
     viewport: crate::css::Viewport,
@@ -754,8 +765,12 @@ fn style_for_chain(
     let mut result = ComputedStyle::default();
     let mut root_size = result.font.size;
     for &step in chain.iter().rev() {
-        result =
-            cascade.computed_with_forms(document, step, &result, root_size, viewport, Some(forms));
+        let cascade = shadow.and_then(|tree| tree.scope(step)).unwrap_or(outer);
+        result = if let Some(host) = shadow.and_then(|tree| tree.host(document, step)) {
+            (*cascade.computed_for_host(host, document, step, &result, root_size, viewport, Some(forms))).clone()
+        } else {
+            cascade.computed_with_forms(document, step, &result, root_size, viewport, Some(forms))
+        };
         if document.node(step).parent == Some(Document::ROOT)
             && document.node(step).name() == Some("html")
         {
@@ -763,6 +778,7 @@ fn style_for_chain(
         }
     }
     if let Some(pseudo) = pseudo {
+        let cascade = shadow.and_then(|tree| tree.scope(node)).unwrap_or(outer);
         result = cascade
             .computed_pseudo(document, node, &result, root_size, viewport, forms, pseudo)
             .unwrap_or_else(|| ComputedStyle::anonymous(&result));

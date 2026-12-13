@@ -707,7 +707,7 @@ impl Realm {
                     bytes: bytes.into(),
                     mime: mime.clone(),
                 }))?;
-                let constructor = self.property(&Value::Object(ObjectId(0)), &"File".into());
+                let constructor = self.property(&Value::Object(ObjectId::GLOBAL), &"File".into());
                 if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
                     self.objects[id.0].prototype = Some(prototype);
                 }
@@ -741,7 +741,7 @@ impl Realm {
             id
         } else {
             let id = self.object(ObjectKind::Ordinary)?;
-            let constructor = self.property(&Value::Object(ObjectId(0)), &"FileList".into());
+            let constructor = self.property(&Value::Object(ObjectId::GLOBAL), &"FileList".into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
                 self.objects[id.0].prototype = Some(prototype);
             }
@@ -755,7 +755,7 @@ impl Realm {
                 bytes: file.bytes.clone(),
                 mime: file.mime.clone(),
             }))?;
-            let constructor = self.property(&Value::Object(ObjectId(0)), &"File".into());
+            let constructor = self.property(&Value::Object(ObjectId::GLOBAL), &"File".into());
             if let Value::Object(prototype) = self.property(&constructor, &"prototype".into()) {
                 self.objects[object.0].prototype = Some(prototype);
             }

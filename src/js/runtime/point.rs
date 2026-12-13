@@ -21,7 +21,7 @@ impl Realm {
         let readonly = self.builtin(ObjectKind::Ordinary);
         let mutable = self.builtin(ObjectKind::Ordinary);
         self.objects[mutable.0].prototype = Some(readonly);
-        self.point_prototypes = [readonly, mutable];
+        self.intrinsics.point_prototypes = [readonly, mutable];
         let tag = self.symbol_key(WellKnown::ToStringTag);
         let mut parent = None;
         for (name, prototype, mutable) in [
@@ -80,7 +80,8 @@ impl Realm {
         mutable: bool,
     ) -> RuntimeResult<Value> {
         let point = self.object(ObjectKind::DomPoint(coordinates, mutable))?;
-        self.objects[point.0].prototype = Some(self.point_prototypes[usize::from(mutable)]);
+        self.objects[point.0].prototype =
+            Some(self.intrinsics.point_prototypes[usize::from(mutable)]);
         Ok(Value::Object(point))
     }
 

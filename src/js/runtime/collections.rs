@@ -166,11 +166,11 @@ impl Realm {
     pub(super) fn install_collections(&mut self) {
         use Method::*;
         let iterator = self.builtin(ObjectKind::Ordinary);
-        self.objects[iterator.0].prototype = self.iterator_prototype;
+        self.objects[iterator.0].prototype = self.intrinsics.iterator_prototype;
         let next = self.builtin(ObjectKind::Native(Native::CollectionNext));
         self.collection_function(next, "next", 0.0);
         self.install_builtin_method(iterator, "next", next);
-        self.collection_iterator_prototype = Some(iterator);
+        self.intrinsics.collection_iterator_prototype = Some(iterator);
 
         for (name, kind, add) in [
             ("Set", Kind::Set, "add"),
@@ -680,7 +680,7 @@ impl Realm {
         let result = self.object(ObjectKind::Collection(Box::new(result)))?;
         // These methods always create an intrinsic Set, ignoring species,
         // overridden constructors and the receiver's prototype.
-        self.objects[result.0].prototype = self.clone_prototypes.get("Set").copied();
+        self.objects[result.0].prototype = self.intrinsics.clone_prototypes.get("Set").copied();
         Ok(Value::Object(result))
     }
 
@@ -695,7 +695,7 @@ impl Realm {
             position: 0,
             exhausted: false,
         }))?;
-        self.objects[id.0].prototype = self.collection_iterator_prototype;
+        self.objects[id.0].prototype = self.intrinsics.collection_iterator_prototype;
         Ok(id)
     }
 

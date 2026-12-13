@@ -72,7 +72,8 @@ def variants(options):
     return ["sloppy", "strict"]
 
 
-def unsupported(options, run_async, module_syntax=False, module=False):
+def unsupported(options, run_async, module_syntax=False, module=False, can_block=False,
+                script_dynamic_import=False, host_bindings=(), source_phase_imports=False):
     flags = set(options.get("flags", []))
     unknown = flags - FLAGS
     if unknown:
@@ -80,7 +81,7 @@ def unsupported(options, run_async, module_syntax=False, module=False):
     parse_only = options.get("negative", {}).get("phase") == "parse"
     if "module" in flags and not (module or parse_only and module_syntax):
         return "runner has no module resolver/phase adapter"
-    if flags & {"CanBlockIsFalse", "CanBlockIsTrue"}:
+    if not can_block and flags & {"CanBlockIsFalse", "CanBlockIsTrue"}:
         return "runner cannot configure the agent CanBlock condition"
     if "non-deterministic" in flags:
         return "non-deterministic test excluded from this deterministic run"
@@ -93,10 +94,12 @@ def unsupported(options, run_async, module_syntax=False, module=False):
         return "async negative tests require structured asynchronous exceptions"
     if not negative or negative["phase"] != "parse":
         features = set(options.get("features", []))
-        if features & {"source-phase-imports", "IsHTMLDDA"} or (
-            "dynamic-import" in features and not ("module" in flags and module)
-        ):
-            return "runner lacks required module/optional host bindings"
+        if "IsHTMLDDA" in features and "$262.IsHTMLDDA" not in host_bindings:
+            return "runner lacks the IsHTMLDDA host object"
+        if "source-phase-imports" in features and not source_phase_imports:
+            return "runner lacks source-phase imports"
+        if "dynamic-import" in features and not (module if "module" in flags else script_dynamic_import):
+            return "runner lacks dynamic import resolution"
     return ""
 
 
@@ -166,6 +169,8 @@ def classify(response, options):
             return "failed", f"expected {negative['phase']} error, observed {phase}: {diagnostic}"
         actual = response.get("error_type")
         if actual is None:
+            if response.get("thrown_value") is True:
+                return "failed", f"expected {negative['type']}, observed a different thrown value: {diagnostic}"
             return "unsupported", "public Error does not preserve the thrown value's constructor"
         if actual == negative["type"]:
             return "passed", ""
@@ -180,7 +185,8 @@ def classify(response, options):
 
 
 def test_file(adapter, checkout, path, run_async=False, timeout=5, pinned_files=None,
-              module_syntax=False, module=False):
+              module_syntax=False, module=False, host_bindings=(), can_block=False, async_tasks=False,
+              script_dynamic_import=False, source_phase_imports=False):
     relative = path.relative_to(checkout).as_posix()
     try:
         source = read_source(path)
@@ -188,7 +194,10 @@ def test_file(adapter, checkout, path, run_async=False, timeout=5, pinned_files=
         modes = variants(options)
     except (OSError, ValueError, yaml.YAMLError) as error:
         return [{"path": relative, "variant": "metadata", "status": "runner_error", "reason": str(error)}]
-    reason = unsupported(options, run_async, module_syntax, module and pinned_files is None)
+    # Pinned selections cannot import arbitrary, unverified fixture files.
+    unpinned = pinned_files is None
+    reason = unsupported(options, run_async, module_syntax, module and unpinned, can_block,
+                         script_dynamic_import and unpinned, host_bindings, source_phase_imports and unpinned)
     scripts = []
     if not reason:
         try:
@@ -199,7 +208,23 @@ def test_file(adapter, checkout, path, run_async=False, timeout=5, pinned_files=
         parse_only = options.get("negative", {}).get("phase") == "parse"
         # Conservative host-requirement detection; never count unsupported host
         # tests as engine passes. Includes are inspected as well as the test.
-        bodies = [METADATA.sub("", source), *(script["source"] for script in scripts)]
+        bodies = [METADATA.sub("", source)]
+        for script in scripts:
+            body = script["source"]
+            if "$262.detachArrayBuffer" in host_bindings and script["name"] == "detachArrayBuffer.js":
+                # The upstream helper guards the existence of the host itself.
+                # Preserve detection of every other binding, including aliases.
+                body = re.sub(r"!\$262\s*\|\|", "", body)
+            bodies.append(body)
+        supported = [re.escape(key) for key in host_bindings
+                     if isinstance(key, str) and re.fullmatch(r"\$262\.[a-zA-Z]+", key)]
+        if supported:
+            binding = re.compile(r"(?<![\w$])(?:" + "|".join(supported) + r")(?![\w$])")
+            bodies = [binding.sub("", body) for body in bodies]
+        # A declaration can replace the host object with a test double.
+        # Continue checking property access, aliases and every include.
+        if host_bindings:
+            bodies[0] = re.sub(r"\b(?:var|const|let)\s+\$262\s*=(?!=)", "", bodies[0])
         if not parse_only and any(re.search(r"(?<![\w$])\$262(?![\w$])", body) for body in bodies):
             reason = "runner does not provide the required $262 host binding"
     results = []
@@ -212,10 +237,16 @@ def test_file(adapter, checkout, path, run_async=False, timeout=5, pinned_files=
             request = {"source": ('"use strict";\n' if mode == "strict" else "") + source,
                        "harness": scripts,
                        "parse_only": options.get("negative", {}).get("phase") == "parse"}
+            flags = options.get("flags", [])
+            if can_block and ("CanBlockIsFalse" in flags or "CanBlockIsTrue" in flags):
+                request["can_block"] = "CanBlockIsTrue" in flags
+            if async_tasks and "async" in flags:
+                request["run_async"] = True
             if mode == "module":
                 request["module_syntax"] = True
-                if not request["parse_only"]:
-                    request["module_path"] = {"checkout": str(checkout), "entry": str(path)}
+            if not request["parse_only"] and (mode == "module" or
+                    {"dynamic-import", "source-phase-imports"}.intersection(record["features"])):
+                request["module_path"] = {"checkout": str(checkout), "entry": str(path)}
             try:
                 response = adapter_call(adapter, request, timeout)
                 status, detail = classify(response, options)
@@ -412,7 +443,10 @@ def main():
     run_file = partial(test_file, adapter, checkout, run_async=args.run_async,
                        timeout=args.timeout, pinned_files=manifest["files"] if manifest else None,
                        module_syntax=info.get("module_syntax") is True,
-                       module=info.get("module") is True)
+                       module=info.get("module") is True, host_bindings=info.get("host_bindings", ()),
+                       can_block=info.get("can_block") is True, async_tasks=info.get("async_tasks") is True,
+                       script_dynamic_import=info.get("script_dynamic_import") is True,
+                       source_phase_imports=info.get("source_phase_imports") is True)
     pool = ThreadPoolExecutor(max_workers=args.jobs) if args.jobs > 1 else nullcontext()
     try:
         stream = (args.json_lines.open("x", encoding="utf-8", buffering=1)
@@ -457,6 +491,7 @@ def main():
                   "runner_sha256": runner_digest,
                   "adapter_sha256": adapter_digest,
                   "capabilities": info, "run_async": args.run_async, "timeout_seconds": args.timeout,
+                  "full_corpus": not args.manifest and groups == ["test"] and args.run_async,
                   "selected_files": len(files), "variants": len(results), "excluded_fixtures": fixtures,
                   "duplicate_selections": duplicates, "counts": totals, "results": results}
         report["regression_gate"] = gate

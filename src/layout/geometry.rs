@@ -365,6 +365,10 @@ fn append_positioned_layers(fragments: &mut Vec<Fragment>, mut layers: Vec<(i32,
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextPaint {
+    #[serde(default)]
+    pub(crate) rtl: bool,
+    #[serde(default)]
+    pub(crate) override_direction: bool,
     pub text: String,
     pub font: Font,
     pub color: Color,

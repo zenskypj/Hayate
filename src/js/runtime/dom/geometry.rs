@@ -19,7 +19,12 @@ pub(in crate::js::runtime) struct BoxGeometry {
     pub vertical: bool,
     pub layout_box: bool,
     clip: Option<Rect>,
-    viewport_fixed: bool,
+    pub(super) viewport_fixed: bool,
+}
+
+pub(super) struct Measurement {
+    cascade: crate::css::LayoutCascade,
+    text: RasterMeasurer,
 }
 
 pub(super) struct Geometry {
@@ -201,15 +206,24 @@ impl Realm {
                 );
             }
             self.charge(self.dom.as_ref().unwrap().document.node_count().max(1))?;
-            let dom = self.dom.as_ref().unwrap();
-            let mut measure = RasterMeasurer::new()
-                .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
-            let layout = crate::layout::layout_with_forms(
+            let dom = self.dom.as_mut().unwrap();
+            if dom.measurement.is_none() {
+                dom.measurement = Some(Box::new(Measurement {
+                    cascade: Default::default(),
+                    text: RasterMeasurer::new().map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?,
+                }));
+            }
+            let measure = dom.measurement.as_mut().unwrap();
+            let cascade = measure.cascade.prepare(&dom.document, viewport, &dom.css_resources);
+            let layout = crate::layout::layout_with_cascade(
                 &dom.document,
                 &dom.css_resources,
                 &dom.forms,
                 viewport,
-                &mut measure,
+                &mut measure.text,
+                cascade,
+                false,
+                false,
             );
             self.remember_layout_geometry(&layout, viewport);
         }

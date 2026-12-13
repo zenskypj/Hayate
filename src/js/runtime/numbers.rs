@@ -77,7 +77,7 @@ impl Realm {
             }
             self.install_builtin_method(number, name, function);
             if matches!(method, Method::ParseInt | Method::ParseFloat) {
-                self.install_builtin_method(ObjectId(0), name, function);
+                self.install_builtin_method(self.intrinsics.global, name, function);
             }
         }
     }

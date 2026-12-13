@@ -356,7 +356,7 @@ impl Realm {
             .iter()
             .enumerate()
             .filter_map(|(index, object)| {
-                matches!(object.kind, ObjectKind::WebSocket(_)).then_some(ObjectId(index))
+                matches!(object.kind, ObjectKind::WebSocket(_)).then_some(ObjectId::new(index))
             })
             .collect::<Vec<_>>();
         let mut changed = false;

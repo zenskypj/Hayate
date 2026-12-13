@@ -1,4 +1,4 @@
-use std::sync::mpsc::TryRecvError;
+use std::{collections::VecDeque, sync::mpsc::TryRecvError};
 
 use indexmap::IndexMap;
 use ureq::http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod};
@@ -76,6 +76,19 @@ impl RetainedBodies {
     }
 }
 
+// Bound transport concurrency independently from the number of promises
+// a page can create in one turn. Requests retain their original signal and
+// resolved URL while queued.
+const ACTIVE_REQUESTS: usize = 8;
+const QUEUED_BYTES: usize = 16 * 1024 * 1024;
+struct Queued {
+    promise: ObjectId,
+    url: Url,
+    request: FetchRequest,
+    signal: Option<ObjectId>,
+    bytes: usize,
+}
+
 struct Pending {
     task: FetchTask,
     signal: Option<ObjectId>,
@@ -84,11 +97,19 @@ struct Pending {
 pub(super) struct Host {
     transport: FetchContext,
     pending: IndexMap<ObjectId, Pending>,
+    queued: VecDeque<Queued>,
+    queued_bytes: usize,
     requests_left: usize,
 }
 
 impl Host {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for entry in &self.queued {
+            mark.object(entry.promise);
+            if let Some(signal) = entry.signal {
+                mark.object(signal)
+            }
+        }
         for (&promise, pending) in &self.pending {
             mark.object(promise);
             if let Some(signal) = pending.signal {
@@ -235,15 +256,17 @@ impl Realm {
             Value::String("Response".into()),
             Attributes::data(false, false, true),
         );
-        self.fetch_headers_prototype = Some(headers);
-        self.fetch_responses_prototype = Some(responses);
-        self.fetch_request_prototype = Some(request);
+        self.intrinsics.fetch_headers_prototype = Some(headers);
+        self.intrinsics.fetch_responses_prototype = Some(responses);
+        self.intrinsics.fetch_request_prototype = Some(request);
     }
 
     pub(super) fn install_fetch(&mut self, transport: FetchContext) {
         self.fetch = Some(Host {
             transport,
             pending: IndexMap::new(),
+            queued: VecDeque::new(),
+            queued_bytes: 0,
             requests_left: 160,
         });
     }
@@ -253,7 +276,7 @@ impl Realm {
             || self
                 .fetch
                 .as_ref()
-                .is_some_and(|host| !host.pending.is_empty())
+                .is_some_and(|host| !host.pending.is_empty() || !host.queued.is_empty())
     }
 
     pub(super) fn fetch_worker_script(
@@ -334,6 +357,33 @@ impl Realm {
             errors.extend(self.microtask_checkpoint());
             changed = true;
         }
+        while let Some(host) = self.fetch.as_mut()
+            && host.pending.len() < ACTIVE_REQUESTS
+            && let Some(entry) = host.queued.pop_front()
+        {
+            host.queued_bytes -= entry.bytes;
+            match host.transport.start(entry.url, entry.request) {
+                Ok(task) => {
+                    host.pending.insert(
+                        entry.promise,
+                        Pending {
+                            task,
+                            signal: entry.signal,
+                        },
+                    );
+                }
+                Err(message) => {
+                    self.reset_budget();
+                    if let Err(fault) =
+                        self.settle_host_promise(entry.promise, Err(type_error(message).into()))
+                    {
+                        errors.push(self.public_error(fault));
+                    }
+                    errors.extend(self.microtask_checkpoint());
+                    changed = true;
+                }
+            }
+        }
         let (socket_changed, socket_errors) = self.poll_websockets();
         (
             changed || socket_changed,
@@ -347,6 +397,15 @@ impl Realm {
         host.pending.retain(|promise, pending| {
             if pending.signal == Some(signal) {
                 aborted.push(*promise);
+                false
+            } else {
+                true
+            }
+        });
+        host.queued.retain(|entry| {
+            if entry.signal == Some(signal) {
+                host.queued_bytes -= entry.bytes;
+                aborted.push(entry.promise);
                 false
             } else {
                 true
@@ -547,7 +606,7 @@ impl Realm {
         self.fetch_bodies.collect_strings();
         let mut init = init;
         let url = if let Value::Object(id) = &url {
-            if self.objects[id.0].prototype == self.fetch_request_prototype {
+            if self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype {
                 if init.nullish() {
                     init = url.clone();
                 }
@@ -708,12 +767,33 @@ impl Realm {
             redirect,
         };
         let host = self.fetch.as_mut().unwrap();
-        if host.requests_left == 0 || host.pending.len() >= 8 {
+        if host.requests_left == 0 {
             return Err(type_error("Fetch request limit exceeded").into());
         }
         host.requests_left -= 1;
-        let task = host.transport.start(url, request).map_err(type_error)?;
-        host.pending.insert(promise, Pending { task, signal });
+        if host.pending.len() < ACTIVE_REQUESTS && host.queued.is_empty() {
+            let task = host.transport.start(url, request).map_err(type_error)?;
+            host.pending.insert(promise, Pending { task, signal });
+        } else {
+            let bytes = url.as_str().len()
+                + request.body.as_ref().map_or(0, Vec::len)
+                + request
+                    .headers
+                    .iter()
+                    .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+                    .sum::<usize>();
+            if bytes > QUEUED_BYTES - host.queued_bytes {
+                return Err(type_error("Queued fetch byte limit exceeded").into());
+            }
+            host.queued_bytes += bytes;
+            host.queued.push_back(Queued {
+                promise,
+                url,
+                request,
+                signal,
+                bytes,
+            });
+        }
         Ok(())
     }
 
@@ -778,7 +858,7 @@ impl Realm {
         let address = match &input {
             Value::Object(id) => {
                 if let ObjectKind::FetchResponse(_) = &self.objects[id.0].kind
-                    && self.objects[id.0].prototype == self.fetch_request_prototype
+                    && self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype
                 {
                     self.read_property(&input, &"url".into())?
                 } else {
@@ -795,7 +875,7 @@ impl Realm {
         let option = |realm: &mut Realm, name: &str| {
             if init.nullish() {
                 if let Value::Object(id) = &input
-                    && realm.objects[id.0].prototype == realm.fetch_request_prototype
+                    && realm.objects[id.0].prototype == realm.intrinsics.fetch_request_prototype
                 {
                     return realm.read_property(&input, &name.into());
                 }
@@ -860,7 +940,7 @@ impl Realm {
             }
             let _ = default;
         }
-        let prototype = self.fetch_request_prototype;
+        let prototype = self.intrinsics.fetch_request_prototype;
         let id = self.object(ObjectKind::FetchResponse(Response { body: None }))?;
         let object = &mut self.objects[id.0];
         object.prototype = prototype;
@@ -915,7 +995,7 @@ impl Realm {
                 Some(self.buffered_stream(bytes, None)?)
             }
         };
-        let prototype = self.fetch_responses_prototype;
+        let prototype = self.intrinsics.fetch_responses_prototype;
         let id = self.object(ObjectKind::FetchResponse(Response { body: stream }))?;
         if let Value::Object(headers_id) = headers {
             let object = &mut self.objects[id.0];
@@ -1051,7 +1131,7 @@ impl Realm {
                 }
             }
         }
-        let prototype = self.fetch_headers_prototype;
+        let prototype = self.intrinsics.fetch_headers_prototype;
         let object = self.object(ObjectKind::FetchHeaders(map))?;
         self.objects[object.0].prototype = prototype;
         Ok(Value::Object(object))
@@ -1132,9 +1212,11 @@ impl Realm {
         signal: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
         let headers_prototype = self
+            .intrinsics
             .fetch_headers_prototype
             .ok_or_else(|| type_error("fetch is not installed"))?;
         let response_prototype = self
+            .intrinsics
             .fetch_responses_prototype
             .ok_or_else(|| type_error("fetch is not installed"))?;
         let headers = self.object(ObjectKind::FetchHeaders(response.headers))?;
@@ -1322,7 +1404,7 @@ mod retained_body_tests {
             )
             .unwrap();
         realm
-            .set_property(ObjectId(0), "response".into(), value)
+            .set_property(ObjectId::GLOBAL, "response".into(), value)
             .unwrap();
         (realm, budget)
     }
@@ -1501,7 +1583,7 @@ mod retained_body_tests {
             let mut realm = Realm::default();
             let value = graph.restore(&mut realm).unwrap();
             realm
-                .set_property(ObjectId(0), "kept".into(), value)
+                .set_property(ObjectId::GLOBAL, "kept".into(), value)
                 .unwrap();
             drop(graph);
             realm.collect_garbage();

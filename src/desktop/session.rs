@@ -1048,6 +1048,7 @@ impl Session {
                 {
                     session.viewport_offset = scroll;
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
+                        page.scripts().set_viewport_scroll(scroll);
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
                         page.prioritize_images(None, session.viewport, scroll);
                         page.scripts()
@@ -1242,7 +1243,6 @@ struct Session {
     agent_signal: Option<agent_page::Signal>,
     scroll_regions: HashMap<NodeId, [f64; 2]>,
     autoscroll: bool,
-    scroll_offsets: HashMap<NodeId, [f64; 2]>,
     scrollbar_drag: Option<ScrollbarDrag>,
     scroll_delta: f64,
     viewport_offset: f64,
@@ -1349,7 +1349,6 @@ impl Session {
             agent_signal: None,
             scroll_regions: HashMap::new(),
             autoscroll: false,
-            scroll_offsets: HashMap::new(),
             scrollbar_drag: None,
             scroll_delta: 0.0,
             viewport_offset: 0.0,
@@ -1692,7 +1691,6 @@ impl Session {
                     self.initial_script_navigation = page.scripts().has_navigation();
                     self.page = Some(page);
                     self.resize_assets_due = None;
-                    self.scroll_offsets.clear();
                 }
                 Ok(BrowseResult::Download(download)) => {
                     // A store page's own install button links straight to the
@@ -1999,11 +1997,7 @@ impl Session {
                 .map_or(0.0, |range| range[0]);
             if travel > 0.0 && maximum > 0.0 {
                 let scale = maximum / travel;
-                let current = self
-                    .scroll_offsets
-                    .get(&bar.node)
-                    .copied()
-                    .unwrap_or_default();
+                let current = self.page.as_ref().map(|page| page.element_scroll(bar.node)).unwrap_or_default();
                 let offset = if (bar.thumb.x..=bar.thumb.right()).contains(&bar.x) {
                     current[0]
                 } else {
@@ -2344,11 +2338,7 @@ impl Session {
                 && x.is_finite()
                 && let Some(range) = self.scroll_regions.get(&drag.node)
             {
-                let current = self
-                    .scroll_offsets
-                    .get(&drag.node)
-                    .copied()
-                    .unwrap_or_default();
+                let current = self.page.as_ref().map(|page| page.element_scroll(drag.node)).unwrap_or_default();
                 let offset =
                     (drag.start_offset + (x - drag.start_x) * drag.scale).clamp(0.0, range[0]);
                 self.scroll_region_to(drag.node, [offset, current[1]], (x, y), false);
@@ -2394,7 +2384,7 @@ impl Session {
                 .chain(forms::ancestors(doc, hit))
                 .find_map(|id| {
                     let maximum = *self.scroll_regions.get(&id)?;
-                    let current = self.scroll_offsets.get(&id).copied().unwrap_or_default();
+                    let current = page.element_scroll(id);
                     let next =
                         [0, 1].map(|axis| (current[axis] + delta[axis]).clamp(0.0, maximum[axis]));
                     (next != current).then_some((id, next))
@@ -2416,14 +2406,14 @@ impl Session {
         point: (f64, f64),
         done: bool,
     ) -> bool {
-        let (Some(page), Some(layout)) = (&self.page, &mut self.layout) else {
+        let (Some(page), Some(layout)) = (&mut self.page, &mut self.layout) else {
             return false;
         };
-        let current = self.scroll_offsets.get(&id).copied().unwrap_or_default();
+        let current = page.element_scroll(id);
         if current == next {
             return false;
         }
-        self.scroll_offsets.insert(id, next);
+        page.scripts().set_element_scroll(id, next);
         let delta = [0, 1].map(|axis| next[axis] - current[axis]);
         Arc::make_mut(layout).offset_scroll_contents(|node| (node == id).then_some(delta));
         (self.hovered_link, self.cursor) = pointer_at(page, layout, point);
@@ -2847,15 +2837,8 @@ impl Session {
                 self.script_redraw = Some(Instant::now() + Duration::from_millis(17));
             }
             self.scroll_regions = layout.scroll_regions().collect();
-            self.scroll_offsets.retain(|id, offset| {
-                let Some(&maximum) = self.scroll_regions.get(id) else {
-                    return false;
-                };
-                *offset = [0, 1].map(|axis| offset[axis].min(maximum[axis]));
-                *offset != [0.0; 2]
-            });
-            if !self.scroll_offsets.is_empty() {
-                layout.offset_scroll_contents(|id| self.scroll_offsets.get(&id).copied());
+            if let Some(top) = page.scripts().take_viewport_scroll() {
+                self.pending_jump = Some(Jump::Offset(top));
             }
             let offset = self.pending_jump.take().map(|jump| match jump {
                 Jump::Anchor(id, delta, old) => layout
@@ -2874,6 +2857,7 @@ impl Session {
             if let Some(offset) = offset {
                 self.viewport_offset = offset;
             }
+            page.scripts().set_viewport_scroll(self.viewport_offset);
             layout.update_sticky(self.viewport, self.viewport_offset);
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));

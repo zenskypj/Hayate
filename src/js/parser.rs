@@ -42,7 +42,7 @@ pub(super) struct Parameter {
 pub(super) enum ParameterPattern {
     Name(String),
     Object(Vec<(Arc<Expr>, Parameter)>, Option<String>),
-    Array(Vec<Option<Parameter>>, Option<String>),
+    Array(Vec<Option<Parameter>>, Option<Box<ParameterPattern>>),
 }
 
 impl ParameterPattern {
@@ -59,7 +59,9 @@ impl ParameterPattern {
                 for element in elements.iter().flatten() {
                     element.collect_names(names);
                 }
-                names.extend(rest.as_deref());
+                if let Some(rest) = rest {
+                    rest.collect_names(names);
+                }
             }
         }
     }
@@ -89,6 +91,7 @@ pub(super) struct Function {
     pub rest: Option<ParameterPattern>,
     pub body: Arc<[Stmt]>,
     pub arrow: bool,
+    pub strict: bool,
     pub constructible: bool,
     pub needs_arguments: bool,
     pub kind: FunctionKind,
@@ -178,9 +181,34 @@ pub(super) enum Stmt {
     Throw(Expr),
     Try {
         body: Arc<[Stmt]>,
-        catch: Option<(Option<String>, Arc<[Stmt]>)>,
+        catch: Option<(Option<ParameterPattern>, Arc<[Stmt]>)>,
         finally: Option<Arc<[Stmt]>>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum AssignmentMode {
+    Sloppy,
+    StrictBinding,
+    StrictProperty,
+}
+impl AssignmentMode {
+    fn new(strict: bool, binding: bool) -> Self {
+        if !strict {
+            Self::Sloppy
+        } else if binding {
+            Self::StrictBinding
+        } else {
+            Self::StrictProperty
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImportPhase {
+    Evaluation,
+    Deferred,
+    Source,
 }
 
 #[derive(Clone, Debug)]
@@ -195,7 +223,7 @@ pub(super) enum Expr {
     This,
     NewTarget,
     ImportMeta,
-    Import(Box<Expr>),
+    Import(ImportPhase, Box<Expr>, Option<Box<Expr>>),
     Name(String),
     PrivateName(String),
     PrivateIn(String, Box<Expr>),
@@ -216,8 +244,8 @@ pub(super) enum Expr {
     Unary(Op, Box<Expr>),
     Suspend(Suspension, Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
-    Assignment(Op, Box<Expr>, Box<Expr>),
-    Update(Op, bool, Box<Expr>),
+    Assignment(Op, AssignmentMode, Box<Expr>, Box<Expr>),
+    Update(Op, bool, AssignmentMode, Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Sequence(Vec<Expr>),
 }
@@ -295,6 +323,7 @@ pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc
         arrow: false,
         constructible: true,
         needs_arguments: true,
+        strict: use_strict,
         kind: FunctionKind::Ordinary,
     }))
 }
@@ -568,6 +597,7 @@ impl<'a> Parser<'a> {
             }
             statements.push(statement);
         }
+        self.validate_declarations(&statements, false)?;
         Ok((statements, use_strict))
     }
 
@@ -581,12 +611,42 @@ impl<'a> Parser<'a> {
     fn block(&mut self, context: Context) -> Result<Arc<[Stmt]>, Error> {
         self.expect("{")?;
         let statements = self.statements(context, true)?;
+        self.validate_declarations(&statements, true)?;
         self.expect("}")?;
         Ok(statements.into())
     }
 
     fn statement(&mut self, context: Context) -> Result<Stmt, Error> {
         self.enclosed(|parser| parser.statement_inner(context))
+    }
+
+    fn if_branch(&mut self, context: Context) -> Result<Stmt, Error> {
+        // Annex B permits ordinary function declarations here in sloppy scripts.
+        if self.word("let")
+            && !self.strict
+            && !self.look(1).is_some_and(|t| t.kind == Kind::Punct("["))
+        {
+            let value = self.expression(1)?;
+            self.semicolon()?;
+            return Ok(Stmt::Expression(value));
+        }
+        if self.word("const")
+            || self.word("let")
+            || self.word("class")
+            || self.async_function_start()
+            || (self.word("function")
+                && (self.strict
+                    || self
+                        .look(1)
+                        .is_some_and(|t| matches!(t.kind, Kind::Punct("*")))))
+        {
+            return Err(self.error("declaration requires a block in an if branch"));
+        }
+        let statement = self.statement(context)?;
+        if matches!(&statement,Stmt::Label(_,inner) if matches!(inner.as_ref(),Stmt::Function(_))) {
+            return Err(self.error("labelled function is not an if branch"));
+        }
+        Ok(statement)
     }
 
     fn statement_inner(&mut self, context: Context) -> Result<Stmt, Error> {
@@ -631,9 +691,9 @@ impl<'a> Parser<'a> {
         }
         if self.eat("if") {
             let condition = self.parenthesized()?;
-            let then = Box::new(self.statement(context)?);
+            let then = Box::new(self.if_branch(context)?);
             let otherwise = if self.eat("else") {
-                Some(Box::new(self.statement(context)?))
+                Some(Box::new(self.if_branch(context)?))
             } else {
                 None
             };
@@ -679,6 +739,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect("}")?;
+            self.validate_declarations(&body, true)?;
             return Ok(Stmt::Switch(expression, cases, body.into()));
         }
         if self.eat("for") {
@@ -755,7 +816,13 @@ impl<'a> Parser<'a> {
             let body = self.block(context)?;
             let catch = if self.eat("catch") {
                 let parameter = if self.eat("(") {
-                    let name = self.identifier()?;
+                    let name = self.parameter_pattern()?;
+                    let mut seen = HashSet::new();
+                    for binding in name.names() {
+                        if !seen.insert(binding) || self.strict && matches!(binding, "arguments" | "eval") {
+                            return Err(self.error("invalid catch binding"));
+                        }
+                    }
                     self.expect(")")?;
                     Some(name)
                 } else {
@@ -1062,7 +1129,7 @@ impl<'a> Parser<'a> {
         kind: FunctionKind,
         parameters: &[Parameter],
         rest: Option<&ParameterPattern>,
-    ) -> Result<Arc<[Stmt]>, Error> {
+    ) -> Result<(Arc<[Stmt]>, bool), Error> {
         let previous = std::mem::replace(&mut self.function_kind, kind);
         let allowed = std::mem::replace(&mut self.new_target_allowed, true);
         let strict_before = self.strict;
@@ -1081,7 +1148,7 @@ impl<'a> Parser<'a> {
         if use_strict {
             self.check_strict_parameters(parameters, rest)?;
         }
-        Ok(body)
+        Ok((body, strict_before || use_strict))
     }
 
     fn function(&mut self, needs_name: bool, kind: FunctionKind) -> Result<Arc<Function>, Error> {
@@ -1145,6 +1212,7 @@ impl<'a> Parser<'a> {
             rest,
             body,
             arrow: false,
+            strict: body_strict,
             constructible: kind == FunctionKind::Ordinary,
             needs_arguments: self.arguments_references != arguments_references,
             kind,
@@ -1255,7 +1323,7 @@ impl<'a> Parser<'a> {
                                 | Kind::Private(_)
                                 | Kind::String(_)
                                 | Kind::Number(_)
-                                | Kind::Punct("[")
+                                | Kind::Punct("[" | "*")
                         )
                     });
                 if is_static {
@@ -1342,6 +1410,13 @@ impl<'a> Parser<'a> {
                 let result = (|| {
                     let arguments_references = parser.arguments_references;
                     let (parameters, rest) = parser.parameters()?;
+                    // Parse with the method's reserved words in scope, then
+                    // reject suspension outside nested function bodies.
+                    if kind != FunctionKind::Ordinary
+                        && super::runtime::parameters_suspend(&parameters, rest.as_ref())
+                    {
+                        return Err(parser.error("class method parameters cannot suspend"));
+                    }
                     if duplicate_parameters(&parameters, rest.as_ref()) {
                         return Err(parser.error("duplicate class method parameter"));
                     }
@@ -1350,7 +1425,7 @@ impl<'a> Parser<'a> {
                     {
                         return Err(parser.error("accessor has the wrong number of parameters"));
                     }
-                    let body = parser.method_body(kind, &parameters, rest.as_ref())?;
+                    let (body, strict) = parser.method_body(kind, &parameters, rest.as_ref())?;
                     Ok(Function {
                         name: None,
                         offset: 0,
@@ -1358,6 +1433,7 @@ impl<'a> Parser<'a> {
                         rest,
                         body,
                         arrow: false,
+                        strict,
                         constructible: is_constructor,
                         needs_arguments: parser.arguments_references != arguments_references,
                         kind,
@@ -1387,6 +1463,53 @@ impl<'a> Parser<'a> {
                 elements,
             })
         })
+    }
+
+    // All clauses in a switch share one lexical scope. Check conflicts
+    // during parsing, including in dead code and never-called functions.
+    fn validate_declarations(&mut self, body: &[Stmt], block: bool) -> Result<(), Error> {
+        let mut lexical = HashSet::new();
+        let mut sloppy_functions = HashSet::new();
+        for statement in body {
+            match statement {
+                Stmt::Bindings(BindingKind::Let | BindingKind::Const, bindings) => {
+                    for name in bindings.iter().flat_map(|binding| binding.pattern.names()) {
+                        if !lexical.insert(name) {
+                            return Err(self.error(format!("duplicate lexical declaration of {name}")));
+                        }
+                    }
+                }
+                Stmt::Function(function) if block => {
+                    let Some(name) = function.name.as_deref() else { continue };
+                    // Annex B allows duplicate ordinary functions in sloppy blocks.
+                    if !self.strict && function.kind == FunctionKind::Ordinary
+                        && !sloppy_functions.insert(name)
+                    {
+                        continue;
+                    }
+                    if !lexical.insert(name) {
+                        return Err(self.error(format!("duplicate lexical declaration of {name}")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lexical.is_empty() {
+            return Ok(());
+        }
+        let mut vars = Vec::new();
+        collect_var_names_without_functions(body, &mut vars);
+        if !block {
+            for statement in body {
+                if let Stmt::Function(function) = statement && let Some(name) = &function.name {
+                    vars.push(name);
+                }
+            }
+        }
+        if let Some(name) = vars.into_iter().find(|name| lexical.contains(name)) {
+            return Err(self.error(format!("conflicting variable declaration of {name}")));
+        }
+        Ok(())
     }
 
     fn validate_static_declarations(&mut self, body: &[Stmt]) -> Result<(), Error> {
@@ -1465,7 +1588,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     if parser.eat("...") {
-                        rest = Some(parser.identifier()?);
+                        rest = Some(Box::new(parser.parameter_pattern()?));
                         break;
                     }
                     let pattern = parser.parameter_pattern()?;
@@ -1759,10 +1882,18 @@ impl<'a> Parser<'a> {
                 }
                 "++" | "--" if minimum <= 17 && !self.current().newline => {
                     self.bump();
-                    if !is_target(&left) {
+                    let name = target_name(&left);
+                    if !is_target(&left)
+                        || (self.strict && matches!(name, Some("eval" | "arguments")))
+                    {
                         return Err(self.error("invalid update target"));
                     }
-                    left = Expr::Update(punct, false, Box::new(left));
+                    left = Expr::Update(
+                        punct,
+                        false,
+                        AssignmentMode::new(self.strict, name.is_some()),
+                        Box::new(left),
+                    );
                 }
                 "?" if minimum <= 3 => {
                     self.bump();
@@ -1793,9 +1924,9 @@ impl<'a> Parser<'a> {
                     {
                         return Err(self.error("nullish coalescing and logical operators require parentheses when combined"));
                     }
-                    if self.strict
-                        && let Expr::Name(name) = &left
-                        && matches!(name.as_str(), "eval" | "arguments")
+                    if left_binding == 2
+                        && self.strict
+                        && matches!(target_name(&left), Some("eval" | "arguments"))
                     {
                         return Err(self.syntax_error(
                             self.token_offset(),
@@ -1804,7 +1935,12 @@ impl<'a> Parser<'a> {
                     }
                     left = match left_binding {
                         2 if is_target(&left) || (punct == "=" && is_assignment_pattern(&left)) => {
-                            Expr::Assignment(punct, Box::new(left), Box::new(right))
+                            Expr::Assignment(
+                                punct,
+                                AssignmentMode::new(self.strict, target_name(&left).is_some()),
+                                Box::new(left),
+                                Box::new(right),
+                            )
                         }
                         2 => return Err(self.error("invalid assignment target")),
                         _ => Expr::Binary(punct, Box::new(left), Box::new(right)),
@@ -1937,6 +2073,7 @@ impl<'a> Parser<'a> {
                 rest,
                 body,
                 arrow: true,
+                strict: strict_before || use_strict,
                 constructible: false,
                 needs_arguments: false,
                 kind,
@@ -2070,6 +2207,7 @@ impl<'a> Parser<'a> {
                 {
                     return Err(self.syntax_error(offset, "deleting a binding in strict mode"));
                 }
+                let op = if op == "delete" && self.strict { "delete.strict" } else { op };
                 Ok(Expr::Unary(op, Box::new(operand)))
             }
             Kind::Private(name) => {
@@ -2092,21 +2230,37 @@ impl<'a> Parser<'a> {
                 value,
                 escaped: false,
             } if value == "import" => {
-                if self.eat(".") {
-                    if !self.module_goal {
-                        return Err(
-                            self.syntax_error(offset, "import.meta is only valid in modules")
-                        );
+                let phase = if self.eat(".") {
+                    if self.eat("source") {
+                        ImportPhase::Source
+                    } else if self.eat("defer") {
+                        ImportPhase::Deferred
+                    } else {
+                        if !self.module_goal {
+                            return Err(self.syntax_error(offset, "import.meta is only valid in modules"));
+                        }
+                        self.expect("meta")?;
+                        return Ok(Expr::ImportMeta);
                     }
-                    self.expect("meta")?;
-                    Ok(Expr::ImportMeta)
                 } else {
-                    self.expect("(")?;
-                    let specifier = self.expression(2)?;
-                    self.eat(",");
-                    self.expect(")")?;
-                    Ok(Expr::Import(Box::new(specifier)))
+                    ImportPhase::Evaluation
+                };
+                // ImportCall is a CallExpression. It cannot be the direct
+                // operand of new, even if a member access follows the call.
+                if minimum == 20 {
+                    return Err(self.syntax_error(offset, "an import call cannot follow new"));
                 }
+                self.expect("(")?;
+                let specifier = self.expression(2)?;
+                let options = if self.eat(",") && !self.punct(")") {
+                    let options = self.expression(2)?;
+                    self.eat(",");
+                    Some(Box::new(options))
+                } else {
+                    None
+                };
+                self.expect(")")?;
+                Ok(Expr::Import(phase, Box::new(specifier), options))
             }
             Kind::Word { value, .. } if self.identifier_allowed(&value) => {
                 if self.forbid_arguments && value == "arguments" {
@@ -2135,10 +2289,18 @@ impl<'a> Parser<'a> {
             }
             Kind::Punct(op @ ("++" | "--")) => {
                 let target = self.expression(18)?;
-                if !is_target(&target) {
+                let name = target_name(&target);
+                if !is_target(&target)
+                    || (self.strict && matches!(name, Some("eval" | "arguments")))
+                {
                     return Err(self.syntax_error(offset, "invalid update target"));
                 }
-                Ok(Expr::Update(op, true, Box::new(target)))
+                Ok(Expr::Update(
+                    op,
+                    true,
+                    AssignmentMode::new(self.strict, name.is_some()),
+                    Box::new(target),
+                ))
             }
             _ => Err(self.syntax_error(offset, "expected an expression")),
         }
@@ -2215,13 +2377,17 @@ impl<'a> Parser<'a> {
             let (key, shorthand, computed) = self.property_name()?;
             let value = if kind != FunctionKind::Ordinary || accessor.is_some() || self.punct("(") {
                 let arguments_references = self.arguments_references;
+                let parent_super = self.super_context.replace(false);
+                let parent_kind = std::mem::replace(&mut self.function_kind, FunctionKind::Ordinary);
                 let (parameters, rest) = self.parameters()?;
                 if accessor
                     .is_some_and(|get| rest.is_some() || parameters.len() != usize::from(!get))
                 {
                     return Err(self.error("accessor has the wrong number of parameters"));
                 }
-                let body = self.method_body(kind, &parameters, rest.as_ref())?;
+                let (body, strict) = self.method_body(kind, &parameters, rest.as_ref())?;
+                self.function_kind = parent_kind;
+                self.super_context = parent_super;
                 let function = Function {
                     name: None,
                     offset: 0,
@@ -2229,6 +2395,7 @@ impl<'a> Parser<'a> {
                     rest,
                     body,
                     arrow: false,
+                    strict,
                     constructible: false,
                     needs_arguments: self.arguments_references != arguments_references,
                     kind,
@@ -2253,7 +2420,12 @@ impl<'a> Parser<'a> {
                     // cover grammar working without a second pass.
                     let target = Expr::Name(name.clone());
                     let default = self.expression(2)?;
-                    Property::Data(Expr::Assignment("=", Box::new(target), Box::new(default)))
+                    Property::Data(Expr::Assignment(
+                        "=",
+                        AssignmentMode::new(self.strict, target_name(&target).is_some()),
+                        Box::new(target),
+                        Box::new(default),
+                    ))
                 } else {
                     Property::Data(Expr::Name(name))
                 }
@@ -2413,6 +2585,17 @@ fn private_access(expr: &Expr) -> bool {
     }
 }
 
+fn target_name(mut expr: &Expr) -> Option<&str> {
+    while let Expr::Group(inner) = expr {
+        expr = inner;
+    }
+    if let Expr::Name(name) = expr {
+        Some(name.as_str())
+    } else {
+        None
+    }
+}
+
 fn is_target(expr: &Expr) -> bool {
     match expr {
         Expr::Name(_) | Expr::Member(..) | Expr::SuperMember(_) => true,
@@ -2427,7 +2610,7 @@ pub(super) fn is_assignment_pattern(expr: &Expr) -> bool {
     }
     fn element(expr: &Expr) -> bool {
         match expr {
-            Expr::Assignment("=", left, _) => target(left),
+            Expr::Assignment("=", _, left, _) => target(left),
             expr => target(expr),
         }
     }

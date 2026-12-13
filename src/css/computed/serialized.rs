@@ -510,7 +510,7 @@ properties! {
     "transform-style" => |_s: &ComputedStyle| "flat".into(),
     "transition" => |_s: &ComputedStyle| "all 0s ease 0s".into(),
     "translate" => |_s: &ComputedStyle| "none".into(),
-    "unicode-bidi" => |_s: &ComputedStyle| "normal".into(),
+    "unicode-bidi" => |s: &ComputedStyle| s.unicode_bidi.as_css().into(),
     "vertical-align" => |_s: &ComputedStyle| "baseline".into(),
     "view-timeline" => |_s: &ComputedStyle| "none".into(),
     "view-transition-name" => |_s: &ComputedStyle| "none".into(),

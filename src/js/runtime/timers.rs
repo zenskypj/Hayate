@@ -218,6 +218,8 @@ impl Realm {
             for (key, value) in [
                 ("name", Value::String("navigationStart".into())),
                 ("entryType", Value::String("navigation".into())),
+                ("type", Value::String("navigate".into())),
+                ("activationStart", Value::Number(0.0)),
                 ("startTime", Value::Number(0.0)),
                 ("duration", Value::Number(0.0)),
             ] {
@@ -708,7 +710,7 @@ impl Realm {
         receiver: Value,
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
-        if !receiver.nullish() && receiver != Value::Object(ObjectId(0)) {
+        if !receiver.nullish() && receiver != Value::Object(ObjectId::GLOBAL) {
             return Err(Error::new(ErrorKind::Type, "Invalid timer receiver").into());
         }
         let mut arguments = arguments.into_iter();
@@ -908,17 +910,22 @@ impl Realm {
         }
         self.timers.nesting = nesting;
         self.reset_budget();
-        self.cap_task_budget(std::time::Duration::from_secs(2));
+        self.cap_task_budget();
         let mut errors = Vec::new();
         match &handler {
             Handler::Frame(_) => unreachable!(),
             Handler::Function(callback, arguments) => {
-                if let Err(fault) = self.call(
+                let result = self.call(
                     callback.clone(),
-                    Value::Object(ObjectId(0)),
+                    Value::Object(ObjectId::GLOBAL),
                     arguments.clone(),
-                ) {
-                    let error = self.public_error(fault);
+                );
+                let result = if self.dom.is_some() {
+                    self.report_page_result(result, None)
+                } else {
+                    result.map_err(|fault| self.public_error(fault))
+                };
+                if let Err(error) = result {
                     if error.kind == ErrorKind::Limit {
                         self.discard_microtasks();
                     }
@@ -927,11 +934,16 @@ impl Realm {
                 errors.extend(self.microtask_checkpoint());
             }
             Handler::Source(source) => {
-                if let Err(error) = self
-                    .check_string_compilation()
-                    .map_err(|fault| self.public_error(fault))
-                    .and_then(|()| self.evaluate_with_budget(&source.to_string_lossy()))
-                {
+                let source = source.to_string_lossy();
+                let result = self.check_string_compilation().and_then(|()| {
+                    self.execute_parsed(&source, || super::parser::parse(&source))
+                });
+                let result = if self.dom.is_some() {
+                    self.report_page_result(result, None)
+                } else {
+                    result.map_err(|fault| self.public_error(fault))
+                };
+                if let Err(error) = self.complete_evaluation(result) {
                     errors.push(error);
                 }
             }

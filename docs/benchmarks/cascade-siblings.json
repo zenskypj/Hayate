@@ -1,0 +1,161 @@
+{
+  "base": "c26639240c6e76b81ac98eaf1468f27c5a77ecb1",
+  "profile": "dev, CARGO_PROFILE_DEV_DEBUG=0",
+  "notes": "Same bench_cascade source on both builds. The initial untimed pass warms the sibling cache. Each sample is the mean of two passes over the same unmodified document.",
+  "before": [
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 42.5030645,
+      "nodes": 1500,
+      "p95_ms_per_pass": 43.530838,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        41.722972,
+        41.9358245,
+        41.9634225,
+        42.5030645,
+        42.580166500000004,
+        43.0668735,
+        43.530838
+      ],
+      "scenario": "adjacent",
+      "selectors": 1
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 43.620841,
+      "nodes": 1500,
+      "p95_ms_per_pass": 44.508244000000005,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        38.3018065,
+        38.311023,
+        42.435515,
+        43.620841,
+        43.893748,
+        44.4666965,
+        44.508244000000005
+      ],
+      "scenario": "relative",
+      "selectors": 1
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 3.687797,
+      "nodes": 1500,
+      "p95_ms_per_pass": 3.893639,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        3.624739,
+        3.627507,
+        3.649359,
+        3.687797,
+        3.7010455,
+        3.705085,
+        3.893639
+      ],
+      "scenario": "grouped",
+      "selectors": 1500
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 3.7738495,
+      "nodes": 1500,
+      "p95_ms_per_pass": 5.5081545,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        3.684511,
+        3.6862445000000004,
+        3.740343,
+        3.7738495,
+        3.7860955,
+        5.119772,
+        5.5081545
+      ],
+      "scenario": "separate",
+      "selectors": 1500
+    }
+  ],
+  "after": [
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 5.0838410000000005,
+      "nodes": 1500,
+      "p95_ms_per_pass": 5.1845195,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        5.073692,
+        5.0812610000000005,
+        5.0821655,
+        5.0838410000000005,
+        5.095504,
+        5.102039,
+        5.1845195
+      ],
+      "scenario": "adjacent",
+      "selectors": 1
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 4.864300999999999,
+      "nodes": 1500,
+      "p95_ms_per_pass": 5.247337,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        4.8500495,
+        4.85049,
+        4.861549,
+        4.864300999999999,
+        4.864734,
+        4.8665565,
+        5.247337
+      ],
+      "scenario": "relative",
+      "selectors": 1
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 3.7566545000000002,
+      "nodes": 1500,
+      "p95_ms_per_pass": 3.7836879999999997,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        3.7537635,
+        3.7538394999999998,
+        3.754781,
+        3.7566545000000002,
+        3.761415,
+        3.778939,
+        3.7836879999999997
+      ],
+      "scenario": "grouped",
+      "selectors": 1500
+    },
+    {
+      "benchmark": "cascade-selector-list",
+      "iterations_per_sample": 2,
+      "median_ms_per_pass": 3.826779,
+      "nodes": 1500,
+      "p95_ms_per_pass": 3.8737114999999998,
+      "samples": 7,
+      "samples_ms_per_pass": [
+        3.795279,
+        3.8071889999999997,
+        3.819724,
+        3.826779,
+        3.8281324999999997,
+        3.8377275,
+        3.8737114999999998
+      ],
+      "scenario": "separate",
+      "selectors": 1500
+    }
+  ]
+}

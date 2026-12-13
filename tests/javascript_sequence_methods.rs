@@ -156,3 +156,20 @@ fn string_match_uses_regexp_captures_global_matches_and_symbol_dispatch() {
         .unwrap();
     assert_eq!(result, hayate::js::Value::Boolean(true));
 }
+
+#[test]
+fn well_formed_strings_and_relative_utf16_indexing() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const pair = '🚀', broken='\ud800A\udfff';
+        pair.isWellFormed() && !broken.isWellFormed() &&
+        broken.toWellFormed()==='\ufffdA\ufffd' && pair.toWellFormed()===pair &&
+        pair.at(-1)==='\ude80' && pair.at(0)==='\ud83d' &&
+        pair.at(Infinity)===undefined && pair.at(-Infinity)===undefined &&
+        String.prototype.toWellFormed.call(123)==='123'
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

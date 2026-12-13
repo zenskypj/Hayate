@@ -31,6 +31,9 @@ b, strong, h1, h2, h3, h4, h5, h6, th { font-weight: bold }
 i, em, cite, dfn, address { font-style: italic }
 code, kbd, samp, pre { font-family: monospace }
 pre { white-space: pre }
+bdi, [dir=ltr i], [dir=rtl i], [dir=auto i] { unicode-bidi: isolate }
+bdo { unicode-bidi: isolate-override }
+pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext }
 a[href] { color: #0000ee; text-decoration: underline }
 u, ins { text-decoration: underline }
 hr { border: 1px solid #888; margin: .5em auto }
@@ -84,3 +87,5 @@ select {
 }
 
 select[multiple] { height: 6em }
+
+slot { display: contents; }

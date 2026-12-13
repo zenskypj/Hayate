@@ -17,7 +17,7 @@ pub(super) enum Method {
 impl Realm {
     pub(super) fn install_bigint(&mut self) {
         let prototype = self.builtin(ObjectKind::Ordinary);
-        self.primitive_prototypes[4] = Some(prototype);
+        self.intrinsics.primitive_prototypes[4] = Some(prototype);
         let constructor = self.function_builtin("BigInt", 1, Native::BigInt(Method::Constructor));
         self.link_constructor(constructor, prototype);
         self.define_global("BigInt", constructor);
@@ -175,9 +175,9 @@ impl Realm {
         if matches!(op, "<" | "<=" | ">" | ">=") {
             let order = match (&left, &right) {
                 (Value::BigInt(left), Value::BigInt(right)) => Some(left.cmp(right)),
-                (Value::BigInt(left), other) => self.compare_bigint_value(left, other),
+                (Value::BigInt(left), other) => self.compare_bigint_value(left, other)?,
                 (other, Value::BigInt(right)) => self
-                    .compare_bigint_value(right, other)
+                    .compare_bigint_value(right, other)?
                     .map(|order| order.reverse()),
                 _ => None,
             };
@@ -257,32 +257,32 @@ impl Realm {
         })
     }
 
-    fn compare_bigint_value(&mut self, big: &BigInt, other: &Value) -> Option<std::cmp::Ordering> {
+    fn compare_bigint_value(
+        &mut self,
+        big: &BigInt,
+        other: &Value,
+    ) -> RuntimeResult<Option<std::cmp::Ordering>> {
         use std::cmp::Ordering;
-        let number = match other {
-            Value::Number(number) => *number,
-            _ => f64::NAN,
-        };
-        if number.is_nan() {
-            return None;
+        // IsLessThan parses an integer string exactly. Invalid syntax is unordered.
+        if let Value::String(text) = other {
+            self.charge(1 + text.units().len())?;
+            return Ok(string_to_bigint(&text.to_string_lossy()).map(|n| big.cmp(&n)));
         }
-        if number == f64::INFINITY {
-            return Some(Ordering::Less);
+        let number = self.as_number(other.clone())?;
+        if !number.is_finite() {
+            return Ok(0.0_f64.partial_cmp(&number));
         }
-        if number == f64::NEG_INFINITY {
-            return Some(Ordering::Greater);
-        }
-        let floor = number.floor();
-        let floor = BigInt::from_f64_integer(floor)?;
-        match big.cmp(&floor) {
-            Ordering::Equal if number.fract() > 0.0 => Some(Ordering::Less),
-            order => Some(order),
-        }
+        let floor = BigInt::from_f64_integer(number.floor());
+        Ok(floor.map(|floor| match big.cmp(&floor) {
+            Ordering::Equal if number.fract() != 0.0 => Ordering::Less,
+            order => order,
+        }))
     }
 }
 
 pub(super) fn string_to_bigint(text: &str) -> Option<BigInt> {
-    let text = text.trim();
+    let text = text
+        .trim_matches(|c| crate::js::lexer::whitespace(c) || crate::js::lexer::line_terminator(c));
     let (signed, negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, true, &text[1..]),
         Some(b'+') => (true, false, &text[1..]),

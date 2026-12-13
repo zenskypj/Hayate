@@ -57,6 +57,8 @@ pub struct Error {
     pub kind: ErrorKind,
     pub offset: Option<usize>,
     pub message: String,
+    /// Identity-checked built-in or harness constructor for an uncaught value.
+    pub thrown_constructor: Option<&'static str>,
 }
 
 impl Error {
@@ -65,6 +67,7 @@ impl Error {
             kind: ErrorKind::Syntax,
             offset: Some(offset),
             message: message.into(),
+            thrown_constructor: None,
         }
     }
 
@@ -91,6 +94,7 @@ impl Error {
             kind,
             offset: None,
             message,
+            thrown_constructor: None,
         }
     }
 }

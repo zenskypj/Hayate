@@ -9,6 +9,45 @@ impl Realm {
     pub(super) fn live_cursor_native(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
         let arg = |index| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         let operation = super::super::to_u32(self.as_number(arg(0))?);
+        // Operations 9–13 read the current tree without materializing
+        // intermediate JS wrappers or live childNodes collections.
+        if (9..=13).contains(&operation) {
+            let node = self.node_id(&arg(1))?;
+            let dom = self.dom.as_ref().unwrap();
+            let doc = &dom.document;
+            let result = match operation {
+                9 => return Ok(Value::Number(doc.sibling_slices(node).0.len() as f64)),
+                10 => Some(dom.tree_root(node, false)),
+                11 => {
+                    return Ok(Value::Boolean(
+                        doc.includes_node(node, self.node_id(&arg(2))?),
+                    ));
+                }
+                12 => return Ok(Value::Number(doc.dom_children(node).len() as f64)),
+                _ => {
+                    let root = self.node_id(&arg(2))?;
+                    if arg(3).truthy() {
+                        if node == root {
+                            None
+                        } else if let Some(&previous) = doc.sibling_slices(node).0.last() {
+                            let mut last = previous;
+                            while let Some(&child) = doc.dom_children(last).last() {
+                                last = child;
+                            }
+                            Some(last)
+                        } else {
+                            doc.dom_parent(node)
+                        }
+                    } else {
+                        doc.dom_children(node)
+                            .first()
+                            .copied()
+                            .or_else(|| doc.following_subtree(node, root))
+                    }
+                }
+            };
+            return self.dom_value(result);
+        }
         if matches!(operation, 0 | 1 | 7 | 8) {
             let node = self.node_id(&arg(1))?;
             if operation == 8

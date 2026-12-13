@@ -378,7 +378,7 @@ impl Realm {
                     .enumerate()
                     .filter_map(|(index, object)| match &object.kind {
                         ObjectKind::BroadcastChannel { name: other } if *other == name => {
-                            Some(ObjectId(index))
+                            Some(ObjectId::new(index))
                         }
                         _ => None,
                     })

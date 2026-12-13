@@ -228,7 +228,7 @@ impl Realm {
                     );
                     self.timer_native(
                         timers::Method::Timeout,
-                        Value::Object(ObjectId(0)),
+                        Value::Object(ObjectId::GLOBAL),
                         vec![Value::Object(callback), Value::Number(total)],
                     )?;
                 } else {

@@ -114,6 +114,7 @@ pub(crate) struct CssomRule {
 struct SiblingPositions {
     revision: u64,
     parents: HashMap<NodeId, HashMap<NodeId, [usize; 4]>>,
+    offsets: HashMap<NodeId, HashMap<NodeId, usize>>,
 }
 
 type AttributeKey = (NodeId, Option<AttributeNamespace>, String);
@@ -239,6 +240,46 @@ impl Document {
         &self.nodes[id.0]
     }
 
+    fn sibling_cache(&self) -> std::cell::RefMut<'_, SiblingPositions> {
+        let mut cache = self.sibling_positions.borrow_mut();
+        if cache.revision != self.revision {
+            cache.revision = self.revision;
+            cache.parents.clear();
+            cache.offsets.clear();
+        }
+        cache
+    }
+
+    /// Borrow the siblings on each side, in tree order. Index long lists once
+    /// per revision. DOM child offsets include comments and text, but exclude
+    /// the template's internal fragment.
+    pub(crate) fn sibling_slices(&self, id: NodeId) -> (&[NodeId], &[NodeId]) {
+        let Some(parent) = self.dom_parent(id) else {
+            return (&[], &[]);
+        };
+        let children = self.dom_children(parent);
+        let index = if children.len() < 16 {
+            children.iter().position(|&child| child == id)
+        } else {
+            self.sibling_cache()
+                .offsets
+                .entry(parent)
+                .or_insert_with(|| {
+                    children
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &child)| (child, i))
+                        .collect()
+                })
+                .get(&id)
+                .copied()
+        };
+        match index {
+            Some(i) => (&children[..i], &children[i + 1..]),
+            None => (&[], &[]),
+        }
+    }
+
     /// The zero-based positions among elements and among elements of the
     /// same type, in both sibling orders. Small lists are cheaper to scan.
     pub(crate) fn sibling_position(
@@ -252,11 +293,7 @@ impl Document {
         if children.len() < 16 {
             return None;
         }
-        let mut cache = self.sibling_positions.borrow_mut();
-        if cache.revision != self.revision {
-            cache.revision = self.revision;
-            cache.parents.clear();
-        }
+        let mut cache = self.sibling_cache();
         let positions = cache.parents.entry(parent).or_insert_with(|| {
             let elements = |id| {
                 self.node(id)
@@ -430,6 +467,31 @@ impl Document {
 
     pub(crate) fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(crate) fn replace_inner_text(&mut self, node: NodeId, text: String) {
+        if !text.contains(['\r', '\n']) {
+            self.replace_text(node, text);
+            return;
+        }
+        let fragment = self.create_dom_node(NodeKind::Fragment, self.node(node).owner);
+        for (i, line) in text.replace("\r\n", "\n").split(['\r', '\n']).enumerate() {
+            if i != 0 {
+                self.insert(
+                    fragment,
+                    None,
+                    NodeKind::Element {
+                        namespace: Namespace::Html,
+                        name: "br".into(),
+                        attributes: Vec::new(),
+                    },
+                );
+            }
+            if !line.is_empty() {
+                self.insert(fragment, None, NodeKind::Text(line.to_owned()));
+            }
+        }
+        let _ = self.insert_dom(node, Some(fragment), InsertPosition::ReplaceAll);
     }
 
     pub(crate) fn replace_text(&mut self, node: NodeId, value: String) {

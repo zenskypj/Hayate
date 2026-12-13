@@ -1,5 +1,4 @@
-//! First stage of the `Temporal` API: `Now`, `Instant`, `Duration`,
-//! `PlainDate` and `PlainTime`. Date arithmetic is ISO calendar only.
+//! Temporal values, calendar arithmetic and time zone conversions.
 
 use super::{
     Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
@@ -7,7 +6,15 @@ use super::{
 };
 use crate::js::BigInt;
 use std::time::{SystemTime, UNIX_EPOCH};
-use time::OffsetDateTime;
+mod calendar;
+use calendar::{FieldSet, checked as date_result};
+use temporal_rs::{Calendar, Instant, PlainDate, PlainDateTime, PlainTime};
+mod partial;
+mod zoned;
+use partial::{Partial, PartialMethod};
+use zoned::ZonedMethod;
+type IsoDate = (i32, u8, u8);
+type IsoTime = (u8, u8, u8, u16, u16, u16);
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const NANOS_PER_DAY: i128 = 86_400 * NANOS_PER_SECOND;
@@ -15,13 +22,12 @@ const DURATION_NANOS_LIMIT: i128 = (1 << 53) * NANOS_PER_SECOND;
 
 #[derive(Clone, Debug)]
 pub(super) enum TemporalValue {
+    YearMonth(temporal_rs::PlainYearMonth),
+    MonthDay(temporal_rs::PlainMonthDay),
+    ZonedDateTime(jiff::Zoned, Calendar),
     Instant(i128),
     Duration(Duration),
-    PlainDate {
-        year: i32,
-        month: u8,
-        day: u8,
-    },
+    PlainDate(PlainDate),
     PlainTime {
         hour: u8,
         minute: u8,
@@ -30,17 +36,7 @@ pub(super) enum TemporalValue {
         microsecond: u16,
         nanosecond: u16,
     },
-    PlainDateTime {
-        year: i32,
-        month: u8,
-        day: u8,
-        hour: u8,
-        minute: u8,
-        second: u8,
-        millisecond: u16,
-        microsecond: u16,
-        nanosecond: u16,
-    },
+    PlainDateTime(PlainDateTime),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,9 +167,16 @@ pub(super) enum DateField {
     Day,
     DayOfWeek,
     DayOfYear,
+    WeekOfYear,
+    YearOfWeek,
+    DaysInWeek,
+    MonthsInYear,
+    InLeapYear,
     DaysInMonth,
     DaysInYear,
     CalendarId,
+    Era,
+    EraYear,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,7 +190,21 @@ pub(super) enum TimeField {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum Constructor {
+    Instant,
+    Duration,
+    PlainDate,
+    PlainTime,
+    PlainDateTime,
+    Partial(Partial),
+    ZonedDateTime,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
+    Constructor(Constructor),
+    Partial(Partial, PartialMethod),
+    Zoned(ZonedMethod),
     InstantFrom,
     InstantFromEpochMilliseconds,
     InstantFromEpochNanoseconds,
@@ -198,14 +215,19 @@ pub(super) enum Method {
     InstantEquals,
     InstantValueOf,
     InstantCompare,
+    InstantUntil,
+    InstantSince,
+    InstantRound,
     InstantAdd,
     InstantSubtract,
     NowInstant,
     NowEpochMilliseconds,
-    NowTimeZoneId,
-    NowPlainDateIso,
-    NowPlainTimeIso,
     DurationFrom,
+    DurationAdd,
+    DurationSubtract,
+    DurationWith,
+    DurationRound,
+    DurationTotal,
     DurationToString,
     DurationToJson,
     DurationValueOf,
@@ -216,6 +238,10 @@ pub(super) enum Method {
     DurationBlank,
     DurationField(DurationField),
     PlainDateFrom,
+    PlainDateUntil,
+    PlainDateSince,
+    PlainDateWith,
+    PlainDateWithCalendar,
     PlainDateToString,
     PlainDateToJson,
     PlainDateEquals,
@@ -232,34 +258,34 @@ pub(super) enum Method {
     PlainDateAdd,
     PlainDateSubtract,
     PlainDateToPlainDateTime,
+    PlainTimeUntil,
+    PlainTimeSince,
+    PlainTimeRound,
+    PlainTimeWith,
     PlainTimeAdd,
     PlainTimeSubtract,
     PlainTimeToPlainDateTime,
     PlainDateTimeFrom,
+    PlainDateTimeUntil,
+    PlainDateTimeSince,
+    PlainDateTimeWith,
+    PlainDateTimeWithCalendar,
     PlainDateTimeToString,
     PlainDateTimeToJson,
     PlainDateTimeEquals,
     PlainDateTimeValueOf,
     PlainDateTimeCompare,
+    PlainDateTimeRound,
     PlainDateTimeAdd,
     PlainDateTimeSubtract,
     PlainDateTimeField(DateTimeField),
     PlainDateTimeToPlainDate,
     PlainDateTimeToPlainTime,
-    NowPlainDateTimeIso,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DateTimeField {
-    Year,
-    Month,
-    MonthCode,
-    Day,
-    DayOfWeek,
-    DayOfYear,
-    DaysInMonth,
-    DaysInYear,
-    CalendarId,
+    Date(DateField),
     Hour,
     Minute,
     Second,
@@ -279,7 +305,7 @@ impl Realm {
 
         self.install_temporal_namespace(
             temporal,
-            "Instant",
+            Constructor::Instant,
             &[
                 ("from", 1, Method::InstantFrom),
                 (
@@ -298,8 +324,16 @@ impl Realm {
                 ("toString", 0, Method::InstantToString),
                 ("toJSON", 0, Method::InstantToJson),
                 ("toLocaleString", 0, Method::InstantToString),
+                (
+                    "toZonedDateTimeISO",
+                    1,
+                    Method::Zoned(ZonedMethod::FromInstant),
+                ),
                 ("equals", 1, Method::InstantEquals),
                 ("valueOf", 0, Method::InstantValueOf),
+                ("until", 1, Method::InstantUntil),
+                ("since", 1, Method::InstantSince),
+                ("round", 1, Method::InstantRound),
                 ("add", 1, Method::InstantAdd),
                 ("subtract", 1, Method::InstantSubtract),
             ],
@@ -311,7 +345,7 @@ impl Realm {
 
         self.install_temporal_namespace(
             temporal,
-            "Duration",
+            Constructor::Duration,
             &[
                 ("from", 1, Method::DurationFrom),
                 ("compare", 2, Method::DurationCompare),
@@ -319,10 +353,15 @@ impl Realm {
             &[
                 ("toString", 0, Method::DurationToString),
                 ("toJSON", 0, Method::DurationToJson),
-                ("toLocaleString", 0, Method::DurationToString),
+                ("toLocaleString", 0, Method::DurationToJson),
                 ("valueOf", 0, Method::DurationValueOf),
                 ("negated", 0, Method::DurationNegated),
                 ("abs", 0, Method::DurationAbs),
+                ("add", 1, Method::DurationAdd),
+                ("subtract", 1, Method::DurationSubtract),
+                ("with", 1, Method::DurationWith),
+                ("round", 1, Method::DurationRound),
+                ("total", 1, Method::DurationTotal),
             ],
             &[
                 ("years", Method::DurationField(DurationField::Years)),
@@ -351,7 +390,7 @@ impl Realm {
 
         self.install_temporal_namespace(
             temporal,
-            "PlainDate",
+            Constructor::PlainDate,
             &[
                 ("from", 1, Method::PlainDateFrom),
                 ("compare", 2, Method::PlainDateCompare),
@@ -359,32 +398,34 @@ impl Realm {
             &[
                 ("toString", 0, Method::PlainDateToString),
                 ("toJSON", 0, Method::PlainDateToJson),
-                ("toLocaleString", 0, Method::PlainDateToString),
+                ("toLocaleString", 0, Method::PlainDateToJson),
+                ("toZonedDateTime", 1, Method::Zoned(ZonedMethod::FromDate)),
+                (
+                    "toPlainYearMonth",
+                    0,
+                    Method::Partial(Partial::YearMonth, PartialMethod::FromDate),
+                ),
+                (
+                    "toPlainMonthDay",
+                    0,
+                    Method::Partial(Partial::MonthDay, PartialMethod::FromDate),
+                ),
                 ("equals", 1, Method::PlainDateEquals),
                 ("valueOf", 0, Method::PlainDateValueOf),
+                ("until", 1, Method::PlainDateUntil),
+                ("since", 1, Method::PlainDateSince),
+                ("with", 1, Method::PlainDateWith),
+                ("withCalendar", 1, Method::PlainDateWithCalendar),
                 ("add", 1, Method::PlainDateAdd),
                 ("subtract", 1, Method::PlainDateSubtract),
                 ("toPlainDateTime", 0, Method::PlainDateToPlainDateTime),
             ],
-            &[
-                ("year", Method::PlainDateField(DateField::Year)),
-                ("month", Method::PlainDateField(DateField::Month)),
-                ("monthCode", Method::PlainDateField(DateField::MonthCode)),
-                ("day", Method::PlainDateField(DateField::Day)),
-                ("dayOfWeek", Method::PlainDateField(DateField::DayOfWeek)),
-                ("dayOfYear", Method::PlainDateField(DateField::DayOfYear)),
-                (
-                    "daysInMonth",
-                    Method::PlainDateField(DateField::DaysInMonth),
-                ),
-                ("daysInYear", Method::PlainDateField(DateField::DaysInYear)),
-                ("calendarId", Method::PlainDateField(DateField::CalendarId)),
-            ],
+            &[],
         )?;
 
         self.install_temporal_namespace(
             temporal,
-            "PlainTime",
+            Constructor::PlainTime,
             &[
                 ("from", 1, Method::PlainTimeFrom),
                 ("compare", 2, Method::PlainTimeCompare),
@@ -392,9 +433,13 @@ impl Realm {
             &[
                 ("toString", 0, Method::PlainTimeToString),
                 ("toJSON", 0, Method::PlainTimeToJson),
-                ("toLocaleString", 0, Method::PlainTimeToString),
+                ("toLocaleString", 0, Method::PlainTimeToJson),
                 ("equals", 1, Method::PlainTimeEquals),
                 ("valueOf", 0, Method::PlainTimeValueOf),
+                ("until", 1, Method::PlainTimeUntil),
+                ("since", 1, Method::PlainTimeSince),
+                ("round", 1, Method::PlainTimeRound),
+                ("with", 1, Method::PlainTimeWith),
                 ("add", 1, Method::PlainTimeAdd),
                 ("subtract", 1, Method::PlainTimeSubtract),
                 ("toPlainDateTime", 0, Method::PlainTimeToPlainDateTime),
@@ -417,7 +462,7 @@ impl Realm {
 
         self.install_temporal_namespace(
             temporal,
-            "PlainDateTime",
+            Constructor::PlainDateTime,
             &[
                 ("from", 1, Method::PlainDateTimeFrom),
                 ("compare", 2, Method::PlainDateTimeCompare),
@@ -425,42 +470,35 @@ impl Realm {
             &[
                 ("toString", 0, Method::PlainDateTimeToString),
                 ("toJSON", 0, Method::PlainDateTimeToJson),
-                ("toLocaleString", 0, Method::PlainDateTimeToString),
+                ("toLocaleString", 0, Method::PlainDateTimeToJson),
+                (
+                    "toZonedDateTime",
+                    1,
+                    Method::Zoned(ZonedMethod::FromDateTime),
+                ),
+                (
+                    "toPlainYearMonth",
+                    0,
+                    Method::Partial(Partial::YearMonth, PartialMethod::FromDateTime),
+                ),
+                (
+                    "toPlainMonthDay",
+                    0,
+                    Method::Partial(Partial::MonthDay, PartialMethod::FromDateTime),
+                ),
                 ("equals", 1, Method::PlainDateTimeEquals),
                 ("valueOf", 0, Method::PlainDateTimeValueOf),
+                ("until", 1, Method::PlainDateTimeUntil),
+                ("since", 1, Method::PlainDateTimeSince),
+                ("with", 1, Method::PlainDateTimeWith),
+                ("withCalendar", 1, Method::PlainDateTimeWithCalendar),
+                ("round", 1, Method::PlainDateTimeRound),
                 ("add", 1, Method::PlainDateTimeAdd),
                 ("subtract", 1, Method::PlainDateTimeSubtract),
                 ("toPlainDate", 0, Method::PlainDateTimeToPlainDate),
                 ("toPlainTime", 0, Method::PlainDateTimeToPlainTime),
             ],
             &[
-                ("year", Method::PlainDateTimeField(DateTimeField::Year)),
-                ("month", Method::PlainDateTimeField(DateTimeField::Month)),
-                (
-                    "monthCode",
-                    Method::PlainDateTimeField(DateTimeField::MonthCode),
-                ),
-                ("day", Method::PlainDateTimeField(DateTimeField::Day)),
-                (
-                    "dayOfWeek",
-                    Method::PlainDateTimeField(DateTimeField::DayOfWeek),
-                ),
-                (
-                    "dayOfYear",
-                    Method::PlainDateTimeField(DateTimeField::DayOfYear),
-                ),
-                (
-                    "daysInMonth",
-                    Method::PlainDateTimeField(DateTimeField::DaysInMonth),
-                ),
-                (
-                    "daysInYear",
-                    Method::PlainDateTimeField(DateTimeField::DaysInYear),
-                ),
-                (
-                    "calendarId",
-                    Method::PlainDateTimeField(DateTimeField::CalendarId),
-                ),
                 ("hour", Method::PlainDateTimeField(DateTimeField::Hour)),
                 ("minute", Method::PlainDateTimeField(DateTimeField::Minute)),
                 ("second", Method::PlainDateTimeField(DateTimeField::Second)),
@@ -479,14 +517,29 @@ impl Realm {
             ],
         )?;
 
+        self.install_partial_dates(temporal)?;
+        self.install_zoned(temporal)?;
         let now = self.object(ObjectKind::Ordinary)?;
         for (name, method) in [
+            ("zonedDateTimeISO", Method::Zoned(ZonedMethod::Now)),
             ("instant", Method::NowInstant),
             ("epochMilliseconds", Method::NowEpochMilliseconds),
-            ("timeZoneId", Method::NowTimeZoneId),
-            ("plainDateISO", Method::NowPlainDateIso),
-            ("plainTimeISO", Method::NowPlainTimeIso),
-            ("plainDateTimeISO", Method::NowPlainDateTimeIso),
+            (
+                "timeZoneId",
+                Method::Zoned(ZonedMethod::NowField(zoned::NowField::ZoneId)),
+            ),
+            (
+                "plainDateISO",
+                Method::Zoned(ZonedMethod::NowField(zoned::NowField::ToDate)),
+            ),
+            (
+                "plainTimeISO",
+                Method::Zoned(ZonedMethod::NowField(zoned::NowField::ToTime)),
+            ),
+            (
+                "plainDateTimeISO",
+                Method::Zoned(ZonedMethod::NowField(zoned::NowField::ToDateTime)),
+            ),
         ] {
             let function = self.function_builtin(name, 0, Native::Temporal(method));
             self.install_builtin_method(now, name, function);
@@ -498,13 +551,24 @@ impl Realm {
     fn install_temporal_namespace(
         &mut self,
         parent: ObjectId,
-        name: &str,
+        kind: Constructor,
         statics: &[(&str, u8, Method)],
         methods: &[(&str, u8, Method)],
         getters: &[(&str, Method)],
     ) -> RuntimeResult<ObjectId> {
         let prototype = self.builtin(ObjectKind::Ordinary);
-        let constructor = self.function_builtin(name, 0, Native::Temporal(Method::InstantValueOf));
+        let (name, length) = match kind {
+            Constructor::Partial(Partial::YearMonth) => ("PlainYearMonth", 2),
+            Constructor::Partial(Partial::MonthDay) => ("PlainMonthDay", 2),
+            Constructor::ZonedDateTime => ("ZonedDateTime", 2),
+            Constructor::Instant => ("Instant", 1),
+            Constructor::Duration => ("Duration", 0),
+            Constructor::PlainDate => ("PlainDate", 3),
+            Constructor::PlainTime => ("PlainTime", 0),
+            Constructor::PlainDateTime => ("PlainDateTime", 3),
+        };
+        let constructor =
+            self.function_builtin(name, length, Native::Temporal(Method::Constructor(kind)));
         self.link_constructor(constructor, prototype);
         self.set_property(parent, name.into(), Value::Object(constructor))?;
         for (method_name, length, method) in statics {
@@ -515,23 +579,221 @@ impl Realm {
             let function = self.function_builtin(method_name, *length, Native::Temporal(*method));
             self.install_builtin_method(prototype, method_name, function);
         }
-        for (property, method) in getters {
-            let getter = self.function_builtin("get", 0, Native::Temporal(*method));
-            let mut attributes = Attributes::getter(Value::Object(getter));
-            attributes.enumerable = false;
-            self.objects[prototype.0]
-                .descriptors
-                .insert((*property).into(), attributes);
+        if matches!(
+            kind,
+            Constructor::PlainDate | Constructor::PlainDateTime | Constructor::ZonedDateTime
+        ) {
+            for (property, field) in [
+                ("year", DateField::Year),
+                ("month", DateField::Month),
+                ("monthCode", DateField::MonthCode),
+                ("day", DateField::Day),
+                ("dayOfWeek", DateField::DayOfWeek),
+                ("dayOfYear", DateField::DayOfYear),
+                ("weekOfYear", DateField::WeekOfYear),
+                ("yearOfWeek", DateField::YearOfWeek),
+                ("daysInWeek", DateField::DaysInWeek),
+                ("daysInMonth", DateField::DaysInMonth),
+                ("daysInYear", DateField::DaysInYear),
+                ("monthsInYear", DateField::MonthsInYear),
+                ("inLeapYear", DateField::InLeapYear),
+                ("calendarId", DateField::CalendarId),
+                ("era", DateField::Era),
+                ("eraYear", DateField::EraYear),
+            ] {
+                let method = if matches!(kind, Constructor::PlainDate) {
+                    Method::PlainDateField(field)
+                } else if matches!(kind, Constructor::ZonedDateTime) {
+                    Method::Zoned(ZonedMethod::Date(field))
+                } else {
+                    Method::PlainDateTimeField(DateTimeField::Date(field))
+                };
+                self.install_temporal_getter(prototype, property, method);
+            }
         }
-        match name {
-            "Instant" => self.temporal_instant_prototype = Some(prototype),
-            "Duration" => self.temporal_duration_prototype = Some(prototype),
-            "PlainDate" => self.temporal_plain_date_prototype = Some(prototype),
-            "PlainTime" => self.temporal_plain_time_prototype = Some(prototype),
-            "PlainDateTime" => self.temporal_plain_date_time_prototype = Some(prototype),
-            _ => {}
+        for &(property, method) in getters {
+            self.install_temporal_getter(prototype, property, method);
+        }
+        match kind {
+            Constructor::Partial(Partial::YearMonth) => {
+                self.intrinsics.temporal_plain_year_month_prototype = Some(prototype)
+            }
+            Constructor::Partial(Partial::MonthDay) => {
+                self.intrinsics.temporal_plain_month_day_prototype = Some(prototype)
+            }
+            Constructor::ZonedDateTime => {
+                self.intrinsics.temporal_zoned_date_time_prototype = Some(prototype)
+            }
+            Constructor::Instant => self.intrinsics.temporal_instant_prototype = Some(prototype),
+            Constructor::Duration => self.intrinsics.temporal_duration_prototype = Some(prototype),
+            Constructor::PlainDate => {
+                self.intrinsics.temporal_plain_date_prototype = Some(prototype)
+            }
+            Constructor::PlainTime => {
+                self.intrinsics.temporal_plain_time_prototype = Some(prototype)
+            }
+            Constructor::PlainDateTime => {
+                self.intrinsics.temporal_plain_date_time_prototype = Some(prototype)
+            }
         }
         Ok(prototype)
+    }
+
+    fn install_temporal_getter(&mut self, prototype: ObjectId, property: &str, method: Method) {
+        let getter = self.function_builtin("get", 0, Native::Temporal(method));
+        let mut attributes = Attributes::getter(Value::Object(getter));
+        attributes.enumerable = false;
+        self.objects[prototype.0]
+            .descriptors
+            .insert(property.into(), attributes);
+    }
+
+    fn duration_field_number(&mut self, index: usize, field: Value) -> RuntimeResult<i128> {
+        let number = self.as_number(field)?;
+        if !number.is_finite() || number.fract() != 0.0 {
+            return Err(Error::new(ErrorKind::Range, "duration fields must be integers").into());
+        }
+        // Bound each field before narrowing or scaling. is_valid checks
+        // the exact combined duration below.
+        let storage_limit = if index < 7 {
+            i64::MAX as f64
+        } else {
+            DURATION_NANOS_LIMIT as f64
+        };
+        if number.abs() >= storage_limit {
+            return Err(
+                Error::new(ErrorKind::Range, "duration exceeds the supported range").into(),
+            );
+        }
+        Ok(number as i128)
+    }
+
+    fn duration_from_fields(values: [i128; 10]) -> RuntimeResult<Duration> {
+        let duration = Duration {
+            years: values[0] as i64,
+            months: values[1] as i64,
+            weeks: values[2] as i64,
+            days: values[3] as i64,
+            hours: values[4] as i64,
+            minutes: values[5] as i64,
+            seconds: values[6] as i64,
+            milliseconds: values[7],
+            microseconds: values[8],
+            nanoseconds: values[9],
+        };
+        if duration.is_valid() {
+            Ok(duration)
+        } else {
+            Err(Error::new(ErrorKind::Range, "invalid duration").into())
+        }
+    }
+
+    fn temporal_option(
+        &mut self,
+        options: &Value,
+        key: &str,
+        default: &str,
+    ) -> RuntimeResult<String> {
+        if *options == Value::Undefined {
+            return Ok(default.to_owned());
+        }
+        if !matches!(options, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "expected an options object").into());
+        }
+        let v = self.read_property(options, &key.into())?;
+        if v == Value::Undefined {
+            Ok(default.to_owned())
+        } else {
+            Ok(self.as_string(v)?.to_string_lossy())
+        }
+    }
+
+    fn temporal_integer(&mut self, value: Value) -> RuntimeResult<i32> {
+        let number = self.as_number(value)?;
+        if !number.is_finite() {
+            return Err(
+                Error::new(ErrorKind::Range, "expected a finite date or time field").into(),
+            );
+        }
+        Ok(number.trunc() as i32)
+    }
+    pub(super) fn construct_temporal(
+        &mut self,
+        kind: Constructor,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        if let Constructor::Partial(part) = kind {
+            return self.construct_partial(part, arguments);
+        }
+        if matches!(kind, Constructor::ZonedDateTime) {
+            return self.construct_zoned(arguments);
+        }
+        let mut args = arguments.into_iter();
+        if matches!(kind, Constructor::Instant) {
+            return self.instant_from_epoch_nanoseconds(args.next().unwrap_or(Value::Undefined));
+        }
+        if matches!(kind, Constructor::Duration) {
+            let mut fields = [0; 10];
+            for (index, value) in args.take(10).enumerate() {
+                if value != Value::Undefined {
+                    fields[index] = self.duration_field_number(index, value)?;
+                }
+            }
+            return self.temporal_duration(Self::duration_from_fields(fields)?);
+        }
+        let date = if matches!(kind, Constructor::PlainTime) {
+            None
+        } else {
+            Some((
+                self.temporal_integer(args.next().unwrap_or(Value::Undefined))?,
+                self.temporal_integer(args.next().unwrap_or(Value::Undefined))?,
+                self.temporal_integer(args.next().unwrap_or(Value::Undefined))?,
+            ))
+        };
+        let mut fields = [0; 6];
+        if !matches!(kind, Constructor::PlainDate) {
+            for (field, value) in fields.iter_mut().zip(args.by_ref()) {
+                if value != Value::Undefined {
+                    *field = self.temporal_integer(value)?;
+                }
+            }
+        }
+        let calendar = if date.is_some() {
+            calendar::id(args.next().unwrap_or(Value::Undefined))?
+        } else {
+            Calendar::ISO
+        };
+        if fields
+            .iter()
+            .zip([23, 59, 59, 999, 999, 999])
+            .any(|(&v, max)| !(0..=max).contains(&v))
+        {
+            return Err(Error::new(ErrorKind::Range, "invalid time fields").into());
+        }
+        let [h, m, s, ms, us, ns] = fields;
+        let time = (h as u8, m as u8, s as u8, ms as u16, us as u16, ns as u16);
+        let Some((year, month, day)) = date else {
+            return self.temporal_plain_time(time.0, time.1, time.2, time.3, time.4, time.5);
+        };
+        let invalid = || Error::new(ErrorKind::Range, "invalid date fields");
+        let month = u8::try_from(month).map_err(|_| invalid())?;
+        let day = u8::try_from(day).map_err(|_| invalid())?;
+        let date = date_result(PlainDate::try_new(year, month, day, calendar))?;
+        if matches!(kind, Constructor::PlainDate) {
+            self.temporal_object(TemporalValue::PlainDate(date))
+        } else {
+            self.temporal_object(TemporalValue::PlainDateTime(calendar::datetime(
+                &date, time,
+            )?))
+        }
+    }
+
+    fn instant_from_epoch_nanoseconds(&mut self, value: Value) -> RuntimeResult<Value> {
+        let big = self.to_bigint(value)?;
+        let nanos = big
+            .to_i128()
+            .ok_or_else(|| Error::new(ErrorKind::Range, "invalid epoch nanoseconds"))?;
+        self.temporal_instant(nanos)
     }
 
     pub(super) fn temporal_native(
@@ -541,18 +803,14 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         match method {
+            Method::Constructor(_) => {
+                Err(Error::new(ErrorKind::Type, "Temporal constructors require new").into())
+            }
+            Method::Partial(kind, op) => self.partial_native(kind, op, receiver, arguments),
+            Method::Zoned(op) => self.zoned_native(op, receiver, arguments),
             Method::NowInstant => self.temporal_instant(now_nanoseconds()),
             Method::NowEpochMilliseconds => {
                 Ok(Value::Number((now_nanoseconds() / 1_000_000) as f64))
-            }
-            Method::NowTimeZoneId => Ok(Value::String(system_time_zone().as_str().into())),
-            Method::NowPlainDateIso => {
-                let (year, month, day) = self.local_date(now_nanoseconds());
-                self.temporal_plain_date(year, month, day)
-            }
-            Method::NowPlainTimeIso => {
-                let nanos = self.local_nanos_of_day(now_nanoseconds());
-                self.temporal_plain_time_from_nanos(nanos)
             }
             Method::InstantFrom => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
@@ -562,22 +820,18 @@ impl Realm {
             Method::InstantFromEpochMilliseconds => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 let millis = self.as_number(value)?;
-                if !millis.is_finite() {
+                if !millis.is_finite()
+                    || millis.fract() != 0.0
+                    || millis.abs() > 8_640_000_000_000_000.0
+                {
                     return Err(Error::new(ErrorKind::Range, "invalid epoch milliseconds").into());
                 }
-                let nanos = (millis * 1_000_000.0).round() as i128;
-                self.check_instant_range(nanos)?;
+                let nanos = millis as i128 * 1_000_000;
                 self.temporal_instant(nanos)
             }
             Method::InstantFromEpochNanoseconds => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let big = self.to_bigint(value)?;
-                let nanos = big
-                    .to_i64()
-                    .map(i128::from)
-                    .ok_or_else(|| Error::new(ErrorKind::Range, "invalid epoch nanoseconds"))?;
-                self.check_instant_range(nanos)?;
-                self.temporal_instant(nanos)
+                self.instant_from_epoch_nanoseconds(value)
             }
             Method::InstantToString | Method::InstantToJson => {
                 let nanos = self.instant_receiver(receiver)?;
@@ -585,18 +839,11 @@ impl Realm {
             }
             Method::InstantEpochMilliseconds => {
                 let nanos = self.instant_receiver(receiver)?;
-                Ok(Value::Number((nanos / 1_000_000) as f64))
+                Ok(Value::Number(nanos.div_euclid(1_000_000) as f64))
             }
             Method::InstantEpochNanoseconds => {
                 let nanos = self.instant_receiver(receiver)?;
-                let negative = nanos < 0;
-                let digits = nanos.unsigned_abs().to_string();
-                let mut big = BigInt::parse_digits(&digits, 10)
-                    .ok_or_else(|| Error::new(ErrorKind::Range, "instant out of range"))?;
-                if negative {
-                    big = big.neg();
-                }
-                Ok(Value::BigInt(big))
+                epoch_bigint(nanos)
             }
             Method::InstantEquals => {
                 let nanos = self.instant_receiver(receiver)?;
@@ -618,6 +865,27 @@ impl Realm {
                     std::cmp::Ordering::Equal => 0.0,
                     std::cmp::Ordering::Greater => 1.0,
                 }))
+            }
+            Method::InstantUntil | Method::InstantSince | Method::InstantRound => {
+                let start = date_result(Instant::try_new(self.instant_receiver(receiver)?))?;
+                let arg = arguments.first().cloned().unwrap_or(Value::Undefined);
+                if matches!(method, Method::InstantRound) {
+                    let t = date_result(start.round(self.round_options(&arg)?))?;
+                    return self.temporal_instant(t.epoch_nanoseconds().as_i128());
+                }
+                let other = date_result(Instant::try_new(self.to_instant(arg)?))?;
+                let opts =
+                    self.difference_options(arguments.get(1).unwrap_or(&Value::Undefined))?;
+                self.calendar_difference(date_result(if matches!(method, Method::InstantSince) {
+                    start.since(&other, opts)
+                } else {
+                    start.until(&other, opts)
+                })?)
+            }
+            Method::PlainDateTimeRound => {
+                let d = self.plain_datetime_value(receiver)?;
+                let opts = self.round_options(arguments.first().unwrap_or(&Value::Undefined))?;
+                self.temporal_object(TemporalValue::PlainDateTime(date_result(d.round(opts))?))
             }
             Method::InstantAdd | Method::InstantSubtract => {
                 let nanos = self.instant_receiver(receiver)?;
@@ -641,13 +909,53 @@ impl Realm {
                     delta
                 };
                 let result = nanos + delta;
-                self.check_instant_range(result)?;
                 self.temporal_instant(result)
             }
             Method::DurationFrom => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                 let duration = self.to_duration(value)?;
                 self.temporal_duration(duration)
+            }
+            Method::DurationWith => {
+                let fields = self.duration_receiver(receiver)?.fields();
+                let result = self.duration_bag(
+                    arguments.into_iter().next().unwrap_or(Value::Undefined),
+                    fields,
+                )?;
+                self.temporal_duration(result)
+            }
+            Method::DurationAdd
+            | Method::DurationSubtract
+            | Method::DurationRound
+            | Method::DurationTotal => {
+                self.duration_receiver(receiver.clone())?;
+                let first = self.duration_for_calendar(receiver)?;
+                let arg = arguments.into_iter().next().unwrap_or(Value::Undefined);
+                if matches!(method, Method::DurationRound | Method::DurationTotal) {
+                    return self.duration_measure(
+                        first,
+                        arg,
+                        matches!(method, Method::DurationTotal),
+                    );
+                }
+                let other = self.duration_for_calendar(arg)?;
+                self.calendar_difference(date_result(if matches!(method, Method::DurationAdd) {
+                    first.add(&other)
+                } else {
+                    first.subtract(&other)
+                })?)
+            }
+            Method::DurationToString
+                if arguments.first().is_some_and(|v| *v != Value::Undefined) =>
+            {
+                self.duration_receiver(receiver.clone())?;
+                let duration = self.duration_for_calendar(receiver)?;
+                let options = self.time_format_options(&arguments[0])?;
+                Ok(Value::String(
+                    date_result(duration.as_temporal_string(options))?
+                        .as_str()
+                        .into(),
+                ))
             }
             Method::DurationToString | Method::DurationToJson => {
                 let duration = self.duration_receiver(receiver)?;
@@ -674,13 +982,17 @@ impl Realm {
             Method::DurationCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-                let left = self.to_duration(left)?.total_nanoseconds();
-                let right = self.to_duration(right)?.total_nanoseconds();
-                Ok(Value::Number(match left.cmp(&right) {
-                    std::cmp::Ordering::Less => -1.0,
-                    std::cmp::Ordering::Equal => 0.0,
-                    std::cmp::Ordering::Greater => 1.0,
-                }))
+                let left = self.duration_for_calendar(left)?;
+                let right = self.duration_for_calendar(right)?;
+                let relative =
+                    self.duration_relative(arguments.get(2).unwrap_or(&Value::Undefined))?;
+                Ok(Value::Number(
+                    match date_result(left.compare(&right, relative))? {
+                        std::cmp::Ordering::Less => -1.0,
+                        std::cmp::Ordering::Equal => 0.0,
+                        std::cmp::Ordering::Greater => 1.0,
+                    },
+                ))
             }
             Method::DurationSign => Ok(Value::Number(f64::from(
                 self.duration_receiver(receiver)?.sign(),
@@ -694,18 +1006,27 @@ impl Realm {
                 Ok(Value::Number(value as f64))
             }
             Method::PlainDateFrom => {
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let (year, month, day) = self.to_plain_date(value)?;
-                self.temporal_plain_date(year, month, day)
+                let value = arguments.first().cloned().unwrap_or(Value::Undefined);
+                let d = self.calendar_date(value, arguments.get(1).unwrap_or(&Value::Undefined))?;
+                self.temporal_object(TemporalValue::PlainDate(d))
             }
             Method::PlainDateToString | Method::PlainDateToJson => {
-                let date = self.plain_date_receiver(receiver)?;
-                Ok(Value::String(plain_date_to_string(date).as_str().into()))
+                let d = self.plain_date_value(receiver)?;
+                let display = if matches!(method, Method::PlainDateToJson) {
+                    temporal_rs::options::DisplayCalendar::Auto
+                } else {
+                    self.calendar_display(arguments.first().unwrap_or(&Value::Undefined))?
+                };
+                let text = d.to_ixdtf_string(display);
+                Ok(Value::String(text.as_str().into()))
             }
             Method::PlainDateEquals => {
-                let date = self.plain_date_receiver(receiver)?;
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                Ok(Value::Boolean(self.to_plain_date(value)? == date))
+                let d = self.plain_date_value(receiver)?;
+                let other = self.calendar_date(
+                    arguments.into_iter().next().unwrap_or(Value::Undefined),
+                    &Value::Undefined,
+                )?;
+                Ok(Value::Boolean(d == other))
             }
             Method::PlainDateValueOf => Err(Error::new(
                 ErrorKind::Type,
@@ -715,49 +1036,36 @@ impl Realm {
             Method::PlainDateCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-                let left = self.to_plain_date(left)?;
-                let right = self.to_plain_date(right)?;
-                Ok(Value::Number(match left.cmp(&right) {
+                let left = self.calendar_date(left, &Value::Undefined)?;
+                let right = self.calendar_date(right, &Value::Undefined)?;
+                Ok(Value::Number(match left.compare_iso(&right) {
                     std::cmp::Ordering::Less => -1.0,
                     std::cmp::Ordering::Equal => 0.0,
                     std::cmp::Ordering::Greater => 1.0,
                 }))
             }
             Method::PlainDateField(field) => {
-                let date = self.plain_date_receiver(receiver)?;
-                Ok(match field {
-                    DateField::Year => Value::Number(f64::from(date.0)),
-                    DateField::Month => Value::Number(f64::from(date.1)),
-                    DateField::MonthCode => {
-                        Value::String(format!("M{:02}", date.1).as_str().into())
-                    }
-                    DateField::Day => Value::Number(f64::from(date.2)),
-                    DateField::DayOfWeek => {
-                        let days = days_from_civil(date.0, date.1, date.2);
-                        Value::Number(((days + 3).rem_euclid(7) as f64) + 1.0)
-                    }
-                    DateField::DayOfYear => {
-                        let start = days_from_civil(date.0, 1, 1);
-                        Value::Number((days_from_civil(date.0, date.1, date.2) - start + 1) as f64)
-                    }
-                    DateField::DaysInMonth => {
-                        Value::Number(f64::from(days_in_month(date.0, date.1)))
-                    }
-                    DateField::DaysInYear => {
-                        Value::Number(if is_leap_year(date.0) { 366.0 } else { 365.0 })
-                    }
-                    DateField::CalendarId => Value::String("iso8601".into()),
-                })
+                let date = self.plain_date_value(receiver)?;
+                Ok(calendar::field(&date, field))
             }
             Method::PlainTimeFrom => {
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
+                let value = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let (hour, minute, second, millisecond, microsecond, nanosecond) =
-                    self.to_plain_time(value)?;
+                    self.time_input(value, arguments.get(1).unwrap_or(&Value::Undefined))?;
                 self.temporal_plain_time(hour, minute, second, millisecond, microsecond, nanosecond)
             }
             Method::PlainTimeToString | Method::PlainTimeToJson => {
                 let time = self.plain_time_receiver(receiver)?;
-                Ok(Value::String(plain_time_to_string(time).as_str().into()))
+                let opts = if matches!(method, Method::PlainTimeToJson) {
+                    Default::default()
+                } else {
+                    self.time_format_options(arguments.first().unwrap_or(&Value::Undefined))?
+                };
+                Ok(Value::String(
+                    date_result(native_time(time)?.to_ixdtf_string(opts))?
+                        .as_str()
+                        .into(),
+                ))
             }
             Method::PlainTimeEquals => {
                 let time = self.plain_time_receiver(receiver)?;
@@ -780,88 +1088,132 @@ impl Realm {
                     std::cmp::Ordering::Greater => 1.0,
                 }))
             }
-            Method::NowPlainDateTimeIso => {
-                let (year, month, day) = self.local_date(now_nanoseconds());
-                let nanos = self.local_nanos_of_day(now_nanoseconds());
-                let time = plain_time_from_nanos(nanos);
-                self.temporal_plain_date_time((year, month, day), time)
-            }
-            Method::PlainDateAdd | Method::PlainDateSubtract => {
-                let date = self.plain_date_receiver(receiver)?;
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let duration = self.to_duration(value)?;
-                let sign = if matches!(method, Method::PlainDateSubtract) {
-                    -1
-                } else {
-                    1
+            Method::PlainDateAdd
+            | Method::PlainDateSubtract
+            | Method::PlainDateWith
+            | Method::PlainDateWithCalendar
+            | Method::PlainDateSince
+            | Method::PlainDateUntil => {
+                let d = self.plain_date_value(receiver)?;
+                let mut args = arguments.into_iter();
+                let arg = args.next().unwrap_or(Value::Undefined);
+                let options = args.next().unwrap_or(Value::Undefined);
+                let result = match method {
+                    Method::PlainDateWithCalendar => d.with_calendar(self.calendar_argument(arg)?),
+                    Method::PlainDateWith => {
+                        self.check_calendar_patch(&arg)?;
+                        let fields = self.calendar_fields(&arg, d.calendar(), FieldSet::Date)?.0;
+                        date_result(d.with(
+                            fields.calendar_fields,
+                            Some(self.calendar_overflow(&options)?),
+                        ))?
+                    }
+                    Method::PlainDateSince | Method::PlainDateUntil => {
+                        let other = self.calendar_date(arg, &Value::Undefined)?;
+                        let settings = self.difference_options(&options)?;
+                        let diff = if matches!(method, Method::PlainDateSince) {
+                            d.since(&other, settings)
+                        } else {
+                            d.until(&other, settings)
+                        };
+                        return self.calendar_difference(date_result(diff)?);
+                    }
+                    _ => {
+                        let dur = self.duration_for_calendar(arg)?;
+                        let overflow = Some(self.calendar_overflow(&options)?);
+                        date_result(if matches!(method, Method::PlainDateSubtract) {
+                            d.subtract(&dur, overflow)
+                        } else {
+                            d.add(&dur, overflow)
+                        })?
+                    }
                 };
-                let result = apply_date_duration(date, &duration, sign)?;
-                self.temporal_plain_date(result.0, result.1, result.2)
+                self.temporal_object(TemporalValue::PlainDate(result))
             }
             Method::PlainDateToPlainDateTime => {
-                let date = self.plain_date_receiver(receiver)?;
+                let date = self.plain_date_value(receiver)?;
                 let time = arguments
                     .into_iter()
                     .next()
                     .map(|value| self.to_plain_time(value))
                     .transpose()?
                     .unwrap_or((0, 0, 0, 0, 0, 0));
-                self.temporal_plain_date_time(date, time)
+                self.temporal_object(TemporalValue::PlainDateTime(calendar::datetime(
+                    &date, time,
+                )?))
             }
-            Method::PlainTimeAdd | Method::PlainTimeSubtract => {
-                let time = self.plain_time_receiver(receiver)?;
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let duration = self.to_duration(value)?;
-                if duration.years != 0
-                    || duration.months != 0
-                    || duration.weeks != 0
-                    || duration.days != 0
-                {
-                    return Err(Error::new(
-                        ErrorKind::Range,
-                        "time units cannot include date units",
-                    )
-                    .into());
-                }
-                let sign = if matches!(method, Method::PlainTimeSubtract) {
-                    -1
-                } else {
-                    1
-                };
-                let (result, _) = apply_time_duration(time, &duration, sign)?;
-                self.temporal_plain_time(result.0, result.1, result.2, result.3, result.4, result.5)
+            Method::PlainTimeAdd
+            | Method::PlainTimeSubtract
+            | Method::PlainTimeWith
+            | Method::PlainTimeRound
+            | Method::PlainTimeSince
+            | Method::PlainTimeUntil => {
+                let time = native_time(self.plain_time_receiver(receiver)?)?;
+                let arg = arguments.first().cloned().unwrap_or(Value::Undefined);
+                let options = arguments.get(1).unwrap_or(&Value::Undefined);
+                let result = date_result(match method {
+                    Method::PlainTimeRound => time.round(self.round_options(&arg)?),
+                    Method::PlainTimeWith => {
+                        self.check_calendar_patch(&arg)?;
+                        let t = self.read_time_fields(&arg, options, Some(time_tuple(&time)))?;
+                        native_time(t)?;
+                        return self.temporal_plain_time(t.0, t.1, t.2, t.3, t.4, t.5);
+                    }
+                    Method::PlainTimeSince | Method::PlainTimeUntil => {
+                        let other = native_time(self.to_plain_time(arg)?)?;
+                        let opts = self.difference_options(options)?;
+                        return self.calendar_difference(date_result(
+                            if matches!(method, Method::PlainTimeSince) {
+                                time.since(&other, opts)
+                            } else {
+                                time.until(&other, opts)
+                            },
+                        )?);
+                    }
+                    Method::PlainTimeAdd => time.add(&self.duration_for_calendar(arg)?),
+                    _ => time.subtract(&self.duration_for_calendar(arg)?),
+                })?;
+                let t = time_tuple(&result);
+                self.temporal_plain_time(t.0, t.1, t.2, t.3, t.4, t.5)
             }
             Method::PlainTimeToPlainDateTime => {
                 let time = self.plain_time_receiver(receiver)?;
-                let date = arguments
-                    .into_iter()
-                    .next()
-                    .map(|value| self.to_plain_date(value))
-                    .transpose()?
-                    .unwrap_or((1970, 1, 1));
-                self.temporal_plain_date_time(date, time)
+                let date = self.calendar_date(
+                    arguments.into_iter().next().unwrap_or(Value::Undefined),
+                    &Value::Undefined,
+                )?;
+                self.temporal_object(TemporalValue::PlainDateTime(calendar::datetime(
+                    &date, time,
+                )?))
             }
             Method::PlainDateTimeFrom => {
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let (date, time) = self.to_plain_date_time(value)?;
-                self.temporal_plain_date_time(date, time)
+                let value = arguments.first().cloned().unwrap_or(Value::Undefined);
+                let d =
+                    self.calendar_datetime(value, arguments.get(1).unwrap_or(&Value::Undefined))?;
+                self.temporal_object(TemporalValue::PlainDateTime(d))
             }
             Method::PlainDateTimeToString | Method::PlainDateTimeToJson => {
-                let (date, time) = self.plain_date_time_receiver(receiver)?;
-                Ok(Value::String(
-                    format!(
-                        "{}T{}",
-                        plain_date_to_string(date),
-                        plain_time_to_string(time)
-                    )
-                    .as_str()
-                    .into(),
-                ))
+                let d = self.plain_datetime_value(receiver)?;
+                let display = if matches!(method, Method::PlainDateTimeToJson) {
+                    temporal_rs::options::DisplayCalendar::Auto
+                } else {
+                    self.calendar_display(arguments.first().unwrap_or(&Value::Undefined))?
+                };
+                let opts = if matches!(method, Method::PlainDateTimeToJson) {
+                    Default::default()
+                } else {
+                    self.time_format_options(arguments.first().unwrap_or(&Value::Undefined))?
+                };
+                let text = date_result(d.to_ixdtf_string(opts, display))?;
+                Ok(Value::String(text.as_str().into()))
             }
             Method::PlainDateTimeEquals => {
-                let current = self.plain_date_time_receiver(receiver)?;
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                Ok(Value::Boolean(self.to_plain_date_time(value)? == current))
+                let d = self.plain_datetime_value(receiver)?;
+                let other = self.calendar_datetime(
+                    arguments.into_iter().next().unwrap_or(Value::Undefined),
+                    &Value::Undefined,
+                )?;
+                Ok(Value::Boolean(d == other))
             }
             Method::PlainDateTimeValueOf => Err(Error::new(
                 ErrorKind::Type,
@@ -871,52 +1223,62 @@ impl Realm {
             Method::PlainDateTimeCompare => {
                 let left = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let right = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-                let left = self.to_plain_date_time(left)?;
-                let right = self.to_plain_date_time(right)?;
-                Ok(Value::Number(match left.cmp(&right) {
+                let left = self.calendar_datetime(left, &Value::Undefined)?;
+                let right = self.calendar_datetime(right, &Value::Undefined)?;
+                Ok(Value::Number(match left.compare_iso(&right) {
                     std::cmp::Ordering::Less => -1.0,
                     std::cmp::Ordering::Equal => 0.0,
                     std::cmp::Ordering::Greater => 1.0,
                 }))
             }
-            Method::PlainDateTimeAdd | Method::PlainDateTimeSubtract => {
-                let (date, time) = self.plain_date_time_receiver(receiver)?;
-                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                let duration = self.to_duration(value)?;
-                let sign = if matches!(method, Method::PlainDateTimeSubtract) {
-                    -1
-                } else {
-                    1
+            Method::PlainDateTimeAdd
+            | Method::PlainDateTimeSubtract
+            | Method::PlainDateTimeWith
+            | Method::PlainDateTimeWithCalendar
+            | Method::PlainDateTimeSince
+            | Method::PlainDateTimeUntil => {
+                let d = self.plain_datetime_value(receiver)?;
+                let mut args = arguments.into_iter();
+                let arg = args.next().unwrap_or(Value::Undefined);
+                let options = args.next().unwrap_or(Value::Undefined);
+                let result = match method {
+                    Method::PlainDateTimeWithCalendar => {
+                        d.with_calendar(self.calendar_argument(arg)?)
+                    }
+                    Method::PlainDateTimeWith => {
+                        self.check_calendar_patch(&arg)?;
+                        let (fields, negative) =
+                            self.calendar_fields(&arg, d.calendar(), FieldSet::DateTime)?;
+                        let overflow = self.time_overflow(&options, negative)?;
+                        date_result(d.with(fields, Some(overflow)))?
+                    }
+                    Method::PlainDateTimeSince | Method::PlainDateTimeUntil => {
+                        let other = self.calendar_datetime(arg, &Value::Undefined)?;
+                        let settings = self.difference_options(&options)?;
+                        let diff = if matches!(method, Method::PlainDateTimeSince) {
+                            d.since(&other, settings)
+                        } else {
+                            d.until(&other, settings)
+                        };
+                        return self.calendar_difference(date_result(diff)?);
+                    }
+                    _ => {
+                        let dur = self.duration_for_calendar(arg)?;
+                        let overflow = Some(self.calendar_overflow(&options)?);
+                        date_result(if matches!(method, Method::PlainDateTimeSubtract) {
+                            d.subtract(&dur, overflow)
+                        } else {
+                            d.add(&dur, overflow)
+                        })?
+                    }
                 };
-                let date = add_calendar_units(date, &duration, sign);
-                let (time, days) = apply_time_duration(time, &duration, sign)?;
-                let date = add_days(date, days);
-                self.temporal_plain_date_time(date, time)
+                self.temporal_object(TemporalValue::PlainDateTime(result))
             }
             Method::PlainDateTimeField(field) => {
-                let (date, time) = self.plain_date_time_receiver(receiver)?;
+                let d = self.plain_datetime_value(receiver)?;
+                let time = calendar::time(&d);
                 Ok(match field {
-                    DateTimeField::Year => Value::Number(f64::from(date.0)),
-                    DateTimeField::Month => Value::Number(f64::from(date.1)),
-                    DateTimeField::MonthCode => {
-                        Value::String(format!("M{:02}", date.1).as_str().into())
-                    }
-                    DateTimeField::Day => Value::Number(f64::from(date.2)),
-                    DateTimeField::DayOfWeek => {
-                        let days = days_from_civil(date.0, date.1, date.2);
-                        Value::Number(((days + 3).rem_euclid(7) as f64) + 1.0)
-                    }
-                    DateTimeField::DayOfYear => {
-                        let start = days_from_civil(date.0, 1, 1);
-                        Value::Number((days_from_civil(date.0, date.1, date.2) - start + 1) as f64)
-                    }
-                    DateTimeField::DaysInMonth => {
-                        Value::Number(f64::from(days_in_month(date.0, date.1)))
-                    }
-                    DateTimeField::DaysInYear => {
-                        Value::Number(if is_leap_year(date.0) { 366.0 } else { 365.0 })
-                    }
-                    DateTimeField::CalendarId => Value::String("iso8601".into()),
+                    DateTimeField::Date(field) => calendar::field(&d.to_plain_date(), field),
                     DateTimeField::Hour => Value::Number(f64::from(time.0)),
                     DateTimeField::Minute => Value::Number(f64::from(time.1)),
                     DateTimeField::Second => Value::Number(f64::from(time.2)),
@@ -926,8 +1288,8 @@ impl Realm {
                 })
             }
             Method::PlainDateTimeToPlainDate => {
-                let (date, _) = self.plain_date_time_receiver(receiver)?;
-                self.temporal_plain_date(date.0, date.1, date.2)
+                let d = self.plain_datetime_value(receiver)?;
+                self.temporal_object(TemporalValue::PlainDate(d.to_plain_date()))
             }
             Method::PlainDateTimeToPlainTime => {
                 let (_, time) = self.plain_date_time_receiver(receiver)?;
@@ -935,28 +1297,18 @@ impl Realm {
             }
             Method::PlainTimeField(field) => {
                 let time = self.plain_time_receiver(receiver)?;
-                Ok(match field {
-                    TimeField::Hour => Value::Number(f64::from(time.0)),
-                    TimeField::Minute => Value::Number(f64::from(time.1)),
-                    TimeField::Second => Value::Number(f64::from(time.2)),
-                    TimeField::Millisecond => Value::Number(f64::from(time.3)),
-                    TimeField::Microsecond => Value::Number(f64::from(time.4)),
-                    TimeField::Nanosecond => Value::Number(f64::from(time.5)),
-                })
+                Ok(time_field(time, field))
             }
         }
     }
 
-    fn temporal_instant(&mut self, nanos: i128) -> RuntimeResult<Value> {
+    pub(super) fn temporal_instant(&mut self, nanos: i128) -> RuntimeResult<Value> {
+        self.check_instant_range(nanos)?;
         self.temporal_object(TemporalValue::Instant(nanos))
     }
 
     fn temporal_duration(&mut self, duration: Duration) -> RuntimeResult<Value> {
         self.temporal_object(TemporalValue::Duration(duration))
-    }
-
-    fn temporal_plain_date(&mut self, year: i32, month: u8, day: u8) -> RuntimeResult<Value> {
-        self.temporal_object(TemporalValue::PlainDate { year, month, day })
     }
 
     fn temporal_plain_time(
@@ -978,28 +1330,16 @@ impl Realm {
         })
     }
 
-    fn temporal_plain_time_from_nanos(&mut self, nanos_of_day: i128) -> RuntimeResult<Value> {
-        let total = i64::try_from(nanos_of_day).unwrap_or(0);
-        let millisecond = (total / 1_000_000) % 1_000;
-        let microsecond = (total / 1_000) % 1_000;
-        let nanosecond = total % 1_000;
-        self.temporal_plain_time(
-            (total / 3_600_000_000_000) as u8,
-            ((total / 60_000_000_000) % 60) as u8,
-            ((total / 1_000_000_000) % 60) as u8,
-            millisecond as u16,
-            microsecond as u16,
-            nanosecond as u16,
-        )
-    }
-
     fn temporal_object(&mut self, value: TemporalValue) -> RuntimeResult<Value> {
         let prototype = match &value {
-            TemporalValue::Instant(_) => self.temporal_instant_prototype,
-            TemporalValue::Duration(_) => self.temporal_duration_prototype,
-            TemporalValue::PlainDate { .. } => self.temporal_plain_date_prototype,
-            TemporalValue::PlainTime { .. } => self.temporal_plain_time_prototype,
-            TemporalValue::PlainDateTime { .. } => self.temporal_plain_date_time_prototype,
+            TemporalValue::YearMonth(_) => self.intrinsics.temporal_plain_year_month_prototype,
+            TemporalValue::MonthDay(_) => self.intrinsics.temporal_plain_month_day_prototype,
+            TemporalValue::ZonedDateTime(..) => self.intrinsics.temporal_zoned_date_time_prototype,
+            TemporalValue::Instant(_) => self.intrinsics.temporal_instant_prototype,
+            TemporalValue::Duration(_) => self.intrinsics.temporal_duration_prototype,
+            TemporalValue::PlainDate(_) => self.intrinsics.temporal_plain_date_prototype,
+            TemporalValue::PlainTime { .. } => self.intrinsics.temporal_plain_time_prototype,
+            TemporalValue::PlainDateTime(_) => self.intrinsics.temporal_plain_date_time_prototype,
         };
         let id = self.object(ObjectKind::Temporal(Box::new(value)))?;
         self.objects[id.0].prototype = prototype;
@@ -1020,163 +1360,27 @@ impl Realm {
         }
     }
 
-    fn plain_date_receiver(&mut self, value: Value) -> RuntimeResult<(i32, u8, u8)> {
+    fn plain_date_value(&mut self, value: Value) -> RuntimeResult<PlainDate> {
         match self.temporal_receiver(&value)? {
-            TemporalValue::PlainDate { year, month, day } => Ok((*year, *month, *day)),
-            _ => Err(Error::new(ErrorKind::Type, "receiver is not a Temporal.PlainDate").into()),
+            TemporalValue::PlainDate(d) => Ok(d.clone()),
+            _ => Err(Error::new(ErrorKind::Type, "expected a Temporal.PlainDate").into()),
         }
     }
 
-    fn plain_date_time_receiver(
-        &mut self,
-        value: Value,
-    ) -> RuntimeResult<((i32, u8, u8), (u8, u8, u8, u16, u16, u16))> {
+    fn plain_datetime_value(&mut self, value: Value) -> RuntimeResult<PlainDateTime> {
         match self.temporal_receiver(&value)? {
-            TemporalValue::PlainDateTime {
-                year,
-                month,
-                day,
-                hour,
-                minute,
-                second,
-                millisecond,
-                microsecond,
-                nanosecond,
-            } => Ok((
-                (*year, *month, *day),
-                (
-                    *hour,
-                    *minute,
-                    *second,
-                    *millisecond,
-                    *microsecond,
-                    *nanosecond,
-                ),
-            )),
-            _ => {
-                Err(Error::new(ErrorKind::Type, "receiver is not a Temporal.PlainDateTime").into())
-            }
+            TemporalValue::PlainDateTime(d) => Ok(d.clone()),
+            _ => Err(Error::new(ErrorKind::Type, "expected a Temporal.PlainDateTime").into()),
         }
     }
 
-    fn to_plain_date_time(
-        &mut self,
-        value: Value,
-    ) -> RuntimeResult<((i32, u8, u8), (u8, u8, u8, u16, u16, u16))> {
-        if let Value::Object(id) = &value
-            && let ObjectKind::Temporal(temporal) = &self.objects[id.0].kind
-            && let TemporalValue::PlainDateTime {
-                year,
-                month,
-                day,
-                hour,
-                minute,
-                second,
-                millisecond,
-                microsecond,
-                nanosecond,
-            } = &**temporal
-        {
-            return Ok((
-                (*year, *month, *day),
-                (
-                    *hour,
-                    *minute,
-                    *second,
-                    *millisecond,
-                    *microsecond,
-                    *nanosecond,
-                ),
-            ));
-        }
-        let text = match &value {
-            Value::String(text) => Some(text.to_string_lossy()),
-            Value::Object(_) => {
-                let primitive = self.normalized(value.clone(), true)?;
-                match primitive {
-                    Value::String(text) => Some(text.to_string_lossy()),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        if let Some(text) = text {
-            let (date_part, time_part) = text.split_once('T').unwrap_or((&text, ""));
-            let date = parse_date(date_part).ok_or_else(|| {
-                Error::new(ErrorKind::Range, "invalid Temporal.PlainDateTime string")
-            })?;
-            let time = if time_part.is_empty() {
-                (0, 0, 0, 0, 0, 0)
-            } else {
-                parse_time(time_part).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "invalid Temporal.PlainDateTime string")
-                })?
-            };
-            return Ok((date, time));
-        }
-        if let Value::Object(_) = &value {
-            let year = self.read_property(&value, &"year".into())?;
-            if !year.nullish() {
-                let year = self.as_number(year)? as i32;
-                let month = self.read_property(&value, &"month".into())?;
-                let month = self.as_number(month)? as u8;
-                let day = self.read_property(&value, &"day".into())?;
-                let day = self.as_number(day)? as u8;
-                let mut time = [0.0f64; 6];
-                for (index, name) in [
-                    "hour",
-                    "minute",
-                    "second",
-                    "millisecond",
-                    "microsecond",
-                    "nanosecond",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let field = self.read_property(&value, &name.into())?;
-                    if !field.nullish() {
-                        time[index] = self.as_number(field)?;
-                    }
-                }
-                let date = check_date(year, month, day)
-                    .ok_or_else(|| Error::new(ErrorKind::Range, "invalid date fields"))?;
-                return Ok((
-                    date,
-                    (
-                        time[0] as u8,
-                        time[1] as u8,
-                        time[2] as u8,
-                        time[3] as u16,
-                        time[4] as u16,
-                        time[5] as u16,
-                    ),
-                ));
-            }
-        }
-        Err(Error::new(
-            ErrorKind::Type,
-            "cannot convert the value to a Temporal.PlainDateTime",
-        )
-        .into())
+    fn plain_date_receiver(&mut self, value: Value) -> RuntimeResult<IsoDate> {
+        Ok(calendar::iso(&self.plain_date_value(value)?))
     }
 
-    fn temporal_plain_date_time(
-        &mut self,
-        date: (i32, u8, u8),
-        time: (u8, u8, u8, u16, u16, u16),
-    ) -> RuntimeResult<Value> {
-        self.temporal_object(TemporalValue::PlainDateTime {
-            year: date.0,
-            month: date.1,
-            day: date.2,
-            hour: time.0,
-            minute: time.1,
-            second: time.2,
-            millisecond: time.3,
-            microsecond: time.4,
-            nanosecond: time.5,
-        })
+    fn plain_date_time_receiver(&mut self, value: Value) -> RuntimeResult<(IsoDate, IsoTime)> {
+        let d = self.plain_datetime_value(value)?;
+        Ok((calendar::iso(&d.to_plain_date()), calendar::time(&d)))
     }
 
     fn plain_time_receiver(&mut self, value: Value) -> RuntimeResult<(u8, u8, u8, u16, u16, u16)> {
@@ -1224,10 +1428,14 @@ impl Realm {
     fn to_instant(&mut self, value: Value) -> RuntimeResult<i128> {
         match &value {
             Value::Object(id) => {
-                if let ObjectKind::Temporal(temporal) = &self.objects[id.0].kind
-                    && let TemporalValue::Instant(nanos) = &**temporal
-                {
-                    return Ok(*nanos);
+                if let ObjectKind::Temporal(temporal) = &self.objects[id.0].kind {
+                    match &**temporal {
+                        TemporalValue::Instant(nanos) => return Ok(*nanos),
+                        TemporalValue::ZonedDateTime(z, _) => {
+                            return Ok(z.timestamp().as_nanosecond());
+                        }
+                        _ => (),
+                    }
                 }
                 let primitive = self.normalized(value, true)?;
                 if let Value::String(text) = primitive {
@@ -1250,6 +1458,115 @@ impl Realm {
         .into())
     }
 
+    fn duration_bag(&mut self, value: Value, mut values: [i128; 10]) -> RuntimeResult<Duration> {
+        if !matches!(value, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "expected a duration property bag").into());
+        }
+
+        let mut present = false;
+        for (index, name) in [
+            (3, "days"),
+            (4, "hours"),
+            (7, "milliseconds"),
+            (8, "microseconds"),
+            (5, "minutes"),
+            (1, "months"),
+            (9, "nanoseconds"),
+            (6, "seconds"),
+            (2, "weeks"),
+            (0, "years"),
+        ] {
+            let field = self.read_property(&value, &name.into())?;
+            if field == Value::Undefined {
+                continue;
+            }
+            present = true;
+            values[index] = self.duration_field_number(index, field)?;
+        }
+        if present {
+            return Self::duration_from_fields(values);
+        }
+        Err(Error::new(ErrorKind::Type, "missing duration fields").into())
+    }
+
+    fn duration_unit(&mut self, value: Value) -> RuntimeResult<temporal_rs::options::Unit> {
+        self.as_string(value)?
+            .to_string_lossy()
+            .parse()
+            .ok()
+            .filter(|unit| *unit != temporal_rs::options::Unit::Auto)
+            .ok_or_else(|| Error::new(ErrorKind::Range, "invalid duration unit").into())
+    }
+
+    fn duration_measure(
+        &mut self,
+        d: temporal_rs::Duration,
+        options: Value,
+        total: bool,
+    ) -> RuntimeResult<Value> {
+        use temporal_rs::options::{RoundingIncrement, RoundingOptions, Unit};
+        let mut opts = RoundingOptions::default();
+        let mut relative = None;
+        match &options {
+            Value::String(_) => opts.smallest_unit = Some(self.duration_unit(options)?),
+            Value::Object(_) => {
+                let mut largest = Value::Undefined;
+                if !total {
+                    largest = self.read_property(&options, &"largestUnit".into())?;
+                    if largest != Value::Undefined {
+                        opts.largest_unit = Some(
+                            self.as_string(largest.clone())?
+                                .to_string_lossy()
+                                .parse()
+                                .map_err(|_| Error::new(ErrorKind::Range, "invalid largestUnit"))?,
+                        );
+                    }
+                }
+                relative = self.duration_relative(&options)?;
+                if !total {
+                    let inc = self.read_property(&options, &"roundingIncrement".into())?;
+                    if inc != Value::Undefined {
+                        opts.increment = Some(date_result(RoundingIncrement::try_from(
+                            self.as_number(inc)?,
+                        ))?);
+                    }
+                    opts.rounding_mode = Some(
+                        self.temporal_option(&options, "roundingMode", "halfExpand")?
+                            .parse()
+                            .map_err(|_| Error::new(ErrorKind::Range, "invalid roundingMode"))?,
+                    );
+                }
+                let key = if total { "unit" } else { "smallestUnit" };
+                let unit = self.read_property(&options, &key.into())?;
+                if unit != Value::Undefined {
+                    opts.smallest_unit = Some(self.duration_unit(unit)?);
+                } else if largest == Value::Undefined {
+                    return Err(Error::new(
+                        if total {
+                            ErrorKind::Type
+                        } else {
+                            ErrorKind::Range
+                        },
+                        "missing duration unit",
+                    )
+                    .into());
+                } else {
+                    opts.smallest_unit = Some(Unit::Nanosecond);
+                }
+            }
+            _ => return Err(Error::new(ErrorKind::Type, "expected a unit or options").into()),
+        }
+        if total {
+            let unit = opts
+                .smallest_unit
+                .ok_or_else(|| Error::new(ErrorKind::Type, "missing unit"))?;
+            return Ok(Value::Number(
+                date_result(d.total(unit, relative))?.as_inner(),
+            ));
+        }
+        self.calendar_difference(date_result(d.round(opts, relative))?)
+    }
+
     fn to_duration(&mut self, value: Value) -> RuntimeResult<Duration> {
         match &value {
             Value::Object(id) => {
@@ -1258,69 +1575,7 @@ impl Realm {
                 {
                     return Ok(duration.clone());
                 }
-                let mut values = [0i128; 10];
-                let mut present = false;
-                for (index, name) in [
-                    (3, "days"),
-                    (4, "hours"),
-                    (7, "milliseconds"),
-                    (8, "microseconds"),
-                    (5, "minutes"),
-                    (1, "months"),
-                    (9, "nanoseconds"),
-                    (6, "seconds"),
-                    (2, "weeks"),
-                    (0, "years"),
-                ] {
-                    let field = self.read_property(&value, &name.into())?;
-                    if field == Value::Undefined {
-                        continue;
-                    }
-                    present = true;
-                    let number = self.as_number(field)?;
-                    if !number.is_finite() || number.fract() != 0.0 {
-                        return Err(Error::new(
-                            ErrorKind::Range,
-                            "duration fields must be integers",
-                        )
-                        .into());
-                    }
-                    // Bound each field before narrowing or scaling. is_valid checks
-                    // the exact combined duration below.
-                    let storage_limit = if index < 7 {
-                        i64::MAX as f64
-                    } else {
-                        DURATION_NANOS_LIMIT as f64
-                    };
-                    if number.abs() >= storage_limit {
-                        return Err(Error::new(
-                            ErrorKind::Range,
-                            "duration exceeds the supported range",
-                        )
-                        .into());
-                    }
-                    values[index] = number as i128;
-                }
-                if present {
-                    let duration = Duration {
-                        years: values[0] as i64,
-                        months: values[1] as i64,
-                        weeks: values[2] as i64,
-                        days: values[3] as i64,
-                        hours: values[4] as i64,
-                        minutes: values[5] as i64,
-                        seconds: values[6] as i64,
-                        milliseconds: values[7],
-                        microseconds: values[8],
-                        nanoseconds: values[9],
-                    };
-                    return if duration.is_valid() {
-                        Ok(duration)
-                    } else {
-                        Err(Error::new(ErrorKind::Range, "invalid duration").into())
-                    };
-                }
-                return Err(Error::new(ErrorKind::Type, "missing duration fields").into());
+                return self.duration_bag(value, [0; 10]);
             }
             Value::String(text) => {
                 return parse_duration(&text.to_string_lossy()).ok_or_else(|| {
@@ -1336,193 +1591,88 @@ impl Realm {
         .into())
     }
 
-    fn to_plain_date(&mut self, value: Value) -> RuntimeResult<(i32, u8, u8)> {
-        match &value {
-            Value::Object(id) => {
-                if let ObjectKind::Temporal(temporal) = &self.objects[id.0].kind
-                    && let TemporalValue::PlainDate { year, month, day } = &**temporal
-                {
-                    return Ok((*year, *month, *day));
-                }
-                let year = self.read_property(&value, &"year".into())?;
-                if !year.nullish() {
-                    let month = self.read_property(&value, &"month".into())?;
-                    let day = self.read_property(&value, &"day".into())?;
-                    let year = self.as_number(year)? as i32;
-                    let month = self.as_number(month)? as u8;
-                    let day = self.as_number(day)? as u8;
-                    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-                        return Err(Error::new(ErrorKind::Range, "invalid date fields").into());
-                    }
-                    return Ok((year, month, day));
-                }
-                let primitive = self.normalized(value, true)?;
-                if let Value::String(text) = primitive {
-                    return parse_date(&text.to_string_lossy()).ok_or_else(|| {
-                        Error::new(ErrorKind::Range, "invalid Temporal.PlainDate string").into()
-                    });
-                }
+    fn read_time_fields(
+        &mut self,
+        value: &Value,
+        options: &Value,
+        base: Option<IsoTime>,
+    ) -> RuntimeResult<IsoTime> {
+        let (h, m, s, ms, us, ns) = base.unwrap_or_default();
+        let mut fields = [h as u16, m as u16, s as u16, ms, us, ns];
+        let mut present = false;
+        let mut constrained = false;
+        for (index, name, max) in [
+            (0, "hour", 23),
+            (4, "microsecond", 999),
+            (3, "millisecond", 999),
+            (1, "minute", 59),
+            (5, "nanosecond", 999),
+            (2, "second", 59),
+        ] {
+            let v = self.read_property(value, &name.into())?;
+            if v == Value::Undefined {
+                continue;
             }
-            Value::String(text) => {
-                return parse_date(&text.to_string_lossy()).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "invalid Temporal.PlainDate string").into()
-                });
-            }
-            _ => {}
+            let n = self.temporal_integer(v)?;
+            present = true;
+            constrained |= !(0..=max).contains(&n);
+            fields[index] = n.clamp(0, max) as u16;
         }
-        Err(Error::new(
-            ErrorKind::Type,
-            "cannot convert the value to a Temporal.PlainDate",
-        )
-        .into())
-    }
-
-    fn to_plain_time(&mut self, value: Value) -> RuntimeResult<(u8, u8, u8, u16, u16, u16)> {
-        match &value {
-            Value::Object(id) => {
-                if let ObjectKind::Temporal(temporal) = &self.objects[id.0].kind
-                    && let TemporalValue::PlainTime {
-                        hour,
-                        minute,
-                        second,
-                        millisecond,
-                        microsecond,
-                        nanosecond,
-                    } = &**temporal
-                {
-                    return Ok((
-                        *hour,
-                        *minute,
-                        *second,
-                        *millisecond,
-                        *microsecond,
-                        *nanosecond,
-                    ));
-                }
-                let mut fields = [None; 6];
-                let mut present = false;
-                for (index, name) in [
-                    "hour",
-                    "minute",
-                    "second",
-                    "millisecond",
-                    "microsecond",
-                    "nanosecond",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let field = self.read_property(&value, &name.into())?;
-                    if field.nullish() {
-                        continue;
-                    }
-                    present = true;
-                    fields[index] = Some(self.as_number(field)?);
-                }
-                if present {
-                    let value = |index: usize| fields[index].unwrap_or(0.0);
-                    return Ok((
-                        value(0) as u8,
-                        value(1) as u8,
-                        value(2) as u8,
-                        value(3) as u16,
-                        value(4) as u16,
-                        value(5) as u16,
-                    ));
-                }
-                let primitive = self.normalized(value, true)?;
-                if let Value::String(text) = primitive {
-                    return parse_time(&text.to_string_lossy()).ok_or_else(|| {
-                        Error::new(ErrorKind::Range, "invalid Temporal.PlainTime string").into()
-                    });
-                }
-            }
-            Value::String(text) => {
-                return parse_time(&text.to_string_lossy()).ok_or_else(|| {
-                    Error::new(ErrorKind::Range, "invalid Temporal.PlainTime string").into()
-                });
-            }
-            _ => {}
+        if !present {
+            return Err(Error::new(ErrorKind::Type, "missing time fields").into());
         }
-        Err(Error::new(
-            ErrorKind::Type,
-            "cannot convert the value to a Temporal.PlainTime",
-        )
-        .into())
+        if matches!(
+            self.calendar_overflow(options)?,
+            temporal_rs::options::Overflow::Reject
+        ) && constrained
+        {
+            return Err(Error::new(ErrorKind::Range, "time field out of range").into());
+        }
+        let [h, m, s, ms, us, ns] = fields;
+        Ok((h as u8, m as u8, s as u8, ms, us, ns))
     }
 
-    fn local_date(&mut self, nanos: i128) -> (i32, u8, u8) {
-        let local = nanos + i128::from(self.local_offset_seconds(nanos)) * NANOS_PER_SECOND;
-        let days = local.div_euclid(NANOS_PER_DAY);
-        civil_from_days(i64::try_from(days).unwrap_or(0))
+    fn to_plain_time(&mut self, value: Value) -> RuntimeResult<IsoTime> {
+        self.time_input(value, &Value::Undefined)
     }
 
-    fn local_nanos_of_day(&mut self, nanos: i128) -> i128 {
-        let local = nanos + i128::from(self.local_offset_seconds(nanos)) * NANOS_PER_SECOND;
-        local.rem_euclid(NANOS_PER_DAY)
-    }
-
-    fn local_offset_seconds(&mut self, nanos: i128) -> i32 {
-        let seconds = i64::try_from(nanos.div_euclid(NANOS_PER_SECOND)).unwrap_or(0);
-        let Ok(date) = OffsetDateTime::from_unix_timestamp(seconds) else {
-            return 0;
+    fn time_input(&mut self, value: Value, options: &Value) -> RuntimeResult<IsoTime> {
+        let result = match &value {
+            Value::String(s) => time_tuple(&date_result(PlainTime::from_utf8(
+                s.to_string_lossy().as_bytes(),
+            ))?),
+            Value::Object(id) => {
+                if let ObjectKind::Temporal(t) = &self.objects[id.0].kind {
+                    match &**t {
+                        TemporalValue::PlainTime { .. } => self.plain_time_receiver(value)?,
+                        TemporalValue::PlainDateTime(d) => calendar::time(d),
+                        TemporalValue::ZonedDateTime(z, _) => zoned::local(z).1,
+                        _ => return self.read_time_fields(&value, options, None),
+                    }
+                } else {
+                    return self.read_time_fields(&value, options, None);
+                }
+            }
+            _ => return Err(Error::new(ErrorKind::Type, "expected a time").into()),
         };
-        super::date::local_offset(date, None).whole_seconds()
+        self.calendar_overflow(options)?;
+        Ok(result)
     }
 }
 
-fn apply_date_duration(
-    date: (i32, u8, u8),
-    duration: &Duration,
-    sign: i64,
-) -> RuntimeResult<(i32, u8, u8)> {
-    if duration.hours != 0
-        || duration.minutes != 0
-        || duration.seconds != 0
-        || duration.milliseconds != 0
-        || duration.microseconds != 0
-        || duration.nanoseconds != 0
-    {
-        return Err(
-            Error::new(ErrorKind::Range, "calendar units cannot include time units").into(),
-        );
-    }
-    Ok(add_calendar_units(date, duration, sign))
+fn native_time(t: IsoTime) -> RuntimeResult<PlainTime> {
+    date_result(PlainTime::try_new(t.0, t.1, t.2, t.3, t.4, t.5))
 }
 
-fn add_calendar_units(date: (i32, u8, u8), duration: &Duration, sign: i64) -> (i32, u8, u8) {
-    let months = (duration.years * 12 + duration.months) * sign;
-    let total = i64::from(date.0) * 12 + i64::from(date.1) - 1 + months;
-    let year = total.div_euclid(12) as i32;
-    let month = (total.rem_euclid(12) + 1) as u8;
-    let day = date.2.min(days_in_month(year, month));
-    let days = (duration.days + duration.weeks * 7) * sign;
-    add_days((year, month, day), days)
-}
-
-fn add_days(date: (i32, u8, u8), days: i64) -> (i32, u8, u8) {
-    if days == 0 {
-        return date;
-    }
-    let shifted = days_from_civil(date.0, date.1, date.2) + days;
-    civil_from_days(shifted)
-}
-
-fn apply_time_duration(
-    time: (u8, u8, u8, u16, u16, u16),
-    duration: &Duration,
-    sign: i64,
-) -> RuntimeResult<((u8, u8, u8, u16, u16, u16), i64)> {
-    let current = i128::from(time.0) * 3_600 * NANOS_PER_SECOND
-        + i128::from(time.1) * 60 * NANOS_PER_SECOND
-        + i128::from(time.2) * NANOS_PER_SECOND
-        + i128::from(time.3) * 1_000_000
-        + i128::from(time.4) * 1_000
-        + i128::from(time.5);
-    let total = current + duration.time_nanoseconds() * i128::from(sign);
-    let days = i64::try_from(total.div_euclid(NANOS_PER_DAY))
-        .map_err(|_| Error::new(ErrorKind::Range, "duration exceeds the supported range"))?;
-    Ok((plain_time_from_nanos(total.rem_euclid(NANOS_PER_DAY)), days))
+fn time_tuple(t: &PlainTime) -> IsoTime {
+    (
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond(),
+        t.microsecond(),
+        t.nanosecond(),
+    )
 }
 
 fn plain_time_from_nanos(nanos: i128) -> (u8, u8, u8, u16, u16, u16) {
@@ -1537,6 +1687,17 @@ fn plain_time_from_nanos(nanos: i128) -> (u8, u8, u8, u16, u16, u16) {
     )
 }
 
+fn epoch_bigint(nanos: i128) -> RuntimeResult<Value> {
+    let negative = nanos < 0;
+    let digits = nanos.unsigned_abs().to_string();
+    let mut big = BigInt::parse_digits(&digits, 10)
+        .ok_or_else(|| Error::new(ErrorKind::Range, "instant out of range"))?;
+    if negative {
+        big = big.neg();
+    }
+    Ok(Value::BigInt(big))
+}
+
 fn now_nanoseconds() -> i128 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(elapsed) => elapsed.as_nanos() as i128,
@@ -1544,38 +1705,16 @@ fn now_nanoseconds() -> i128 {
     }
 }
 
-fn system_time_zone() -> String {
-    match std::env::var("TZ") {
-        Ok(zone) if !zone.is_empty() && !zone.starts_with(':') => zone,
-        _ => "UTC".to_owned(),
+fn time_field(time: IsoTime, field: TimeField) -> Value {
+    match field {
+        TimeField::Hour => Value::Number(f64::from(time.0)),
+        TimeField::Minute => Value::Number(f64::from(time.1)),
+        TimeField::Second => Value::Number(f64::from(time.2)),
+        TimeField::Millisecond => Value::Number(f64::from(time.3)),
+        TimeField::Microsecond => Value::Number(f64::from(time.4)),
+        TimeField::Nanosecond => Value::Number(f64::from(time.5)),
     }
 }
-
-fn is_leap_year(year: i32) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
-    let year = i64::from(year) - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month = i64::from(month);
-    let day = i64::from(day);
-    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
 fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
@@ -1595,31 +1734,13 @@ fn civil_from_days(days: i64) -> (i32, u8, u8) {
 }
 
 fn instant_to_string(nanos: i128) -> String {
-    let seconds = nanos.div_euclid(NANOS_PER_SECOND);
-    let fraction = nanos.rem_euclid(NANOS_PER_SECOND) as i64;
-    let days = seconds.div_euclid(86_400);
-    let seconds_of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(i64::try_from(days).unwrap_or(0));
-    let hour = seconds_of_day / 3_600;
-    let minute = (seconds_of_day % 3_600) / 60;
-    let second = seconds_of_day % 60;
+    let date = civil_from_days(nanos.div_euclid(NANOS_PER_DAY) as i64);
+    let time = plain_time_from_nanos(nanos.rem_euclid(NANOS_PER_DAY));
     format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{}Z",
-        fraction_suffix(fraction)
+        "{}T{}Z",
+        plain_date_to_string(date),
+        plain_time_to_string(time)
     )
-}
-
-fn fraction_suffix(fraction: i64) -> String {
-    if fraction == 0 {
-        return String::new();
-    }
-    if fraction % 1_000_000 == 0 {
-        format!(".{:03}", fraction / 1_000_000)
-    } else if fraction % 1_000 == 0 {
-        format!(".{:06}", fraction / 1_000)
-    } else {
-        format!(".{fraction:09}")
-    }
 }
 
 fn trimmed_fraction(nanos: i64) -> String {
@@ -1688,174 +1809,25 @@ fn duration_to_string(duration: &Duration) -> String {
     text
 }
 
-fn parse_date(text: &str) -> Option<(i32, u8, u8)> {
-    let text = text.trim();
-    let (date_part, _) = text.split_once('T').unwrap_or((text, ""));
-    let date_part = date_part.trim();
-    if let Some(rest) = date_part.strip_prefix('+') {
-        return parse_extended_date(rest, 6, false);
-    }
-    if let Some(rest) = date_part.strip_prefix('-') {
-        return parse_extended_date(rest, 6, true);
-    }
-    if date_part.len() == 10 {
-        let year: i32 = date_part.get(0..4)?.parse().ok()?;
-        let month: u8 = date_part.get(5..7)?.parse().ok()?;
-        let day: u8 = date_part.get(8..10)?.parse().ok()?;
-        return check_date(year, month, day);
-    }
-    if date_part.len() == 8 {
-        let year: i32 = date_part.get(0..4)?.parse().ok()?;
-        let month: u8 = date_part.get(4..6)?.parse().ok()?;
-        let day: u8 = date_part.get(6..8)?.parse().ok()?;
-        return check_date(year, month, day);
-    }
-    None
-}
-
-fn parse_extended_date(rest: &str, digits: usize, negative: bool) -> Option<(i32, u8, u8)> {
-    if rest.len() < digits + 6 {
-        return None;
-    }
-    let year: i32 = rest.get(0..digits)?.parse().ok()?;
-    let month: u8 = rest.get(digits + 1..digits + 3)?.parse().ok()?;
-    let day: u8 = rest.get(digits + 4..digits + 6)?.parse().ok()?;
-    check_date(if negative { -year } else { year }, month, day)
-}
-
-fn check_date(year: i32, month: u8, day: u8) -> Option<(i32, u8, u8)> {
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    Some((year, month, day))
-}
-
-fn parse_time(text: &str) -> Option<(u8, u8, u8, u16, u16, u16)> {
-    let text = text.trim();
-    let time_part = match text.split_once('T') {
-        Some((_, time)) => time,
-        None => text,
-    };
-    let time_part = time_part.trim_end_matches('Z');
-    let clock = match time_part.find(['+', '-']) {
-        Some(index) => &time_part[..index],
-        None => time_part,
-    };
-    let mut parts = clock.split(':');
-    let hour: u8 = parts.next()?.parse().ok()?;
-    let minute: u8 = parts.next()?.parse().ok()?;
-    let second_part = parts.next().unwrap_or("0");
-    let (second, fraction) = match second_part.split_once('.') {
-        Some((second, fraction)) => (second.parse().ok()?, Some(fraction)),
-        None => (second_part.parse().ok()?, None),
-    };
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let nanos = fraction
-        .map(|digits| {
-            let digits: String = digits.chars().take(9).collect();
-            let value: i64 = digits.parse().ok()?;
-            Some(value * 10i64.pow(9 - digits.len() as u32))
-        })
-        .unwrap_or(Some(0))?;
-    Some((
-        hour,
-        minute,
-        second,
-        (nanos / 1_000_000) as u16,
-        ((nanos / 1_000) % 1_000) as u16,
-        (nanos % 1_000) as u16,
-    ))
-}
-
 fn parse_instant(text: &str) -> Option<i128> {
-    let text = text.trim();
-    let text = match text.find('[') {
-        Some(index) => &text[..index],
-        None => text,
-    };
-    let (date_part, time_part) = text.split_once('T')?;
-    let date = parse_date(date_part)?;
-    let (clock, offset) = split_offset(time_part)?;
-    let time = parse_time(clock)?;
-    let nanos = i128::from(time.0) * 3_600 * NANOS_PER_SECOND
-        + i128::from(time.1) * 60 * NANOS_PER_SECOND
-        + i128::from(time.2) * NANOS_PER_SECOND
-        + i128::from(time.3) * 1_000_000
-        + i128::from(time.4) * 1_000
-        + i128::from(time.5);
-    let days = days_from_civil(date.0, date.1, date.2);
-    Some(i128::from(days) * NANOS_PER_DAY + nanos - i128::from(offset) * NANOS_PER_SECOND)
-}
-
-/// Splits a time string into the clock part and its UTC offset in seconds.
-/// An offset (`Z` or `±HH:MM`) is required for an instant string.
-fn split_offset(text: &str) -> Option<(&str, i32)> {
-    let text = text.trim();
-    if let Some(clock) = text.strip_suffix('Z').or_else(|| text.strip_suffix('z')) {
-        return Some((clock, 0));
-    }
-    let index = text.rfind(['+', '-'])?;
-    let (clock, offset) = text.split_at(index);
-    let negative = offset.starts_with('-');
-    let body = &offset[1..];
-    let (hours, minutes) = match body.split_once(':') {
-        Some((hours, minutes)) => (hours, minutes),
-        None if body.len() == 4 => (&body[..2], &body[2..]),
-        None if body.len() == 2 => (body, "0"),
-        None => return None,
-    };
-    let hours: i32 = hours.parse().ok()?;
-    let minutes: i32 = minutes.parse().ok()?;
-    if minutes > 59 {
-        return None;
-    }
-    let seconds = hours * 3_600 + minutes * 60;
-    Some((clock, if negative { -seconds } else { seconds }))
+    Some(
+        Instant::from_utf8(text.as_bytes())
+            .ok()?
+            .epoch_nanoseconds()
+            .as_i128(),
+    )
 }
 
 fn parse_duration(text: &str) -> Option<Duration> {
-    let text = text.trim();
-    if text == "PT0S" || text == "P0D" {
-        return Some(Duration::default());
+    // The ISO parser narrows unsigned components to i64 before applying
+    // the sign. No valid duration component can exceed this bound.
+    for digits in text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+    {
+        digits.parse::<i64>().ok()?;
     }
-    let negative = text.starts_with('-');
-    let body = text.trim_start_matches(|ch| ch == '-' || ch == '+');
-    let mut chars = body.chars().peekable();
-    if chars.next()? != 'P' {
-        return None;
-    }
-    let mut duration = Duration::default();
-    let mut in_time = false;
-    let mut number = String::new();
-    for ch in chars {
-        if ch.is_ascii_digit() {
-            number.push(ch);
-            continue;
-        }
-        if ch == 'T' {
-            in_time = true;
-            continue;
-        }
-        let value: i64 = number.parse().ok()?;
-        number.clear();
-        match (ch, in_time) {
-            ('Y', false) => duration.years = value,
-            ('M', false) => duration.months = value,
-            ('W', false) => duration.weeks = value,
-            ('D', false) => duration.days = value,
-            ('H', true) => duration.hours = value,
-            ('M', true) => duration.minutes = value,
-            ('S', true) => duration.seconds = value,
-            _ => return None,
-        }
-    }
-    if !number.is_empty() {
-        return None;
-    }
-    if negative {
-        duration = duration.negated();
-    }
-    duration.is_valid().then_some(duration)
+    Some(Duration::from(
+        temporal_rs::Duration::from_utf8(text.as_bytes()).ok()?,
+    ))
 }

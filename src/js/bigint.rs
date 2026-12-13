@@ -56,6 +56,28 @@ impl BigInt {
         self.limbs.first().is_some_and(|limb| limb & 1 == 1)
     }
 
+    /// Low two's-complement bits for the BigInt buffer element conversions.
+    pub(super) fn wrapping_u64(&self) -> u64 {
+        let low = u64::from(self.limbs.first().copied().unwrap_or(0));
+        let high = u64::from(self.limbs.get(1).copied().unwrap_or(0));
+        let bits = low | (high << 32);
+        if self.negative {
+            bits.wrapping_neg()
+        } else {
+            bits
+        }
+    }
+
+    pub(super) fn to_i128(&self) -> Option<i128> {
+        let mut value = 0i128;
+        for &limb in self.limbs.iter().rev() {
+            let digit = i128::from(limb);
+            value = value.checked_mul(1 << 32)?
+                .checked_add(if self.negative { -digit } else { digit })?;
+        }
+        Some(value)
+    }
+
     pub fn to_i64(&self) -> Option<i64> {
         if self.limbs.len() > 2 {
             return None;

@@ -33,6 +33,8 @@ pub(super) enum Method {
     PadStart,
     PadEnd,
     StringAt,
+    IsWellFormed,
+    ToWellFormed,
     StringRepeat,
     StringCodePointAt,
     ReplaceAll,
@@ -48,6 +50,16 @@ fn whole_number(value: f64) -> f64 {
 }
 
 impl Realm {
+    fn is_regexp_value(&mut self, value: &Value) -> RuntimeResult<bool> {
+        let Value::Object(id) = value else { return Ok(false); };
+        let matcher = self.read_property(value, &self.symbol_key(WellKnown::Match))?;
+        if matcher != Value::Undefined {
+            return Ok(matcher.truthy());
+        }
+        Ok(matches!(self.objects[id.0].kind, ObjectKind::RegExp(_)))
+    }
+
+
     fn normalize_string(&mut self, text: JsString, form: Value) -> RuntimeResult<Value> {
         use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
         let form = if form == Value::Undefined {
@@ -103,9 +115,10 @@ impl Realm {
     }
 
     pub(super) fn install_sequence_methods(&mut self) {
-        let array = self.array_prototype.unwrap();
-        let string =
-            self.primitive_prototypes[primitive_kind(&Value::String("".into())).unwrap()].unwrap();
+        let array = self.intrinsics.array_prototype.unwrap();
+        let string = self.intrinsics.primitive_prototypes
+            [primitive_kind(&Value::String("".into())).unwrap()]
+        .unwrap();
         let Some(Value::Object(constructor)) = self.own_property(string, &"constructor".into())
         else {
             unreachable!("String prototype has a constructor");
@@ -130,6 +143,8 @@ impl Realm {
             (string, "slice", 2, Method::Slice),
             (string, "replace", 2, Method::Replace),
             (string, "replaceAll", 2, Method::ReplaceAll),
+            (string, "isWellFormed", 0, Method::IsWellFormed),
+            (string, "toWellFormed", 0, Method::ToWellFormed),
             (string, "at", 1, Method::StringAt),
             (string, "repeat", 1, Method::StringRepeat),
             (string, "codePointAt", 1, Method::StringCodePointAt),
@@ -183,7 +198,7 @@ impl Realm {
             let mut units = Vec::new();
             for value in std::iter::once(receiver).chain(args) {
                 let text = self.as_string(value)?;
-                if units.len().saturating_add(text.units().len()) > self.limits.value_units() {
+                if units.len().saturating_add(text.units().len()) > self.string_units {
                     return Err(
                         Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into(),
                     );
@@ -205,9 +220,7 @@ impl Realm {
                 _ => WellKnown::Match,
             });
             if !first.nullish() {
-                if all
-                    && matches!(first, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::RegExp(_)))
-                {
+                if all && self.is_regexp_value(&first)? {
                     let flags = self.read_property(&first, &"flags".into())?;
                     if !self.as_string(flags)?.to_string_lossy().contains('g') {
                         return Err(Error::new(
@@ -260,16 +273,20 @@ impl Realm {
         }
         if matches!(method, Method::ReplaceAll) {
             let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
-            if let Value::Object(_) = &first {
-                let flags = self.read_property(&first, &"flags".into())?;
-                if !self.as_string(flags)?.to_string_lossy().contains('g') {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "replaceAll requires a global regular expression",
-                    )
-                    .into());
+            if !first.nullish() {
+                if self.is_regexp_value(&first)? {
+                    let flags = self.read_property(&first, &"flags".into())?;
+                    if flags.nullish() || !self.as_string(flags)?.units().contains(&(b'g' as u16)) {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "replaceAll requires a global regular expression",
+                        ).into());
+                    }
                 }
-                return self.sequence_native(Method::Replace, receiver, args);
+                let method = self.read_property(&first, &self.symbol_key(WellKnown::Replace))?;
+                if !method.nullish() {
+                    return self.call(method, first, vec![receiver, replacement]);
+                }
             }
             let text = self.as_string(receiver)?;
             let needle = self.as_string(first)?;
@@ -300,26 +317,28 @@ impl Realm {
             return self.replace_matches(text, replacement, matches.into_iter(), &[]);
         }
         let text = self.as_string(receiver)?;
+        if matches!(method, Method::IsWellFormed | Method::ToWellFormed) {
+            self.charge(1 + text.units().len() / 16)?;
+            let valid = char::decode_utf16(text.units().iter().copied()).all(|c| c.is_ok());
+            if matches!(method, Method::IsWellFormed) {
+                return Ok(Value::Boolean(valid));
+            }
+            if valid {
+                return Ok(Value::String(text));
+            }
+            return self.string_from_units(text.to_string_lossy().encode_utf16().collect());
+        }
         if matches!(method, Method::StringAt) {
-            let index = whole_number(self.as_number(first)?);
+            let n = self.as_number(first)?;
+            let index = if n.is_nan() { 0.0 } else { n.trunc() };
             let length = text.units().len() as f64;
             let index = if index < 0.0 { length + index } else { index };
             if index < 0.0 || index >= length {
                 return Ok(Value::Undefined);
             }
-            let index = index as usize;
-            let units = &text.units()[index..];
-            let ch: Option<char> = char::decode_utf16(units.iter().copied())
-                .next()
-                .and_then(Result::ok);
-            return Ok(match ch {
-                Some(ch) => {
-                    let mut buffer = [0u16; 2];
-                    let slice = ch.encode_utf16(&mut buffer);
-                    Value::String(JsString::from_units(slice.to_vec()))
-                }
-                None => Value::Undefined,
-            });
+            return Ok(Value::String(JsString::from_code_unit(
+                text.units()[index as usize],
+            )));
         }
         if matches!(method, Method::StringRepeat) {
             let count = self.as_number(first)?;
@@ -332,7 +351,7 @@ impl Realm {
                 return Ok(Value::String(text));
             }
             let total = units.len().saturating_mul(count);
-            if total > self.limits.value_units() {
+            if total > self.string_units {
                 return Err(Error::new(ErrorKind::Range, "repeated string is too large").into());
             }
             let mut output = Vec::with_capacity(total);
@@ -368,7 +387,7 @@ impl Realm {
             if fill.units().is_empty() {
                 return Ok(Value::String(text));
             }
-            if length > self.limits.value_units() {
+            if length > self.string_units {
                 return Err(
                     Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into(),
                 );
@@ -551,7 +570,7 @@ impl Realm {
     }
 
     fn string_from_units(&self, units: Vec<u16>) -> RuntimeResult<Value> {
-        if units.len() > self.limits.value_units() {
+        if units.len() > self.string_units {
             return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
         }
         Ok(Value::String(JsString::from_units(units)))
@@ -628,7 +647,8 @@ impl Realm {
         let receiver = if let Value::Object(_) = receiver {
             receiver
         } else {
-            let prototype = self.primitive_prototypes[primitive_kind(&receiver).unwrap()];
+            let prototype =
+                self.intrinsics.primitive_prototypes[primitive_kind(&receiver).unwrap()];
             let box_id = self.object(ObjectKind::Boxed(receiver))?;
             self.objects[box_id.0].prototype = prototype;
             Value::Object(box_id)
@@ -732,7 +752,7 @@ impl Realm {
     }
 
     fn append_replacement(&mut self, result: &mut Vec<u16>, units: &[u16]) -> RuntimeResult<()> {
-        if result.len().saturating_add(units.len()) > self.limits.value_units() {
+        if result.len().saturating_add(units.len()) > self.string_units {
             return Err(
                 Error::new(ErrorKind::Limit, "replacement exceeds the code unit limit").into(),
             );

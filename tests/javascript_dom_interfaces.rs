@@ -236,3 +236,21 @@ fn option_constructor_keeps_live_selectedness_separate_from_default() {
         Value::Boolean(true),
     );
 }
+
+#[test]
+fn cdata_sections_belong_to_xml_documents_and_clone_as_text() {
+    assert_eq!(check(r#"
+        const xml = new Document();
+        const other = document.implementation.createDocument(null, 'root', null);
+        const node = xml.createCDATASection('a<b');
+        const copy = node.cloneNode(true);
+        let errors = '';
+        try { document.createCDATASection('a') } catch (e) { errors += e.name }
+        try { other.createCDATASection(']]>') } catch (e) { errors += e.name }
+        node instanceof Text && node instanceof CDATASection &&
+            copy.nodeType === Node.CDATA_SECTION_NODE && copy.nodeName === '#cdata-section' &&
+            copy.ownerDocument === xml && copy.data === 'a<b' &&
+            other.createCDATASection('').nodeType === 4 &&
+            errors === 'NotSupportedErrorInvalidCharacterError'
+    "#), Value::Boolean(true));
+}

@@ -511,7 +511,7 @@ impl Realm {
         }
         let filter_id = match filter {
             Value::Object(id) => id,
-            _ => ObjectId(0),
+            _ => ObjectId::GLOBAL,
         };
         let types = match self.object_property(filter_id, &"types".into()) {
             Some(Value::Object(id)) => {
@@ -564,7 +564,7 @@ impl Realm {
         for listener in listeners {
             match self.call(
                 listener.callback.clone(),
-                Value::Object(ObjectId(0)),
+                Value::Object(ObjectId::GLOBAL),
                 arguments.clone(),
             ) {
                 Ok(value) => results.push(value),
@@ -614,7 +614,7 @@ impl Realm {
             }
             let result = self.call(
                 listener.callback.clone(),
-                Value::Object(ObjectId(0)),
+                Value::Object(ObjectId::GLOBAL),
                 vec![Value::Object(details)],
             )?;
             let Value::Object(result) = result else {

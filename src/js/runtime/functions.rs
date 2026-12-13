@@ -151,6 +151,10 @@ impl Realm {
         arguments: Vec<Value>,
         mut new_target: Option<&mut ObjectId>,
     ) -> RuntimeResult<(Value, Option<Value>, Vec<Value>)> {
+        if !matches!(target, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::BoundFunction(_)))
+        {
+            return Ok((target, receiver, arguments));
+        }
         let first = target.clone();
         let mut count = arguments.len();
         let mut layers = 0;
@@ -245,6 +249,9 @@ impl Realm {
         }
         self.charge(1 + length / 16)?;
         let function = parser::parse_dynamic_function(&parameters, &body)?;
-        self.function_object(Closure { function, scope: 0 })
+        self.function_object(Closure {
+            function,
+            scope: self.intrinsics.scope,
+        })
     }
 }

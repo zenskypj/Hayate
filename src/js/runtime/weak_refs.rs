@@ -40,7 +40,6 @@ struct Registry {
 pub(super) struct State {
     refs: HashMap<ObjectId, Option<Value>>,
     registries: HashMap<ObjectId, Registry>,
-    pub(super) prototypes: [Option<ObjectId>; 2],
     kept: HashMap<Target, Value>,
     pub(super) pending: VecDeque<ObjectId>,
 }
@@ -65,9 +64,6 @@ impl State {
     }
 
     pub(super) fn trace_roots(&self, mark: &mut Mark) {
-        for id in self.prototypes.into_iter().flatten() {
-            mark.object(id);
-        }
         for value in self.kept.values() {
             mark.value(value);
         }
@@ -179,7 +175,7 @@ impl Realm {
                 let function = self.function_builtin(name, length, Native::Modern(method));
                 self.install_builtin_method(prototype, name, function);
             }
-            self.weak_refs.prototypes[index] = Some(prototype);
+            self.intrinsics.weak_prototypes[index] = Some(prototype);
             self.define_global(name, constructor);
         }
     }
@@ -202,11 +198,10 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "invalid WeakRef target").into());
         }
         // Validate the target/callback before observing newTarget.prototype.
-        let prototype = self.read_property(&Value::Object(new_target), &"prototype".into())?;
-        let prototype = match prototype {
-            Value::Object(id) => Some(id),
-            _ => self.weak_refs.prototypes[usize::from(registry)],
-        };
+        let prototype = self.prototype_with_default(
+            new_target,
+            self.intrinsics.weak_prototypes[usize::from(registry)],
+        )?;
         let id = self.object(ObjectKind::Ordinary)?;
         self.objects[id.0].prototype = prototype;
         if registry {
@@ -297,7 +292,7 @@ impl Realm {
     }
 
     pub(super) fn run_finalization_cleanup(&mut self, id: ObjectId) -> RuntimeResult<()> {
-        self.cap_task_budget(std::time::Duration::from_secs(2));
+        self.cap_task_budget();
         let Some(registry) = self.weak_refs.registries.get_mut(&id) else {
             return Ok(());
         };

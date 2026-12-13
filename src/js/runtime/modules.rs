@@ -1,3 +1,5 @@
+mod evaluation;
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io::Read,
@@ -9,11 +11,11 @@ use crate::browser::script_policy::{ScriptAttributes, ScriptDigests};
 use url::Url;
 
 use super::{
-    BindingKind, Completion, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm,
-    Reference, RuntimeResult, ScopeId, Value,
+    BindingKind, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, Reference,
+    RuntimeResult, ScopeId, Value,
     dom::ParserResources,
     parser::{
-        Stmt,
+        ImportPhase, Stmt,
         modules::{self, Export, ImportName, Module, ModuleRequest},
     },
     properties::Attributes,
@@ -35,6 +37,30 @@ struct LocalModules<'a> {
     max_bytes: usize,
 }
 
+const TEST_MODULE_URL: &str = "test262:module-source";
+
+impl LocalModules<'_> {
+    fn read(&self, url: &Url) -> Result<Vec<u8>, String> {
+        let path = url
+            .to_file_path()
+            .map_err(|()| "module URL is not a local file")?;
+        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        if !path.starts_with(&self.root) || !path.is_file() {
+            return Err("module file is outside the conformance checkout".into());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|error| error.to_string())?
+            .take(self.max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > self.max_bytes {
+            return Err("module file exceeds the byte limit".into());
+        }
+        Ok(bytes)
+    }
+}
+
 impl ParserResources for LocalModules<'_> {
     fn can_prefetch_modules(&self) -> bool {
         true
@@ -42,6 +68,36 @@ impl ParserResources for LocalModules<'_> {
 
     fn styles(&mut self, _: &crate::html::Document) -> crate::resources::Resources {
         crate::resources::Resources::default()
+    }
+
+    fn module_data(
+        &mut self,
+        url: &Url,
+        _policy: &crate::browser::script_policy::ScriptPolicy,
+        _attributes: &ScriptAttributes,
+        kind: &str,
+    ) -> Result<(Url, Vec<u8>, ScriptDigests), String> {
+        if kind == "json" && !url.path().ends_with(".json") {
+            return Err("expected a JSON file".into());
+        }
+        let bytes = self.read(url)?;
+        let digests = ScriptDigests::new(&bytes);
+        Ok((url.clone(), bytes, digests))
+    }
+
+    fn module_source(
+        &mut self,
+        url: &Url,
+        _: &crate::browser::script_policy::ScriptPolicy,
+        _: &ScriptAttributes,
+    ) -> Result<Option<Vec<u8>>, String> {
+        // Test262 specifies a host-provided module for "<module source>".
+        // Compile an empty, valid WebAssembly binary through the regular path.
+        if url.as_str() == TEST_MODULE_URL {
+            return Ok(Some(b"\0asm\x01\0\0\0".to_vec()));
+        }
+        let bytes = self.read(url)?;
+        Ok(url.path().ends_with(".wasm").then_some(bytes))
     }
 
     fn module(
@@ -53,23 +109,7 @@ impl ParserResources for LocalModules<'_> {
         let source = if *url == self.entry {
             self.source.to_owned()
         } else {
-            let path = url
-                .to_file_path()
-                .map_err(|()| "module URL is not a local file")?;
-            let path = path.canonicalize().map_err(|error| error.to_string())?;
-            if !path.starts_with(&self.root) || !path.is_file() {
-                return Err("module file is outside the conformance checkout".into());
-            }
-            let mut text = String::new();
-            std::fs::File::open(path)
-                .map_err(|error| error.to_string())?
-                .take(self.max_bytes as u64 + 1)
-                .read_to_string(&mut text)
-                .map_err(|error| error.to_string())?;
-            if text.len() > self.max_bytes {
-                return Err("module file exceeds the byte limit".into());
-            }
-            text
+            String::from_utf8(self.read(url)?).map_err(|error| error.to_string())?
         };
         let digests = ScriptDigests::new(source.as_bytes());
         Ok((url.clone(), source, digests))
@@ -114,20 +154,49 @@ fn dependency_attributes() -> ScriptAttributes {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Binding {
+    Source(ObjectId),
     Local(ScopeId, String),
-    Namespace(ModuleId),
+    Namespace(ModuleId, bool),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum DataKind {
+    Json,
+    Text,
+    Bytes,
+}
+
+impl DataKind {
+    fn parse(attributes: &[(super::JsString, super::JsString)]) -> RuntimeResult<Option<Self>> {
+        match attributes {
+            [] => Ok(None),
+            [(key, value)] if key.units().iter().copied().eq("type".encode_utf16()) => {
+                match value.to_string_lossy().as_str() {
+                    "json" => Ok(Some(Self::Json)),
+                    "text" => Ok(Some(Self::Text)),
+                    "bytes" => Ok(Some(Self::Bytes)),
+                    _ => Err(Error::new(ErrorKind::Type, "unsupported module type").into()),
+                }
+            }
+            _ => Err(Error::new(ErrorKind::Type, "unsupported module import attribute").into()),
+        }
+    }
 }
 
 struct Unit {
     scope: ScopeId,
     resource: Option<(Url, ScriptDigests)>,
     body: Arc<[Stmt]>,
-    dependencies: Vec<ModuleId>,
+    dependencies: Vec<(ModuleId, bool)>,
+    has_await: bool,
+    parents: Vec<ModuleId>,
+    order: usize,
+    cycle_root: ModuleId,
     imports: Vec<(ModuleId, ImportName, String)>,
     exports: HashMap<String, Binding>,
     indirect: HashMap<String, (ModuleId, String)>,
     stars: Vec<ModuleId>,
-    namespace: Option<ObjectId>,
+    namespaces: [Option<ObjectId>; 2],
     linked: bool,
     state: State,
 }
@@ -136,11 +205,15 @@ struct Unit {
 enum State {
     Ready,
     Evaluating,
+    Waiting(usize),
+    Awaiting,
     Evaluated,
     Failed(Fault),
 }
 
 struct PendingImport {
+    phase: ImportPhase,
+    kind: Option<DataKind>,
     url: Url,
     promise: ObjectId,
 }
@@ -154,17 +227,29 @@ pub(super) struct Modules {
     maps: HashMap<String, Option<Url>>,
     scopes: HashMap<ScopeId, Url>,
     meta: HashMap<ScopeId, ObjectId>,
+    sources: HashMap<Url, ObjectId>,
+    data: HashMap<(Url, DataKind), ModuleId>,
     pending: VecDeque<PendingImport>,
+    waiting: Vec<evaluation::Import>,
+    next_order: usize,
+    script_url: Option<Url>,
 }
 
 impl Modules {
+    pub(super) fn install_test_source(&mut self) {
+        self.maps.insert(
+            "<module source>".into(),
+            Some(Url::parse(TEST_MODULE_URL).unwrap()),
+        );
+    }
+
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         for unit in &self.units {
             mark.scope(unit.scope);
             for binding in unit.exports.values() {
                 self.trace_binding(binding, mark);
             }
-            if let Some(namespace) = unit.namespace {
+            for namespace in unit.namespaces.into_iter().flatten() {
                 mark.object(namespace);
             }
             if let State::Failed(Fault::Throw(value)) = &unit.state {
@@ -187,6 +272,12 @@ impl Modules {
             mark.scope(scope);
             mark.object(object);
         }
+        for id in self.sources.values() {
+            mark.object(*id);
+        }
+        for import in &self.waiting {
+            mark.object(import.promise);
+        }
         for import in &self.pending {
             mark.object(import.promise);
         }
@@ -194,10 +285,11 @@ impl Modules {
 
     fn trace_binding(&self, binding: &Binding, mark: &mut super::gc::Mark) {
         match binding {
+            Binding::Source(id) => mark.object(*id),
             Binding::Local(scope, _) => mark.scope(*scope),
-            Binding::Namespace(module) => {
+            Binding::Namespace(module, deferred) => {
                 if let Some(unit) = self.units.get(*module)
-                    && let Some(namespace) = unit.namespace
+                    && let Some(namespace) = unit.namespaces[usize::from(*deferred)]
                 {
                     mark.object(namespace);
                 }
@@ -227,16 +319,189 @@ impl Realm {
         Ok(Value::Object(meta))
     }
 
+    pub(super) fn install_module_source(&mut self, wasm_prototype: ObjectId) {
+        let constructor =
+            self.function_builtin("AbstractModuleSource", 0, Native::AbstractModuleSource);
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.link_constructor(constructor, prototype);
+        self.intrinsics.module_source_constructor = Some(constructor);
+        self.objects[wasm_prototype.0].prototype = Some(prototype);
+        let getter = self.function_builtin("get [Symbol.toStringTag]", 0, Native::ModuleSourceTag);
+        let key = self.symbol_key(WellKnown::ToStringTag);
+        let mut attributes = Attributes::accessor(Value::Object(getter), Value::Undefined);
+        attributes.enumerable = false;
+        self.objects[prototype.0]
+            .descriptors
+            .insert(key, attributes);
+    }
+
+    fn source_module(
+        &mut self,
+        url: Url,
+        loader: &mut impl ParserResources,
+    ) -> RuntimeResult<Value> {
+        let attributes = dependency_attributes();
+        if !loader.module_allowed(&url, &self.script_policy, &attributes) {
+            return Err(Error::new(ErrorKind::Type, "module source blocked by policy").into());
+        }
+        if let Some(&id) = self.modules.sources.get(&url) {
+            return Ok(Value::Object(id));
+        }
+        let bytes = loader
+            .module_source(&url, &self.script_policy, &attributes)
+            .map_err(|message| Error::new(ErrorKind::Type, message))?
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Syntax,
+                    "module has no source-phase representation",
+                )
+            })?;
+        if bytes.len() > self.limits.source_bytes {
+            return Err(
+                Error::new(ErrorKind::Limit, "module source exceeds the byte limit").into(),
+            );
+        }
+        self.charge(1 + bytes.len() / 8)?;
+        let constructor = self.intrinsics.wasm_constructors.unwrap()[0];
+        let module = self.wasm_compile(constructor, &bytes)?;
+        if let Value::Object(id) = module {
+            self.modules.sources.insert(url, id);
+        }
+        Ok(module)
+    }
+
+    /// JSON, text and bytes are synthetic modules. Keep their module-map entries
+    /// separate from scripts and one another, even for the same URL.
+    fn data_module(
+        &mut self,
+        url: Url,
+        kind: DataKind,
+        loader: &mut impl ParserResources,
+    ) -> RuntimeResult<ModuleId> {
+        let attributes = dependency_attributes();
+        if !loader.module_allowed(&url, &self.script_policy, &attributes) {
+            return Err(Error::new(ErrorKind::Type, "module blocked by policy").into());
+        }
+        if let Some(&id) = self.modules.data.get(&(url.clone(), kind)) {
+            let (response_url, _) = self.modules.units[id].resource.as_ref().unwrap();
+            if !loader.module_allowed(response_url, &self.script_policy, &attributes) {
+                return Err(Error::new(ErrorKind::Type, "cached module blocked by policy").into());
+            }
+            return Ok(id);
+        }
+        let media = match kind {
+            DataKind::Json => "json",
+            DataKind::Text => "text",
+            DataKind::Bytes => "bytes",
+        };
+        let (response_url, bytes, digests) = loader
+            .module_data(&url, &self.script_policy, &attributes, media)
+            .map_err(|message| Error::new(ErrorKind::Type, message))?;
+        if bytes.len() > self.limits.source_bytes {
+            return Err(
+                Error::new(ErrorKind::Limit, "module source exceeds the byte limit").into(),
+            );
+        }
+        self.charge(1 + bytes.len() / 8)?;
+        let value = match kind {
+            DataKind::Bytes => {
+                let view = self.byte_array(bytes)?;
+                if let Value::Object(id) = view
+                    && let ObjectKind::TypedArray(array) = &self.objects[id.0].kind
+                {
+                    let buffer = array.buffer;
+                    self.objects[buffer.0].immutable_buffer = true;
+                }
+                view
+            }
+            DataKind::Json | DataKind::Text => {
+                let text = String::from_utf8_lossy(&bytes);
+                let text = super::JsString::from(text.strip_prefix('\u{feff}').unwrap_or(&text));
+                if kind == DataKind::Json {
+                    self.parse_json(&text)?
+                } else {
+                    Value::String(text)
+                }
+            }
+        };
+        let scope = self.scope(self.intrinsics.scope, Some(Value::Undefined))?;
+        self.scopes[scope].captured = true;
+        self.scopes[scope].variable_scope = scope;
+        self.bind(scope, "default", BindingKind::Const, Some(value))?;
+        let id = self.modules.units.len();
+        self.modules.units.push(Unit {
+            scope,
+            resource: Some((response_url, digests)),
+            body: Arc::from([]),
+            has_await: false,
+            dependencies: Vec::new(),
+            parents: Vec::new(),
+            order: 0,
+            cycle_root: id,
+            imports: Vec::new(),
+            exports: HashMap::from([("default".into(), Binding::Local(scope, "default".into()))]),
+            indirect: HashMap::new(),
+            stars: Vec::new(),
+            namespaces: [None; 2],
+            linked: true,
+            state: State::Evaluated,
+        });
+        self.modules.data.insert((url, kind), id);
+        Ok(id)
+    }
+
+    fn import_options(&mut self, options: Value) -> RuntimeResult<Option<DataKind>> {
+        if options == Value::Undefined {
+            return Ok(None);
+        }
+        if !matches!(options, Value::Object(_)) {
+            return Err(Error::new(ErrorKind::Type, "import options must be an object").into());
+        }
+        let attributes = self.read_property(&options, &"with".into())?;
+        if attributes == Value::Undefined {
+            return Ok(None);
+        }
+        let Value::Object(id) = attributes else {
+            return Err(Error::new(ErrorKind::Type, "import attributes must be an object").into());
+        };
+        // Visit enumerable string keys in order before rejecting unsupported
+        // attributes. A later getter can throw and its exception takes priority.
+        let mut entries = Vec::new();
+        let mut non_string = false;
+        for key in self.own_keys(id, false)? {
+            if key.as_string().is_some() && self.own_property_enumerability(id, &key)? == Some(true)
+            {
+                let value = self.read_property(&attributes, &key)?;
+                if let Value::String(value) = value {
+                    entries.push((key.as_string().unwrap().clone(), value));
+                } else {
+                    non_string = true;
+                }
+            }
+        }
+        if non_string {
+            return Err(
+                Error::new(ErrorKind::Type, "import attribute values must be strings").into(),
+            );
+        }
+        DataKind::parse(&entries)
+    }
+
     pub(super) fn dynamic_module_import(
         &mut self,
         scope: ScopeId,
+        phase: ImportPhase,
         specifier: Value,
+        options: Value,
     ) -> RuntimeResult<Value> {
         let promise = self.host_promise()?;
         let request = (|| {
             let specifier = self.as_string(specifier)?.to_string_lossy();
+            let kind = self.import_options(options)?;
             let base = if let Some(scope) = self.module_scope(scope) {
                 self.modules.scopes[&scope].clone()
+            } else if let Some(url) = &self.modules.script_url {
+                url.clone()
             } else if let Some(dom) = &self.dom {
                 crate::browser::document_base(&dom.document, &dom.location)
             } else {
@@ -246,19 +511,23 @@ impl Realm {
                 )
                 .into());
             };
-            resolve_specifier(&self.modules.maps, &base, &specifier).ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Type,
-                    format!("cannot resolve module specifier {specifier:?}"),
-                )
-                .into()
-            })
+            resolve_specifier(&self.modules.maps, &base, &specifier)
+                .map(|url| (url, kind))
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Type,
+                        format!("cannot resolve module specifier {specifier:?}"),
+                    )
+                    .into()
+                })
         })();
         match request {
-            Ok(url) => self
-                .modules
-                .pending
-                .push_back(PendingImport { url, promise }),
+            Ok((url, kind)) => self.modules.pending.push_back(PendingImport {
+                kind,
+                phase,
+                url,
+                promise,
+            }),
             Err(fault) => self.settle_host_promise(promise, Err(fault))?,
         }
         Ok(Value::Object(promise))
@@ -284,14 +553,47 @@ impl Realm {
         &mut self,
         loader: &mut impl ParserResources,
     ) -> Option<Result<Value, Error>> {
-        let PendingImport { url, promise } = self.modules.pending.pop_front()?;
-        let result = self
-            .execute_module_graph(url.clone(), Some(url), None, None, loader)
-            .and_then(|id| self.module_namespace(id).map(Value::Object));
-        let result = self
-            .settle_host_promise(promise, result)
-            .map(|()| Value::Undefined)
-            .map_err(|fault| self.public_error(fault));
+        let PendingImport {
+            kind,
+            phase,
+            url,
+            promise,
+        } = self.modules.pending.pop_front()?;
+        let request = (|| {
+            let module = if let Some(kind) = kind {
+                let module = self.data_module(url, kind, loader)?;
+                if phase == ImportPhase::Source {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        "module has no source-phase representation",
+                    )
+                    .into());
+                }
+                module
+            } else if phase == ImportPhase::Source {
+                return self.source_module(url, loader).map(Ok);
+            } else {
+                self.link_module_graph(url.clone(), Some(url), None, None, loader)?
+            };
+            let deferred = phase == ImportPhase::Deferred;
+            let dependencies = self.modules.evaluation_targets(module, deferred);
+            for &dep in &dependencies {
+                self.evaluate_module(dep)?;
+            }
+            Ok(Err(evaluation::Import {
+                module,
+                promise,
+                deferred,
+                dependencies,
+            }))
+        })();
+        let result = match request {
+            Ok(Ok(source)) => self.settle_host_promise(promise, Ok(source)),
+            Ok(Err(import)) => self.resolve_import(import),
+            Err(fault) => self.settle_host_promise(promise, Err(fault)),
+        }
+        .map(|()| Value::Undefined)
+        .map_err(|fault| self.public_error(fault));
         Some(self.complete_evaluation(result))
     }
 
@@ -348,6 +650,28 @@ impl Realm {
         entry: &Path,
         source: &str,
     ) -> Result<Value, (LocalModulePhase, Error)> {
+        self.evaluate_local_source(root, entry, source, true)
+    }
+
+    /// Classic scripts have a referrer URL for import() but retain a script
+    /// global environment, including sloppy assignment and top-level this.
+    #[doc(hidden)]
+    pub fn evaluate_local_script(
+        &mut self,
+        root: &Path,
+        entry: &Path,
+        source: &str,
+    ) -> Result<Value, (LocalModulePhase, Error)> {
+        self.evaluate_local_source(root, entry, source, false)
+    }
+
+    fn evaluate_local_source(
+        &mut self,
+        root: &Path,
+        entry: &Path,
+        source: &str,
+        module: bool,
+    ) -> Result<Value, (LocalModulePhase, Error)> {
         let host_error =
             |message: &str| (LocalModulePhase::Host, Error::new(ErrorKind::Type, message));
         let root = root
@@ -366,25 +690,63 @@ impl Realm {
             source,
             max_bytes: self.limits.source_bytes,
         };
-        self.reset_budget();
-        let entry = self
-            .link_module_graph(url.clone(), Some(url), None, None, &mut loader)
-            .map_err(|fault| (LocalModulePhase::Resolution, self.public_error(fault)))?;
-        let value = self
-            .evaluate_module(entry)
-            .map(|()| Value::Undefined)
-            .map_err(|fault| self.public_error(fault));
-        let value = self
-            .complete_evaluation(value)
-            .map_err(|error| (LocalModulePhase::Runtime, error))?;
-        while self.has_pending_module_imports() {
-            self.charge(1)
-                .map_err(|fault| (LocalModulePhase::Runtime, self.public_error(fault)))?;
-            if let Some(result) = self.evaluate_pending_import(&mut loader) {
-                result.map_err(|error| (LocalModulePhase::Runtime, error))?;
+        let previous = self.modules.script_url.take();
+        let result = (|| {
+            let mut top_level = None;
+            let value = if module {
+                self.reset_budget();
+                let entry = self
+                    .link_module_graph(url.clone(), Some(url), None, None, &mut loader)
+                    .map_err(|fault| (LocalModulePhase::Resolution, self.public_error(fault)))?;
+                top_level = Some(entry);
+                let value = self
+                    .evaluate_module(entry)
+                    .map(|()| Value::Undefined)
+                    .map_err(|fault| self.public_error(fault));
+                self.complete_evaluation(value)
+            } else {
+                self.modules.script_url = Some(url);
+                self.evaluate(source)
             }
-        }
-        Ok(value)
+            .map_err(|error| (LocalModulePhase::Runtime, error))?;
+            loop {
+                while self.has_pending_module_imports() {
+                    self.charge(1)
+                        .map_err(|fault| (LocalModulePhase::Runtime, self.public_error(fault)))?;
+                    if let Some(result) = self.evaluate_pending_import(&mut loader) {
+                        result.map_err(|error| (LocalModulePhase::Runtime, error))?;
+                    }
+                }
+                if self.test_host.is_none() {
+                    break;
+                }
+                self.drain_test262_jobs()
+                    .map_err(|error| (LocalModulePhase::Runtime, error))?;
+                if !self.has_pending_module_imports() {
+                    break;
+                }
+            }
+            if let Some(id) = top_level {
+                match self.modules.completed(id) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Err((
+                            LocalModulePhase::Runtime,
+                            Error::new(
+                                ErrorKind::Limit,
+                                "module evaluation still pending after the job queue drained",
+                            ),
+                        ));
+                    }
+                    Err(fault) => {
+                        return Err((LocalModulePhase::Runtime, self.public_error(fault)));
+                    }
+                }
+            }
+            Ok(value)
+        })();
+        self.modules.script_url = previous;
+        result
     }
 
     fn execute_module_graph(
@@ -473,7 +835,7 @@ impl Realm {
                 )
                 .into());
             }
-            if let State::Failed(fault) = &self.modules.units[id].state {
+            if !self.modules.units[id].linked && let State::Failed(fault) = &self.modules.units[id].state {
                 return Err(fault.clone());
             }
             return Ok(id);
@@ -503,7 +865,7 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Type, "cached module integrity mismatch").into());
             }
             self.modules.urls.insert(url, id);
-            if let State::Failed(fault) = &self.modules.units[id].state {
+            if !self.modules.units[id].linked && let State::Failed(fault) = &self.modules.units[id].state {
                 return Err(fault.clone());
             }
             return Ok(id);
@@ -559,7 +921,7 @@ impl Realm {
                 error.message.push_str(&format!(" ({base})"));
                 error
             })?;
-        let scope = self.scope(0, Some(Value::Undefined))?;
+        let scope = self.scope(self.intrinsics.scope, Some(Value::Undefined))?;
         self.scopes[scope].captured = true;
         self.scopes[scope].variable_scope = scope;
         self.modules.scopes.insert(scope, base.clone());
@@ -574,13 +936,17 @@ impl Realm {
         self.modules.units.push(Unit {
             scope,
             resource: digests.map(|digests| (base.clone(), digests)),
+            has_await: module.body.iter().any(super::resumable::statement_suspends),
             body: module.body,
             dependencies: Vec::new(),
+            parents: Vec::new(),
+            order: 0,
+            cycle_root: id,
             imports: Vec::new(),
             exports: HashMap::new(),
             indirect: HashMap::new(),
             stars: Vec::new(),
-            namespace: None,
+            namespaces: [None; 2],
             linked: false,
             state: State::Ready,
         });
@@ -590,30 +956,47 @@ impl Realm {
         }
         let result: RuntimeResult<()> = (|| {
             for (index, request) in module.requests.iter().enumerate() {
-                if let Some((key, _)) = request.attributes.first() {
-                    return Err(Error::new(
-                        ErrorKind::Syntax,
-                        format!(
-                            "unsupported module import attribute {:?}",
-                            key.to_string_lossy()
-                        ),
-                    )
-                    .into());
+                if request.phase == ImportPhase::Source {
+                    if DataKind::parse(&request.attributes)?.is_some() {
+                        return Err(Error::new(
+                            ErrorKind::Syntax,
+                            "module has no source-phase representation",
+                        )
+                        .into());
+                    }
+                    let url = resolve_specifier(&self.modules.maps, &base, &request.specifier)
+                        .ok_or_else(|| {
+                            Error::new(ErrorKind::Type, "cannot resolve module source")
+                        })?;
+                    self.source_module(url, loader)?;
+                    continue;
                 }
                 if depth + 1 < MAX_MODULE_DEPTH {
                     self.prefetch_sibling_modules(&base, &module.requests[index..], loader, graph);
                 }
-                self.module_dependency(id, &base, &request.specifier, loader, graph, depth)?;
+                self.module_dependency(id, &base, request, loader, graph, depth)?;
             }
+            let mut source_bindings = HashMap::new();
             for request in module.imports {
-                let dependency = self.module_dependency(
-                    id,
-                    &base,
-                    &request.request.specifier,
-                    loader,
-                    graph,
-                    depth,
-                )?;
+                if request.request.phase == ImportPhase::Source {
+                    let url =
+                        resolve_specifier(&self.modules.maps, &base, &request.request.specifier)
+                            .ok_or_else(|| {
+                                Error::new(ErrorKind::Type, "cannot resolve module source")
+                            })?;
+                    let source = self.source_module(url, loader)?;
+                    for (_, local) in request.bindings {
+                        if let Value::Object(object) = source {
+                            source_bindings.insert(local.clone(), Binding::Source(object));
+                        }
+                        if let Some(binding) = self.scopes[scope].bindings.get_mut(&local) {
+                            binding.value = Some(source.clone());
+                        }
+                    }
+                    continue;
+                }
+                let dependency =
+                    self.module_dependency(id, &base, &request.request, loader, graph, depth)?;
                 self.modules.units[id].imports.extend(
                     request
                         .bindings
@@ -632,9 +1015,13 @@ impl Realm {
                             .into());
                         }
                         self.duplicate_export(id, &name)?;
-                        self.modules.units[id]
-                            .exports
-                            .insert(name, Binding::Local(scope, local));
+                        self.modules.units[id].exports.insert(
+                            name,
+                            source_bindings
+                                .get(&local)
+                                .cloned()
+                                .unwrap_or(Binding::Local(scope, local)),
+                        );
                     }
                     Export::Indirect {
                         name,
@@ -650,10 +1037,14 @@ impl Realm {
                                     .indirect
                                     .insert(name, (dependency, imported));
                             }
-                            ImportName::Namespace => {
-                                self.modules.units[id]
-                                    .exports
-                                    .insert(name, Binding::Namespace(dependency));
+                            ImportName::Namespace | ImportName::DeferredNamespace => {
+                                self.modules.units[id].exports.insert(
+                                    name,
+                                    Binding::Namespace(
+                                        dependency,
+                                        matches!(import, ImportName::DeferredNamespace),
+                                    ),
+                                );
                             }
                         }
                     }
@@ -688,7 +1079,7 @@ impl Realm {
         }
         let attributes = dependency_attributes();
         let resolve = |request: &ModuleRequest| {
-            if !request.attributes.is_empty() {
+            if !request.attributes.is_empty() || request.phase == ImportPhase::Source {
                 return None;
             }
             resolve_specifier(&self.modules.maps, base, &request.specifier)
@@ -749,20 +1140,27 @@ impl Realm {
         &mut self,
         owner: ModuleId,
         base: &Url,
-        specifier: &str,
+        request: &ModuleRequest,
         loader: &mut impl ParserResources,
         graph: &mut ModuleGraph,
         depth: usize,
     ) -> RuntimeResult<ModuleId> {
+        let specifier = &request.specifier;
         let url = resolve_specifier(&self.modules.maps, base, specifier).ok_or_else(|| {
             Error::new(
                 ErrorKind::Type,
                 format!("cannot resolve module specifier {specifier:?}"),
             )
         })?;
-        let id = self.load_script_module(url, loader, graph, depth + 1, None)?;
-        if !self.modules.units[owner].dependencies.contains(&id) {
-            self.modules.units[owner].dependencies.push(id);
+        let kind = DataKind::parse(&request.attributes)
+            .map_err(|_| Error::new(ErrorKind::Syntax, "unsupported static module attribute"))?;
+        let id = match kind {
+            Some(kind) => self.data_module(url, kind, loader)?,
+            None => self.load_script_module(url, loader, graph, depth + 1, None)?,
+        };
+        let edge = (id, request.phase == ImportPhase::Deferred);
+        if !self.modules.units[owner].dependencies.contains(&edge) {
+            self.modules.units[owner].dependencies.push(edge);
         }
         Ok(id)
     }
@@ -787,7 +1185,8 @@ impl Realm {
             for (module, name, local) in imports {
                 let binding = match name {
                     ImportName::Named(name) => self.require_export(module, &name)?,
-                    ImportName::Namespace => Binding::Namespace(module),
+                    ImportName::Namespace => Binding::Namespace(module, false),
+                    ImportName::DeferredNamespace => Binding::Namespace(module, true),
                 };
                 aliases.insert(local, binding);
             }
@@ -816,35 +1215,6 @@ impl Realm {
             })
     }
 
-    fn evaluate_module(&mut self, id: ModuleId) -> RuntimeResult<()> {
-        match &self.modules.units[id].state {
-            State::Evaluated | State::Evaluating => return Ok(()),
-            State::Failed(fault) => return Err(fault.clone()),
-            State::Ready => {}
-        }
-        if !self.modules.units[id].linked {
-            return Err(Error::new(ErrorKind::Type, "module graph did not finish linking").into());
-        }
-        self.modules.units[id].state = State::Evaluating;
-        let result: RuntimeResult<()> = (|| {
-            let dependencies = self.modules.units[id].dependencies.clone();
-            for dependency in dependencies {
-                self.evaluate_module(dependency)?;
-            }
-            let unit = &self.modules.units[id];
-            let body = Arc::clone(&unit.body);
-            match self.execute_list(unit.scope, &body)? {
-                Completion::Normal(_) => Ok(()),
-                _ => unreachable!("module body completed with an invalid control flow"),
-            }
-        })();
-        self.modules.units[id].state = match &result {
-            Ok(()) => State::Evaluated,
-            Err(fault) => State::Failed(fault.clone()),
-        };
-        result
-    }
-
     /// True when this scope imports bindings from another module.
     pub(super) fn has_module_aliases(&self, scope: ScopeId) -> bool {
         self.modules.aliases.contains_key(&scope)
@@ -867,8 +1237,11 @@ impl Realm {
         let mut seen = HashSet::new();
         loop {
             match binding {
-                Binding::Namespace(module) => {
-                    return self.module_namespace(module).map(Value::Object);
+                Binding::Source(id) => return Ok(Value::Object(id)),
+                Binding::Namespace(module, deferred) => {
+                    return self
+                        .module_namespace_for(module, deferred)
+                        .map(Value::Object);
                 }
                 Binding::Local(scope, name) => {
                     if let Some(alias) = self
@@ -898,23 +1271,65 @@ impl Realm {
         }
     }
 
-    fn module_namespace(&mut self, module: ModuleId) -> RuntimeResult<ObjectId> {
-        if let Some(object) = self.modules.units[module].namespace {
+    /// Symbols and the promise assimilation key on a deferred namespace
+    /// use ordinary lookup. All other reads (including missing exports)
+    /// and own-key enumeration require synchronous evaluation.
+    pub(super) fn ensure_namespace(
+        &mut self,
+        object: ObjectId,
+        key: Option<&super::PropertyKey>,
+    ) -> RuntimeResult<()> {
+        let ObjectKind::ModuleNamespace {
+            module,
+            deferred: true,
+        } = self.objects[object.0].kind
+        else {
+            return Ok(());
+        };
+        if key.is_some_and(|key| key.as_string().is_none() || super::is_ascii(key.units(), "then"))
+        {
+            return Ok(());
+        }
+        if !self.modules.ready_for_sync(module, &mut HashSet::new()) {
+            return Err(
+                Error::new(ErrorKind::Type, "deferred module is already evaluating").into(),
+            );
+        }
+        self.evaluate_module(module)
+    }
+
+    fn module_namespace_for(
+        &mut self,
+        module: ModuleId,
+        deferred: bool,
+    ) -> RuntimeResult<ObjectId> {
+        let phase = usize::from(deferred);
+        if let Some(object) = self.modules.units[module].namespaces[phase] {
             return Ok(object);
         }
         let mut names = BTreeSet::new();
         self.modules
             .export_names(module, true, &mut HashSet::new(), &mut names);
-        let object = self.object(ObjectKind::Ordinary)?;
+        let object = self.object(ObjectKind::ModuleNamespace { module, deferred })?;
         self.objects[object.0].prototype = None;
         self.objects[object.0].extensible = false;
         self.symbol_property(
             object,
             self.symbol_key(WellKnown::ToStringTag),
-            Value::String("Module".into()),
+            Value::String(
+                if deferred {
+                    "Deferred Module"
+                } else {
+                    "Module"
+                }
+                .into(),
+            ),
             Attributes::data(false, false, false),
         );
         for name in names {
+            if deferred && name == "then" {
+                continue;
+            }
             if let Ok(Some(binding)) =
                 self.modules
                     .resolve_export(module, &name, &mut HashSet::new())
@@ -931,7 +1346,7 @@ impl Realm {
                     .insert(name.as_str().into(), attributes);
             }
         }
-        self.modules.units[module].namespace = Some(object);
+        self.modules.units[module].namespaces[phase] = Some(object);
         Ok(object)
     }
 }
@@ -954,7 +1369,8 @@ impl Modules {
             {
                 return match import {
                     ImportName::Named(name) => self.resolve_export(*module, name, visited),
-                    ImportName::Namespace => Ok(Some(Binding::Namespace(*module))),
+                    ImportName::Namespace => Ok(Some(Binding::Namespace(*module, false))),
+                    ImportName::DeferredNamespace => Ok(Some(Binding::Namespace(*module, true))),
                 };
             }
             return Ok(Some(binding.clone()));

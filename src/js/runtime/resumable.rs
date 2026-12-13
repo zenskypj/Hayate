@@ -1,20 +1,22 @@
 //! Resumable function bodies share ordinary scopes and support generators and async functions.
+mod bindings;
+
 use std::{collections::VecDeque, sync::Arc};
 
 use super::{
-    Completion, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Operand, Realm, Reference,
-    RuntimeResult, ScopeId, Value, error_name,
+    Completion, Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Operand, PropertyKey, Realm,
+    Reference, RuntimeResult, ScopeId, Value, error_name,
     iterators::Iterator as JsIterator,
     parser::{
-        BindingKind, Expr, Function, FunctionKind, IterationTarget, ParameterPattern, Stmt,
-        Suspension,
+        BindingKind, Expr, Function, FunctionKind, IterationTarget, ParameterPattern, Property,
+        Stmt, Suspension,
     },
     symbols::WellKnown,
 };
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
-    Next,
+    Async(GeneratorOperation),
     Sync(GeneratorOperation),
     Resume(ObjectId, bool),
 }
@@ -39,6 +41,7 @@ enum Resume {
         body: Arc<[Stmt]>,
         labels: Vec<u32>,
         awaiting: bool,
+        enumerate: bool,
     },
     AsyncIteratorResult,
     AsyncIterationItem,
@@ -85,6 +88,7 @@ struct LoopState {
     labels: Vec<u32>,
     resuming_update: bool,
     iteration: Option<(IterationTarget, JsIterator)>,
+    enumeration: Option<(IterationTarget, super::for_in::Enumeration)>,
     /// `Some(true)` for an async iterator, `Some(false)` for a synchronous
     /// iterable consumed by `for await`, `None` for a plain `for of`.
     iteration_async: Option<bool>,
@@ -97,13 +101,23 @@ struct LoopState {
 #[derive(Debug)]
 enum ExpressionFrame {
     Suspend(Suspension),
+    AsyncDelegateNext(JsIterator, bool, GeneratorOperation),
+    AsyncDelegateResult(JsIterator, bool, GeneratorOperation),
+    MissingDelegateThrow,
+    Bind(Box<bindings::Binding>),
     Sequence(ScopeId, std::vec::IntoIter<Expr>),
-    Assignment(Reference),
+    ArrayElement(ArrayLiteral, bool),
+    PropertyName(ObjectLiteral, Box<Property>),
+    PropertyValue(ObjectLiteral, Option<PropertyKey>),
+    Assignment(Reference, super::parser::AssignmentMode),
     AssignmentPattern(ScopeId, Box<Expr>),
     Unary(&'static str),
-    Import(ScopeId),
+    Import(ScopeId, super::parser::ImportPhase, Option<Box<Expr>>),
+    ImportOptions(ScopeId, super::parser::ImportPhase, Value),
     PrivateIn(ScopeId, String),
     Callee(ScopeId, Vec<Expr>, usize),
+    Construct(ScopeId, Vec<Expr>, usize),
+    Heritage(ScopeId, Box<super::parser::Class>),
     MemberBase(ScopeId, Box<Expr>, usize, Option<(Vec<Expr>, usize)>),
     MemberKey(ScopeId, Value, usize, Option<(Vec<Expr>, usize)>),
     Argument(Call, bool),
@@ -113,9 +127,25 @@ enum ExpressionFrame {
 }
 
 #[derive(Debug)]
+struct ArrayLiteral {
+    scope: ScopeId,
+    array: ObjectId,
+    index: u32,
+    remaining: std::vec::IntoIter<Option<Expr>>,
+}
+
+#[derive(Debug)]
+struct ObjectLiteral {
+    scope: ScopeId,
+    object: ObjectId,
+    remaining: std::vec::IntoIter<(Expr, Property)>,
+}
+
+#[derive(Debug)]
 struct Call {
     scope: ScopeId,
     callee: Operand,
+    construct: bool,
     function: Value,
     remaining: std::vec::IntoIter<Expr>,
     values: Vec<Value>,
@@ -131,7 +161,7 @@ enum ExpressionProgress {
 struct Handler {
     depth: usize,
     scope: ScopeId,
-    catch: Option<(Option<String>, Arc<[Stmt]>)>,
+    catch: Option<(Option<ParameterPattern>, Arc<[Stmt]>)>,
     finally: Option<Arc<[Stmt]>>,
     pending: Option<RuntimeResult<Option<Value>>>,
 }
@@ -139,7 +169,7 @@ struct Handler {
 #[derive(Debug)]
 pub(super) struct State {
     task: Option<Task>,
-    pending: VecDeque<(ObjectId, Value)>,
+    pending: VecDeque<(ObjectId, Value, GeneratorOperation)>,
     kind: FunctionKind,
     active: bool,
     started: bool,
@@ -151,7 +181,7 @@ impl State {
         if let Some(task) = &self.task {
             task.trace(mark);
         }
-        for (object, value) in &self.pending {
+        for (object, value, _) in &self.pending {
             mark.object(*object);
             mark.value(value);
         }
@@ -194,6 +224,7 @@ impl LoopState {
     fn trace(&self, mark: &mut super::gc::Mark) {
         mark.scope(self.outer);
         mark.scope(self.scope);
+        if let Some((_, keys)) = &self.enumeration && let Some(id) = keys.object { mark.object(id); }
         if let Some((_, iterator)) = &self.iteration {
             mark.object(iterator.object);
             mark.value(&iterator.next);
@@ -212,16 +243,38 @@ impl ExpressionFrame {
         match self {
             Self::Sequence(scope, _)
             | Self::AssignmentPattern(scope, _)
-            | Self::Import(scope)
+            | Self::Import(scope, ..)
             | Self::PrivateIn(scope, _)
+            | Self::Construct(scope, _, _)
+            | Self::Heritage(scope, _)
             | Self::Callee(scope, _, _)
             | Self::MemberBase(scope, _, _, _)
             | Self::Right(scope, _, _)
             | Self::Branch(scope, _, _) => mark.scope(*scope),
-            Self::Assignment(reference) => reference.trace(mark),
+            Self::ImportOptions(scope, _, specifier) => {
+                mark.scope(*scope);
+                mark.value(specifier);
+            }
+            Self::ArrayElement(literal, _) => {
+                mark.scope(literal.scope);
+                mark.object(literal.array);
+            }
+            Self::PropertyName(literal, _) | Self::PropertyValue(literal, _) => {
+                mark.scope(literal.scope);
+                mark.object(literal.object);
+                if let Self::PropertyValue(_, Some(key)) = self {
+                    mark.property_key(key)
+                }
+            }
+            Self::AsyncDelegateNext(iterator, ..) | Self::AsyncDelegateResult(iterator, ..) => {
+                mark.object(iterator.object);
+                mark.value(&iterator.next);
+            }
+            Self::Bind(state) => state.trace(mark),
+            Self::Assignment(reference, _) => reference.trace(mark),
             Self::MemberKey(_, value, _, _) | Self::Binary(_, value) => mark.value(value),
             Self::Argument(call, _) => call.trace(mark),
-            Self::Suspend(_) | Self::Unary(_) => {}
+            Self::MissingDelegateThrow | Self::Suspend(_) | Self::Unary(_) => {}
         }
     }
 }
@@ -299,6 +352,16 @@ impl Realm {
         function: &Function,
         promise: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
+        self.start_resumable_body(scope, Arc::clone(&function.body), function.kind, promise)
+    }
+
+    pub(super) fn start_resumable_body(
+        &mut self,
+        scope: ScopeId,
+        body: Arc<[Stmt]>,
+        kind: FunctionKind,
+        promise: Option<ObjectId>,
+    ) -> RuntimeResult<Value> {
         // A suspended function's bindings and its lexical parents must survive
         // disposal of the synchronous call frame.
         let mut ancestor = Some(scope);
@@ -313,7 +376,7 @@ impl Realm {
         let task = Task {
             stack: vec![List {
                 scope,
-                body: Arc::clone(&function.body),
+                body,
                 statement: 0,
                 binding: 0,
             }],
@@ -323,22 +386,25 @@ impl Realm {
             expressions: Vec::new(),
             loops: Vec::new(),
             delegate: None,
-            kind: function.kind,
+            kind,
         };
         let id = self.object(ObjectKind::Resumable(Box::new(State {
             task: Some(task),
             pending: promise
                 .into_iter()
-                .map(|id| (id, Value::Undefined))
+                .map(|id| (id, Value::Undefined, GeneratorOperation::Next))
                 .collect(),
-            kind: function.kind,
-            active: function.kind == FunctionKind::Async,
+            kind,
+            active: kind == FunctionKind::Async,
             started: false,
             complete: false,
         })))?;
-        if function.kind == FunctionKind::AsyncGenerator {
-            let next = self.function_builtin("next", 1, Native::Resumable(Method::Next));
-            self.install_builtin_method(id, "next", next);
+        if kind == FunctionKind::AsyncGenerator {
+            use GeneratorOperation::{Next, Return, Throw};
+            for (name, op) in [("next", Next), ("return", Return), ("throw", Throw)] {
+                let method = self.function_builtin(name, 1, Native::Resumable(Method::Async(op)));
+                self.install_builtin_method(id, name, method);
+            }
             let identity = self.function_builtin(
                 "[Symbol.asyncIterator]",
                 0,
@@ -348,7 +414,7 @@ impl Realm {
             self.objects[id.0]
                 .properties
                 .insert(key, Value::Object(identity));
-        } else if function.kind == FunctionKind::Generator {
+        } else if kind == FunctionKind::Generator {
             let prototype = self.sync_generator_prototype();
             self.objects[id.0].prototype = Some(prototype);
         } else {
@@ -358,12 +424,12 @@ impl Realm {
     }
 
     pub(super) fn sync_generator_prototype(&mut self) -> ObjectId {
-        if let Some(prototype) = self.generator_prototype {
+        if let Some(prototype) = self.intrinsics.generator_prototype {
             return prototype;
         }
         use GeneratorOperation::{Next, Return, Throw};
         let prototype = self.builtin(ObjectKind::Ordinary);
-        self.objects[prototype.0].prototype = self.iterator_prototype;
+        self.objects[prototype.0].prototype = self.intrinsics.iterator_prototype;
         for (name, operation) in [("next", Next), ("return", Return), ("throw", Throw)] {
             let function =
                 self.function_builtin(name, 1, Native::Resumable(Method::Sync(operation)));
@@ -375,7 +441,7 @@ impl Realm {
             Value::String("Generator".into()),
             super::properties::Attributes::data(false, false, true),
         );
-        self.generator_prototype = Some(prototype);
+        self.intrinsics.generator_prototype = Some(prototype);
         prototype
     }
 
@@ -503,10 +569,20 @@ impl Realm {
         })
     }
 
+    fn discard_expression_frames(&mut self, task: &mut Task) -> RuntimeResult<()> {
+        let mut result = Ok(());
+        while let Some(frame) = task.expressions.pop() {
+            if let ExpressionFrame::Bind(mut state) = frame {
+                result = result.and(state.close(self));
+            }
+        }
+        result
+    }
+
     fn return_from_generator(&mut self, task: &mut Task, value: Value) -> RuntimeResult<Step> {
-        task.expressions.clear();
+        let outcome = self.discard_expression_frames(task).map(|()| Some(value));
         task.resume = Resume::Ignore;
-        self.continue_resumable(task, Ok(Some(value)))
+        self.continue_resumable(task, outcome)
     }
 
     pub(super) fn resumable_native(
@@ -528,16 +604,18 @@ impl Realm {
                 Ok(Value::Undefined)
             }
             Method::Sync(operation) => self.resume_sync_generator(receiver, operation, value),
-            Method::Next => {
-                let Value::Object(id) = receiver else {
-                    return Err(resumable_receiver());
-                };
-                if !matches!(&self.objects[id.0].kind, ObjectKind::Resumable(state) if state.kind == FunctionKind::AsyncGenerator)
-                {
-                    return Err(resumable_receiver());
-                }
+            Method::Async(operation) => {
                 let promise = self.host_promise()?;
-                self.state(id).pending.push_back((promise, value));
+                let id = match receiver {
+                    Value::Object(id) if matches!(&self.objects[id.0].kind,
+                        ObjectKind::Resumable(state) if state.kind == FunctionKind::AsyncGenerator
+                    ) => id,
+                    _ => {
+                        self.settle_host_promise(promise, Err(resumable_receiver()))?;
+                        return Ok(Value::Object(promise));
+                    }
+                };
+                self.state(id).pending.push_back((promise, value, operation));
                 if !self.state(id).active {
                     self.drive_generator(id)?;
                 }
@@ -554,15 +632,52 @@ impl Realm {
     }
 
     fn drive_generator(&mut self, id: ObjectId) -> RuntimeResult<()> {
-        while let Some((promise, value)) = self.state(id).pending.front().cloned() {
-            if self.state(id).complete {
-                self.state(id).pending.pop_front();
-                let result = self.iterator_result(Value::Undefined, true);
+        use GeneratorOperation::{Next, Return, Throw};
+        while let Some((promise, value, operation)) = self.state(id).pending.front().cloned() {
+            let state = self.state(id);
+            if state.complete || (!state.started && !matches!(operation, Next)) {
+                state.complete = true;
+                state.task = None;
+                if matches!(operation, Return) {
+                    state.active = true;
+                    return self.await_value(value, id);
+                }
+                state.pending.pop_front();
+                let result = match operation {
+                    Throw => Err(Fault::Throw(value)),
+                    _ => self.iterator_result(Value::Undefined, true),
+                };
                 self.settle_host_promise(promise, result)?;
                 continue;
             }
-            self.state(id).active = true;
-            self.advance_resumable(id, Ok(value))?;
+            let started = state.started;
+            state.active = true;
+            state.started = true;
+            let task = state.task.as_mut().unwrap();
+            let delegated = if let Some(ExpressionFrame::AsyncDelegateNext(_, _, op)) =
+                task.expressions.last_mut()
+            {
+                *op = operation;
+                true
+            } else {
+                false
+            };
+            match operation {
+                Return => {
+                    if !delegated {
+                        let mut task = self.state(id).task.take().unwrap();
+                        let result = self.discard_expression_frames(&mut task);
+                        task.resume = Resume::Return;
+                        self.state(id).task = Some(task);
+                        if let Err(fault) = result {
+                            return self.advance_resumable(id, Err(fault));
+                        }
+                    }
+                    return self.await_value(value, id);
+                }
+                Throw if !delegated => self.advance_resumable(id, Err(Fault::Throw(value)))?,
+                _ => self.advance_resumable(id, Ok(if started { value } else { Value::Undefined }))?,
+            }
             break;
         }
         Ok(())
@@ -580,6 +695,11 @@ impl Realm {
         id: ObjectId,
         value: RuntimeResult<Value>,
     ) -> RuntimeResult<()> {
+        if self.state(id).complete {
+            // A return request on a completed generator still awaits its argument.
+            let result = value.and_then(|value| self.iterator_result(value, true));
+            return self.finish_resumable(id, result);
+        }
         let mut task = self.state(id).task.take().expect("active resumable body");
         let output = self.state(id).pending.front().unwrap().0;
         let generator = self.state(id).kind == FunctionKind::AsyncGenerator;
@@ -635,7 +755,7 @@ impl Realm {
         state.active = false;
         state.complete = true;
         state.task = None;
-        let (output, _) = state.pending.pop_front().unwrap();
+        let (output, _, _) = state.pending.pop_front().unwrap();
         let generator = state.kind == FunctionKind::AsyncGenerator;
         self.settle_host_promise(output, result)?;
         if generator {
@@ -653,7 +773,7 @@ impl Realm {
             Ok(ExpressionProgress::Ready(value)) => self.resume_expression(task, value),
             Ok(ExpressionProgress::Paused(step)) => return Ok(step),
             Err(fault) => {
-                task.expressions.clear();
+                let _ = self.discard_expression_frames(task);
                 Err(fault)
             }
         };
@@ -674,7 +794,7 @@ impl Realm {
                 Ok(Step::EndList) => Ok(None),
                 Ok(step) => return Ok(step),
                 Err(fault) => {
-                    task.expressions.clear();
+                    let _ = self.discard_expression_frames(task);
                     Err(fault)
                 }
             };
@@ -715,11 +835,15 @@ impl Realm {
                 body,
                 labels,
                 awaiting,
+                enumerate,
             } => {
-                let (iterator, async_iterator) = if awaiting {
-                    self.async_iterate(value)?
+                let (iteration, enumeration, async_iterator) = if enumerate {
+                    (None, Some((target, self.enumerate(value)?)), false)
+                } else if awaiting {
+                    let (iterator, asynchronous) = self.async_iterate(value)?;
+                    (Some((target, iterator)), None, asynchronous)
                 } else {
-                    (self.iterate(value)?, false)
+                    (Some((target, self.iterate(value)?)), None, false)
                 };
                 task.loops.push(LoopState {
                     depth: task.stack.len(),
@@ -733,7 +857,8 @@ impl Realm {
                     skip_first_test: false,
                     labels,
                     resuming_update: false,
-                    iteration: Some((target, iterator)),
+                    iteration,
+                    enumeration,
                     iteration_async: awaiting.then_some(async_iterator),
                     iteration_result: None,
                     iteration_pending: None,
@@ -809,16 +934,36 @@ impl Realm {
                 };
                 let scope = self.scope(handler.scope, None)?;
                 self.scopes[scope].captured = true;
-                if let Some(parameter) = parameter {
-                    self.bind(scope, &parameter, BindingKind::Let, Some(reason))?;
+                let mut pending = false;
+                if let Some(pattern) = parameter {
+                    if bindings::suspends(&pattern) {
+                        for name in pattern.names() {
+                            self.bind(scope, name, BindingKind::Let, None)?;
+                        }
+                        pending = true;
+                        task.expressions.push(ExpressionFrame::Bind(Box::new(
+                            bindings::Binding::new(scope, BindingKind::Let, pattern)
+                        )));
+                    } else if let Err(error) = self.bind_catch_pattern(scope, &pattern, reason.clone()) {
+                        outcome = Err(error);
+                        continue;
+                    }
                 }
-                self.instantiate(scope, &body, false)?;
-                task.stack.push(List {
-                    scope,
-                    body,
-                    statement: 0,
-                    binding: 0,
-                });
+                // The block has its own environment. Defaults in the catch
+                // binding must not see declarations in the body.
+                self.push_resumable_block(task, scope, Arc::clone(&body))?;
+                if pending {
+                    task.resume = Resume::Ignore;
+                    match self.resume_value(task, reason) {
+                        Ok(ExpressionProgress::Paused(step)) => return Ok(Some(step)),
+                        Ok(ExpressionProgress::Ready(_)) => {}
+                        Err(error) => {
+                            let _ = self.discard_expression_frames(task);
+                            outcome = Err(error);
+                            continue;
+                        }
+                    }
+                }
                 return Ok(None);
             }
             if let Some(finally) = handler.finally.take() {
@@ -884,18 +1029,18 @@ impl Realm {
                     resume = Resume::Throw;
                     Some(expr)
                 }
-                Stmt::ForOf(..) if statement_suspends(statement) => {
+                Stmt::ForIn(..) | Stmt::ForOf(..) if statement_suspends(statement) => {
                     list.statement += 1;
-                    if let Some(step) = self.begin_resumable_for_of(task, scope, statement, &[])? {
+                    if let Some(step) = self.begin_resumable_iteration(task, scope, statement, &[])? {
                         return Ok(step);
                     }
                     continue;
                 }
                 Stmt::Label(labels, body)
-                    if matches!(body.as_ref(), Stmt::ForOf(..)) && statement_suspends(body) =>
+                    if matches!(body.as_ref(), Stmt::ForIn(..) | Stmt::ForOf(..)) && statement_suspends(body) =>
                 {
                     list.statement += 1;
-                    if let Some(step) = self.begin_resumable_for_of(task, scope, body, labels)? {
+                    if let Some(step) = self.begin_resumable_iteration(task, scope, body, labels)? {
                         return Ok(step);
                     }
                     continue;
@@ -924,6 +1069,15 @@ impl Realm {
                         continue;
                     };
                     list.binding += 1;
+                    if bindings::suspends(&declaration.pattern) && let Some(expression) = &declaration.init {
+                        task.expressions.push(ExpressionFrame::Bind(Box::new(bindings::Binding::new(
+                            scope, *kind, declaration.pattern.clone(),
+                        ))));
+                        if let Some(step) = self.start_expression(task, scope, Resume::Ignore, expression)? {
+                            return Ok(step);
+                        }
+                        continue;
+                    }
                     if let Some(expression) = declaration
                         .init
                         .as_ref()
@@ -984,15 +1138,17 @@ impl Realm {
         Ok(Step::EndList)
     }
 
-    fn begin_resumable_for_of(
+    fn begin_resumable_iteration(
         &mut self,
         task: &mut Task,
         outer: ScopeId,
         statement: &Stmt,
         labels: &[u32],
     ) -> RuntimeResult<Option<Step>> {
-        let Stmt::ForOf(target, input, body, awaiting) = statement else {
-            unreachable!()
+        let (target, input, body, awaiting, enumerate) = match statement {
+            Stmt::ForOf(target, input, body, awaiting) => (target, input, body, *awaiting, false),
+            Stmt::ForIn(target, input, body) => (target, input, body, false, true),
+            _ => unreachable!(),
         };
         let scope = self.iteration_input_scope(outer, target)?;
         self.scopes[scope].captured = true;
@@ -1004,7 +1160,8 @@ impl Realm {
                 target: target.clone(),
                 body: Arc::from([body.as_ref().clone()]),
                 labels: labels.to_vec(),
-                awaiting: *awaiting,
+                awaiting,
+                enumerate,
             },
             input,
         )
@@ -1069,6 +1226,7 @@ impl Realm {
             labels: labels.to_vec(),
             resuming_update: false,
             iteration: None,
+            enumeration: None,
             iteration_async: None,
             iteration_result: None,
             iteration_pending: None,
@@ -1157,9 +1315,10 @@ impl Realm {
                 task.loops.pop();
                 return Ok(None);
             }
-            let value = self.read_property(&result, &"value".into())?;
-            task.resume = Resume::AsyncIterationItem;
-            return Ok(Some(Step::Await(value)));
+            // Await only the iterator result. A native async iterator can
+            // deliberately produce a promise as its value.
+            entry.iteration_pending = Some(self.read_property(&result, &"value".into())?);
+            return Ok(None);
         }
         let async_iterator = entry.iteration_async == Some(true);
         if async_iterator {
@@ -1199,8 +1358,13 @@ impl Realm {
             return self.advance_async_loop(task);
         }
         let entry = task.loops.last_mut().unwrap();
-        if let Some((target, iterator)) = &mut entry.iteration {
-            let value = match iterator.next(self) {
+        let item = if let Some((target, keys)) = &mut entry.enumeration {
+            Some((target, keys.next(self)))
+        } else {
+            entry.iteration.as_mut().map(|(target, iterator)| (target, iterator.next(self)))
+        };
+        if let Some((target, value)) = item {
+            let value = match value {
                 Ok(Some(value)) => value,
                 outcome => {
                     task.loops.pop();
@@ -1289,22 +1453,48 @@ impl Realm {
             self.charge(1)?;
             expression = match expression {
                 Expr::Group(inner) => inner,
-                Expr::Import(inner) if expression_suspends(inner) => {
-                    task.expressions.push(ExpressionFrame::Import(scope));
+                Expr::Import(phase, inner, options) if expression_suspends(expression) => {
+                    task.expressions.push(ExpressionFrame::Import(scope, *phase, options.clone()));
                     inner
                 }
                 Expr::Suspend(operation, value) => {
                     task.expressions.push(ExpressionFrame::Suspend(*operation));
                     value
                 }
+                Expr::Array(elements) if expression_suspends(expression) => {
+                    let array = self.object(ObjectKind::Array(0))?;
+                    return self.resume_array_literal(
+                        task,
+                        ArrayLiteral {
+                            scope,
+                            array,
+                            index: 0,
+                            remaining: elements.clone().into_iter(),
+                        },
+                    );
+                }
+                Expr::Object(entries) if expression_suspends(expression) => {
+                    let object = self.object(ObjectKind::Ordinary)?;
+                    return self.resume_object_literal(
+                        task,
+                        ObjectLiteral {
+                            scope,
+                            object,
+                            remaining: entries.clone().into_iter(),
+                        },
+                        None,
+                    );
+                }
                 Expr::Sequence(items) if items.iter().any(expression_suspends) => {
                     return self.resume_sequence(task, scope, items.clone().into_iter());
                 }
-                Expr::Assignment("=", target, inner) if expression_suspends(inner) => {
+                Expr::Assignment("=", strict_binding, target, inner)
+                    if expression_suspends(inner) =>
+                {
                     let frame = if matches!(target.as_ref(), Expr::Array(_) | Expr::Object(_)) {
                         ExpressionFrame::AssignmentPattern(scope, target.clone())
                     } else {
-                        ExpressionFrame::Assignment(self.reference(scope, target)?)
+                        ExpressionFrame::Assignment(self.reference(scope, target)?, *strict_binding)
                     };
                     task.expressions.push(frame);
                     inner
@@ -1312,6 +1502,16 @@ impl Realm {
                 Expr::Unary(operator, inner) if expression_suspends(inner) => {
                     task.expressions.push(ExpressionFrame::Unary(operator));
                     inner
+                }
+                Expr::Class(class) if expression_suspends(expression) => {
+                    let local = self.class_scope(scope, class)?;
+                    self.scopes[local].captured = true;
+                    task.expressions.push(ExpressionFrame::Heritage(local, class.clone()));
+                    return self.resumable_expression(task, local, class.heritage.as_deref().unwrap());
+                }
+                Expr::Construct(callee, arguments, offset) if expression_suspends(expression) => {
+                    task.expressions.push(ExpressionFrame::Construct(scope, arguments.clone(), *offset));
+                    callee
                 }
                 Expr::Call(callee, arguments, offset) if expression_suspends(callee) => {
                     let mut target = callee.as_ref();
@@ -1381,17 +1581,92 @@ impl Realm {
     ) -> RuntimeResult<ExpressionProgress> {
         while let Some(frame) = task.expressions.pop() {
             match frame {
-                ExpressionFrame::Import(scope) => {
-                    value = self.dynamic_module_import(scope, value)?
+                ExpressionFrame::Bind(mut binding) => {
+                    let scope = binding.scope;
+                    match binding.advance(self, value) {
+                        Ok(Some(expression)) => {
+                            task.expressions.push(ExpressionFrame::Bind(binding));
+                            return self.resumable_expression(task, scope, &expression);
+                        }
+                        Ok(None) => value = Value::Undefined,
+                        Err(error) => {
+                            let _ = binding.close(self);
+                            return Err(error);
+                        }
+                    }
+                }
+                ExpressionFrame::Import(scope, phase, options) => {
+                    if let Some(options) = options {
+                        task.expressions.push(ExpressionFrame::ImportOptions(scope, phase, value));
+                        return self.resumable_expression(task, scope, &options);
+                    }
+                    value = self.dynamic_module_import(scope, phase, value, Value::Undefined)?;
+                }
+                ExpressionFrame::ImportOptions(scope, phase, specifier) => {
+                    value = self.dynamic_module_import(scope, phase, specifier, value)?;
                 }
                 ExpressionFrame::Suspend(Suspension::Await) => {
                     return Ok(ExpressionProgress::Paused(Step::Await(value)));
                 }
+                ExpressionFrame::MissingDelegateThrow => {
+                    return Err(Error::new(ErrorKind::Type, "missing iterator throw method").into());
+                }
+                ExpressionFrame::AsyncDelegateNext(iterator, asynchronous, op) => {
+                    use GeneratorOperation::{Next, Return, Throw};
+                    let receiver = Value::Object(iterator.object);
+                    let method = match op {
+                        Next => iterator.next.clone(),
+                        Return => self.read_property(&receiver, &"return".into())?,
+                        Throw => self.read_property(&receiver, &"throw".into())?,
+                    };
+                    if method.nullish() && matches!(op, Return) {
+                        self.discard_expression_frames(task)?;
+                        task.resume = Resume::Return;
+                        return Ok(ExpressionProgress::Ready(value));
+                    }
+                    if method.nullish() && matches!(op, Throw) {
+                        let close = self.read_property(&receiver, &"return".into())?;
+                        if !close.nullish() {
+                            let result = self.call(close, receiver, Vec::new())?;
+                            if asynchronous {
+                                task.expressions.push(ExpressionFrame::MissingDelegateThrow);
+                                return Ok(ExpressionProgress::Paused(Step::Await(result)));
+                            }
+                        }
+                        return Err(Error::new(ErrorKind::Type, "missing iterator throw method").into());
+                    }
+                    value = self.call(method, receiver, vec![value])?;
+                    task.expressions.push(ExpressionFrame::AsyncDelegateResult(iterator, asynchronous, op));
+                    if asynchronous {
+                        return Ok(ExpressionProgress::Paused(Step::Await(value)));
+                    }
+                }
+                ExpressionFrame::AsyncDelegateResult(iterator, asynchronous, op) => {
+                    if !matches!(value, Value::Object(_)) {
+                        return Err(Error::new(ErrorKind::Type, "invalid iterator result").into());
+                    }
+                    let done = self.read_property(&value, &"done".into())?.truthy();
+                    value = self.read_property(&value, &"value".into())?;
+                    if !done {
+                        task.expressions.push(ExpressionFrame::AsyncDelegateNext(iterator, asynchronous, GeneratorOperation::Next));
+                        task.phase = Some(Phase::Yield);
+                        return Ok(ExpressionProgress::Paused(Step::Yield(value)));
+                    }
+                    if matches!(op, GeneratorOperation::Return) {
+                        self.discard_expression_frames(task)?;
+                        task.resume = Resume::Return;
+                    }
+                    // Async-from-sync also unwraps the final iterator value.
+                    if !asynchronous {
+                        return Ok(ExpressionProgress::Paused(Step::Await(value)));
+                    }
+                }
                 ExpressionFrame::Suspend(Suspension::YieldStar) => {
-                    if task.kind != FunctionKind::Generator {
-                        return Err(
-                            Error::new(ErrorKind::Type, "async yield* is not supported").into()
-                        );
+                    if task.kind == FunctionKind::AsyncGenerator {
+                        let (iterator, asynchronous) = self.async_iterate(value)?;
+                        task.expressions.push(ExpressionFrame::AsyncDelegateNext(iterator, asynchronous, GeneratorOperation::Next));
+                        value = Value::Undefined;
+                        continue;
                     }
                     let iterator = self.iterate(value)?;
                     match self.delegate_generator(
@@ -1413,10 +1688,23 @@ impl Realm {
                     task.phase = Some(Phase::Yield);
                     return Ok(ExpressionProgress::Paused(Step::Yield(value)));
                 }
+                ExpressionFrame::ArrayElement(mut literal, spread) => {
+                    self.append_literal_value(literal.array, &mut literal.index, value, spread)?;
+                    return self.resume_array_literal(task, literal);
+                }
+                ExpressionFrame::PropertyName(literal, property) => {
+                    return self.resume_object_literal(task, literal, Some((value, *property)));
+                }
+                ExpressionFrame::PropertyValue(literal, key) => {
+                    self.literal_value(literal.object, key, value)?;
+                    return self.resume_object_literal(task, literal, None);
+                }
                 ExpressionFrame::Sequence(scope, remaining) => {
                     return self.resume_sequence(task, scope, remaining);
                 }
-                ExpressionFrame::Assignment(reference) => self.set(reference, value.clone())?,
+                ExpressionFrame::Assignment(reference, strict_binding) => {
+                    self.set_assignment(reference, value.clone(), strict_binding)?
+                }
                 ExpressionFrame::AssignmentPattern(scope, target) => {
                     self.assign_pattern(scope, &target, value.clone())?;
                 }
@@ -1424,6 +1712,15 @@ impl Realm {
                     value = self.has_private_element(scope, &name, value)?
                 }
                 ExpressionFrame::Unary(operator) => value = self.unary_value(operator, value)?,
+                ExpressionFrame::Heritage(scope, class) => {
+                    value = self.finish_class(scope, &class, "", Some(value))?;
+                }
+                ExpressionFrame::Construct(scope, arguments, offset) => {
+                    return self.resume_arguments(task, Call {
+                        scope, callee: Operand::Value(Value::Undefined), construct: true,
+                        function: value, remaining: arguments.into_iter(), values: Vec::new(), offset,
+                    });
+                }
                 ExpressionFrame::Callee(scope, arguments, offset) => {
                     return self.resume_call(task, scope, Operand::Value(value), arguments, offset);
                 }
@@ -1500,6 +1797,79 @@ impl Realm {
         Ok(ExpressionProgress::Ready(value))
     }
 
+    fn resume_array_literal(
+        &mut self,
+        task: &mut Task,
+        mut literal: ArrayLiteral,
+    ) -> RuntimeResult<ExpressionProgress> {
+        let scope = literal.scope;
+        while let Some(entry) = literal.remaining.next() {
+            let Some(expr) = entry else {
+                literal.index += 1;
+                continue;
+            };
+            let (expr, spread) = match expr {
+                Expr::Spread(inner) => (*inner, true),
+                other => (other, false),
+            };
+            if expression_suspends(&expr) {
+                task.expressions
+                    .push(ExpressionFrame::ArrayElement(literal, spread));
+                return self.resumable_expression(task, scope, &expr);
+            }
+            let value = self.eval(scope, &expr)?;
+            self.append_literal_value(literal.array, &mut literal.index, value, spread)?;
+        }
+        self.objects[literal.array.0].kind = ObjectKind::Array(literal.index);
+        self.resume_value(task, Value::Object(literal.array))
+    }
+
+    fn resume_object_literal(
+        &mut self,
+        task: &mut Task,
+        mut literal: ObjectLiteral,
+        mut pending: Option<(Value, Property)>,
+    ) -> RuntimeResult<ExpressionProgress> {
+        let scope = literal.scope;
+        let object = literal.object;
+        loop {
+            let (name, property) = if let Some(entry) = pending.take() {
+                entry
+            } else if let Some((expr, property)) = literal.remaining.next() {
+                if expression_suspends(&expr) {
+                    task.expressions
+                        .push(ExpressionFrame::PropertyName(literal, Box::new(property)));
+                    return self.resumable_expression(task, scope, &expr);
+                }
+                (self.eval(scope, &expr)?, property)
+            } else {
+                break;
+            };
+            if matches!(property, Property::Spread) {
+                self.copy_data_properties(object, name, &Default::default())?;
+                continue;
+            }
+            let key = if matches!(property, Property::Proto(_)) {
+                None
+            } else {
+                Some(self.to_property_key(name)?)
+            };
+            match property {
+                Property::Data(expr) | Property::Proto(expr) => {
+                    if expression_suspends(&expr) {
+                        task.expressions
+                            .push(ExpressionFrame::PropertyValue(literal, key));
+                        return self.resumable_expression(task, scope, &expr);
+                    }
+                    let value = self.eval(scope, &expr)?;
+                    self.literal_value(object, key, value)?;
+                }
+                _ => self.literal_method(scope, object, key.unwrap(), &property)?,
+            }
+        }
+        self.resume_value(task, Value::Object(object))
+    }
+
     fn resume_sequence(
         &mut self,
         task: &mut Task,
@@ -1534,6 +1904,7 @@ impl Realm {
             Call {
                 scope,
                 callee,
+                construct: false,
                 function,
                 remaining: arguments.into_iter(),
                 values: Vec::new(),
@@ -1568,25 +1939,42 @@ impl Realm {
                 call.values.push(value);
             }
         }
-        let value =
-            self.call_expression(scope, call.callee, call.function, call.values, call.offset)?;
+        let value = if call.construct {
+            self.construct(call.function, call.values).map_err(|fault| fault.at_call(call.offset))?
+        } else {
+            self.call_expression(scope, call.callee, call.function, call.values, call.offset)?
+        };
         self.resume_value(task, value)
     }
 }
 
+pub(in crate::js) fn parameters_suspend(
+    parameters: &[super::parser::Parameter],
+    rest: Option<&ParameterPattern>,
+) -> bool {
+    parameters.iter().any(|parameter| {
+        parameter.default.as_deref().is_some_and(expression_suspends)
+            || bindings::suspends(&parameter.pattern)
+    }) || rest.is_some_and(bindings::suspends)
+}
+
 fn expression_suspends(expression: &Expr) -> bool {
     match expression {
-        Expr::Group(inner) | Expr::Unary(_, inner) | Expr::Spread(inner) | Expr::Import(inner) => {
+        Expr::Import(_, inner, options) => expression_suspends(inner) || options.as_deref().is_some_and(expression_suspends),
+        Expr::Group(inner) | Expr::Unary(_, inner) | Expr::Spread(inner) => {
             expression_suspends(inner)
         }
-        Expr::Call(callee, arguments, _) => {
+        Expr::Class(class) => class.heritage.as_deref().is_some_and(expression_suspends),
+        Expr::Construct(callee, arguments, _) | Expr::Call(callee, arguments, _) => {
             expression_suspends(callee) || arguments.iter().any(expression_suspends)
         }
         Expr::Member(base, key, _) => expression_suspends(base) || expression_suspends(key),
+        Expr::Array(elements)=>elements.iter().flatten().any(expression_suspends),
+        Expr::Object(entries)=>entries.iter().any(|(key,property)|expression_suspends(key)||matches!(property,Property::Data(expr)|Property::Proto(expr) if expression_suspends(expr))),
         Expr::Suspend(..) => true,
         Expr::PrivateIn(_, inner) => expression_suspends(inner),
         Expr::Sequence(items) => items.iter().any(expression_suspends),
-        Expr::Assignment("=", _, value) => expression_suspends(value),
+        Expr::Assignment("=", _, _, value) => expression_suspends(value),
         Expr::Binary(_, left, right) => expression_suspends(left) || expression_suspends(right),
         Expr::Conditional(test, yes, no) => {
             expression_suspends(test) || expression_suspends(yes) || expression_suspends(no)
@@ -1595,14 +1983,15 @@ fn expression_suspends(expression: &Expr) -> bool {
     }
 }
 
-fn statement_suspends(statement: &Stmt) -> bool {
+pub(super) fn statement_suspends(statement: &Stmt) -> bool {
     match statement {
         Stmt::Expression(expr) | Stmt::Throw(expr) => expression_suspends(expr),
         Stmt::Return(expr) => expr.as_ref().is_some_and(expression_suspends),
         Stmt::Bindings(_, declarations) => declarations
             .iter()
-            .any(|declaration| declaration.init.as_ref().is_some_and(expression_suspends)),
+            .any(|declaration| bindings::suspends(&declaration.pattern) || declaration.init.as_ref().is_some_and(expression_suspends)),
         Stmt::Block(body) => body.iter().any(statement_suspends),
+        Stmt::ForIn(_, input, body) => expression_suspends(input) || statement_suspends(body),
         Stmt::ForOf(_, input, body, awaited) => {
             *awaited || expression_suspends(input) || statement_suspends(body)
         }
@@ -1634,7 +2023,7 @@ fn statement_suspends(statement: &Stmt) -> bool {
             body.iter().any(statement_suspends)
                 || catch
                     .as_ref()
-                    .is_some_and(|(_, body)| body.iter().any(statement_suspends))
+                    .is_some_and(|(parameter, body)| parameter.as_ref().is_some_and(bindings::suspends) || body.iter().any(statement_suspends))
                 || finally
                     .as_ref()
                     .is_some_and(|body| body.iter().any(statement_suspends))

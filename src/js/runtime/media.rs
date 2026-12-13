@@ -66,7 +66,7 @@ impl Realm {
                     method,
                     Method::Width | Method::Height | Method::ScrollX | Method::ScrollY
                 ) {
-                    ObjectId(0)
+                    ObjectId::GLOBAL
                 } else {
                     prototype
                 };
@@ -105,7 +105,7 @@ impl Realm {
             Method::ScrollX => return Ok(Value::Number(self.window_scroll[0])),
             Method::ScrollY => return Ok(Value::Number(self.window_scroll[1])),
             Method::Match | Method::Width | Method::Height => {
-                if !receiver.nullish() && receiver != Value::Object(ObjectId(0)) {
+                if !receiver.nullish() && receiver != Value::Object(ObjectId::GLOBAL) {
                     return Err(Error::new(ErrorKind::Type, "Window receiver required").into());
                 }
                 let viewport = self.dom.as_ref().unwrap().viewport;
@@ -171,7 +171,7 @@ impl Realm {
         // Listeners can change the document or register additional queries while events fire.
         let count = dom.media_lists.len();
         self.reset_budget();
-        self.dispatch_event_with(ObjectId(0), "resize", false, None, &[]);
+        self.dispatch_event_with(ObjectId::GLOBAL, "resize", false, None, &[]);
         for index in 0..count {
             let id = self.dom.as_ref().unwrap().media_lists[index];
             let ObjectKind::MediaList(list) = &mut self.objects[id.0].kind else {

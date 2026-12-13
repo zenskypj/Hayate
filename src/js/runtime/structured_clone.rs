@@ -42,12 +42,14 @@ enum StoredObject {
     Array(u32, Vec<(StoredString, StoredValue)>),
     Date(f64),
     RegExp(Box<super::regexp::Pattern>),
-    Buffer(Vec<u8>),
+    Buffer(Vec<u8>, Option<usize>, bool),
+    Shared(std::sync::Arc<binary::shared::Shared>),
     View {
         buffer: usize,
         offset: usize,
         length: usize,
         element: binary::Element,
+        tracking: bool,
         data_view: bool,
     },
     Collection(collections::Kind, Vec<(StoredValue, StoredValue)>),
@@ -142,7 +144,7 @@ impl Builder {
                 if depth >= MAX_DEPTH {
                     return Err(realm.clone_error("The serialized value is nested too deeply")?);
                 }
-                if id == ObjectId(0)
+                if matches!(realm.objects[id.0].kind, ObjectKind::Global)
                     || (realm.message_ports.contains_key(&id) && !self.ports.contains(&id))
                 {
                     return Err(realm.clone_error("The host object cannot be cloned")?);
@@ -179,9 +181,14 @@ impl Builder {
                     ObjectKind::Array(length) => Shape::Array(*length),
                     ObjectKind::Date(value) => Shape::Ready(StoredObject::Date(*value)),
                     ObjectKind::RegExp(value) => Shape::Ready(StoredObject::RegExp(value.clone())),
-                    ObjectKind::ArrayBuffer(value) => {
-                        Shape::Ready(StoredObject::Buffer(value.clone()))
+                    ObjectKind::SharedArrayBuffer(store) => {
+                        Shape::Ready(StoredObject::Shared(store.clone()))
                     }
+                    ObjectKind::ArrayBuffer(value) => Shape::Ready(StoredObject::Buffer(
+                        value.clone(),
+                        realm.buffer_maxima.get(&id.0).copied(),
+                        realm.objects[id.0].immutable_buffer,
+                    )),
                     ObjectKind::DataView(view) => Shape::View(*view, true),
                     ObjectKind::TypedArray(view) => Shape::View(*view, false),
                     ObjectKind::Collection(collection) => match collection.clone_entries() {
@@ -202,7 +209,7 @@ impl Builder {
                     }
                     Shape::Ready(object) => object,
                     Shape::View(view, data_view) => {
-                        if !realm.buffer_attached(view.buffer) {
+                        if realm.current_view(view).is_none() {
                             return Err(realm.clone_error("A detached view cannot be cloned")?);
                         }
                         let StoredValue::Object(buffer) =
@@ -215,6 +222,7 @@ impl Builder {
                             offset: view.offset,
                             length: view.length,
                             element: view.element,
+                            tracking: view.tracking,
                             data_view,
                         }
                     }
@@ -333,10 +341,35 @@ impl Graph {
         })
     }
 
+    pub(super) fn capture_for_storage(
+        realm: &mut Realm,
+        value: Value,
+        max_bytes: usize,
+    ) -> RuntimeResult<Self> {
+        let graph = Self::capture(realm, value, max_bytes)?;
+        if graph
+            .objects
+            .iter()
+            .any(|o| matches!(o, StoredObject::Shared(_)))
+        {
+            return Err(realm.clone_error("Shared memory cannot be persisted")?);
+        }
+        Ok(graph)
+    }
+
     pub(super) fn restore(&self, realm: &mut Realm) -> RuntimeResult<Value> {
         // Allocate first so every edge can refer to an already reserved slot.
         let mut objects = Vec::with_capacity(self.objects.len());
         for object in &self.objects {
+            if let StoredObject::Shared(store) = object
+                && !realm
+                    .agent
+                    .cluster
+                    .as_ref()
+                    .is_some_and(|token| std::sync::Arc::ptr_eq(token, &store.cluster))
+            {
+                return Err(realm.clone_error("Shared memory belongs to another agent cluster")?);
+            }
             let id = if let StoredObject::Port(endpoint) = object {
                 match realm.message_endpoints.get(endpoint).copied() {
                     Some(id) => id,
@@ -350,26 +383,38 @@ impl Graph {
         for (&id, object) in objects.iter().zip(&self.objects) {
             let (kind, prototype) = match object {
                 StoredObject::Port(_) => continue,
-                StoredObject::Plain(_) => (ObjectKind::Ordinary, realm.object_prototype),
+                StoredObject::Plain(_) => (ObjectKind::Ordinary, realm.intrinsics.object_prototype),
                 StoredObject::Array(length, _) => {
-                    (ObjectKind::Array(*length), realm.array_prototype)
+                    (ObjectKind::Array(*length), realm.intrinsics.array_prototype)
                 }
                 StoredObject::Date(time) => (
                     ObjectKind::Date(*time),
-                    realm.clone_prototypes.get("Date").copied(),
+                    realm.intrinsics.clone_prototypes.get("Date").copied(),
                 ),
-                StoredObject::RegExp(pattern) => {
-                    (ObjectKind::RegExp(pattern.clone()), realm.regexp_prototype)
+                StoredObject::RegExp(pattern) => (
+                    ObjectKind::RegExp(pattern.clone()),
+                    realm.intrinsics.regexp_prototype,
+                ),
+                StoredObject::Shared(store) => (
+                    ObjectKind::SharedArrayBuffer(store.clone()),
+                    realm.intrinsics.shared_prototype,
+                ),
+                StoredObject::Buffer(bytes, max, immutable) => {
+                    realm.objects[id.0].immutable_buffer = *immutable;
+                    if let Some(max) = max {
+                        realm.buffer_maxima.insert(id.0, *max);
+                    }
+                    (
+                        ObjectKind::ArrayBuffer(bytes.clone()),
+                        realm.intrinsics.binary_prototypes[0],
+                    )
                 }
-                StoredObject::Buffer(bytes) => (
-                    ObjectKind::ArrayBuffer(bytes.clone()),
-                    realm.binary_prototypes[0],
-                ),
                 StoredObject::View {
                     buffer,
                     offset,
                     length,
                     element,
+                    tracking,
                     data_view,
                 } => {
                     let view = binary::View {
@@ -377,13 +422,17 @@ impl Graph {
                         offset: *offset,
                         length: *length,
                         element: *element,
+                        tracking: *tracking,
                     };
                     if *data_view {
-                        (ObjectKind::DataView(view), realm.data_view_prototype)
+                        (
+                            ObjectKind::DataView(view),
+                            realm.intrinsics.data_view_prototype,
+                        )
                     } else {
                         (
                             ObjectKind::TypedArray(view),
-                            realm.binary_prototypes[1 + *element as usize],
+                            realm.intrinsics.binary_prototypes[1 + *element as usize],
                         )
                     }
                 }
@@ -403,21 +452,22 @@ impl Graph {
                         ObjectKind::Collection(Box::new(collections::Collection::from_clone(
                             *kind, entries,
                         ))),
-                        realm.clone_prototypes.get(name).copied(),
+                        realm.intrinsics.clone_prototypes.get(name).copied(),
                     )
                 }
                 StoredObject::Boxed(value) => {
                     let value = value.restore(realm, &objects);
                     let prototype = super::primitive_kind(&value)
-                        .and_then(|kind| realm.primitive_prototypes[kind]);
+                        .and_then(|kind| realm.intrinsics.primitive_prototypes[kind]);
                     (ObjectKind::Boxed(value), prototype)
                 }
-                StoredObject::Error { name, .. } => {
-                    (ObjectKind::Error, realm.clone_prototypes.get(name).copied())
-                }
+                StoredObject::Error { name, .. } => (
+                    ObjectKind::Error,
+                    realm.intrinsics.clone_prototypes.get(name).copied(),
+                ),
                 StoredObject::Point(value, mutable) => (
                     ObjectKind::DomPoint(*value, *mutable),
-                    Some(realm.point_prototypes[usize::from(*mutable)]),
+                    Some(realm.intrinsics.point_prototypes[usize::from(*mutable)]),
                 ),
             };
             realm.objects[id.0].kind = kind;
@@ -492,6 +542,7 @@ impl Realm {
             };
             if buffers.len() == MAX_TRANSFERS
                 || !seen.insert(id)
+                || self.objects[id.0].immutable_buffer
                 || !matches!(self.objects[id.0].kind, ObjectKind::ArrayBuffer(_))
             {
                 return Err(self.clone_error("A transfer item is invalid, detached, or repeated")?);
@@ -504,10 +555,10 @@ impl Realm {
     pub(super) fn commit_buffer_transfers(&mut self, buffers: &[ObjectId]) -> RuntimeResult<()> {
         // Recheck after serialization: a user getter may itself transfer one
         // of these buffers. Do not detach any of the others on that failure.
-        if buffers
-            .iter()
-            .any(|id| !matches!(self.objects[id.0].kind, ObjectKind::ArrayBuffer(_)))
-        {
+        if buffers.iter().any(|id| {
+            self.objects[id.0].immutable_buffer
+                || !matches!(self.objects[id.0].kind, ObjectKind::ArrayBuffer(_))
+        }) {
             return Err(self.clone_error("A transfer buffer was detached during serialization")?);
         }
         for id in buffers {

@@ -59,6 +59,7 @@ enum Simple {
     Class(String),
     Attribute(Attribute),
     Lang(Vec<String>),
+    Dir(String),
     Root,
     Host,
     /// `:defined`. Built-in elements are always defined; undefined custom
@@ -337,6 +338,12 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             _ => None,
         },
         Component::Function { name, arguments } => match name.to_ascii_lowercase().as_str() {
+            "dir" => match trim(arguments) {
+                [Component::Token(Token::Ident(value))] => {
+                    Some(Simple::Dir(value.to_ascii_lowercase()))
+                }
+                _ => None,
+            },
             "lang" => arguments
                 .split(|value| matches!(value, Component::Token(Token::Comma)))
                 .map(|range| match trim(range) {
@@ -545,6 +552,105 @@ fn ancestors(document: &Document, node: NodeId) -> impl Iterator<Item = NodeId> 
     })
 }
 
+fn strong_direction(text: &str) -> Option<bool> {
+    use unicode_bidi::{BidiClass, bidi_class};
+    text.chars().find_map(|ch| match bidi_class(ch) {
+        BidiClass::L => Some(false),
+        BidiClass::R | BidiClass::AL => Some(true),
+        _ => None,
+    })
+}
+
+fn valid_dir(node: &Node) -> Option<&str> {
+    node.attribute("dir").filter(|dir| {
+        ["rtl", "ltr", "auto"]
+            .iter()
+            .any(|s| dir.eq_ignore_ascii_case(s))
+    })
+}
+
+fn auto_direction(document: &Document, id: NodeId, forms: Option<&FormState>) -> Option<bool> {
+    let node = document.node(id);
+    if node.name() == Some("textarea")
+        || (node.name() == Some("input")
+            && matches!(
+                forms::input_type(node.attribute("type")),
+                "text"
+                    | "search"
+                    | "url"
+                    | "tel"
+                    | "email"
+                    | "password"
+                    | "submit"
+                    | "reset"
+                    | "button"
+                    | "hidden"
+            ))
+    {
+        let empty = FormState::default();
+        let value = forms.unwrap_or(&empty).value(document, id);
+        return Some(strong_direction(&value).unwrap_or(false));
+    }
+    if node.name() == Some("input") {
+        return Some(false);
+    }
+    // Skip isolated subtrees without flattening text or recursing on deep documents.
+    let mut stack = vec![document.dom_children(id).iter()];
+    while let Some(children) = stack.last_mut() {
+        let Some(&child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        let entry = document.node(child);
+        if let NodeKind::Text(text) = &entry.kind {
+            if let Some(dir) = strong_direction(text) {
+                return Some(dir);
+            }
+        } else if entry.name().is_some()
+            && !matches!(entry.name(), Some("bdi" | "script" | "style" | "textarea"))
+            && valid_dir(entry).is_none()
+        {
+            stack.push(document.dom_children(child).iter());
+        }
+    }
+    None
+}
+
+/// HTML directionality is independent of the CSS direction property.
+pub(super) fn own_direction(
+    document: &Document,
+    id: NodeId,
+    forms: Option<&FormState>,
+) -> Option<bool> {
+    let node = document.node(id);
+    if node.namespace() != Some(Namespace::Html) {
+        return None;
+    }
+    match valid_dir(node) {
+        Some(value) if value.eq_ignore_ascii_case("rtl") => Some(true),
+        Some(value) if value.eq_ignore_ascii_case("ltr") => Some(false),
+        Some(_) => Some(auto_direction(document, id, forms).unwrap_or(false)),
+        None if node.name() == Some("bdi") => {
+            Some(auto_direction(document, id, forms).unwrap_or(false))
+        }
+        None if node.name() == Some("input")
+            && node
+                .attribute("type")
+                .is_some_and(|v| v.eq_ignore_ascii_case("tel")) =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+fn direction_rtl(document: &Document, id: NodeId, forms: Option<&FormState>) -> bool {
+    std::iter::once(id)
+        .chain(ancestors(document, id))
+        .find_map(|n| own_direction(document, n, forms))
+        .unwrap_or(false)
+}
+
 fn declared_language(node: &Node) -> Option<&str> {
     let NodeKind::Element { attributes, .. } = &node.kind else {
         return None;
@@ -644,6 +750,14 @@ impl Selector {
         self.matches_target(document, node, forms, None)
     }
 
+    pub(super) fn matches_shadow_host(&self, document: &Document, node: NodeId, forms: Option<&FormState>) -> bool {
+        self.pseudo.is_none() && self.compounds.len() == 1
+            && self.compounds[0].iter().any(|simple| matches!(simple, Simple::Host))
+            && self.compounds[0].iter().all(|simple| {
+                matches!(simple, Simple::Host) || simple.matches(document, node, forms)
+            })
+    }
+
     pub(super) fn matches_target(
         &self,
         document: &Document,
@@ -702,14 +816,22 @@ impl Selector {
                     pending.extend(document.node(node).parent.map(|node| (previous, node)))
                 }
                 Combinator::NextSibling => {
-                    let sibling = element_siblings(document, node)
-                        .take_while(|&candidate| candidate != node)
-                        .last();
+                    let sibling = document
+                        .sibling_slices(node)
+                        .0
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&id| document.node(id).name().is_some());
                     pending.extend(sibling.map(|node| (previous, node)));
                 }
                 Combinator::LaterSibling => pending.extend(
-                    element_siblings(document, node)
-                        .take_while(|&candidate| candidate != node)
+                    document
+                        .sibling_slices(node)
+                        .0
+                        .iter()
+                        .copied()
+                        .filter(|&id| document.node(id).name().is_some())
                         .map(|node| (previous, node)),
                 ),
             }
@@ -750,9 +872,12 @@ impl Selector {
                     );
                 }
                 Combinator::NextSibling | Combinator::LaterSibling => {
-                    let mut siblings = element_siblings(document, node)
-                        .skip_while(|&id| id != node)
-                        .skip(1);
+                    let mut siblings = document
+                        .sibling_slices(node)
+                        .1
+                        .iter()
+                        .copied()
+                        .filter(|&id| document.node(id).name().is_some());
                     if matches!(combinator, Combinator::LaterSibling) {
                         queue.extend(siblings.map(|sibling| (sibling, index, false)));
                     } else if let Some(sibling) = siblings.next() {
@@ -842,6 +967,11 @@ impl Simple {
                     attribute.name.clone()
                 })
                 .is_some_and(|value| attribute.matches(value)),
+            Self::Dir(dir) => match dir.as_str() {
+                "rtl" => direction_rtl(document, id, forms),
+                "ltr" => !direction_rtl(document, id, forms),
+                _ => false,
+            },
             Self::Lang(ranges) => {
                 let language = std::iter::once(id)
                     .chain(ancestors(document, id))

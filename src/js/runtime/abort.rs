@@ -84,7 +84,7 @@ impl Realm {
         self.objects[signal.0]
             .properties
             .insert("onabort".into(), Value::Null);
-        if let Some(error) = self.error_constructors.get("Error")
+        if let Some(error) = self.intrinsics.error_constructors.get("Error")
             && let Some(Value::Object(base)) = self.object_property(*error, &"prototype".into())
         {
             self.objects[exception.0].prototype = Some(base);
@@ -230,7 +230,7 @@ impl Realm {
         let prototype = self
             .abort_interfaces()
             .map(|interfaces| interfaces.exception)
-            .or_else(|| self.clone_prototypes.get("Error").copied());
+            .or_else(|| self.intrinsics.clone_prototypes.get("Error").copied());
         let object = &mut self.objects[id.0];
         object.prototype = prototype;
         for (key, value) in [

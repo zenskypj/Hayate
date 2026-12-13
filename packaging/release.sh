@@ -11,6 +11,8 @@ Set HAYATE_MSYS_PACKAGE_MANIFEST to the package name/version list for that prefi
 Set HAYATE_APPIMAGETOOL if appimagetool is outside PATH.
 With --publish, publish the smoke-tested GitHub Actions draft for this tag.
 Set HAYATE_NATIVE_SOURCE_URL or HAYATE_NATIVE_SOURCES_FILE for native source notices.
+Benchmark notes default to docs/releases/v<version>.benchmarks.md.
+Set HAYATE_RELEASE_BENCHMARKS to use an explicitly reviewed report instead.
 EOF
 }
 
@@ -62,6 +64,16 @@ fi
 if [[ -n ${HAYATE_RELEASE_CHANGES:-} ]]; then
     changes=$(realpath "$HAYATE_RELEASE_CHANGES")
     [[ -r "$changes" ]] || { echo "Release changes file is unreadable." >&2; exit 1; }
+fi
+benchmarks=${HAYATE_RELEASE_BENCHMARKS:-"$root/docs/releases/$tag.benchmarks.md"}
+if [[ -n ${HAYATE_RELEASE_BENCHMARKS:-} || -e "$benchmarks" ]]; then
+    [[ -f "$benchmarks" && -r "$benchmarks" && -s "$benchmarks" ]] || {
+        echo "Release benchmark report is unreadable or empty." >&2
+        exit 1
+    }
+    benchmarks=$(realpath "$benchmarks")
+else
+    benchmarks=
 fi
 native_sources=
 if [[ -n ${HAYATE_NATIVE_SOURCES_FILE:-} ]]; then
@@ -171,6 +183,13 @@ EOF
 if [[ -n "$changes" ]]; then
     printf '\n### 変更内容\n\n' >> "$scratch/assets/RELEASE_NOTES.md"
     cat -- "$changes" >> "$scratch/assets/RELEASE_NOTES.md"
+fi
+
+if [[ -n "$benchmarks" ]]; then
+    printf '\n' >> "$scratch/assets/RELEASE_NOTES.md"
+    cat -- "$benchmarks" >> "$scratch/assets/RELEASE_NOTES.md"
+else
+    printf '\n### ベンチマークと互換性\n\nこの版の Speedometer、Test262、WPT の測定結果は未掲載です。\n' >> "$scratch/assets/RELEASE_NOTES.md"
 fi
 
 mv -T -- "$scratch/assets" "$out"

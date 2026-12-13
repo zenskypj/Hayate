@@ -1,6 +1,6 @@
 //! Immutable declaration work shared by calls to the same function AST.
 //!
-//! Plans deliberately contain no JavaScript values or environment IDs. A weak
+//! Plans retain no live JavaScript objects or environment IDs. A weak
 //! AST identity prevents the cache from keeping discarded functions alive.
 
 use std::{
@@ -17,7 +17,7 @@ use super::{
     ScopeId, Stmt, Value, parser,
 };
 
-const MAX_CACHED_FUNCTIONS: usize = 512;
+const MAX_CACHED_FUNCTIONS: usize = 2048;
 const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
@@ -33,6 +33,7 @@ struct CachedPlan {
 }
 
 pub(super) struct FunctionPlan {
+    pub(super) program: Option<super::bytecode::Program>,
     pub(super) parameter_names: Box<[String]>,
     pub(super) defaults: bool,
     pub(super) arguments_object: bool,
@@ -56,10 +57,9 @@ impl FunctionPlans {
     pub(super) fn prepare(&mut self, function: &Arc<Function>) -> Rc<FunctionPlan> {
         let key = Arc::as_ptr(function) as usize;
         if let Some(entry) = self.entries.get(&key)
-            && entry
-                .function
-                .upgrade()
-                .is_some_and(|cached| Arc::ptr_eq(&cached, function))
+            // A retained Weak keeps the allocation address unique, even
+            // after the final strong reference dies. The input Arc is live.
+            && std::ptr::eq(entry.function.as_ptr(), Arc::as_ptr(function))
         {
             return Rc::clone(&entry.plan);
         }
@@ -125,7 +125,7 @@ impl FunctionPlan {
         let mut variable_names = Vec::new();
         parser::collect_var_names(&function.body, &mut variable_names);
         let mut variable_set = HashSet::new();
-        let variables = variable_names
+        let variables: Box<[String]> = variable_names
             .into_iter()
             .filter(|name| variable_set.insert(*name))
             .map(str::to_owned)
@@ -152,6 +152,7 @@ impl FunctionPlan {
             }
         }
         Self {
+            program: super::bytecode::Program::compile(function, &variables),
             parameter_names,
             defaults,
             arguments_object,
@@ -165,6 +166,10 @@ impl FunctionPlan {
     // not a process-wide memory limit or an allocator-overhead measurement.
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
+            + self
+                .program
+                .as_ref()
+                .map_or(0, super::bytecode::Program::retained_bytes)
             + self.parameter_names.len() * size_of::<String>()
             + self
                 .parameter_names
