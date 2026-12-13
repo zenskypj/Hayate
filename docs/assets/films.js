@@ -20,8 +20,20 @@
       const url = new URL(location.href);
       if (button === buttons[1]) url.searchParams.set('film', 'studio');
       else url.searchParams.delete('film');
-      url.hash = 'movie';
+      url.hash = 'films';
       history.replaceState(history.state, '', url);
+    });
+  }
+  // Keep links to the previous Studio player working after moving it.
+  if (location.hash === '#movie' && new URLSearchParams(location.search).get('film') === 'studio') {
+    location.replace('#films');
+  }
+  const players = document.querySelectorAll('#movie video, #films video');
+  for (const video of players) {
+    video.addEventListener('play', () => {
+      for (const other of players) {
+        if (other !== video) other.pause();
+      }
     });
   }
   for (const chapters of document.querySelectorAll('.film-chapters')) {

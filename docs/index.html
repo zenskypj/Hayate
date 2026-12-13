@@ -7,7 +7,7 @@
   <meta name="description" content="Rust でつくる、独自エンジンのウェブブラウザー。Hayate Browser v0.3.0 Alpha を Windows と Linux でお試しください。">
   <meta name="theme-color" content="#a6e6ff">
   <link rel="icon" type="image/png" href="./assets/hayate-icon.png">
-  <link rel="stylesheet" href="./assets/site.css?v=030-films4">
+  <link rel="stylesheet" href="./assets/site.css?v=moon1">
   <link rel="alternate" hreflang="en" href="./en/">
   <script defer src="./assets/launch.js?v=030-films4"></script>
 </head>
@@ -46,58 +46,40 @@
 </div>
 <main>
   <section class="wrap" id="movie" aria-labelledby="movie-title">
-    <p class="eyebrow">ALPHA / FILMS</p>
-    <h2 id="movie-title">映像で見る Hayate Alpha</h2>
-    <div class="film-choice" role="group" aria-label="映像を選ぶ" hidden>
-      <button type="button" aria-pressed="true" aria-controls="film-pop">Pop · 2:04</button>
-      <button type="button" aria-pressed="false" aria-controls="film-studio">Studio · 2:00</button>
+    <p class="eyebrow">HAYATE / 0:46</p>
+    <h2 id="movie-title">月から、地球へ。</h2>
+    <p>ホームから Wikipedia へ。月の記事を読みながら AI に質問し、答えに出てきた「地球」の記事を開いてもらいます。</p>
+    <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-moon.jpg" aria-labelledby="movie-title">
+      <source src="./assets/hayate-moon.mp4" type="video/mp4">
+      <track kind="captions" src="./assets/hayate-moon.ja.vtt" srclang="ja" label="日本語">
+      <track kind="subtitles" src="./assets/hayate-moon.en.vtt" srclang="en" label="English">
+      <a href="./assets/hayate-moon.mp4">月から、地球へ。 (MP4)</a>
+    </video>
+    <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+      <button type="button" data-time="4">ホームから開く</button>
+      <button type="button" data-time="7.7">月を検索</button>
+      <button type="button" data-time="15.6">AI を開く</button>
+      <button type="button" data-time="19.5">記事について質問</button>
+      <button type="button" data-time="29">リンクを開いてもらう</button>
     </div>
-    <div id="film-pop">
-      <p>ソラと旅の支度をして、いざ信州へ。ところが、予約したホテルが見当たらない……？</p>
-      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-alpha.jpg" aria-label="Hayate Alpha / Pop">
-        <source src="./assets/hayate-alpha.mp4" type="video/mp4">
-        <track kind="subtitles" src="./assets/hayate-alpha.en.vtt" srclang="en" label="English">
-        <a href="./assets/hayate-alpha.mp4">Pop (MP4)</a>
-      </video>
-      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
-        <button type="button" data-time="4">初期設定</button>
-        <button type="button" data-time="20">速度比較</button>
-        <button type="button" data-time="36">記事の要約</button>
-        <button type="button" data-time="44">ホテル予約</button>
-        <button type="button" data-time="68">現地到着</button>
-        <button type="button" data-time="76">サポート</button>
-        <button type="button" data-time="94">入金確認</button>
-        <button type="button" data-time="104">着せ替え</button>
-      </div>
-      <div class="film-links">
-        <a href="./en/#movie" lang="en">English edition ↗</a>
-        <a href="./assets/hayate-alpha.mp4" download>動画を保存 (MP4)</a>
-        <a href="https://github.com/zenskypj/Hayate/blob/main/docs/benchmarks/alpha-desktop.md">速度比較の測定方法 ↗</a>
-      </div>
+    <div class="film-links">
+      <a href="./assets/hayate-moon.mp4" download>動画を保存 (MP4)</a>
+      <a href="#films">これまでの PV を見る ↓</a>
     </div>
-    <div id="film-studio">
-      <p>タブの位置も、画面の色も、自分好みに。ソラと一緒に、旅先の思わぬ出来事を乗り切ります。</p>
-      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-studio.jpg" aria-label="Hayate Alpha / Studio">
-        <source src="./assets/hayate-studio.mp4" type="video/mp4">
-        <track kind="subtitles" src="./assets/hayate-studio.en.vtt" srclang="en" label="English">
-        <a href="./assets/hayate-studio.mp4">Studio (MP4)</a>
-      </video>
-      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
-        <button type="button" data-time="8">初期設定</button>
-        <button type="button" data-time="20">着せ替え</button>
-        <button type="button" data-time="42">記事の要約</button>
-        <button type="button" data-time="55.6">ホテル予約</button>
-        <button type="button" data-time="79.6">現地到着</button>
-        <button type="button" data-time="87.6">サポート</button>
-        <button type="button" data-time="105.6">入金確認</button>
-      </div>
-      <div class="film-links">
-        <a href="./en/?film=studio#movie" lang="en">English edition ↗</a>
-        <a href="./assets/hayate-studio.mp4" download>動画を保存 (MP4)</a>
-      </div>
-    </div>
-    <p class="film-note">Hayate の実機画面で、デモ用サイトと事前に用意した AI の応答を使って撮影しました。ライブチャットは入力内容を共有する仕様です。予約の確定と口座の確認は本人が行います。</p>
-    <script src="./assets/films.js"></script>
+    <p class="film-note">1.50 秒は Linux での収録時に、読み込み表示から本文が出るまでを計測した 1 回の結果です。撮影用に設定したローカル AI を使用し、別テイクをつないで入力と待ち時間を短縮しています。</p>
+    <details class="film-note">
+      <summary>映像の出典とライセンス</summary>
+      <p>日本語版ウィキペディア各記事の執筆者による
+        <a href="https://ja.wikipedia.org/wiki/メインページ">メインページ</a> ·
+        <a href="https://ja.wikipedia.org/wiki/月">月</a> ·
+        <a href="https://ja.wikipedia.org/wiki/地球">地球</a>
+        (抜粋・拡大・合成, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).</p>
+      <p><a href="https://commons.wikimedia.org/wiki/File:Full_Moon_Luc_Viatour.jpg">Full Moon</a> © Luc Viatour
+        (トリミング・合成, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>) ·
+        <a href="https://commons.wikimedia.org/wiki/File:The_Blue_Marble_(remastered).jpg">The Blue Marble</a> (NASA / Apollo 17) ·
+        <a href="https://commons.wikimedia.org/wiki/File:2012遊子水荷浦の段畑1.jpg">遊子水荷浦の段畑</a> (osami) ·
+        <a href="https://commons.wikimedia.org/wiki/File:Raizō_Ichikawa_VIII_in_Junan-bō_Hangan.jpg">市川雷蔵</a>.</p>
+    </details>
   </section>
   <section class="wrap" id="news">
     <p class="eyebrow">MEET HAYATE</p>
@@ -204,6 +186,60 @@
         <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/architecture.md">エンジンの構造<span aria-hidden="true">↗</span></a></li>
     </ul>
     <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/README.md">ドキュメントの目次へ ↗</a>
+  </section>
+  <section class="wrap" id="films" aria-labelledby="films-title">
+    <p class="eyebrow">ALPHA / FILMS</p>
+    <h2 id="films-title">これまでの PV</h2>
+    <div class="film-choice" role="group" aria-label="映像を選ぶ" hidden>
+      <button type="button" aria-pressed="true" aria-controls="film-pop">Pop · 2:04</button>
+      <button type="button" aria-pressed="false" aria-controls="film-studio">Studio · 2:00</button>
+    </div>
+    <div id="film-pop">
+      <p>ソラと旅の支度をして、いざ信州へ。ところが、予約したホテルが見当たらない……？</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-alpha.jpg" aria-label="Hayate Alpha / Pop">
+        <source src="./assets/hayate-alpha.mp4" type="video/mp4">
+        <track kind="subtitles" src="./assets/hayate-alpha.en.vtt" srclang="en" label="English">
+        <a href="./assets/hayate-alpha.mp4">Pop (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+        <button type="button" data-time="4">初期設定</button>
+        <button type="button" data-time="20">速度比較</button>
+        <button type="button" data-time="36">記事の要約</button>
+        <button type="button" data-time="44">ホテル予約</button>
+        <button type="button" data-time="68">現地到着</button>
+        <button type="button" data-time="76">サポート</button>
+        <button type="button" data-time="94">入金確認</button>
+        <button type="button" data-time="104">着せ替え</button>
+      </div>
+      <div class="film-links">
+        <a href="./en/#films" lang="en">English edition ↗</a>
+        <a href="./assets/hayate-alpha.mp4" download>動画を保存 (MP4)</a>
+        <a href="https://github.com/zenskypj/Hayate/blob/main/docs/benchmarks/alpha-desktop.md">速度比較の測定方法 ↗</a>
+      </div>
+    </div>
+    <div id="film-studio">
+      <p>タブの位置も、画面の色も、自分好みに。ソラと一緒に、旅先の思わぬ出来事を乗り切ります。</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-studio.jpg" aria-label="Hayate Alpha / Studio">
+        <source src="./assets/hayate-studio.mp4" type="video/mp4">
+        <track kind="subtitles" src="./assets/hayate-studio.en.vtt" srclang="en" label="English">
+        <a href="./assets/hayate-studio.mp4">Studio (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+        <button type="button" data-time="8">初期設定</button>
+        <button type="button" data-time="20">着せ替え</button>
+        <button type="button" data-time="42">記事の要約</button>
+        <button type="button" data-time="55.6">ホテル予約</button>
+        <button type="button" data-time="79.6">現地到着</button>
+        <button type="button" data-time="87.6">サポート</button>
+        <button type="button" data-time="105.6">入金確認</button>
+      </div>
+      <div class="film-links">
+        <a href="./en/?film=studio#films" lang="en">English edition ↗</a>
+        <a href="./assets/hayate-studio.mp4" download>動画を保存 (MP4)</a>
+      </div>
+    </div>
+    <p class="film-note">Hayate の実機画面で、デモ用サイトと事前に用意した AI の応答を使って撮影しました。ライブチャットは入力内容を共有する仕様です。予約の確定と口座の確認は本人が行います。</p>
+    <script src="./assets/films.js?v=moon1"></script>
   </section>
 </main>
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>

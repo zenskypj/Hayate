@@ -385,7 +385,7 @@ html:not(.released) .after-launch, .released .before-launch, .released .countdow
 }
 
 #movie { padding-top: 2rem }
-#movie video {
+#movie video, #films video {
   display: block;
   width: min(100%, 900px);
   height: auto;
@@ -417,8 +417,8 @@ html:not(.released) .after-launch, .released .before-launch, .released .countdow
   background: var(--yellow);
   box-shadow: 0 3px var(--ink);
 }
-#movie #film-studio video { box-shadow: 0 14px 32px #101c4333 }
-#movie { max-width: 900px }
+#films #film-studio video { box-shadow: 0 14px 32px #101c4333 }
+#movie, #films { max-width: 900px }
 .film-chapters:not([hidden]), .film-links {
   justify-content: center;
   display: flex;
@@ -445,3 +445,4 @@ html:not(.released) .after-launch, .released .before-launch, .released .countdow
 }
 .film-links a { color: var(--blue); text-decoration: underline; text-underline-offset: .22em }
 .film-note { font-size: .83rem; line-height: 1.65; margin: .9rem 0 0; color: #495578 }
+.film-note summary { cursor: pointer; text-decoration: underline; text-underline-offset: .22em }
