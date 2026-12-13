@@ -1148,10 +1148,7 @@ impl Realm {
             "prototype".into(),
             properties::Attributes::data(false, false, false),
         );
-        self.objects[prototype.0].descriptors.insert(
-            "constructor".into(),
-            properties::Attributes::data(true, false, true),
-        );
+        self.objects[prototype.0].descriptors.constructor();
     }
 
     fn function_object(&mut self, closure: Closure) -> RuntimeResult<Value> {
@@ -1170,23 +1167,17 @@ impl Realm {
         }
         if constructor {
             let prototype = self.object(ObjectKind::Ordinary)?;
-            self.link_constructor(id, prototype);
-            // An ordinary function's prototype is writable, unlike the
-            // non-writable prototype of a built-in constructor.
-            self.objects[id.0].descriptors.insert(
-                "prototype".into(),
-                properties::Attributes::data(true, false, false),
-            );
+            self.objects[id.0].properties.insert("prototype".into(), Value::Object(prototype));
+            self.objects[prototype.0].properties.insert("constructor".into(), Value::Object(id));
+            self.objects[prototype.0].descriptors.constructor();
+            self.objects[id.0].descriptors.writable_prototype();
         } else if generator {
             let prototype = self.object(ObjectKind::Ordinary)?;
             self.objects[prototype.0].prototype = Some(self.sync_generator_prototype());
             self.objects[id.0]
                 .properties
                 .insert("prototype".into(), Value::Object(prototype));
-            self.objects[id.0].descriptors.insert(
-                "prototype".into(),
-                properties::Attributes::data(true, false, false),
-            );
+            self.objects[id.0].descriptors.writable_prototype();
         }
         Ok(Value::Object(id))
     }

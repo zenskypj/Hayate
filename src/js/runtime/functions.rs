@@ -1,6 +1,6 @@
 use super::{
     Closure, Error, ErrorKind, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
-    parser, properties::Attributes,
+    parser,
 };
 
 #[derive(Debug)]
@@ -47,10 +47,8 @@ impl Realm {
             ("length", Value::Number(length)),
         ] {
             object.properties.insert(key.into(), value);
-            object
-                .descriptors
-                .insert(key.into(), Attributes::data(false, false, true));
         }
+        object.descriptors.function_metadata();
     }
 
     pub(super) fn apply_function(

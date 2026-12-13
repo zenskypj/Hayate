@@ -2,20 +2,66 @@
 //! A B-tree leaf reserves space for eleven keys and accessor pairs. Delay
 //! that allocation until there is a second key, preserving sorted iteration.
 use super::{PropertyKey, properties::Attributes};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Clone, Debug, Default)]
 pub(super) enum Descriptors {
     #[default]
     Empty,
+    // Only fixed string keys and data flags are shared. No realm values
+    // or accessors can be captured by these process-wide templates.
+    Shared(&'static Descriptors),
     One(Box<(PropertyKey, Attributes)>),
     Many(Box<BTreeMap<PropertyKey, Attributes>>),
 }
 
 impl Descriptors {
+    fn template(keys: &[&str], writable: bool, configurable: bool) -> Self {
+        let mut result = Self::Empty;
+        for &key in keys {
+            result.insert(key.into(), Attributes::data(writable, false, configurable));
+        }
+        result
+    }
+
+    fn install(&mut self, template: &'static Self) {
+        if self.is_empty() {
+            *self = Self::Shared(template);
+        } else {
+            for (key, value) in template.iter() {
+                self.insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    pub(super) fn function_metadata(&mut self) {
+        static META: LazyLock<Descriptors> =
+            LazyLock::new(|| Descriptors::template(&["length", "name"], false, true));
+        self.install(&META);
+    }
+
+    pub(super) fn constructor(&mut self) {
+        static CTOR: LazyLock<Descriptors> =
+            LazyLock::new(|| Descriptors::template(&["constructor"], true, true));
+        self.install(&CTOR);
+    }
+
+    pub(super) fn writable_prototype(&mut self) {
+        static PROTO: LazyLock<Descriptors> =
+            LazyLock::new(|| Descriptors::template(&["prototype"], true, false));
+        self.install(&PROTO);
+    }
+
+    fn detach(&mut self) {
+        if let Self::Shared(template) = self {
+            *self = (**template).clone();
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Empty => 0,
+            Self::Shared(template) => template.len(),
             Self::One(_) => 1,
             Self::Many(map) => map.len(),
         }
@@ -32,6 +78,7 @@ impl Descriptors {
     pub(super) fn get(&self, key: &PropertyKey) -> Option<&Attributes> {
         match self {
             Self::One(pair) if pair.0 == *key => Some(&pair.1),
+            Self::Shared(template) => template.get(key),
             Self::Many(map) => map.get(key),
             _ => None,
         }
@@ -43,6 +90,10 @@ impl Descriptors {
 
     pub(super) fn insert(&mut self, key: PropertyKey, value: Attributes) -> Option<Attributes> {
         match self {
+            Self::Shared(_) => {
+                self.detach();
+                return self.insert(key, value);
+            }
             Self::Empty => *self = Self::One(Box::new((key, value))),
             Self::One(pair) if pair.0 == key => {
                 return Some(std::mem::replace(&mut pair.1, value));
@@ -66,6 +117,10 @@ impl Descriptors {
                 };
                 Some(old.1)
             }
+            Self::Shared(template) if template.contains_key(key) => {
+                self.detach();
+                self.remove(key)
+            }
             Self::Many(map) => map.remove(key),
             _ => None,
         }
@@ -73,6 +128,15 @@ impl Descriptors {
 
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&PropertyKey, &Attributes) -> bool) {
         match self {
+            Self::Shared(template) => {
+                // Run possibly stateful predicates once, including when
+                // the shared map must become private during filtering.
+                let mut owned = (**template).clone();
+                owned.retain(keep);
+                if owned.len() != template.len() {
+                    *self = owned;
+                }
+            }
             Self::One(pair) if !keep(&pair.0, &pair.1) => self.clear(),
             Self::Many(map) => map.retain(|key, value| keep(key, value)),
             _ => {}
@@ -80,12 +144,16 @@ impl Descriptors {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&PropertyKey, &Attributes)> {
-        let one = if let Self::One(pair) = self {
+        let map = match self {
+            Self::Shared(template) => *template,
+            other => other,
+        };
+        let one = if let Self::One(pair) = map {
             Some((&pair.0, &pair.1))
         } else {
             None
         };
-        let many = if let Self::Many(map) = self {
+        let many = if let Self::Many(map) = map {
             Some(map.iter())
         } else {
             None
@@ -124,4 +192,29 @@ fn singleton_replacement_promotion_and_removal_keep_key_order() {
     assert_eq!(map.len(), 1);
     map.clear();
     assert!(map.is_empty());
+}
+
+#[test]
+fn shared_data_flags_detach_before_mutation() {
+    let mut first = Descriptors::default();
+    first.function_metadata();
+    let second = first.clone();
+    let name = PropertyKey::from("name");
+    let length = PropertyKey::from("length");
+    first.remove(&name);
+    first.insert(length.clone(), Attributes::data(true, true, false));
+    assert!(!first.contains_key(&name));
+    assert!(second.contains_key(&name));
+    assert!(!second.get(&length).unwrap().enumerable);
+    let mut filtered = second.clone();
+    filtered.retain(|key, _| key == &name);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(second.len(), 2);
+    let mut proto = Descriptors::default();
+    proto.constructor();
+    let copy = proto.clone();
+    proto.clear();
+    assert_eq!(copy.len(), 1);
+    proto.writable_prototype();
+    assert!(!proto.get(&"prototype".into()).unwrap().configurable);
 }
