@@ -206,7 +206,7 @@ footer a:hover { color: var(--yellow) }
   }
 }
 
-/* Alpha launch */
+/* Features */
 .category { color: #254586; font-size: .8rem; font-weight: 900; letter-spacing: .14em }
 .features { align-items: start }
 .features li { min-height: 100% }
@@ -215,173 +215,11 @@ footer a:hover { color: var(--yellow) }
 .features summary { margin-top: 1rem; cursor: pointer; font-size: .94rem; font-weight: 800 }
 .features summary:hover { text-decoration: underline }
 .features details p { font-size: .94rem }
-html:not(.released) .after-launch, .released .before-launch, .released .countdown-link,
-.released:not(.unlocking) .seal { display: none }
-.countdown-link { gap: .5rem; font-size: 1.03rem; padding-inline: 1.3rem }
-#hero-time { font: bold 1.12em/1.3 monospace; font-variant-numeric: tabular-nums }
-#announcement { font-weight: 800; color: var(--blue) }
-.vault { position: relative; isolation: isolate }
-.seal {
-  position: absolute;
-  inset: -1.4rem -2.4%;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  overflow: hidden;
-}
-.chain {
-  position: absolute;
-  width: 106%;
-  height: 34px;
-  background: url(chain.svg) repeat-x center;
-  filter: drop-shadow(0 4px 1px #18255850);
-}
-.chain.left { transform: rotate(6deg) }
-.chain.right { transform: rotate(-6deg) }
-.clock {
-  position: relative;
-  text-align: center;
-  border: 3px solid #10172f;
-  padding: .5rem 1.1rem 1rem;
-  border-radius: 1.15rem;
-  background:
-    radial-gradient(circle at 10px 10px, #9cafc6 2px, #141928 3px, transparent 4px),
-    radial-gradient(circle at calc(100% - 10px) 10px, #9cafc6 2px, #141928 3px, transparent 4px),
-    linear-gradient(#3a4865, #1f2840);
-  box-shadow: inset 0 3px #6b7c97, 0 6px #10172f, 0 11px 12px #18255848;
-}
-.indicator {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .55rem;
-  color: #ffe06a;
-  font-size: .75rem;
-  font-weight: 900;
-  letter-spacing: .15em;
-  margin-bottom: .45rem;
-}
-.indicator i { width: 8px; height: 8px; background: #ff644e; border-radius: 50%; box-shadow: 0 0 8px #ff644e }
-#remaining {
-  display: block;
-  padding: .12em .3em;
-  background: repeating-linear-gradient(#ffffff08 0 1px, transparent 1px 4px), #120e19;
-  color: #ff705d;
-  font: bold clamp(2.1rem, 4vw, 3.5rem)/1.2 "Consolas", "DejaVu Sans Mono", monospace;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .04em;
-  border-radius: .15em;
-  box-shadow: inset 0 3px 6px black, 0 1px #8296bc;
-  text-shadow: 0 0 12px #ff3d32b3;
-}
-.vault [aria-disabled] { opacity: .48; pointer-events: none; user-select: none }
-.fallback { border-top: 2px dashed #93bad4; padding-top: 1.5rem; margin-top: 3rem }
-.fallback h3 { font-size: 1.55rem }
-.fallback h3 span { display: inline-block; background: var(--yellow); border-radius: 1.5rem; padding: 0 .65em }
-.previous { margin: 1.5rem 0 2rem }
-@media(max-width: 960px) {
-  .countdown-link { font-size: .91rem; padding-inline: .9rem }
-}
 @media(max-width: 780px) {
-  .vault .packages { margin-block: 2rem }
-  .chain.left { transform: rotate(14deg) }
-  .chain.right { transform: rotate(-14deg) }
-  .chain { width: 120%; height: 26px; background-size: 52px 26px }
-  .clock { padding: .4rem .65rem .65rem }
+  .packages { margin-block: 2rem }
   .features .category { clear: none }
   .features h3 { margin: 0 0 .6rem }
-  .countdown-link + .cta + .more { font-size: .83rem }
-}
-@media(prefers-reduced-motion: no-preference) {
-  .unlocking .chain { animation: release-chain .78s ease-in both }
-  .unlocking .chain.right { animation-name: release-other }
-  .unlocking .clock { animation: release-clock .52s ease-in both }
-  @keyframes release-chain { to { transform: translate(-20%, 180px) rotate(-18deg); opacity: 0 } }
-  @keyframes release-other { to { transform: translate(20%, 180px) rotate(18deg); opacity: 0 } }
-  @keyframes release-clock { 40% { transform: scale(1.08) } to { transform: scale(.7); opacity: 0 } }
-}
-@media(prefers-reduced-motion: reduce) {
-  .released .seal { display: none }
-}
-
-/* A single comic-book burst, anchored to the countdown. */
-#download { overflow: clip }
-.finale {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  display: grid;
-  place-items: center;
-  container-type: inline-size;
-}
-.finale > * { position: absolute }
-.burst {
-  width: min(132%, 820px);
-  aspect-ratio: 1.9;
-  background: radial-gradient(ellipse, #fffbd5 18%, #ffe840 44%, #ff813e 65%, #ff3976 75%);
-  clip-path: polygon(0 45%,24% 39%,9% 15%,35% 31%,28% 1%,46% 26%,54% 0,57% 27%,80% 4%,70% 32%,99% 19%,78% 44%,100% 55%,73% 59%,95% 88%,63% 70%,68% 99%,50% 76%,30% 100%,37% 69%,6% 92%,24% 62%);
-  animation: bang .78s .08s both;
-}
-.puff {
-  width: clamp(84px, 18cqw, 162px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: radial-gradient(circle at 43% 26%, white 18%, #e3edff 57%, #9eb2e4 77%);
-  animation: roll 1.95s var(--delay) both;
-}
-.spark {
-  width: clamp(14px, 3cqw, 32px);
-  aspect-ratio: 1;
-  clip-path: polygon(50% 0,64% 35%,100% 50%,64% 65%,50% 100%,36% 65%,0 50%,36% 35%);
-  animation: scatter 1.6s var(--delay) both;
-}
-.finale strong {
-  color: #fff;
-  font: 1000 clamp(44px, 12cqw, 120px)/1 system-ui, sans-serif;
-  letter-spacing: -.05em;
-  background: #2854ff;
-  border: .045em solid #13204b;
-  border-radius: .23em;
-  padding: .06em .24em .15em;
-  box-shadow: 0 .07em #13204b, .08em .12em #ff508c;
-  animation: debut 2.25s .55s both;
-}
-.finale small {
-  position: absolute;
-  right: -.7em;
-  top: -.85em;
-  background: #ffe754;
-  color: #13204b;
-  border: .14em solid;
-  border-radius: 1em;
-  padding: .22em .65em;
-  font-size: .26em;
-  letter-spacing: .1em;
-  transform: rotate(12deg);
-}
-@keyframes bang {
-  from { transform: scale(0) }
-  28% { transform: scale(1.12) }
-  to { transform: scale(1.32); opacity: 0 }
-}
-@keyframes roll {
-  from { transform: scale(0); opacity: 0 }
-  25% { transform: translate(calc(var(--x)*.4),calc(var(--y)*.5)) scale(1.2); opacity: 1 }
-  52% { opacity: .95 }
-  to { transform: translate(var(--x),calc(var(--y) - 82px)) scale(1.55); opacity: 0 }
-}
-@keyframes scatter {
-  from { transform: scale(0) }
-  35% { transform: translate(var(--x),var(--y)) rotate(90deg) }
-  to { transform: translate(calc(var(--x)*1.15),calc(var(--y) + 85px)) rotate(210deg) scale(.35); opacity: 0 }
-}
-@keyframes debut {
-  from { transform: scale(.38) rotate(-14deg); opacity: 0 }
-  23% { transform: scale(1.09) rotate(-4deg); opacity: 1 }
-  34%, 78% { transform: scale(1) rotate(-6deg); opacity: 1 }
-  to { transform: translateY(-65px) scale(.95) rotate(-4deg); opacity: 0 }
+  .cta + .more { font-size: .83rem }
 }
 
 #movie { padding-top: 2rem }
