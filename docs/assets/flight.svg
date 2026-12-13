@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 540" fill="none">
+  <defs>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff079"/><stop offset="1" stop-color="#ffbf47"/>
+    </linearGradient>
+    <linearGradient id="wing" x2=".6" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d5eeff"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".3" y2="1">
+      <stop stop-color="#4385ff"/><stop offset="1" stop-color="#2851d8"/>
+    </linearGradient>
+    <path id="spark" d="M0-23Q3-3 19 0Q3 3 0 23Q-3 3-19 0Q-3-3 0-23Z"/>
+    <path id="cloud" d="M0 50Q2 28 24 29C33-8 84-12 97 22Q125 15 132 38Q153 35 158 50Z"/>
+    <g id="bird">
+      <path fill="url(#wing)" d="M0 0 214 127 113 158Z"/>
+      <path fill="#659aff" d="M113 158 214 127 14 265Z"/>
+      <path fill="#2149b9" d="M214 127 164 227 14 265Z"/>
+      <path fill="url(#blue)" d="M214 127 269 221 118 326Z"/>
+      <path fill="#a9c8ff" d="M214 127 241 176 118 326Z"/>
+      <path fill="#fdfefe" d="M214 127 293 42 337 122 269 221Z"/>
+      <path fill="#d8ecff" d="M293 42 396 78 337 122Z"/>
+      <path fill="#fff" d="M0 0 214 127 189 135Z" opacity=".85"/>
+    </g>
+  </defs>
+  <circle cx="381" cy="243" r="191" fill="url(#sun)"/>
+  <g stroke="#fff" stroke-width="3" stroke-dasharray="7 10" stroke-linecap="round">
+    <path d="M-15 456C83 472 176 354 113 339C41 322 51 514 294 298"/>
+    <path d="M466 432Q590 408 625 318"/>
+  </g>
+  <g fill="white">
+    <use href="#cloud" transform="translate(20 161) scale(.83)"/>
+    <use href="#cloud" transform="translate(438 272) scale(1.38)"/>
+    <use href="#cloud" transform="translate(297 407) scale(.72)"/>
+    <use href="#spark" transform="translate(273 46) scale(.72)"/>
+    <use href="#spark" transform="translate(598 199) scale(1.25)"/>
+    <use href="#spark" transform="translate(425 399) scale(.68)"/>
+    <use href="#spark" transform="translate(55 292) scale(.55)"/>
+  </g>
+  <g stroke-linecap="round">
+    <path stroke="#fff" stroke-width="7" d="m71 265 96-27m-32 38 71-20m243 103 89-23"/>
+    <path stroke="#2681de" stroke-width="4" d="m101 305 52-15m389 54 48-13M112 102l47 31"/>
+    <path stroke="#ff6858" stroke-width="9" d="m83 130-11-17m245 366 10 18M606 96l16-13"/>
+    <path stroke="#2054d8" stroke-width="8" d="m209 39 8 19m371 366 13 14M35 367l-13 8"/>
+  </g>
+  <g fill="#ffcf37">
+    <use href="#spark" transform="translate(174 418) scale(1.05)"/>
+    <use href="#spark" transform="translate(537 49) scale(.81)"/>
+    <circle cx="42" cy="204" r="7"/>
+  </g>
+  <use href="#bird" transform="translate(507 397) rotate(-11) scale(.21)"/>
+  <use href="#bird" transform="translate(147 104) rotate(-6) scale(1.08)"/>
+</svg>
