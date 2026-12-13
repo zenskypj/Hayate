@@ -8,6 +8,38 @@
   let timer;
   let counting = false;
 
+  function celebrate() {
+    if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+    const stage = document.createElement('div');
+    stage.className = 'finale';
+    stage.setAttribute('aria-hidden', 'true');
+    function add(kind, tag = 'i') {
+      const part = document.createElement(tag);
+      part.className = kind;
+      stage.append(part);
+      return part;
+    }
+    add('burst');
+    const colors = ['#ff427d', '#ffaf00', '#1349ff', '#00baa8'];
+    for (let i = 0; i < 36; i++) {
+      const smoke = i < 16;
+      const angle = i * 2.4;
+      const part = add(smoke ? 'puff' : 'spark');
+      const radius = (smoke ? 22 : 32) + i % 5 * 4;
+      part.style.setProperty('--x', Math.cos(angle) * radius + 'cqw');
+      part.style.setProperty('--y', Math.sin(angle) * radius * 4 + 'px');
+      part.style.setProperty('--delay', (smoke ? 210 : 100) + i % 5 * 48 + 'ms');
+      if (!smoke) part.style.background = colors[i % colors.length];
+    }
+    const title = add('version', 'strong');
+    title.textContent = 'v0.3.0';
+    const alpha = document.createElement('small');
+    alpha.textContent = 'ALPHA';
+    title.append(alpha);
+    lock.after(stage);
+    setTimeout(() => stage.remove(), 2900);
+  }
+
   function update() {
     clearTimeout(timer);
     const ms = deadline - Date.now();
@@ -27,6 +59,7 @@
           lock.hidden = true;
           root.classList.remove('unlocking');
         }, 850);
+        celebrate();
       } else {
         lock.hidden = true;
       }
