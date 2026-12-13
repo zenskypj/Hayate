@@ -7,9 +7,9 @@
   <meta name="description" content="Rust でつくる、独自エンジンのウェブブラウザー。Hayate Browser v0.3.0 Alpha を Windows と Linux でお試しください。">
   <meta name="theme-color" content="#a6e6ff">
   <link rel="icon" type="image/png" href="./assets/hayate-icon.png">
-  <link rel="stylesheet" href="./assets/site.css?v=030-count">
+  <link rel="stylesheet" href="./assets/site.css?v=030-films4">
   <link rel="alternate" hreflang="en" href="./en/">
-  <script defer src="./assets/launch.js?v=030-count"></script>
+  <script defer src="./assets/launch.js?v=030-films4"></script>
 </head>
 <body>
 <a class="skip" href="#main">本文へ</a>
@@ -38,13 +38,67 @@
           解禁まで <span id="hero-time">--:--:--</span>
         </a>
         <a class="cta after-launch" href="#download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Alpha 版を試す</a>
-        <a class="more" href="#news">3 つの特長 <span aria-hidden="true">↓</span></a>
+        <a class="more" href="#movie"><span aria-hidden="true">▶</span> PV を見る</a>
       </div>
     </div>
     <img class="flight" src="./assets/flight.svg" width="660" height="540" alt="">
   </div>
 </div>
 <main>
+  <section class="wrap" id="movie" aria-labelledby="movie-title">
+    <p class="eyebrow">ALPHA / FILMS</p>
+    <h2 id="movie-title">映像で見る Hayate Alpha</h2>
+    <div class="film-choice" role="group" aria-label="映像を選ぶ" hidden>
+      <button type="button" aria-pressed="true" aria-controls="film-pop">Pop · 2:04</button>
+      <button type="button" aria-pressed="false" aria-controls="film-studio">Studio · 2:00</button>
+    </div>
+    <div id="film-pop">
+      <p>ソラと旅の支度をして、いざ信州へ。ところが、予約したホテルが見当たらない……？</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-alpha.jpg" aria-label="Hayate Alpha / Pop">
+        <source src="./assets/hayate-alpha.mp4" type="video/mp4">
+        <track kind="subtitles" src="./assets/hayate-alpha.en.vtt" srclang="en" label="English">
+        <a href="./assets/hayate-alpha.mp4">Pop (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+        <button type="button" data-time="4">初期設定</button>
+        <button type="button" data-time="20">速度比較</button>
+        <button type="button" data-time="36">記事の要約</button>
+        <button type="button" data-time="44">ホテル予約</button>
+        <button type="button" data-time="68">現地到着</button>
+        <button type="button" data-time="76">サポート</button>
+        <button type="button" data-time="94">入金確認</button>
+        <button type="button" data-time="104">着せ替え</button>
+      </div>
+      <div class="film-links">
+        <a href="./en/#movie" lang="en">English edition ↗</a>
+        <a href="./assets/hayate-alpha.mp4" download>動画を保存 (MP4)</a>
+        <a href="https://github.com/zenskypj/Hayate/blob/main/docs/benchmarks/alpha-desktop.md">速度比較の測定方法 ↗</a>
+      </div>
+    </div>
+    <div id="film-studio">
+      <p>タブの位置も、画面の色も、自分好みに。ソラと一緒に、旅先の思わぬ出来事を乗り切ります。</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="./assets/hayate-studio.jpg" aria-label="Hayate Alpha / Studio">
+        <source src="./assets/hayate-studio.mp4" type="video/mp4">
+        <track kind="subtitles" src="./assets/hayate-studio.en.vtt" srclang="en" label="English">
+        <a href="./assets/hayate-studio.mp4">Studio (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+        <button type="button" data-time="8">初期設定</button>
+        <button type="button" data-time="20">着せ替え</button>
+        <button type="button" data-time="42">記事の要約</button>
+        <button type="button" data-time="55.6">ホテル予約</button>
+        <button type="button" data-time="79.6">現地到着</button>
+        <button type="button" data-time="87.6">サポート</button>
+        <button type="button" data-time="105.6">入金確認</button>
+      </div>
+      <div class="film-links">
+        <a href="./en/?film=studio#movie" lang="en">English edition ↗</a>
+        <a href="./assets/hayate-studio.mp4" download>動画を保存 (MP4)</a>
+      </div>
+    </div>
+    <p class="film-note">Hayate の実機画面で、デモ用サイトと事前に用意した AI の応答を使って撮影しました。ライブチャットは入力内容を共有する仕様です。予約の確定と口座の確認は本人が行います。</p>
+    <script src="./assets/films.js"></script>
+  </section>
   <section class="wrap" id="news">
     <p class="eyebrow">MEET HAYATE</p>
     <h2>Hayate の 3 つの特長</h2>

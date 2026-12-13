@@ -383,3 +383,65 @@ html:not(.released) .after-launch, .released .before-launch, .released .countdow
   34%, 78% { transform: scale(1) rotate(-6deg); opacity: 1 }
   to { transform: translateY(-65px) scale(.95) rotate(-4deg); opacity: 0 }
 }
+
+#movie { padding-top: 2rem }
+#movie video {
+  display: block;
+  width: min(100%, 900px);
+  height: auto;
+  margin: 1.6rem auto 1.8rem;
+  background: var(--ink);
+  border: 3px solid var(--ink);
+  border-radius: clamp(.75rem, 2vw, 1.5rem);
+  box-shadow: 5px 6px var(--ink), 10px 11px var(--yellow);
+}
+.film-choice:not([hidden]) {
+  justify-content: center;
+  display: flex;
+  gap: .65rem;
+  flex-wrap: wrap;
+  margin-block: 1rem;
+}
+.film-choice button {
+  cursor: pointer;
+  border-radius: 2rem;
+  border: 2px solid var(--ink);
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-size: clamp(.85rem, 2.5vw, 1rem);
+  font-weight: 800;
+  padding: .6rem .9rem;
+}
+.film-choice button[aria-pressed="true"] {
+  background: var(--yellow);
+  box-shadow: 0 3px var(--ink);
+}
+#movie #film-studio video { box-shadow: 0 14px 32px #101c4333 }
+#movie { max-width: 900px }
+.film-chapters:not([hidden]), .film-links {
+  justify-content: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  align-items: center;
+}
+.film-chapters button {
+  font: inherit;
+  font-size: .87rem;
+  font-weight: 700;
+  color: var(--ink);
+  border: 1px solid #8d9dbe;
+  border-radius: .7rem;
+  background: #fff;
+  padding: .35rem .7rem;
+  cursor: pointer;
+}
+.film-chapters button:hover, .film-choice button:hover { background: #fff0aa }
+.film-links {
+  font-size: .88rem;
+  column-gap: 1.4rem;
+  margin-top: 1.25rem;
+}
+.film-links a { color: var(--blue); text-decoration: underline; text-underline-offset: .22em }
+.film-note { font-size: .83rem; line-height: 1.65; margin: .9rem 0 0; color: #495578 }

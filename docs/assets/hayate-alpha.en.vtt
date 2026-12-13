@@ -1,0 +1,132 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:03.760
+Hayate Alpha. A fresh breeze on the web.
+
+00:00:04.200 --> 00:00:06.750
+Welcome to Hayate. Choose a guide.
+
+00:00:06.980 --> 00:00:09.020
+Preview light and dark modes.
+
+00:00:09.200 --> 00:00:11.790
+Pick a font and set the zoom level.
+
+00:00:11.990 --> 00:00:14.840
+Choose tabs, search and AI.
+
+00:00:15.000 --> 00:00:15.870
+All set!
+
+00:00:16.200 --> 00:00:19.830
+Smoother motion in a browser built with Rust.
+
+00:00:20.300 --> 00:00:25.680 line:4%
+In four seconds, the dot changed position
+111 times in v0.2.0 and 234 in v0.3.0.
+
+00:00:26.200 --> 00:00:29.840 line:4%
+Loading a test page with four delayed scripts.
+
+00:00:29.900 --> 00:00:31.790 line:4%
+1.13 s → 0.58 s in one desktop test.
+
+00:00:32.350 --> 00:00:35.750
+Choose a provider to summarize
+or translate the page in the AI sidebar.
+
+00:00:36.340 --> 00:00:37.560
+Select Task.
+
+00:00:37.600 --> 00:00:39.900
+“Summarize this page.”
+
+00:00:40.000 --> 00:00:41.540
+Reading the page…
+
+00:00:41.670 --> 00:00:43.820
+“A coastal train ride, then a lighthouse walk.”
+
+00:00:44.150 --> 00:00:46.840
+Hotel New Sawabe, near Kokusai Shinshu Gakuin University.
+
+00:00:47.100 --> 00:00:50.780
+Allow tab actions and page content.
+
+00:00:51.050 --> 00:00:53.900
+“Book one night for one guest on January 16.”
+
+00:00:54.100 --> 00:00:57.800
+Allow Sora to enter the check-in date just once.
+
+00:00:58.100 --> 00:01:01.800
+Hayate hands the tab back to you
+for the final confirmation.
+
+00:01:02.080 --> 00:01:04.850
+Check the date and prepay ¥12,800.
+
+00:01:05.100 --> 00:01:07.780
+Booking confirmed. Off to Shinshu!
+
+00:01:08.240 --> 00:01:10.350
+You have arrived at your destination.
+
+00:01:10.480 --> 00:01:12.800
+Mountains and fields.
+
+00:01:12.880 --> 00:01:15.750
+Where’s the hotel?
+
+00:01:16.050 --> 00:01:18.580
+“Sora, ask Sumitabi for a refund.
+There’s no hotel here.”
+
+00:01:18.720 --> 00:01:21.030
+Allow live chat input for this session.
+
+00:01:21.100 --> 00:01:22.560
+Sora requests a refund.
+
+00:01:22.610 --> 00:01:25.150
+Support: “What’s the booking number
+and hotel name?”
+
+00:01:25.300 --> 00:01:28.160
+Sora: “SN-0116-28, Hotel New Sawabe.”
+
+00:01:28.340 --> 00:01:31.040
+Support: “The address was wrong.
+We’ll refund the full amount.”
+
+00:01:31.170 --> 00:01:33.830
+“¥12,800 has been returned to your account.”
+
+00:01:34.150 --> 00:01:36.050
+The next day, you open your bank statement.
+
+00:01:36.150 --> 00:01:39.750
+Sumitabi refund received: +¥12,800.
+
+00:01:40.230 --> 00:01:43.750
+Even offline, manage tabs with
+Japanese commands processed on your device.
+
+00:01:44.140 --> 00:01:47.450
+In Settings, select Dark and Classic.
+
+00:01:47.530 --> 00:01:50.390
+Save your changes. Open Tabs and bookmarks.
+
+00:01:50.480 --> 00:01:53.330
+Move the tab bar from the top to the left,
+then try it on the right.
+
+00:01:53.500 --> 00:01:55.850
+Back to light mode, with tabs on the right.
+
+00:01:56.300 --> 00:01:59.800
+Change the tabs and colors to suit you.
+
+00:02:00.300 --> 00:02:03.800 line:4%
+Hayate Alpha for Windows and Linux

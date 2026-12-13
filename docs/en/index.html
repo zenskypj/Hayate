@@ -7,9 +7,9 @@
   <meta name="description" content="Try Hayate Browser v0.3.0 Alpha for Windows and Linux, built around an independent web engine written in Rust.">
   <meta name="theme-color" content="#a6e6ff">
   <link rel="icon" type="image/png" href="../assets/hayate-icon.png">
-  <link rel="stylesheet" href="../assets/site.css?v=030-count">
+  <link rel="stylesheet" href="../assets/site.css?v=030-films4">
   <link rel="alternate" hreflang="ja" href="../">
-  <script defer src="../assets/launch.js?v=030-count"></script>
+  <script defer src="../assets/launch.js?v=030-films4"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -38,13 +38,67 @@
           Unlocks in <span id="hero-time">--:--:--</span>
         </a>
         <a class="cta after-launch" href="#download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Get the Alpha</a>
-        <a class="more" href="#news">Explore features <span aria-hidden="true">↓</span></a>
+        <a class="more" href="#movie"><span aria-hidden="true">▶</span> Watch the films</a>
       </div>
     </div>
     <img class="flight" src="../assets/flight.svg" width="660" height="540" alt="">
   </div>
 </div>
 <main>
+  <section class="wrap" id="movie" aria-labelledby="movie-title">
+    <p class="eyebrow">ALPHA / FILMS</p>
+    <h2 id="movie-title">Hayate Alpha in two films</h2>
+    <div class="film-choice" role="group" aria-label="Select a film" hidden>
+      <button type="button" aria-pressed="true" aria-controls="film-pop">Pop · 2:04</button>
+      <button type="button" aria-pressed="false" aria-controls="film-studio">Studio · 2:00</button>
+    </div>
+    <div id="film-pop">
+      <p>Join Sora on a trip to Shinshu. There’s just one problem. Where’s the hotel?</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="../assets/hayate-alpha.en.jpg" aria-label="Hayate Alpha / Pop">
+        <source src="../assets/hayate-alpha.en.mp4" type="video/mp4">
+        <track kind="subtitles" src="../assets/hayate-alpha.en.vtt" srclang="en" label="English">
+        <a href="../assets/hayate-alpha.en.mp4">Pop (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="Play from a scene" hidden>
+        <button type="button" data-time="4">Setup</button>
+        <button type="button" data-time="20">Speed tests</button>
+        <button type="button" data-time="36">Summary</button>
+        <button type="button" data-time="44">Booking</button>
+        <button type="button" data-time="68">Arrival</button>
+        <button type="button" data-time="76">Support</button>
+        <button type="button" data-time="94">Refund</button>
+        <button type="button" data-time="104">Appearance</button>
+      </div>
+      <div class="film-links">
+        <a href="../#movie" lang="ja">日本語版 ↗</a>
+        <a href="../assets/hayate-alpha.en.mp4" download>Download film (MP4)</a>
+        <a href="https://github.com/zenskypj/Hayate/blob/main/docs/benchmarks/alpha-desktop.md">Benchmark details ↗</a>
+      </div>
+    </div>
+    <div id="film-studio">
+      <p>Change the colors, move the tabs and see how Sora helps when a trip takes an unexpected turn.</p>
+      <video controls playsinline preload="none" width="1920" height="1080" poster="../assets/hayate-studio.en.jpg" aria-label="Hayate Alpha / Studio">
+        <source src="../assets/hayate-studio.en.mp4" type="video/mp4">
+        <track kind="subtitles" src="../assets/hayate-studio.en.vtt" srclang="en" label="English">
+        <a href="../assets/hayate-studio.en.mp4">Studio (MP4)</a>
+      </video>
+      <div class="film-chapters" role="group" aria-label="Play from a scene" hidden>
+        <button type="button" data-time="8">Setup</button>
+        <button type="button" data-time="20">Appearance</button>
+        <button type="button" data-time="42">Summary</button>
+        <button type="button" data-time="55.6">Booking</button>
+        <button type="button" data-time="79.6">Arrival</button>
+        <button type="button" data-time="87.6">Support</button>
+        <button type="button" data-time="105.6">Refund</button>
+      </div>
+      <div class="film-links">
+        <a href="../?film=studio#movie" lang="ja">日本語版 ↗</a>
+        <a href="../assets/hayate-studio.en.mp4" download>Download film (MP4)</a>
+      </div>
+    </div>
+    <p class="film-note">Filmed in Hayate with Japanese controls, demo sites and scripted AI responses. The chat shares live input. You confirm the booking and check your own bank statement.</p>
+    <script src="../assets/films.js"></script>
+  </section>
   <section class="wrap" id="news">
     <p class="eyebrow">MEET HAYATE</p>
     <h2>Three reasons to try Hayate</h2>
