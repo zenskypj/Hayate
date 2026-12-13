@@ -1752,6 +1752,10 @@ impl ScriptPage {
         self.realm.collect_garbage();
     }
 
+    pub(crate) fn trim_idle_heap(&mut self) {
+        self.realm.trim_idle_heap();
+    }
+
     pub fn live_objects(&self) -> usize {
         self.realm.live_objects()
     }

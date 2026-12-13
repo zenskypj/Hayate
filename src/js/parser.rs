@@ -926,6 +926,7 @@ impl<'a> Parser<'a> {
             }
             bindings.push(Declarator { pattern, init });
             if !self.eat(",") {
+                bindings.shrink_to_fit();
                 return Ok(bindings);
             }
         }
@@ -1556,6 +1557,7 @@ impl<'a> Parser<'a> {
         if self.strict {
             self.check_strict_parameters(&parameters, rest.as_ref())?;
         }
+        parameters.shrink_to_fit();
         Ok((parameters, rest))
     }
 
@@ -2315,6 +2317,9 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(")")?;
+        // These lists stay alive with the function AST. Small calls otherwise
+        // retain spare slots for several full expressions each.
+        arguments.shrink_to_fit();
         Ok(arguments)
     }
 
@@ -2331,6 +2336,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("]")?;
+        entries.shrink_to_fit();
         Ok(Expr::Array(entries))
     }
 
@@ -2438,6 +2444,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("}")?;
+        entries.shrink_to_fit();
         Ok(Expr::Object(entries))
     }
 

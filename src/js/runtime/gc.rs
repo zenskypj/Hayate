@@ -197,6 +197,34 @@ impl Realm {
         self.sweep(mark);
     }
 
+    // At a quiet task boundary the parser's peak capacity is usually no
+    // longer needed. Only remove a dead suffix, never renumber a live slot.
+    pub(super) fn trim_idle_heap(&mut self) {
+        if self.installing || self.call_depth != 0 {
+            return;
+        }
+        self.collect_garbage();
+        if let Some(last) = self.objects.iter().rposition(|o| !matches!(o.kind, ObjectKind::Dead)) {
+            self.objects.truncate(last + 1);
+            self.free_objects.retain(|id| id.0 <= last);
+        }
+        // Empty live closures can have no bindings. Only the free list
+        // establishes which scope indices are safe to remove.
+        let mut dead = vec![false; self.scopes.len()];
+        for &index in &self.free_scopes {
+            dead[index] = true;
+            self.scopes[index].bindings = Default::default();
+        }
+        if let Some(last) = dead.iter().rposition(|&free| !free) {
+            self.scopes.truncate(last + 1);
+            self.free_scopes.retain(|&id| id <= last);
+        }
+        self.objects.shrink_to_fit();
+        self.scopes.shrink_to_fit();
+        self.free_objects.shrink_to_fit();
+        self.free_scopes.shrink_to_fit();
+    }
+
     /// Collects when the allocation count has reached the next collection
     /// threshold. Called at the end of a microtask checkpoint.
     pub(super) fn maybe_collect(&mut self) {
@@ -306,11 +334,11 @@ impl Realm {
         if let Some(prototype) = object.prototype {
             mark.object(prototype);
         }
-        for (key, value) in &object.properties {
+        for (key, value) in object.properties.iter() {
             mark.property_key(key);
             mark.value(value);
         }
-        for (key, attributes) in &object.descriptors {
+        for (key, attributes) in object.descriptors.iter() {
             mark.property_key(key);
             if let AttributeKind::Accessor { get, set } = &attributes.kind {
                 mark.value(get);
@@ -683,4 +711,24 @@ impl Native {
             _ => {}
         }
     }
+}
+
+#[test]
+fn idle_trim_keeps_live_closures_accessors_and_regexp_state() {
+    let mut realm = Realm::default();
+    realm.evaluate(r#"
+        var obj = { get answer() { return 42 } };
+        var read = (function(x) { return function() { return x.answer; } })(obj);
+        var re = /a/g;
+        re.exec("aa");
+        for (var i = 0; i < 1000; i++) { ({ unused: i }); }
+    "#).unwrap();
+    let before = realm.objects.len();
+    realm.trim_idle_heap();
+    assert!(realm.objects.len() < before);
+    assert!(realm.free_scopes.iter().all(|&i| i < realm.scopes.len()));
+    assert!(realm.free_objects.iter().all(|i| i.0 < realm.objects.len()));
+    assert_eq!(realm.evaluate("read() === 42 && re.exec('aa').index === 1").unwrap(), Value::Boolean(true));
+    realm.trim_idle_heap();
+    assert_eq!(realm.evaluate("new Array(16).length + read()").unwrap(), Value::Number(58.0));
 }

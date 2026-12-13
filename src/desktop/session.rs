@@ -45,6 +45,7 @@ impl Drop for RtcFramePermit {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Command {
+    RefreshPeriod(u64),
     AgentPage {
         request: agent_page::Request,
         #[serde(skip)]
@@ -263,6 +264,7 @@ pub(super) struct View {
     pub forward: bool,
     #[serde(skip)]
     pub frame: Option<Frame>,
+    pub layout_generation: u64,
     pub page_height: Option<f64>,
     pub viewport: Viewport,
     pub page_background: Option<crate::css::Color>,
@@ -548,6 +550,7 @@ pub(super) fn start(
                 }
                 session.poll_scripts();
                 crate::js::input::end_job();
+                session.trim_idle_memory();
                 if crate::diagnostics::has_pending() {
                     session.emit(None, None, false);
                 }
@@ -559,17 +562,22 @@ pub(super) fn start(
     Ok((actions, view))
 }
 
-// Decorative pseudo-elements share the full viewport transport. Bound
-// their bandwidth separately from scrolling, JS animation and animated images.
-const DECORATION_INTERVAL: Duration = Duration::from_millis(50);
+// Only paint-only CSS animations follow this clock. JS timers and media
+// maintain their own deadlines. A hidden tab has no presentation deadline.
 
 impl Session {
+    fn decoration_deadline(&self) -> Option<Instant> {
+        self.paint_animation.then_some(self.last_image_frame).flatten()
+            .zip(self.refresh_period).map(|(last, period)| last + period)
+    }
+
     fn next_script_poll(&self) -> Option<Duration> {
         if self.frozen {
             return None;
         }
         let page = self.page.as_ref()?;
         [
+            self.trim_at.map(|at| at.saturating_duration_since(Instant::now())),
             page.has_history_changes().then_some(Duration::ZERO),
             self.initial_script_navigation.then_some(Duration::ZERO),
             page.has_pending_fetch()
@@ -583,8 +591,7 @@ impl Session {
                 .then_some(Duration::ZERO),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
-            self.paint_animation.then_some(self.last_image_frame).flatten()
-                .map(|time| (time + DECORATION_INTERVAL).saturating_duration_since(Instant::now())),
+            self.decoration_deadline().map(|next| next.saturating_duration_since(Instant::now())),
             page.animation_frame_delay().map(|delay| {
                 self.next_layout.map_or(delay, |next| delay.max(next.saturating_duration_since(Instant::now())))
             }),
@@ -607,6 +614,29 @@ impl Session {
         .min()
     }
 
+    fn trim_idle_memory(&mut self) {
+        if self.trim_at.is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        self.trim_at = None;
+        let Some(page) = &mut self.page else { return };
+        if self.loading || self.frozen || crate::js::input::pending()
+            || page.has_pending_images() || page.has_pending_fetch()
+        {
+            self.trim_at = Some(Instant::now() + Duration::from_secs(2));
+            return;
+        }
+        // This cache is reconstructed on the next layout. The existing
+        // layout, event listeners, timers and the document remain live.
+        self.measurer = None;
+        page.scripts().trim_idle_heap();
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: glibc's thread-safe trim only releases unused allocator pages.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+
     fn poll_scripts(&mut self) {
         let cancel = self.background_cancel.clone();
         if self.frozen || cancel.load(Ordering::Relaxed) || crate::js::input::cancelled() {
@@ -621,11 +651,11 @@ impl Session {
             return;
         }
         self.last_page_turn = started;
+        let decoration_due = self.decoration_deadline().is_some_and(|time| time <= started);
         let Some(page) = &mut self.page else { return };
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO)
             && self.next_layout.is_none_or(|next| next <= started);
-        let image_due = (self.paint_animation && self.last_image_frame
-            .is_some_and(|time| time.elapsed() >= DECORATION_INTERVAL)) || self
+        let image_due = decoration_due || self
             .last_image_frame
             .and_then(|painted| page.next_image_frame(painted))
             .is_some_and(|next| next <= Instant::now());
@@ -1078,6 +1108,10 @@ impl Session {
                     session.render(None, true);
                 }
             }
+            Command::RefreshPeriod(micros) => {
+                session.refresh_period = (micros != 0)
+                    .then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
+            }
             Command::Resize {
                 viewport,
                 zoom,
@@ -1158,7 +1192,9 @@ impl Session {
                         .is_some_and(|layout| layout.has_sticky())
                     {
                         if let Some(layout) = &mut session.layout {
-                            Arc::make_mut(layout).update_sticky(session.viewport, scroll);
+                            if Arc::make_mut(layout).update_sticky(session.viewport, scroll) {
+                                session.layout_generation += 1;
+                            }
                             let frame = Frame::new(Arc::clone(layout));
                             session.emit(Some(frame), None, false);
                         }
@@ -1336,6 +1372,7 @@ struct Session {
     sender: mpsc::Sender<View>,
     page: Option<Page>,
     layout: Option<Arc<LayoutPage>>,
+    layout_generation: u64,
     translation: super::translation::Translation,
     agent_snapshot: Option<(u64, agent_page::Snapshot)>,
     agent_signal: Option<agent_page::Signal>,
@@ -1359,11 +1396,13 @@ struct Session {
     editing: Option<(NodeId, bool)>,
     script_redraw: Option<Instant>,
     last_page_turn: Instant,
+    trim_at: Option<Instant>,
     resize_assets_due: Option<Instant>,
     hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
     next_layout: Option<Instant>,
     paint_animation: bool,
+    refresh_period: Option<Duration>,
     last_image_frame: Option<Instant>,
     hovered_link: Option<String>,
     cursor: Option<String>,
@@ -1445,6 +1484,7 @@ impl Session {
             sender,
             page: None,
             layout: None,
+            layout_generation: 0,
             translation: Default::default(),
             agent_snapshot: None,
             agent_signal: None,
@@ -1471,11 +1511,13 @@ impl Session {
             editing: None,
             script_redraw: None,
             last_page_turn: Instant::now(),
+            trim_at: None,
             resize_assets_due: None,
             hover_redraw: None,
             initial_script_navigation: false,
             next_layout: None,
             paint_animation: false,
+            refresh_period: None,
             last_image_frame: None,
             hovered_link: None,
             cursor: None,
@@ -1863,6 +1905,7 @@ impl Session {
             page.scripts()
                 .set_history_position(self.current, self.history.len());
         }
+        self.trim_at = Some(Instant::now() + Duration::from_secs(4));
         self.committed = true;
         self.visit = !page.was_posted() && matches!(page.url().scheme(), "http" | "https");
         let jump = if let Some(top) = target_scroll {
@@ -2527,6 +2570,7 @@ impl Session {
         }
         page.scripts().set_element_scroll(id, next);
         let delta = [0, 1].map(|axis| next[axis] - current[axis]);
+        self.layout_generation += 1;
         Arc::make_mut(layout).offset_scroll_contents(|node| (node == id).then_some(delta));
         (self.hovered_link, self.cursor) = pointer_at(page, layout, point);
         if !self.find.query.is_empty() {
@@ -2988,6 +3032,7 @@ impl Session {
                     reveal: false,
                 });
             }
+            self.layout_generation += 1;
             self.layout = Some(layout);
             Ok::<_, crate::raster::RasterError>((frame, offset))
         })();
@@ -3119,6 +3164,7 @@ impl Session {
             status: self.status.clone(),
             back: self.current > 0,
             forward: self.current + 1 < self.history.len(),
+            layout_generation: self.layout_generation,
             page_height: frame.as_ref().map(Frame::height),
             viewport: self.viewport,
             page_background: frame.as_ref().map(Frame::background),
@@ -3422,6 +3468,24 @@ mod history_tests {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn decoration_clock_tracks_refresh_and_stops_when_hidden() {
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let last = Instant::now();
+        session.last_image_frame = Some(last);
+        session.paint_animation = true;
+        for micros in [16_667, 8_333] {
+            session.handle(Command::RefreshPeriod(micros));
+            assert_eq!(session.decoration_deadline(), Some(last + Duration::from_micros(micros)));
+        }
+        session.handle(Command::RefreshPeriod(0));
+        assert_eq!(session.decoration_deadline(), None);
+        session.paint_animation = false;
+        session.handle(Command::RefreshPeriod(8_333));
+        assert_eq!(session.decoration_deadline(), None);
+    }
 
     #[test]
     fn textarea_enter_allows_pages_to_submit_and_keeps_the_default_line_break() {

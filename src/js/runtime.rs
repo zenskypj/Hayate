@@ -10,6 +10,8 @@ mod crypto;
 mod date;
 pub(crate) mod dom;
 mod events;
+mod descriptors;
+mod own_properties;
 mod execution_plan;
 mod extensions_api;
 mod fetch;
@@ -76,7 +78,7 @@ use indexmap::IndexMap;
 pub(crate) use timers::NavigationTiming;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::Arc,
 };
 
@@ -473,8 +475,8 @@ enum ObjectKind {
 #[derive(Debug)]
 struct Object {
     kind: ObjectKind,
-    properties: IndexMap<PropertyKey, Value>,
-    descriptors: BTreeMap<PropertyKey, properties::Attributes>,
+    properties: own_properties::OwnProperties,
+    descriptors: descriptors::Descriptors,
     prototype: Option<ObjectId>,
     extensible: bool,
     immutable_buffer: bool,
@@ -489,8 +491,8 @@ impl Object {
         let extensible = !matches!(kind, ObjectKind::RawJson(_));
         Self {
             kind,
-            properties: IndexMap::new(),
-            descriptors: BTreeMap::new(),
+            properties: own_properties::OwnProperties::default(),
+            descriptors: descriptors::Descriptors::default(),
             prototype: None,
             extensible,
             immutable_buffer: false,

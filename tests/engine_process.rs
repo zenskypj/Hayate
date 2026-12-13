@@ -47,13 +47,13 @@ fn messages(child: &mut Worker) -> mpsc::Receiver<Value> {
             let size = u32::from_le_bytes(header) as usize;
             if size == 0 {
                 // Binary viewport packets have a fixed header followed by raw pixels.
-                let mut header = [0; 32];
+                let mut header = [0; 48];
                 output.read_exact(&mut header).unwrap();
                 let tab = u64::from_le_bytes(header[..8].try_into().unwrap());
                 let sequence = u64::from_le_bytes(header[8..16].try_into().unwrap());
                 let width = i32::from_le_bytes(header[16..20].try_into().unwrap());
                 let height = i32::from_le_bytes(header[20..24].try_into().unwrap());
-                let top = f64::from_le_bytes(header[24..].try_into().unwrap());
+                let top = f64::from_le_bytes(header[24..32].try_into().unwrap());
                 assert_eq!((tab, width, height, top), (1, 600, 420, 0.0));
                 let mut pixels = vec![0; 600 * 420 * 4];
                 output.read_exact(&mut pixels).unwrap();
@@ -102,6 +102,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
     );
     let replies = messages(&mut child);
     let ready = observe(&replies, |message| message.get("Ready").is_some());
+    assert_eq!(ready["Ready"]["protocol"], 19);
     assert_eq!(ready["Ready"]["pid"], child.0.id());
     assert_ne!(child.0.id(), std::process::id());
 
@@ -119,7 +120,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
     child.send(json!({"Open": {"tab": 2, "zoom": 100}}));
     observe(&replies, |message| message["TabClosed"]["tab"] == 2);
     child.send(json!({"Paint": {"tab": 1, "request": {
-        "sequence": 1, "width": 600, "height": 420, "zoom": 100, "top": 0.0
+        "sequence": 1, "base": 0, "dpi": 1, "width": 600, "height": 420, "zoom": 100, "top": 0.0
     }}}));
     observe(&replies, |message| message["Paint"]["sequence"] == 1);
 

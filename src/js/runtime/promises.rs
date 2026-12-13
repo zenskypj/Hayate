@@ -47,7 +47,8 @@ pub(super) enum Internal {
         mode: Method,
         output: ObjectId,
         remaining: usize,
-        capability: Capability,
+        // Keep this rare triple of Values out of every ObjectKind slot.
+        capability: Box<Capability>,
     },
     Item(Option<(ObjectId, u32)>),
 }
@@ -886,7 +887,7 @@ impl Realm {
                         mode: method,
                         output,
                         remaining: 1,
-                        capability: capability.clone(),
+                        capability: Box::new(capability.clone()),
                     }))?;
                 let mut index = 0;
                 while let Some(item) = items.next(self).inspect_err(|_| done = true)? {
@@ -982,7 +983,7 @@ impl Realm {
         };
         *remaining -= 1;
         if *remaining == 0 {
-            let (mode, output, capability) = (*mode, *output, capability.clone());
+            let (mode, output, capability) = (*mode, *output, (**capability).clone());
             self.finish_collection(mode, output, capability)?;
         }
         Ok(())

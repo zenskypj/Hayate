@@ -169,7 +169,14 @@ impl From<JsString> for PropertyKey {
 
 impl From<&str> for PropertyKey {
     fn from(value: &str) -> Self {
-        Self::String(value.into())
+        // Every constructible function defines both of these immutable keys.
+        static PROTOTYPE: OnceLock<JsString> = OnceLock::new();
+        static CONSTRUCTOR: OnceLock<JsString> = OnceLock::new();
+        Self::String(match value {
+            "prototype" => PROTOTYPE.get_or_init(|| value.into()).clone(),
+            "constructor" => CONSTRUCTOR.get_or_init(|| value.into()).clone(),
+            _ => value.into(),
+        })
     }
 }
 

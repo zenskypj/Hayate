@@ -87,6 +87,8 @@ enum NativeControl {
     Dropdown(select_ui::Picker),
 }
 
+const STARTUP_PARALLELISM: usize = 4;
+
 struct Tab {
     callback_target: Box<CallbackTarget>,
     id: u64,
@@ -94,6 +96,8 @@ struct Tab {
     last_active: Instant,
     discarded: bool,
     pending_restore: bool,
+    // A URL supplied at startup must load even if its tab is never selected.
+    queued_open: bool,
     discard_pending: Option<DiscardRequest>,
     connection_security: ConnectionSecurity,
     permission_document: u64,
@@ -140,6 +144,7 @@ struct Tab {
     rendered_zoom: u16,
     rendered_viewport: Option<Viewport>,
     rendered_document: (u64, u64),
+    layout_generation: u64,
     page_height: Option<f64>,
     scroll_regions: Vec<(Rect, [bool; 2])>,
     autoscroll: Option<autoscroll::Autoscroll>,
@@ -149,6 +154,9 @@ struct Tab {
     tile: Option<Tile>,
     tile_zoom: u16,
     slow_script: u64,
+    refresh_period: u64,
+    paint_pending: bool,
+    paint_dpi: i32,
     paint_sequence: u64,
     first_paint_sequence: u64,
     displayed_paint_sequence: u64,
@@ -183,7 +191,7 @@ struct PrimaryPress {
     uri: Option<String>,
 }
 
-fn paint_region(width: i32, height: i32, scroll: f64) -> Option<(f64, i32)> {
+fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64, i32)> {
     if width <= 1 || height <= 1 || !scroll.is_finite() || scroll < 0.0 {
         return None;
     }
@@ -191,7 +199,13 @@ fn paint_region(width: i32, height: i32, scroll: f64) -> Option<(f64, i32)> {
     if height > max_height {
         return None;
     }
-    let margin = (height / 2).min((max_height - height) / 2);
+    // Short pages cannot scroll into the speculative rows.
+    if scroll == 0.0 && page <= f64::from(height) {
+        return Some((0.0, height));
+    }
+    // Limit extra rows to 16 MiB, including on very wide displays.
+    let margin = (height / 2).min((max_height - height) / 2)
+        .min((16 * 1024 * 1024) / 8 / width);
     if margin == 0 {
         return Some((scroll, height));
     }
@@ -203,12 +217,14 @@ fn paint_region(width: i32, height: i32, scroll: f64) -> Option<(f64, i32)> {
 #[cfg(test)]
 #[test]
 fn scroll_paint_region_covers_nearby_viewports_and_respects_the_pixel_limit() {
+    assert_eq!(paint_region(800, 400, 0.0, 400.0), Some((0.0, 400)));
+    assert_eq!(paint_region(800, 400, 0.0, 401.0), Some((0.0, 800)));
     for scroll in [0.0, 110.0, 600.0, 801.5, 60_001.0] {
-        let (top, height) = paint_region(800, 400, scroll).unwrap();
+        let (top, height) = paint_region(800, 400, scroll, 10000.0).unwrap();
         assert!(top <= (scroll - 110.0_f64).max(0.0));
         assert!(top + f64::from(height) >= scroll + 400.0);
     }
-    let (_, height) = paint_region(7680, 2160, 600.0).unwrap();
+    let (_, height) = paint_region(7680, 2160, 600.0, 10000.0).unwrap();
     assert!(height >= 2160);
     assert!(7680 * height as usize <= crate::raster::MAX_TILE_PIXELS);
 }
@@ -244,6 +260,9 @@ impl Tab {
         } else {
             (title.to_owned(), title.to_owned())
         };
+        if self.queued_open {
+            label.insert_str(0, "待機 · ");
+        }
         if self.discarded {
             label.insert_str(0, "休止 · ");
             tooltip.push_str(" · 休止中");
@@ -297,7 +316,7 @@ impl Tab {
         let live = self.live_thumbnail();
         let preview = live
             .as_ref()
-            .or_else(|| self.discarded_thumbnail.as_ref().filter(|_| self.discarded));
+            .or(self.discarded_thumbnail.as_ref());
         unsafe {
             let popover = gtk_popover_new(self.selector);
             gtk_popover_set_modal(popover, 0);
@@ -668,9 +687,25 @@ impl Tab {
             .filter(|height| height.is_finite() && *height > 0.0)
         {
             if view.committed {
+                if view.visit && view.done && !view.loading
+                    && let Ok(title) = std::env::var("HAYATE_TAB_TRACE_TITLE")
+                    && self.title.contains(&title)
+                {
+                    eprintln!(
+                        "tab-trace {} layout {}",
+                        self.id,
+                        self.engine.as_ref().map_or(0, engine::Client::pid)
+                    );
+                }
                 self.tile = None;
             }
-            if self.rendered_zoom != view.zoom || view.committed {
+            if self.rendered_zoom != view.zoom || view.committed
+                || self.rendered_document != (view.version, view.document_id)
+                || self.paint_pending && self.layout_generation != view.layout_generation
+                || self.rendered_viewport.is_none_or(|old| {
+                    engine::canvas_size(old, self.rendered_zoom) != engine::canvas_size(view.viewport, view.zoom)
+                })
+            {
                 self.first_paint_sequence = self.paint_sequence + 1;
             }
             if let Some(background) = view.page_background {
@@ -679,10 +714,13 @@ impl Tab {
             self.rendered_zoom = view.zoom;
             self.rendered_viewport = Some(view.viewport);
             self.rendered_document = (view.version, view.document_id);
+            self.layout_generation = view.layout_generation;
             self.restored_scroll = None;
             self.page_height = Some(height);
             self.paint_key = None;
-            unsafe { gtk_widget_queue_draw(self.canvas) };
+            if self.tile.is_none() {
+                unsafe { gtk_widget_queue_draw(self.canvas) };
+            }
         }
         if let Some(offset) = view.jump {
             self.jump = Some(offset * self.scale());
@@ -739,10 +777,26 @@ impl Tab {
             .is_some_and(|tile| tile.overlap(self.widget_rect(), self.scroll_pixels()) > 0.0)
     }
 
+    fn trace_paint(&self, event: &str, sequence: u64) {
+        if engine::tracing() && let Some(client) = &self.engine {
+            engine::trace(event, client.pid(), sequence, 0);
+        }
+    }
+
     fn request_paint(&mut self, live_resize: bool) {
         // Rasterize the last committed layout at the requested zoom even
         // while the page thread is busy. Its layout key stays unchanged.
-        let use_preview = self.tile.is_some() && (live_resize || self.rendered_zoom != self.zoom);
+        let dpi = unsafe { gtk_widget_get_scale_factor(self.canvas) };
+        if dpi != self.paint_dpi {
+            self.paint_dpi = dpi;
+            self.first_paint_sequence = self.paint_sequence + 1;
+            self.paint_key = None;
+        }
+        // Keep only the latest desired viewport while one packet is in flight.
+        if self.paint_pending {
+            return;
+        }
+        let use_preview = live_resize || self.rendered_zoom != self.zoom;
         if self.page_height.is_none() || !self.engine_online || !use_preview && !self.layout_fits()
         {
             return;
@@ -753,7 +807,8 @@ impl Tab {
         let size = engine::canvas_size(viewport, self.rendered_zoom);
         let (width, height) = engine::canvas_size(self.viewport, self.zoom);
         let scroll = self.scroll_pixels();
-        let Some((top, full_height)) = paint_region(width, height, scroll) else {
+        let page = self.page_height.unwrap_or_default() * self.scale();
+        let Some((top, full_height)) = paint_region(width, height, scroll, page) else {
             return;
         };
         // Prioritize the requested viewport after a jump past the buffered tile.
@@ -768,11 +823,19 @@ impl Tab {
             return;
         }
         self.paint_key = Some(key);
+        self.paint_pending = true;
         self.paint_sequence += 1;
+        self.trace_paint("request", self.paint_sequence);
         if self
             .commands
             .paint(engine::PaintRequest {
                 sequence: self.paint_sequence,
+                dpi,
+                base: if self.tile.is_some() && self.displayed_paint_sequence >= self.first_paint_sequence {
+                    self.displayed_paint_sequence
+                } else {
+                    0
+                },
                 width,
                 height,
                 zoom: self.zoom,
@@ -782,6 +845,7 @@ impl Tab {
                     self.rendered_document.1,
                     size,
                     self.rendered_zoom,
+                    self.layout_generation,
                 )),
             })
             .is_err()
@@ -790,37 +854,70 @@ impl Tab {
         }
     }
 
-    fn accept_tile(&mut self, sequence: u64, tile: Tile, live_resize: bool) {
-        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence {
+    fn accept_tile(&mut self, sequence: u64, tile: Tile, damage: Option<engine::Damage>, live_resize: bool) {
+        if sequence < self.first_paint_sequence || sequence <= self.displayed_paint_sequence
+            || sequence != self.paint_sequence
+        {
             return;
         }
-        if !(self.layout_fits()
-            || self.tile.is_some() && (live_resize || self.rendered_zoom != self.zoom))
+        if !(self.layout_fits() || live_resize || self.rendered_zoom != self.zoom)
+            || self.paint_dpi != unsafe { gtk_widget_get_scale_factor(self.canvas) }
         {
-            // GTK can pass through a transient allocation and return to the
-            // requested size before the next poll. Allow that paint to retry.
-            if sequence == self.paint_sequence {
-                self.paint_key = None;
-            }
+            self.paint_key = None;
             return;
         }
         let viewport = self.widget_rect();
         let scroll = self.scroll_pixels();
-        let previous = self
-            .tile
-            .as_ref()
-            .map_or(0.0, |tile| tile.overlap(viewport, scroll));
-        let incoming = tile.overlap(viewport, scroll);
-        if sequence == self.paint_sequence || (incoming > 0.0 && incoming >= previous) {
-            self.displayed_paint_sequence = sequence;
-            if self.tile.is_none()
-                && let Some(engine) = &self.engine
-            {
+        if self.tile.as_ref().is_some_and(|old| {
+            self.tile_zoom == self.zoom && old.overlap(viewport, scroll) > tile.overlap(viewport, scroll)
+        }) {
+            self.paint_key = None;
+            return;
+        }
+        let offset = tile.top - scroll;
+        let unchanged = tile.pixels.is_empty();
+        if let Some(rect) = damage {
+            if self.tile.as_mut().is_none_or(|old| {
+                rect.apply(self.displayed_paint_sequence, old, &tile).is_err()
+            }) {
+                self.first_paint_sequence = self.paint_sequence + 1;
+                self.paint_key = None;
+                return;
+            }
+        } else {
+            if self.tile.is_none() && let Some(engine) = &self.engine {
                 engine.console.push("[UI] first paint");
             }
             self.tile_zoom = self.zoom;
             self.tile = Some(tile);
-            unsafe { gtk_widget_queue_draw(self.canvas) };
+        }
+        self.displayed_paint_sequence = sequence;
+        if !unchanged {
+            if let Some(rect) = damage.filter(|_| self.tile_zoom == self.zoom && self.layout_fits()
+                && self.tile_matches_scroll() && !live_resize)
+            {
+                if let Some([x, y, w, h]) = rect.redraw_area(offset, viewport.height as i32) {
+                    unsafe { gtk_widget_queue_draw_area(self.canvas, x, y, w, h) };
+                    return;
+                }
+            } else {
+                unsafe { gtk_widget_queue_draw(self.canvas) };
+                return;
+            }
+        }
+        self.trace_paint("unchanged", sequence);
+    }
+
+    fn release_paint(&mut self) {
+        if self.tile.is_some() || self.paint_pending || self.paint_key.is_some() {
+            if self.tile.is_some() {
+                self.discarded_thumbnail = self.live_thumbnail();
+            }
+            self.tile = None;
+            self.paint_pending = false;
+            self.paint_key = None;
+            self.first_paint_sequence = self.paint_sequence + 1;
+            self.commands.release_paint();
         }
     }
 
@@ -993,6 +1090,8 @@ struct State {
     settings_stamp: Option<std::time::SystemTime>,
     next_settings_check: Instant,
     next_drag_layout: Instant,
+    frame_period: u64,
+    last_frame_poll: Option<Instant>,
     find_widgets: find_ui::Widgets,
     find_open: bool,
     find_query: String,
@@ -1406,6 +1505,7 @@ impl State {
                 last_active: Instant::now(),
                 discarded: false,
                 pending_restore,
+                queued_open: false,
                 discard_pending: None,
                 connection_security: ConnectionSecurity::Unconfirmed,
                 permission_document: 0,
@@ -1470,6 +1570,7 @@ impl State {
                 rendered_zoom: zoom,
                 rendered_viewport: None,
                 rendered_document: (0, 0),
+                layout_generation: 0,
                 page_height: None,
                 scroll_regions: Vec::new(),
                 autoscroll: None,
@@ -1479,6 +1580,9 @@ impl State {
                 tile: None,
                 tile_zoom: zoom,
                 slow_script: 0,
+                refresh_period: 0,
+                paint_pending: false,
+                paint_dpi: 0,
                 paint_sequence: 0,
                 first_paint_sequence: 0,
                 displayed_paint_sequence: 0,
@@ -1604,6 +1708,13 @@ impl State {
         }
     }
 
+    fn start_frame_clock(&mut self) {
+        if self.last_frame_poll.is_none() {
+            self.last_frame_poll = Some(Instant::now());
+            unsafe { gtk_widget_add_tick_callback(self.window, frame_tick, self.callbacks, None) };
+        }
+    }
+
     fn select_tab(&mut self, index: usize) {
         self.dismiss_context_menus();
         if let Some(previous) = self.current().filter(|&previous| previous != index) {
@@ -1623,6 +1734,12 @@ impl State {
             }
             unsafe { gtk_notebook_set_current_page(self.notebook, index as c_int) };
             self.tabs[index].update_pointer();
+            // Start refilling the foreground viewport immediately, even when
+            // the page's script thread is still busy.
+            self.tabs[index].request_paint(self.tab_bar.is_resizing());
+            if self.tabs[index].paint_pending {
+                self.start_frame_clock();
+            }
             self.update_chrome();
         }
     }
@@ -1703,12 +1820,8 @@ impl State {
 
     fn set_zoom(&mut self, index: usize, zoom: u16, reset: bool) {
         let tab = &mut self.tabs[index];
-        if let Some(site) = &tab.site
-            && let Err(error) = self.library.set_site_zoom(site, (!reset).then_some(zoom))
-        {
-            eprintln!("サイトの倍率を保存できません: {error}");
-        }
         if let Some(site) = tab.site.clone() {
+            self.library.queue_site_zoom(&site, (!reset).then_some(zoom));
             for other in &mut self.tabs {
                 if other.site.as_deref() == Some(site.as_str()) {
                     other.resize(zoom);
@@ -1930,8 +2043,13 @@ impl State {
             engine.retire();
         }
         tab.engine_online = false;
+        tab.commands = engine::Tab::dormant(Arc::clone(&self.cookies));
+        tab.views = mpsc::channel().1;
         tab.discarded = true;
-        tab.discarded_thumbnail = tab.live_thumbnail();
+        if std::env::var_os("HAYATE_TAB_TRACE_TITLE").is_some() {
+            eprintln!("tab-trace {} sleep", tab.id);
+        }
+        tab.discarded_thumbnail = tab.live_thumbnail().or_else(|| tab.discarded_thumbnail.take());
         tab.tile = None;
         tab.slow_script = 0;
         tab.page_height = None;
@@ -1969,11 +2087,15 @@ impl State {
     }
 
     fn restart_tab_engine(&mut self, index: usize, action: Action) {
-        self.tabs[index].pending_restore = false;
         let (engine, commands, views) = match self.start_tab_engine(self.tabs[index].zoom) {
             Ok(session) => session,
             Err(error) => {
-                self.tabs[index].status = error.to_string();
+                // Do not retry a failed process spawn on every GTK tick.
+                let tab = &mut self.tabs[index];
+                tab.queued_open = false;
+                tab.pending_restore = false;
+                tab.status = error.to_string();
+                tab.update_tab_label();
                 return;
             }
         };
@@ -1986,6 +2108,10 @@ impl State {
         tab.rtc_host = None;
         tab.rtc_activation = None;
         tab.permission_document = 0;
+        tab.pending_restore = false;
+        if std::mem::take(&mut tab.queued_open) {
+            tab.update_tab_label();
+        }
         tab.commands = commands;
         tab.views = views;
         tab.console = None;
@@ -2004,6 +2130,10 @@ impl State {
             );
         }
         tab.paint_key = None;
+        tab.refresh_period = 0;
+        tab.paint_pending = false;
+        tab.first_paint_sequence = tab.paint_sequence + 1;
+        tab.tile = None;
         tab.back = false;
         tab.forward = false;
         tab.find = find::Result::default();
@@ -2218,6 +2348,7 @@ impl State {
     }
 
     fn poll(&mut self) {
+        self.library.flush_site_zoom(false);
         tab_bar::poll_sidebar_resize(self);
         self.updates.poll(self.window, self.callbacks);
         if self.spare_engine.as_ref().is_some_and(|(engine, created)| {
@@ -2267,11 +2398,18 @@ impl State {
         {
             self.select_tab(index);
         }
+        // One recently hidden tab may keep its completed UI snapshot during
+        // rapid back-and-forth switches. Worker buffers are released immediately.
+        let recent = self.tabs.iter().enumerate()
+            .filter(|(index, tab)| Some(*index) != current && tab.tile.is_some())
+            .max_by_key(|(_, tab)| tab.last_active)
+            .filter(|(_, tab)| tab.last_active.elapsed() < Duration::from_millis(500))
+            .map(|(index, _)| index);
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(panel) = &tab.console {
                 panel.refresh();
             }
-            if tab.pending_restore {
+            if tab.pending_restore || tab.discarded {
                 continue;
             }
             if current == Some(index) {
@@ -2283,6 +2421,24 @@ impl State {
                     if delta != [0.0; 2] {
                         tab.scroll_at(origin, delta);
                     }
+                }
+            }
+            let period = if current == Some(index) { self.frame_period } else { 0 };
+            let hiding = period == 0 && tab.refresh_period != 0;
+            if tab.engine_online && period != tab.refresh_period {
+                tab.refresh_period = period;
+                let _ = tab.commands.send(Command::RefreshPeriod(period));
+            }
+            if current != Some(index) {
+                if recent == Some(index) && !tab.paint_pending && tab.paint_key.is_some()
+                    && tab.displayed_paint_sequence >= tab.first_paint_sequence
+                    && tab.tile.as_ref().is_some_and(|tile| tile.pixels.capacity() <= 8 * 1024 * 1024)
+                {
+                    if hiding {
+                        tab.commands.release_paint();
+                    }
+                } else {
+                    tab.release_paint();
                 }
             }
             // Return to GTK even when an engine continuously publishes views.
@@ -2299,13 +2455,19 @@ impl State {
                     }
                     Ok(engine::Update::PaintStale(sequence)) => {
                         if sequence == tab.paint_sequence {
+                            tab.paint_pending = false;
+                            tab.first_paint_sequence = sequence + 1;
                             tab.paint_key = None;
                         }
                         continue;
                     }
                     Ok(engine::Update::Paint { sequence, tile }) => {
+                        if sequence != tab.paint_sequence || !tab.paint_pending {
+                            continue;
+                        }
+                        tab.paint_pending = false;
                         match tile {
-                            Ok(tile) => tab.accept_tile(sequence, tile, self.tab_bar.is_resizing()),
+                            Ok((tile, damage)) => tab.accept_tile(sequence, tile, damage, self.tab_bar.is_resizing()),
                             Err(error) if sequence == tab.paint_sequence => tab.status = error,
                             _ => {}
                         }
@@ -2605,6 +2767,17 @@ impl State {
             self.tabs[index].status =
                 "入力中の内容や通信を保護するため、タブを休止できません。".into();
         }
+        // A large URL batch can otherwise start hundreds of independent
+        // network, parser and image pools before the first page is shown.
+        if let Some(index) = self.tabs.iter().position(|t| t.queued_open)
+            && self.tabs.iter()
+                .filter(|t| t.engine_online && t.cancel.is_some() && t.page_height.is_none())
+                .take(STARTUP_PARALLELISM)
+                .count() < STARTUP_PARALLELISM
+        {
+            let address = self.tabs[index].committed.clone();
+            self.restart_tab_engine(index, Action::Address(address, None));
+        }
         if self.discard_after_minutes != 0 && !self.downloads.active() {
             let idle = Duration::from_secs(u64::from(self.discard_after_minutes) * 60);
             for index in 0..self.tabs.len() {
@@ -2674,6 +2847,9 @@ impl State {
                 tab.apply_jump();
             }
             tab.request_paint(live_resize);
+            if tab.paint_pending {
+                self.start_frame_clock();
+            }
         }
         if std::mem::take(&mut self.bookmarks_dirty) {
             self.library_refresh();
@@ -3420,8 +3596,44 @@ fn timer_callback(data: *mut c_void, tick: impl FnOnce(&mut State)) -> c_int {
     })
 }
 
+// Keep the ordinary timer for background work and unmapped windows.
+// A tick only drains new frames while the page is actively painting.
+extern "C" fn frame_tick(_: *mut Widget, clock: *mut c_void, data: *mut c_void) -> c_int {
+    if CallbackTarget::state(data).is_some_and(|state| state.try_borrow_mut().is_err()) {
+        return 1;
+    }
+    callback(data, |state| {
+        let mut interval = 0;
+        unsafe {
+            gdk_frame_clock_get_refresh_info(clock, g_get_monotonic_time(), &mut interval, ptr::null_mut());
+        }
+        if (1_000..=100_000).contains(&interval) {
+            state.frame_period = interval as u64;
+        }
+        let current = state.current();
+        if current.is_some_and(|i| state.tabs[i].commands.take_frame_ready()) {
+            state.last_frame_poll = Some(Instant::now());
+            state.poll();
+        } else if !current.is_some_and(|i| state.tabs[i].paint_pending)
+            && state.last_frame_poll.is_none_or(|last| last.elapsed() >= POLL_INTERVAL)
+        {
+            state.last_frame_poll = None;
+            return 0;
+        }
+        1
+    })
+}
+
+const POLL_INTERVAL: Duration = Duration::from_millis(35);
+
 extern "C" fn timer(data: *mut c_void) -> c_int {
-    timer_callback(data, State::poll)
+    // Two drains between consecutive GTK ticks can replace a completed
+    // animation frame before GTK ever gets a chance to draw it.
+    timer_callback(data, |state| {
+        if state.last_frame_poll.is_none_or(|last| last.elapsed() >= POLL_INTERVAL) {
+            state.poll();
+        }
+    })
 }
 
 extern "C" fn rtc_playout_timer(data: *mut c_void) -> c_int {
@@ -3445,6 +3657,9 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
             let layout_fits = tab.layout_fits();
             let agent_cursor = state.agent.cursor(tab);
+            if tab.tile.is_some() {
+                tab.trace_paint("draw", tab.displayed_paint_sequence);
+            }
             if let Some(tile) = &mut tab.tile {
                 if tab.tile_zoom != tab.zoom {
                     let ratio = f64::from(tab.zoom) / f64::from(tab.tile_zoom);
@@ -3529,6 +3744,7 @@ extern "C" fn viewport_scroll(
         let Some(tab) = state.tabs.iter_mut().find(|tab| tab.surface == surface) else {
             return 0;
         };
+        tab.trace_paint("input", tab.displayed_paint_sequence);
         let (mut dx, mut dy, mut direction, mut modifiers) = (0.0, 0.0, 0, 0);
         unsafe {
             gdk_event_get_state(event, &mut modifiers);
@@ -3578,6 +3794,10 @@ extern "C" fn button_press(
     data: *mut c_void,
 ) -> c_int {
     callback(data, |state| {
+        if engine::tracing() && let Some(i) = state.current() {
+            let tab = &state.tabs[i];
+            tab.trace_paint("input", tab.displayed_paint_sequence);
+        }
         let (mut button, mut x, mut y) = (0, 0.0, 0.0);
         if unsafe {
             gdk_event_get_button(event, &mut button) == 0
@@ -3799,6 +4019,10 @@ extern "C" fn close_text_dialog(dialog: *mut Widget, _: c_int, _: *mut c_void) {
 
 extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut c_void) -> c_int {
     callback(data, |state| {
+        if engine::tracing() && let Some(i) = state.current() {
+            let tab = &state.tabs[i];
+            tab.trace_paint("input", tab.displayed_paint_sequence);
+        }
         let mut key: c_uint = 0;
         let mut modifiers: c_uint = 0;
         if unsafe { gdk_event_get_keyval(event, &mut key) == 0 } {
@@ -4275,8 +4499,27 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             } else if addresses.is_empty() && !show_setup {
                 state.create(String::new());
             } else {
-                for address in addresses {
-                    state.create(address);
+                let mut batch = addresses.into_iter().take(state.tab_limit).peekable();
+                let queue = batch.len() > STARTUP_PARALLELISM;
+                while let Some(address) = batch.next() {
+                    if queue && batch.peek().is_some()
+                        && (address.starts_with("https://") || address.starts_with("http://"))
+                    {
+                        let zoom = state.default_zoom;
+                        state.add_tab(
+                            Action::Address(address.clone(), None),
+                            zoom,
+                            Some((address, 0.0)),
+                            false,
+                        );
+                        if let Some(tab) = state.tabs.last_mut() {
+                            tab.queued_open = true;
+                            tab.restored_scroll = None;
+                            tab.update_tab_label();
+                        }
+                    } else {
+                        state.create(address);
+                    }
                 }
             }
             if show_setup {
@@ -4512,6 +4755,8 @@ unsafe fn make_window(
             settings_path,
             next_settings_check: Instant::now() + Duration::from_millis(400),
             next_drag_layout: Instant::now(),
+            frame_period: 16_667,
+            last_frame_poll: None,
             find_widgets,
             find_open: false,
             find_query: String::new(),
@@ -4600,7 +4845,7 @@ unsafe fn make_window(
         OpenWindow {
             state,
             _callbacks: callbacks,
-            timer: g_timeout_add(35, timer, data),
+            timer: g_timeout_add(POLL_INTERVAL.as_millis() as u32, timer, data),
             playout_timer: crate::browser::rtc_document::configured_origin()
                 .map(|_| g_timeout_add(10, rtc_playout_timer, data)),
         }

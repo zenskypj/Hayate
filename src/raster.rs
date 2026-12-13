@@ -1707,6 +1707,17 @@ impl Frame {
         scale: f64,
         top: f64,
     ) -> Result<Tile, RasterError> {
+        self.tile_into(width, height, scale, top, Vec::new())
+    }
+
+    pub(crate) fn tile_into(
+        &self,
+        width: i32,
+        height: i32,
+        scale: f64,
+        top: f64,
+        mut pixels: Vec<u8>,
+    ) -> Result<Tile, RasterError> {
         if width <= 0
             || height <= 0
             || (width as usize).saturating_mul(height as usize) > MAX_TILE_PIXELS
@@ -1718,7 +1729,12 @@ impl Frame {
         }
         // Paint straight into the IPC buffer. Cairo borrows the vector
         // until both context and surface are dropped, including error paths.
-        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        // Opaque page backgrounds already reset every pixel in paint_page.
+        // Translucent pages need a fresh white backing even on reused tiles.
+        let size = width as usize * height as usize * 4;
+        if pixels.len() != size {
+            pixels = vec![0; size];
+        }
         let raw = unsafe {
             cairo_image_surface_create_for_data(
                 pixels.as_mut_ptr(), ARGB32, width, height, width * 4,
@@ -1732,8 +1748,10 @@ impl Frame {
             height: f64::from(height),
             ..Rect::default()
         };
-        context.color(Color(255, 255, 255, 255));
-        unsafe { cairo_paint(context.0.as_ptr()) };
+        if self.layout.background.3 != 255 {
+            context.color(Color(255, 255, 255, 255));
+            unsafe { cairo_paint(context.0.as_ptr()) };
+        }
         unsafe { self.draw(context.0.as_ptr().cast(), rect, scale, top) };
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
         drop(context);
@@ -1927,9 +1945,9 @@ fn rendered_surface(page: &LayoutPage, scale: f64) -> Result<(Surface, i32, i32)
 }
 
 fn paint_page(page: &LayoutPage, context: &Context) -> Result<(), RasterError> {
-    let mut shaper = Shaper::new(context)?;
     context.color(page.background);
     unsafe { cairo_paint(context.0.as_ptr()) };
+    let mut shaper = Shaper::new(context)?;
     paint_fragments(&page.fragments, 0.0, 0.0, context, &mut shaper);
     cairo_result(unsafe { cairo_status(context.0.as_ptr()) })
 }
@@ -2673,6 +2691,25 @@ mod viewport_tests {
     use super::*;
 
     #[test]
+    fn reused_pixels_are_reset_at_every_background_opacity() {
+        let document = crate::html::parse("<!doctype html><body></body>");
+        let viewport = crate::css::Viewport { width: 49.0, height: 37.0 };
+        let mut measure = RasterMeasurer::new().unwrap();
+        for alpha in [0, 128, 255] {
+            let mut page = crate::layout::layout(&document, viewport, &mut measure);
+            page.background = Color(30, 60, 90, alpha);
+            let frame = Frame::new(Arc::new(page));
+            let fresh = frame.tile(49, 37, 1.25, 3.5).unwrap();
+            let dirty = vec![0xaa; fresh.pixels.len()];
+            let reused = frame.tile_into(49, 37, 1.25, 3.5, dirty).unwrap();
+            assert_eq!(fresh.pixels, reused.pixels);
+            assert!(reused.pixels.chunks_exact(4).all(|pixel| {
+                u32::from_ne_bytes(pixel.try_into().unwrap()) >> 24 == 255
+            }));
+        }
+    }
+
+    #[test]
     fn dark_gradient_and_filtered_images_keep_the_expected_pixel_colors() {
         let document = crate::html::parse(
             r#"<!doctype html><style>
@@ -2689,6 +2726,11 @@ mod viewport_tests {
         let page = crate::layout::layout(&document, viewport, &mut measure);
         let frame = Frame::new(Arc::new(page));
         let tile = frame.tile(80, 50, 1.0, 0.0).unwrap();
+        let dirty = vec![0x88; 80 * 50 * 4];
+        let ptr = dirty.as_ptr();
+        let recycled = frame.tile_into(80, 50, 1.0, 0.0, dirty).unwrap();
+        assert_eq!(recycled.pixels.as_ptr(), ptr);
+        assert_eq!(recycled.pixels, tile.pixels);
         let pixel = |x: usize, y: usize| {
             let index = (y * tile.width as usize + x) * 4;
             u32::from_ne_bytes(tile.pixels[index..index + 4].try_into().unwrap())

@@ -759,7 +759,7 @@ impl Realm {
         } else {
             event.detail = detail;
         }
-        for (key, value) in &self.objects[id.0].properties {
+        for (key, value) in self.objects[id.0].properties.iter() {
             if !matches!(value, Value::Object(_)) {
                 child.objects[copied.0]
                     .properties

@@ -1,4 +1,7 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use url::Url;
@@ -60,7 +63,19 @@ impl Page {
     }
 }
 
-pub(super) struct Library(Connection);
+struct PendingZoom {
+    origin: String,
+    zoom: Option<u16>,
+    changed: Instant,
+}
+
+pub(super) struct Library(Connection, Option<PendingZoom>);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.flush_site_zoom(true);
+    }
+}
 
 impl Library {
     pub(super) fn open(path: Option<&Path>) -> rusqlite::Result<Self> {
@@ -133,7 +148,7 @@ impl Library {
             )?;
         }
         schema.commit()?;
-        Ok(Self(connection))
+        Ok(Self(connection, None))
     }
 
     pub(super) fn visit(&mut self, page: &Page) -> rusqlite::Result<()> {
@@ -293,7 +308,38 @@ impl Library {
         Ok(())
     }
 
+    // Keep repeated zoom keypresses off the synchronous SQLite commit path.
+    pub(super) fn queue_site_zoom(&mut self, origin: &str, zoom: Option<u16>) {
+        if self
+            .1
+            .as_ref()
+            .is_some_and(|pending| pending.origin != origin)
+        {
+            self.flush_site_zoom(true);
+        }
+        self.1 = Some(PendingZoom {
+            origin: origin.to_owned(),
+            zoom,
+            changed: Instant::now(),
+        });
+    }
+
+    pub(super) fn flush_site_zoom(&mut self, force: bool) {
+        if let Some(pending) = self
+            .1
+            .take_if(|p| force || p.changed.elapsed() >= Duration::from_millis(350))
+            && let Err(error) = self.set_site_zoom(&pending.origin, pending.zoom)
+        {
+            eprintln!("サイトの倍率を保存できません: {error}");
+        }
+    }
+
     pub(super) fn site_zoom(&self, origin: &str) -> rusqlite::Result<Option<u16>> {
+        if let Some(pending) = &self.1
+            && pending.origin == origin
+        {
+            return Ok(pending.zoom);
+        }
         let zoom = self
             .0
             .query_row(
@@ -652,6 +698,37 @@ mod tests {
         assert!(library.toggle_bookmark(&saved).unwrap().is_none());
         library.bookmark_pages(&[duplicate, new.clone()]).unwrap();
         assert_eq!(library.entries(true).unwrap(), [new, saved]);
+    }
+
+    #[test]
+    fn zoom_coalesces_changes_and_persists_on_switch_and_close() {
+        let mut random = [0; 8];
+        getrandom::getrandom(&mut random).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("zoom-{:x}.sqlite3", u64::from_ne_bytes(random)));
+        let mut library = Library::open(Some(&path)).unwrap();
+        let a = "https://a.test";
+        let b = "https://b.test";
+        library.queue_site_zoom(a, Some(110));
+        library.queue_site_zoom(a, Some(125));
+        assert_eq!(library.site_zoom(a).unwrap(), Some(125));
+        assert_eq!(
+            Library::open(Some(&path)).unwrap().site_zoom(a).unwrap(),
+            None
+        );
+        library.queue_site_zoom(b, Some(125));
+        assert_eq!(library.site_zoom(a).unwrap(), Some(125));
+        library.1.as_mut().unwrap().changed -= Duration::from_secs(1);
+        library.flush_site_zoom(false);
+        assert!(library.1.is_none());
+        library.queue_site_zoom(a, None);
+        assert_eq!(library.site_zoom(a).unwrap(), None);
+        drop(library);
+        let reopened = Library::open(Some(&path)).unwrap();
+        assert_eq!(reopened.site_zoom(a).unwrap(), None);
+        assert_eq!(reopened.site_zoom(b).unwrap(), Some(125));
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

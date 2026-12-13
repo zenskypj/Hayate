@@ -136,6 +136,7 @@ pub(super) fn rules_from_components(values: Vec<Component>) -> Stylesheet {
                         item => prelude.push(item),
                     }
                 }
+                prelude.shrink_to_fit();
                 rules.push(Rule::At {
                     name,
                     prelude,
@@ -147,6 +148,7 @@ pub(super) fn rules_from_components(values: Vec<Component>) -> Stylesheet {
                 for item in std::iter::once(first).chain(items.by_ref()) {
                     match item {
                         Component::Block { open: '{', values } => {
+                            prelude.shrink_to_fit();
                             rules.push(Rule::Qualified {
                                 prelude,
                                 block: values,
@@ -312,6 +314,7 @@ fn group_tokens(tokens: impl IntoIterator<Item = Token>) -> (Vec<Component>, boo
 }
 
 fn complete(stack: &mut Vec<(Frame, Vec<Component>)>) {
-    let (frame, values) = stack.pop().unwrap();
+    let (frame, mut values) = stack.pop().unwrap();
+    values.shrink_to_fit();
     stack.last_mut().unwrap().1.push(frame.complete(values));
 }

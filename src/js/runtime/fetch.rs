@@ -1279,7 +1279,7 @@ impl Realm {
                     // JSON has data properties only. Inspect slots without
                     // invoking getters or following unrelated prototypes.
                     if matches!(object.kind, ObjectKind::Ordinary | ObjectKind::Array(_)) {
-                        for (key, value) in &object.properties {
+                        for (key, value) in object.properties.iter() {
                             if let Some(key) = key.as_string() {
                                 self.fetch_bodies
                                     .strings

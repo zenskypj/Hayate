@@ -245,6 +245,13 @@ unsafe extern "C" {
     pub(super) fn gtk_native_dialog_destroy(dialog: *mut Widget);
     pub(super) fn gtk_popover_popup(popover: *mut Widget);
     pub(super) fn gtk_widget_get_visible(widget: *mut Widget) -> c_int;
+    pub(super) fn gtk_widget_add_tick_callback(
+        widget: *mut Widget,
+        callback: extern "C" fn(*mut Widget, *mut c_void, *mut c_void) -> c_int,
+        data: *mut c_void,
+        notify: Option<extern "C" fn(*mut c_void)>,
+    ) -> c_uint;
+    pub(super) fn gtk_widget_get_scale_factor(widget: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_get_mapped(widget: *mut Widget) -> c_int;
     pub(super) fn gtk_widget_is_ancestor(widget: *mut Widget, ancestor: *mut Widget) -> c_int;
     pub(super) fn gtk_window_get_focus(window: *mut Widget) -> *mut Widget;
@@ -468,6 +475,9 @@ unsafe extern "C" {
     pub(super) fn gtk_widget_show_all(widget: *mut Widget);
     pub(super) fn gtk_widget_destroy(widget: *mut Widget);
     pub(super) fn gtk_widget_queue_draw(widget: *mut Widget);
+    pub(super) fn gtk_widget_queue_draw_area(
+        widget: *mut Widget, x: c_int, y: c_int, width: c_int, height: c_int,
+    );
     pub(super) fn gtk_widget_set_sensitive(widget: *mut Widget, sensitive: c_int);
     pub(super) fn gtk_widget_grab_focus(widget: *mut Widget);
     pub(super) fn gtk_widget_has_focus(widget: *mut Widget) -> c_int;
@@ -506,6 +516,9 @@ unsafe extern "C" {
 )]
 #[cfg_attr(windows, link(name = "libgdk-3-0", kind = "raw-dylib"))]
 unsafe extern "C" {
+    pub(super) fn gdk_frame_clock_get_refresh_info(
+        clock: *mut c_void, base_time: i64, interval: *mut i64, presentation: *mut i64,
+    );
     pub(super) fn gdk_screen_get_default() -> *mut Widget;
     pub(super) fn gdk_event_get_button(event: *const GdkEvent, button: *mut c_uint) -> c_int;
     pub(super) fn gdk_event_get_click_count(event: *const GdkEvent, count: *mut c_uint) -> c_int;
@@ -603,6 +616,7 @@ unsafe extern "C" {
         callback: extern "C" fn(*mut c_void) -> c_int,
         data: *mut c_void,
     ) -> c_uint;
+    pub(super) fn g_get_monotonic_time() -> i64;
     pub(super) fn g_timeout_add(
         milliseconds: c_uint,
         callback: extern "C" fn(*mut c_void) -> c_int,

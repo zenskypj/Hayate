@@ -1,5 +1,6 @@
 //! JavaScript regular expressions with a bounded backtracking budget.
 
+use std::sync::Arc;
 use fancy_regex::{Match, Regex, RegexBuilder, RuntimeError};
 
 use super::{
@@ -138,7 +139,7 @@ pub(super) enum Method {
 pub(in crate::js) struct Pattern {
     source: String,
     flags: String,
-    matching: Option<Regex>,
+    matching: Option<Arc<Regex>>,
 }
 
 impl Pattern {
@@ -370,7 +371,7 @@ impl Pattern {
         let matching = if string_sets {
             None
         } else {
-            Some(
+            Some(Arc::new(
                 RegexBuilder::new(&translated)
                     .case_insensitive(flags.contains('i'))
                     .multi_line(flags.contains('m'))
@@ -379,7 +380,7 @@ impl Pattern {
                     .backtrack_limit(1_000_000)
                     .build()
                     .map_err(|error| Error::new(ErrorKind::Syntax, error.to_string()))?,
-            )
+            ))
         };
         Ok(Self {
             source,
@@ -807,7 +808,7 @@ impl Realm {
 
     fn split_regexp(
         &mut self,
-        matching: Regex,
+        matching: Arc<Regex>,
         original: JsString,
         unicode: bool,
         limit: usize,
@@ -903,7 +904,7 @@ impl Realm {
     fn replace_regexp(
         &mut self,
         id: ObjectId,
-        matching: Regex,
+        matching: Arc<Regex>,
         original: JsString,
         replacement: Value,
         flags: &str,

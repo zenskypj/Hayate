@@ -1,4 +1,26 @@
-# JS・CSS・Web API 対応の追加 — 2026-12-09
+# Web プラットフォームの変更履歴
+
+## 0.3.0 Alpha（2026 年 12 月）
+
+[現在の対応範囲](../docs-ja/platform.md)と [English feature map](platform.md) に、ページから確認できる動作と制限をまとめています。
+
+- **読み込み**　外部スクリプトや画像の取得を並行して進めます。`defer` の文書順と、`async` を待つ間の DOM 準備を別々に検証します。
+- **CSS と描画**　表と回り込み画像の配置を修正しました。透明度や変形だけが変わる一部の装飾では再レイアウトを省きます。表示中のタブはフレーム時計に合わせ、背景タブでは装飾専用の更新を止めます。
+- **JavaScript**　プロパティが 1 個のオブジェクトの格納方法を変更し、読み込み後の空き時間に未使用領域を回収します。クロージャー、アクセサー、正規表現の状態を回収後にも検査します。
+
+### 検証の入口
+
+```sh
+cargo test --locked --lib deferred_scripts_overlap_downloads_and_execute_in_document_order
+cargo test --locked --lib async_script_allows_images_and_dom_ready_before_window_load
+cargo test --locked --lib idle_trim_keeps_live_closures_accessors_and_regexp_state
+cargo test --locked --test layout table_avoids_a_floated_figure_or_moves_below_it
+cargo test --locked --test webapi_platform_expansion
+```
+
+以下の件数は 2026 年 12 月 9 日の実装差分です。0.3.0 全体の対応率や WPT の合格率には換算できません。
+
+## 2026 年 12 月 9 日の JS・CSS・Web API 対応
 
 基準は main `30fbe36602b83048ec27e0a379cf9d3f01a5ec0f`（0.1.4）。前回の issue 対応 PR のマージ後に、#31 の Web 標準対応と #38 の色関数対応を進めた変更です。以前から存在する API は新規件数に含めません。操作、関数名、色空間、インターフェースは数える単位が異なるため、合算した「対応率」は示しません。
 

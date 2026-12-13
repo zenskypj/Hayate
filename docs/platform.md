@@ -1,6 +1,17 @@
-# Web platform support
+# Web platform support in Hayate 0.3.0 Alpha
 
-This is a feature map, not a compatibility score. “Working subset” means there is an implementation and a test path; validate the operations your application actually needs. Site-specific failures or an API with a stub can still occur.
+## What changes for a page
+
+| Try this | Expected behavior | Scope |
+| --- | --- | --- |
+| Serve two external classic scripts with `defer` and delay the first response | Downloads overlap and the scripts run in document order | [Loading tests](../src/browser/mod.rs) also cover a pending `async` script during DOM readiness. Module evaluation has separate constraints. |
+| Place a wide table beside a floated figure | A table that cannot fit beside the figure moves below it | [Layout cases](../tests/layout.rs) cover the available width and wrapping captions. Complex table layout remains partial. |
+| Animate a pseudo-element while the rest of the page stays still | The desktop worker compares rendered pixels and sends a changed rectangle when it is small | [Paint tests](../src/desktop/engine/damage.rs) check offsets and alpha. Large changes or a missing base frame require a complete image. |
+| Scroll or zoom while a script runs | GTK can move or scale the last completed image before a new layout arrives | [Busy page test](../tools/smoke_busy_page.py). Script callbacks on the page can still wait for the current task. |
+
+## Feature map
+
+Each row describes a tested path and its limits. For test coverage and measurement conditions, see the [0.3.0 verification notes](releases/v0.3.0.benchmarks.md).
 
 | Area | Working subset in the Rust desktop | Boundaries and entry point |
 | --- | --- | --- |
