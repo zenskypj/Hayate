@@ -205,3 +205,102 @@ footer a:hover { color: var(--yellow) }
     65% { transform: rotate(-7deg) scale(1.13); opacity: 1 }
   }
 }
+
+/* Alpha launch */
+.category { color: #254586; font-size: .8rem; font-weight: 900; letter-spacing: .14em }
+.features { align-items: start }
+.features li { min-height: 100% }
+.features h3 { font-size: clamp(1.35rem, 2vw, 1.75rem); margin: 0 0 .7rem }
+.features p { margin-top: .55rem }
+.features summary { margin-top: 1rem; cursor: pointer; font-size: .94rem; font-weight: 800 }
+.features summary:hover { text-decoration: underline }
+.features details p { font-size: .94rem }
+html:not(.released) .after-launch, .released .before-launch, .released .countdown-link,
+.released:not(.unlocking) .seal { display: none }
+.countdown-link { gap: .5rem; font-size: 1.03rem; padding-inline: 1.3rem }
+#hero-time { font: bold 1.12em/1.3 monospace; font-variant-numeric: tabular-nums }
+#announcement { font-weight: 800; color: var(--blue) }
+.vault { position: relative; isolation: isolate }
+.seal {
+  position: absolute;
+  inset: -1.4rem -2.4%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+.chain {
+  position: absolute;
+  width: 106%;
+  height: 34px;
+  background: url(chain.svg) repeat-x center;
+  filter: drop-shadow(0 4px 1px #18255850);
+}
+.chain.left { transform: rotate(6deg) }
+.chain.right { transform: rotate(-6deg) }
+.clock {
+  position: relative;
+  text-align: center;
+  border: 3px solid #10172f;
+  padding: .5rem 1.1rem 1rem;
+  border-radius: 1.15rem;
+  background:
+    radial-gradient(circle at 10px 10px, #9cafc6 2px, #141928 3px, transparent 4px),
+    radial-gradient(circle at calc(100% - 10px) 10px, #9cafc6 2px, #141928 3px, transparent 4px),
+    linear-gradient(#3a4865, #1f2840);
+  box-shadow: inset 0 3px #6b7c97, 0 6px #10172f, 0 11px 12px #18255848;
+}
+.indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55rem;
+  color: #ffe06a;
+  font-size: .75rem;
+  font-weight: 900;
+  letter-spacing: .15em;
+  margin-bottom: .45rem;
+}
+.indicator i { width: 8px; height: 8px; background: #ff644e; border-radius: 50%; box-shadow: 0 0 8px #ff644e }
+#remaining {
+  display: block;
+  padding: .12em .3em;
+  background: repeating-linear-gradient(#ffffff08 0 1px, transparent 1px 4px), #120e19;
+  color: #ff705d;
+  font: bold clamp(2.1rem, 4vw, 3.5rem)/1.2 "Consolas", "DejaVu Sans Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .04em;
+  border-radius: .15em;
+  box-shadow: inset 0 3px 6px black, 0 1px #8296bc;
+  text-shadow: 0 0 12px #ff3d32b3;
+}
+.vault [aria-disabled] { opacity: .48; pointer-events: none; user-select: none }
+.fallback { border-top: 2px dashed #93bad4; padding-top: 1.5rem; margin-top: 3rem }
+.fallback h3 { font-size: 1.55rem }
+.fallback h3 span { display: inline-block; background: var(--yellow); border-radius: 1.5rem; padding: 0 .65em }
+.previous { margin: 1.5rem 0 2rem }
+@media(max-width: 960px) {
+  .countdown-link { font-size: .91rem; padding-inline: .9rem }
+}
+@media(max-width: 780px) {
+  .vault .packages { margin-block: 2rem }
+  .chain.left { transform: rotate(14deg) }
+  .chain.right { transform: rotate(-14deg) }
+  .chain { width: 120%; height: 26px; background-size: 52px 26px }
+  .clock { padding: .4rem .65rem .65rem }
+  .features .category { clear: none }
+  .features h3 { margin: 0 0 .6rem }
+  .countdown-link + .cta + .more { font-size: .83rem }
+}
+@media(prefers-reduced-motion: no-preference) {
+  .unlocking .chain { animation: release-chain .78s ease-in both }
+  .unlocking .chain.right { animation-name: release-other }
+  .unlocking .clock { animation: release-clock .52s ease-in both }
+  @keyframes release-chain { to { transform: translate(-20%, 180px) rotate(-18deg); opacity: 0 } }
+  @keyframes release-other { to { transform: translate(20%, 180px) rotate(18deg); opacity: 0 } }
+  @keyframes release-clock { 40% { transform: scale(1.08) } to { transform: scale(.7); opacity: 0 } }
+}
+@media(prefers-reduced-motion: reduce) {
+  .released .seal { display: none }
+}
