@@ -1723,12 +1723,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 border.color = Some(Color::TRANSPARENT);
             }
         }
+        // A viewport-height root must still paint and hit-test below the fold.
+        let viewport_scroll = matches!(self.document.node(id).name(), Some("html" | "body"))
+            && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll);
         let mut paint = BoxPaint::new(
             background,
             borders,
             edges.border,
             text_color,
-            style.clips_overflow()
+            (style.clips_overflow() && !viewport_scroll)
                 || iframe
                 || matches!(
                     forms::input(self.document.node(id)),
@@ -1823,28 +1826,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 applied: [0.0; 2],
             }));
         }
-        // The root element is the document's scroll box even though the UA
-        // sheet gives it `height: 100%`; its scrollable overflow must include
-        // content that spills out of the viewport, otherwise `scrollHeight`
-        // reports the viewport and the page cannot be scrolled.
-        let is_root = matches!(self.document.node(id).name(), Some("html"));
-        let mut vertical_scroll_max = 0.0;
-        if is_root && !scrollbox {
-            let extent_x = output
-                .fragments
-                .iter()
-                .map(|fragment| overflow_edge(fragment, 0.0, true))
-                .fold(0.0, f64::max);
-            let extent_y = output
-                .fragments
-                .iter()
-                .map(|fragment| overflow_edge(fragment, 0.0, false))
-                .fold(0.0, f64::max);
-            paint.scroll_max[0] = (extent_x + edges.padding[1] + edges.border[1] - width).max(0.0);
-            vertical_scroll_max = (extent_y + edges.padding[2] + edges.border[2] - height).max(0.0);
-        } else {
-            paint.scroll_max[0] = horizontal_scroll_max;
-        }
+        // The viewport owns document scrolling. CSSOM measures root overflow
+        // from descendant geometry, independently of element scroll offsets.
+        paint.scroll_max[0] = horizontal_scroll_max;
         if style.visible {
             paint.horizontal_scrollbar = scrollbar;
         }
@@ -1857,9 +1841,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let viewport_height = (height - scrollbar).max(edges.vertical());
             paint.scroll_max[1] =
                 (extent + edges.padding[2] + edges.border[2] - viewport_height).max(0.0);
-        }
-        if vertical_scroll_max > paint.scroll_max[1] {
-            paint.scroll_max[1] = vertical_scroll_max;
         }
         let mut fragment = Fragment {
             node: Some(id),

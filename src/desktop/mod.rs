@@ -148,7 +148,6 @@ struct Tab {
     page_height: Option<f64>,
     scroll_regions: Vec<(Rect, [bool; 2])>,
     autoscroll: Option<autoscroll::Autoscroll>,
-    observes_intersections: bool,
     reported_viewport_offset: Cell<Option<(u64, f64)>>,
     page_background: crate::css::Color,
     tile: Option<Tile>,
@@ -211,7 +210,8 @@ fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64,
         return Some((scroll, height));
     }
     let step = f64::from(margin);
-    let top = ((scroll / step).floor() * step - step).max(0.0);
+    // Keep at least half a step buffered in both directions at tile boundaries.
+    let top = ((scroll / step).round() * step - step).max(0.0);
     Some((top, height + 2 * margin))
 }
 
@@ -220,10 +220,10 @@ fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64,
 fn scroll_paint_region_covers_nearby_viewports_and_respects_the_pixel_limit() {
     assert_eq!(paint_region(800, 400, 0.0, 400.0), Some((0.0, 400)));
     assert_eq!(paint_region(800, 400, 0.0, 401.0), Some((0.0, 800)));
-    for scroll in [0.0, 110.0, 600.0, 801.5, 60_001.0] {
+    for scroll in [0.0, 110.0, 399.5, 500.0, 600.0, 801.5, 60_001.0] {
         let (top, height) = paint_region(800, 400, scroll, 10000.0).unwrap();
-        assert!(top <= (scroll - 110.0_f64).max(0.0));
-        assert!(top + f64::from(height) >= scroll + 400.0);
+        assert!(top <= (scroll - 100.0_f64).max(0.0));
+        assert!(top + f64::from(height) >= scroll + 500.0);
     }
     let (_, height) = paint_region(7680, 2160, 600.0, 10000.0).unwrap();
     assert!(height >= 2160);
@@ -459,10 +459,8 @@ impl Tab {
     }
 
     fn report_viewport_offset(&self) {
-        if !self.observes_intersections {
-            self.reported_viewport_offset.set(None);
-            return;
-        }
+        // window.scrollY and scroll events also depend on this on pages
+        // without intersection observers or sticky elements.
         let current = (self.version, self.scroll());
         if self.reported_viewport_offset.get() != Some(current)
             && self
@@ -672,10 +670,6 @@ impl Tab {
             } else if view.done && !scroll.active {
                 self.stop_autoscroll();
             }
-        }
-        self.observes_intersections = view.observes_intersections;
-        if !self.observes_intersections {
-            self.reported_viewport_offset.set(None);
         }
         self.loading = view.loading && self.cancel.is_some();
         if view.done {
@@ -1479,12 +1473,15 @@ impl State {
             gtk_widget_set_no_show_all(scrollbar, 1);
             gtk_overlay_add_overlay(overlay, scrollbar);
             gtk_box_pack_start(surface, overlay, 1, 1, 0);
-            connect(
-                surface,
-                c"scroll-event",
-                viewport_scroll as *const c_void,
-                callbacks,
-            );
+            // GtkRange otherwise applies its own wheel increment over the bar.
+            for widget in [surface, scrollbar] {
+                connect(
+                    widget,
+                    c"scroll-event",
+                    viewport_scroll as *const c_void,
+                    callbacks,
+                );
+            }
             connect(
                 adjustment.cast(),
                 c"value-changed",
@@ -1595,7 +1592,6 @@ impl State {
                 page_height: None,
                 scroll_regions: Vec::new(),
                 autoscroll: None,
-                observes_intersections: false,
                 reported_viewport_offset: Cell::new(None),
                 page_background: crate::css::Color(255, 255, 255, 255),
                 tile: None,
@@ -3779,9 +3775,17 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
 
 extern "C" fn adjustment_changed(adjustment: *mut Adjustment, data: *mut c_void) {
     callback(data, |state| {
-        if let Some(tab) = state.tabs.iter().find(|tab| tab.adjustment == adjustment) {
+        if let Some(tab) = state
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.adjustment == adjustment)
+        {
             tab.scroll_changed();
             tab.report_viewport_offset();
+            tab.request_paint(state.tab_bar.is_resizing());
+            if tab.paint_pending {
+                state.start_frame_clock();
+            }
         }
         0
     });
@@ -3793,7 +3797,11 @@ extern "C" fn viewport_scroll(
     data: *mut c_void,
 ) -> c_int {
     callback(data, |state| {
-        let Some(tab) = state.tabs.iter_mut().find(|tab| tab.surface == surface) else {
+        let Some(tab) = state
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.surface == surface || tab.scrollbar == surface)
+        else {
             return 0;
         };
         tab.trace_paint("input", tab.displayed_paint_sequence);
@@ -3836,7 +3844,21 @@ extern "C" fn viewport_scroll(
             tab.initial_scroll_delta += dy * 48.0;
             return 1;
         }
-        tab.scroll_at(point, [dx * 48.0, dy * 48.0]).into()
+        let before = tab.scroll_pixels();
+        let handled = if surface == tab.scrollbar {
+            // Coordinates here are relative to the bar, not the page.
+            tab.scroll_to(before + dy * 48.0);
+            true
+        } else {
+            tab.scroll_at(point, [dx * 48.0, dy * 48.0])
+        };
+        if tab.scroll_pixels() != before {
+            tab.request_paint(state.tab_bar.is_resizing());
+            if tab.paint_pending {
+                state.start_frame_clock();
+            }
+        }
+        handled.into()
     })
 }
 

@@ -1002,6 +1002,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn root_overflow_scrolls_the_viewport_without_clipping_content() {
+        for overflow in ["visible", "auto", "scroll"] {
+            let document = crate::html::parse(&format!(
+                "<style>html {{ height:100%; overflow-y:{overflow} }} body {{ margin:0 }}</style>
+                 <div style='height:600px'></div><div id=end style='height:40px'></div>"
+            ));
+            let layout = crate::layout::layout(
+                &document,
+                crate::css::Viewport {
+                    width: 200.0,
+                    height: 100.0,
+                },
+                &mut crate::raster::RasterMeasurer::new().unwrap(),
+            );
+            assert_eq!(layout.container.height, 640.0, "{overflow}");
+            assert_eq!(layout.node_at(5.0, 620.0), document.element_by_id("end"));
+            assert_eq!(layout.scroll_regions().count(), 0, "{overflow}");
+        }
+    }
+
+    #[test]
     fn horizontal_overflow_keeps_hit_testing_in_sync_with_scroll() {
         let document = crate::html::parse(
             r#"<style>body { margin: 0 }

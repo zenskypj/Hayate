@@ -273,7 +273,6 @@ pub(super) struct View {
     pub scroll_delta: f64,
     pub scroll_regions: Option<Vec<(Rect, [bool; 2])>>,
     pub autoscroll: bool,
-    pub observes_intersections: bool,
     pub data_cleared: Option<(u64, Option<String>)>,
     pub discard_ready: Option<bool>,
     pub connection_security: ConnectionSecurity,
@@ -1211,22 +1210,19 @@ impl Session {
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
                         page.scripts().set_viewport_scroll(scroll);
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
-                        page.prioritize_images(None, session.viewport, scroll);
-                        page.scripts()
-                            .sample_intersections(layout, session.viewport, scroll);
-                    }
-                    if session
-                        .layout
-                        .as_ref()
-                        .is_some_and(|layout| layout.has_sticky())
-                    {
-                        if let Some(layout) = &mut session.layout {
-                            if Arc::make_mut(layout).update_sticky(session.viewport, scroll) {
-                                session.layout_generation += 1;
-                            }
-                            let frame = Frame::new(Arc::clone(layout));
-                            session.emit(Some(frame), None, false);
+                        if page.observes_intersections() {
+                            page.prioritize_images(None, session.viewport, scroll);
+                            page.scripts()
+                                .sample_intersections(layout, session.viewport, scroll);
                         }
+                    }
+                    if let Some(layout) = &mut session.layout
+                        && layout.has_sticky()
+                        && Arc::make_mut(layout).update_sticky(session.viewport, scroll)
+                    {
+                        session.layout_generation += 1;
+                        let frame = Frame::new(Arc::clone(layout));
+                        session.emit(Some(frame), None, false);
                     }
                 }
             }
@@ -2611,7 +2607,9 @@ impl Session {
         page.scripts().set_element_scroll(id, next);
         let delta = [0, 1].map(|axis| next[axis] - current[axis]);
         self.layout_generation += 1;
-        Arc::make_mut(layout).offset_scroll_contents(|node| (node == id).then_some(delta));
+        let tree = Arc::make_mut(layout);
+        tree.offset_scroll_contents(|node| (node == id).then_some(delta));
+        tree.update_sticky(self.viewport, self.viewport_offset);
         (self.hovered_link, self.cursor) = pointer_at(page, layout, point);
         if !self.find.query.is_empty() {
             self.find.refresh(layout, self.find_clip, false);
@@ -3215,11 +3213,6 @@ impl Session {
             scroll_delta: std::mem::take(&mut self.scroll_delta),
             scroll_regions,
             autoscroll: std::mem::take(&mut self.autoscroll),
-            observes_intersections: self.page.as_ref().is_some_and(Page::observes_intersections)
-                || self
-                    .layout
-                    .as_ref()
-                    .is_some_and(|layout| layout.has_sticky()),
             data_cleared: self.data_cleared.take(),
             discard_ready: self.discard_ready.take(),
             connection_security: self
@@ -4100,7 +4093,8 @@ mod history_tests {
                   body { margin: 0 }
                   nav { max-height: 40px; overflow: hidden auto }
                   nav a { display: block; height: 40px }
-                  #spacer { height: 400px }
+                  html { height: 100%; overflow-y: auto }
+                  #spacer { height: 2400px }
                 </style>
                 <nav><a href="#top">ページ先頭</a><a href="#概要">概要</a></nav>
                 <div id="spacer"></div><h2><span id="概要"></span>概要</h2>"##;
@@ -4111,6 +4105,12 @@ mod history_tests {
         let mut session = Session::new(sender, Network::default(), 100);
         let cancel = AtomicBool::new(false);
         session.navigate(Action::Address(origin.clone(), None), 0.0, &cancel);
+        assert_eq!(
+            session.scroll_regions.len(),
+            1,
+            "only nav scrolls independently"
+        );
+        assert_eq!(frame_scroll_regions(&session.layout).len(), 1);
         session.hover(Some((4.0, 8.0)));
         assert_eq!(
             session.hovered_link.as_deref(),
