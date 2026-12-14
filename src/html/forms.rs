@@ -401,6 +401,7 @@ pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
         || node
             .attribute("contenteditable")
             .is_some_and(|value| value != "false")
+        || matches!(node.name(), Some("audio" | "video")) && node.attribute("controls").is_some()
         || is_html(node, "a") && node.attribute("href").is_some()
         || details_for_summary(doc, id).is_some()
         || matches!(

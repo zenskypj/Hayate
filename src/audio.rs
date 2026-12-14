@@ -155,6 +155,46 @@ mod output {
         fn pa_simple_free(stream: *mut c_void);
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn media(rx: std::sync::mpsc::Receiver<Vec<i16>>) {
+        let spec = SampleSpec {
+            format: 3,
+            rate: 48000,
+            channels: 2,
+        };
+        // Pulse buffer attributes in bytes: 80 ms target, 20 ms minimum request.
+        let attrs = [u32::MAX, 15360, 7680, 3840, u32::MAX];
+        unsafe {
+            let stream = pa_simple_new(
+                std::ptr::null(),
+                c"Hayate".as_ptr().cast(),
+                1,
+                std::ptr::null(),
+                c"Media".as_ptr().cast(),
+                &spec,
+                std::ptr::null(),
+                attrs.as_ptr().cast(),
+                std::ptr::null_mut(),
+            );
+            if stream.is_null() {
+                return;
+            }
+            for block in rx {
+                if pa_simple_write(
+                    stream,
+                    block.as_ptr().cast(),
+                    std::mem::size_of_val(block.as_slice()),
+                    std::ptr::null_mut(),
+                ) < 0
+                {
+                    break;
+                }
+            }
+            pa_simple_drain(stream, std::ptr::null_mut());
+            pa_simple_free(stream);
+        }
+    }
+
     pub(super) fn play(sound: &Sound, repeat: bool, playing: impl Fn() -> bool) {
         let spec = SampleSpec {
             format: if cfg!(target_endian = "little") { 3 } else { 4 }, // PA_SAMPLE_S16NE
@@ -312,4 +352,28 @@ pub(crate) fn wav(bytes: &[u8]) -> Option<(u16, u32, Vec<f32>)> {
         })
         .collect();
     Some((channels, rate, samples))
+}
+
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) fn media_output() -> std::sync::mpsc::SyncSender<Vec<i16>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(3);
+    let _ = thread::Builder::new()
+        .name("hayate-media-output".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            output::media(rx);
+            #[cfg(windows)]
+            if let Ok(mut sink) = crate::browser::rtc_audio_io::WindowsPcmSink::media() {
+                for block in rx {
+                    for _ in 0..50 {
+                        if sink.try_samples(&block) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+    tx
 }

@@ -135,8 +135,85 @@ fn attribute_key(node: NodeId, attribute: &Attribute) -> AttributeKey {
     )
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MediaState {
+    pub time: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub rate: f64,
+    pub muted: bool,
+    pub playing: bool,
+    pub ended: bool,
+    pub seeking: bool,
+    pub ready: bool,
+    pub failed: bool,
+    pub captions: bool,
+    pub caption_index: usize,
+}
+
+impl Document {
+    pub(crate) fn media_tracks(
+        &self,
+        node: NodeId,
+    ) -> &[Arc<crate::browser::media_captions::Track>] {
+        self.media_track
+            .as_ref()
+            .filter(|(id, _)| *id == node)
+            .map_or(&[], |(_, tracks)| tracks.as_slice())
+    }
+
+    pub(crate) fn track_label(&self, node: NodeId) -> Option<Arc<str>> {
+        let tracks = self.media_tracks(node);
+        let state = self.media_state(node);
+        let track = tracks.get(state.caption_index)?;
+        Some(if state.captions {
+            track.label.clone()
+        } else {
+            Arc::from("CC · OFF")
+        })
+    }
+
+    pub(crate) fn media_caption(&self, node: NodeId) -> Option<Arc<str>> {
+        let tracks = self.media_tracks(node);
+        let state = self.media_state(node);
+        if !state.captions {
+            return None;
+        }
+        let cues = &tracks.get(state.caption_index)?.cues;
+        let index = cues
+            .partition_point(|cue| cue.start <= state.time)
+            .checked_sub(1)?;
+        (state.time < cues[index].end).then(|| Arc::clone(&cues[index].text))
+    }
+    pub(crate) fn media_state(&self, node: NodeId) -> MediaState {
+        self.media
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| MediaState {
+                time: 0.0,
+                duration: f64::NAN,
+                volume: 1.0,
+                rate: 1.0,
+                muted: self.node(node).attribute("muted").is_some(),
+                playing: false,
+                ended: false,
+                seeking: false,
+                ready: false,
+                failed: false,
+                captions: true,
+                caption_index: 0,
+            })
+    }
+    pub(crate) fn media_mut(&mut self, node: NodeId) -> &mut MediaState {
+        let state = self.media_state(node);
+        self.media.entry(node).or_insert(state)
+    }
+}
+
 #[derive(Debug)]
 pub struct Document {
+    pub(crate) media_track: Option<(NodeId, Vec<Arc<crate::browser::media_captions::Track>>)>,
+    pub(crate) media: HashMap<NodeId, MediaState>,
     // Used only by text layout. DOM APIs and script snapshots keep source text.
     pub(crate) translations: HashMap<NodeId, (String, String)>,
     nodes: Vec<Node>,
@@ -182,6 +259,8 @@ impl Clone for Document {
             cssom_sheets: self.cssom_sheets.clone(),
             option_selectedness: self.option_selectedness.clone(),
             canvas_styles: self.canvas_styles.clone(),
+            media_track: self.media_track.clone(),
+            media: self.media.clone(),
             canvas_images: self.canvas_images.clone(),
             svg_epoch: self.svg_epoch,
             node_namespaces: self.node_namespaces.clone(),
@@ -221,6 +300,8 @@ impl Document {
             cssom_sheets: Default::default(),
             option_selectedness: Default::default(),
             canvas_styles: Default::default(),
+            media_track: None,
+            media: Default::default(),
             canvas_images: Default::default(),
             svg_epoch: 0,
             node_namespaces: Default::default(),

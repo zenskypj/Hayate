@@ -66,6 +66,19 @@ impl Session {
             self.poll_navigation(scroll, &cancel);
             return;
         }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if !m.control
+            && !m.alt
+            && !m.meta
+            && let Some(node) = focus
+            && self
+                .page
+                .as_mut()
+                .is_some_and(|page| page.media_action(node, &event.key, None))
+        {
+            self.update_media_controls(scroll);
+            return;
+        }
         if event.key == "Enter"
             && let Some(id) = focus
         {

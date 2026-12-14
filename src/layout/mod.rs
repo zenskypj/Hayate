@@ -1342,8 +1342,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let canvas = forms::is_html(node, "canvas");
         let inline_svg = svg::is_root(node);
         let video = forms::is_html(node, "video");
+        let audio = forms::is_html(node, "audio");
+        let controls = (video || audio) && node.attribute("controls").is_some();
         let mut image = if canvas || video {
-            self.document.canvas_images.get(&id).cloned()
+            self.document
+                .canvas_images
+                .get(&id)
+                .or_else(|| self.resources.images.get(&id))
+                .cloned()
         } else {
             self.resources.images.get(&id).cloned()
         };
@@ -1359,6 +1365,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (space.width - insets - edges.horizontal() - edges.margin(3) - edges.margin(1))
                     .max(0.0);
             Some((natural.resolve(Some(available_width)), natural.ratio))
+        } else if audio {
+            Some(raster_dimensions((320.0, 46.0)))
         } else if video {
             image
                 .as_ref()
@@ -1501,6 +1509,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 self.resources.isolate_images,
             );
         }
+        if controls && image.is_none() {
+            let mut blank = crate::resources::RasterImage::transparent(1, 1).unwrap();
+            blank.width = if audio { 320 } else { 300 };
+            blank.height = if audio { 46 } else { 150 };
+            image = Some(Arc::new(blank));
+        }
         let mut output = if fixed_probe {
             // The border-box height is already definite. The final layout
             // pass will produce the children and paint data at their used size.
@@ -1522,6 +1536,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         ..Rect::default()
                     },
                     kind: FragmentKind::Image(ImagePaint {
+                        caption: self.document.media_caption(id),
+                        track_label: self.document.track_label(id),
+                        media: controls.then(|| self.document.media_state(id)),
                         image: Arc::clone(&image),
                         fit: if inline_svg {
                             crate::css::ObjectFit::Fill

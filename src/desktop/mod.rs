@@ -101,6 +101,7 @@ struct Tab {
     discard_pending: Option<DiscardRequest>,
     connection_security: ConnectionSecurity,
     permission_document: u64,
+    expanded_media: bool,
     rtc_host: Option<(u64, u64, crate::browser::rtc_document::Document)>,
     rtc_activation: Option<(u64, std::time::Instant)>,
     surface: *mut Widget,
@@ -1085,6 +1086,7 @@ struct State {
     callbacks: *mut c_void,
     alive: bool,
     fullscreen: bool,
+    media_fullscreen: bool,
     library: library::Library,
     library_widgets: library_ui::LibraryWidgets,
     menu_widgets: menu_ui::Widgets,
@@ -1527,6 +1529,7 @@ impl State {
                 discard_pending: None,
                 connection_security: ConnectionSecurity::Unconfirmed,
                 permission_document: 0,
+                expanded_media: false,
                 rtc_host: None,
                 rtc_activation: None,
                 surface,
@@ -2599,6 +2602,9 @@ impl State {
                     }
                 }
                 let accepted = view.version == tab.version;
+                if accepted {
+                    tab.expanded_media = view.expanded_media;
+                }
                 let mut rtc_requests = std::mem::take(&mut view.rtc_requests);
                 if accepted {
                     let key = (view.version, view.document_id);
@@ -2637,6 +2643,18 @@ impl State {
                     tab.resize(zoom);
                 }
             }
+        }
+        let expanded = current
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|tab| tab.expanded_media);
+        if expanded && !self.fullscreen {
+            self.toggle_fullscreen();
+            self.media_fullscreen = true;
+        } else if !expanded && self.media_fullscreen {
+            if self.fullscreen {
+                self.toggle_fullscreen();
+            }
+            self.media_fullscreen = false;
         }
         // A capability lookup is restricted to this desktop/profile, the exact
         // opted-in top-level origin, and live worker/document generations. Only a
@@ -4009,6 +4027,7 @@ extern "C" fn motion_notify(
                 }
                 let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
                 let _ = tab.commands.send(Command::ExtendSelection {
+                    released: false,
                     point,
                     version: tab.version,
                 });
@@ -4041,6 +4060,7 @@ extern "C" fn button_release(
         if press.dragged || (press.point.0 - x).abs().max((press.point.1 - y).abs()) >= 4.0 {
             let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
             let _ = tab.commands.send(Command::ExtendSelection {
+                released: true,
                 point,
                 version: tab.version,
             });
@@ -4146,6 +4166,13 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             return 1;
         }
         let shift = modifiers & SHIFT_MASK != 0;
+        if matches!(key, 0xff1b | 0xffc8)
+            && let Some(i) = state.current()
+            && state.tabs[i].expanded_media
+        {
+            let _ = state.tabs[i].commands.send(Command::ExitMedia);
+            return 1;
+        }
         if page_input::handle(state, event, key, modifiers, false) {
             return 1;
         }
@@ -4814,6 +4841,7 @@ unsafe fn make_window(
             callbacks: ptr::null_mut(),
             alive: true,
             fullscreen: false,
+            media_fullscreen: false,
             library,
             library_widgets,
             menu_widgets,

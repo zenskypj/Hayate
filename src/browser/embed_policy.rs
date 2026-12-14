@@ -69,10 +69,10 @@ pub(super) fn matches_source(source: &str, document: &Url, target: &Url) -> bool
 }
 
 #[derive(Clone, Default)]
-pub(super) struct FrameSources(Vec<String>);
+pub(super) struct SourceLists(Vec<String>);
 
-impl FrameSources {
-    pub(super) fn from_headers(headers: &HeaderMap) -> Self {
+impl SourceLists {
+    pub(super) fn frames(headers: &HeaderMap) -> Self {
         Self(
             policies(headers)
                 .filter_map(|policy| {
@@ -83,6 +83,22 @@ impl FrameSources {
                 .map(str::to_owned)
                 .collect(),
         )
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(super) fn media(headers: &HeaderMap) -> Self {
+        let mut result = Self::default();
+        for policy in policies(headers) {
+            result.add_media_policy(policy);
+        }
+        result
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(super) fn add_media_policy(&mut self, policy: &str) {
+        if let Some(value) = sources(policy, "media-src").or_else(|| sources(policy, "default-src")) {
+            self.0.push(value.to_owned());
+        }
     }
 
     pub(super) fn allows(&self, parent: &Url, target: &Url) -> bool {

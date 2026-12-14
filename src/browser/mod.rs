@@ -19,6 +19,9 @@ mod inline_frames;
 mod internal;
 mod interruptible;
 pub(crate) use internal::escape_markup;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+mod file_video;
+pub(crate) mod media_captions;
 mod paint_resources;
 pub(crate) mod permissions;
 mod referrer;
@@ -49,6 +52,10 @@ pub(crate) mod storage;
 pub(crate) mod store;
 mod stylesheets;
 pub(crate) mod submission;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod video_decode;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod video_service;
 mod web_fonts;
 
 pub(crate) use frames::FrameNavigation;
@@ -104,6 +111,8 @@ pub enum LoadError {
     Extension(String),
     MixedContent,
     BlockedFrame,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    BlockedMedia,
     BlockedByExtension,
     BlockedScript,
     Budget,
@@ -127,6 +136,8 @@ impl fmt::Display for LoadError {
                 f.write_str("HTTPS ページから安全でないリソースへの接続が要求されました。")
             }
             Self::BlockedFrame => f.write_str("このページはフレーム内に表示できません。"),
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::BlockedMedia => f.write_str("ページのポリシーによって動画がブロックされました。"),
             Self::BlockedByExtension => f.write_str("拡張機能がこの接続をブロックしました。"),
             Self::BlockedScript => {
                 f.write_str("スクリプトの読み込みがセキュリティポリシーで拒否されました。")
@@ -334,11 +345,15 @@ pub struct Page {
     asset_sources: HashMap<NodeId, AssetSource>,
     pending_images: Option<images::PendingImages>,
     pending_fonts: Option<web_fonts::PendingFonts>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    video: file_video::Playback,
     paint_resources: Option<paint_resources::PaintResources>,
     frames: Option<frames::Frames>,
     inline_frames: inline_frames::InlineFrames,
     frame_ancestors: Vec<Url>,
-    frame_sources: embed_policy::FrameSources,
+    frame_sources: embed_policy::SourceLists,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    media_sources: embed_policy::SourceLists,
     inert_frame: bool,
     image_referrer: referrer::Policy,
     preferences: Arc<Settings>,
@@ -490,11 +505,15 @@ impl Page {
             asset_sources: HashMap::new(),
             pending_images: None,
             pending_fonts: None,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            video: Default::default(),
             paint_resources: None,
             frames: None,
             inline_frames: Default::default(),
             frame_ancestors: Vec::new(),
             frame_sources: Default::default(),
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            media_sources: Default::default(),
             inert_frame: false,
             image_referrer: Default::default(),
             preferences: Arc::default(),
@@ -1182,11 +1201,15 @@ impl Network {
             asset_sources: HashMap::new(),
             pending_images: None,
             pending_fonts: None,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            video: Default::default(),
             paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
             frames: None,
             inline_frames: Default::default(),
             frame_ancestors: ancestors,
             frame_sources: parent.frame_sources.clone(),
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            media_sources: parent.media_sources.clone(),
             inert_frame: true,
             image_referrer: referrer::Policy::None,
             preferences: self.preferences(),
@@ -1353,7 +1376,9 @@ impl Network {
         }) {
             return Err(LoadError::BlockedFrame);
         }
-        let frame_sources = embed_policy::FrameSources::from_headers(opened.body.headers());
+        let frame_sources = embed_policy::SourceLists::frames(opened.body.headers());
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        let media_sources = embed_policy::SourceLists::media(opened.body.headers());
         let script_policy = ScriptPolicy::from_headers(opened.body.headers());
         loading.image_referrer =
             referrer::Policy::from_headers(opened.body.headers()).unwrap_or_default();
@@ -1591,6 +1616,8 @@ impl Network {
             asset_sources,
             pending_images,
             pending_fonts,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            video: Default::default(),
             paint_resources: Some(paint_resources::PaintResources::new(self.clone())),
             frames,
             inline_frames: Default::default(),
@@ -1598,6 +1625,8 @@ impl Network {
                 .as_ref()
                 .map_or_else(Vec::new, |frame| frame.ancestors.clone()),
             frame_sources,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            media_sources,
             inert_frame,
             image_referrer: loading.image_referrer,
             preferences: self.preferences(),
@@ -1686,7 +1715,7 @@ pub(crate) struct FrameLoad<'a> {
     post: Option<submission::Post>,
     source: &'a Url,
     ancestors: Vec<Url>,
-    policy: Option<&'a embed_policy::FrameSources>,
+    policy: Option<&'a embed_policy::SourceLists>,
     secure: bool,
     deadline: Instant,
     budget: Option<&'a std::cell::Cell<usize>>,
@@ -1834,6 +1863,8 @@ impl ParserResources for PageResources<'_, '_> {
                 site,
                 initiator,
                 rules,
+                #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+                media_sources: None,
                 frame: None,
                 image_referrer,
                 preferences,
@@ -2039,6 +2070,8 @@ enum Kind {
     Mask,
     Manifest,
     Font,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    Video,
 }
 
 /// `Sec-Fetch-Site`: how the initiator relates to the target origin.
@@ -2065,6 +2098,8 @@ impl Kind {
             Self::Image | Self::Mask => RuleKind::Image,
             Self::Manifest => RuleKind::Unsupported,
             Self::Font => RuleKind::Font,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::Video => RuleKind::Media,
         }
     }
 
@@ -2077,6 +2112,8 @@ impl Kind {
             Self::Image | Self::Mask => "image",
             Self::Manifest => "other",
             Self::Font => "font",
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::Video => "media",
         }
     }
 
@@ -2090,6 +2127,8 @@ impl Kind {
             Self::Image | Self::Mask => "image",
             Self::Manifest => "manifest",
             Self::Font => "font",
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::Video => "video",
         }
     }
 
@@ -2098,6 +2137,8 @@ impl Kind {
         match self {
             Self::Document | Self::Frame => "navigate",
             Self::Module | Self::Mask | Self::Font => "cors",
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::Video => "cors",
             _ => "no-cors",
         }
     }
@@ -2114,6 +2155,8 @@ impl Kind {
             Self::Image | Self::Mask => {
                 "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
             }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Self::Video => "video/*,audio/*,application/ogg,text/vtt;q=0.9,*/*;q=0.1",
         }
     }
 }
@@ -2146,6 +2189,8 @@ struct Load<'a> {
     initiator: Option<Url>,
     rules: Arc<Rules>,
     frame: Option<&'a FrameLoad<'a>>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    media_sources: Option<&'a embed_policy::SourceLists>,
     image_referrer: referrer::Policy,
     preferences: Arc<Settings>,
 }
@@ -2167,6 +2212,8 @@ impl<'a> Load<'a> {
             initiator,
             rules: network.extension_rules(refresh_rules),
             frame: None,
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            media_sources: None,
             image_referrer: referrer::Policy::None,
             preferences: network.preferences(),
         }
@@ -2347,8 +2394,18 @@ impl<'a> Load<'a> {
                     return Err(LoadError::BlockedFrame);
                 }
             }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            if let Some(policy) = self.media_sources
+                && let Some(source) = &self.initiator
+                && !policy.allows(source, &url)
+            {
+                return Err(LoadError::BlockedMedia);
+            }
             same_site &= self.site.as_ref().is_none_or(|site| site.matches(&url));
-            if (matches!(kind, Kind::Mask | Kind::Module | Kind::Font)
+            let requires_cors = matches!(kind, Kind::Mask | Kind::Module | Kind::Font);
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            let requires_cors = requires_cors || kind == Kind::Video;
+            if (requires_cors
                 || script.is_some_and(|(_, _, attrs)| {
                     attrs
                         .integrity
@@ -2780,7 +2837,12 @@ impl<'a> Load<'a> {
                         stylesheets += 1;
                         AssetSource::Stylesheet(url)
                     }
-                    Some("img") if load_images && images < 512 => {
+                    Some("img" | "video")
+                        if load_images
+                            && images < 512
+                            && (node.name() == Some("img")
+                                || node.attribute("poster").is_some()) =>
+                    {
                         let urls = images::sources(document, id, &base, self.network.viewport)
                             .into_iter()
                             .filter(|url| self.request_allowed(url, "image", "GET"))

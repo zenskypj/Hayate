@@ -113,6 +113,8 @@ unsafe extern "C" {
         height: c_double,
     ) -> *mut CairoSurface;
     fn cairo_show_page(context: *mut CairoContext);
+    fn cairo_set_font_size(context: *mut CairoContext, size: f64);
+    fn cairo_show_text(context: *mut CairoContext, text: *const std::ffi::c_char);
     fn cairo_surface_finish(surface: *mut CairoSurface);
     fn cairo_fill(context: *mut CairoContext);
     fn cairo_clip(context: *mut CairoContext);
@@ -256,6 +258,8 @@ unsafe extern "C" {
         layout: *mut PangoLayout,
         description: *const PangoFontDescription,
     );
+    fn pango_layout_set_width(layout: *mut PangoLayout, width: c_int);
+    fn pango_layout_set_alignment(layout: *mut PangoLayout, alignment: c_int);
     fn pango_layout_set_text(layout: *mut PangoLayout, text: *const c_char, length: c_int);
     fn pango_layout_set_single_paragraph_mode(layout: *mut PangoLayout, setting: c_int);
     fn pango_layout_get_size(layout: *mut PangoLayout, width: *mut c_int, height: *mut c_int);
@@ -2231,6 +2235,43 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                         cairo_restore(cairo);
                     }
                 }
+                if let Some(media) = paint.media {
+                    paint_media(cairo, rect, media);
+                }
+                if let Some(text) = &paint.caption {
+                    paint_caption(cairo, rect, text, paint.media.is_some());
+                }
+                if let Some(media) = paint.media
+                    && let Some(label) = &paint.track_label
+                {
+                    unsafe {
+                        cairo_save(cairo);
+                        let scale = (rect.width / 300.).min(rect.height / 46.).min(1.);
+                        cairo_translate(cairo, rect.right(), rect.bottom());
+                        cairo_scale(cairo, scale, scale);
+                        cairo_set_source_rgba(cairo, 0., 0., 0., 0.8);
+                        cairo_rectangle(cairo, -124., -74., 116., 24.);
+                        cairo_clip(cairo);
+                        cairo_paint(cairo);
+                        cairo_set_source_rgba(
+                            cairo,
+                            1.,
+                            1.,
+                            1.,
+                            if media.captions { 1. } else { 0.5 },
+                        );
+                        let layout = pango_cairo_create_layout(cairo);
+                        let font = pango_font_description_new();
+                        pango_font_description_set_absolute_size(font, 13. * 1024.);
+                        pango_layout_set_font_description(layout, font);
+                        pango_font_description_free(font);
+                        pango_layout_set_text(layout, label.as_ptr().cast(), label.len() as i32);
+                        cairo_move_to(cairo, -118., -71.);
+                        pango_cairo_show_layout(cairo, layout);
+                        g_object_unref(layout.cast());
+                        cairo_restore(cairo);
+                    }
+                }
             }
         }
         FragmentKind::TiledBackground(image) => {
@@ -3025,5 +3066,144 @@ pub(crate) unsafe fn draw_agent_cursor(context: *mut c_void, x: f64, y: f64) {
             }
         }
         cairo_restore(cr);
+    }
+}
+
+fn paint_media(c: *mut CairoContext, rect: Rect, state: crate::html::MediaState) {
+    let scale = (rect.width / 300.0).min(rect.height / 46.0).min(1.0);
+    if scale <= 0.0 {
+        return;
+    }
+    let w = rect.width / scale;
+    let clock = |value: f64| {
+        if !value.is_finite() {
+            return "--:--".to_string();
+        }
+        let seconds = value as u64;
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    };
+    unsafe {
+        cairo_save(c);
+        cairo_translate(c, rect.x, rect.bottom() - 46.0 * scale);
+        cairo_scale(c, scale, scale);
+        cairo_rectangle(c, 0., 0., w, 46.);
+        cairo_clip(c);
+        let white = || cairo_set_source_rgba(c, 0.95, 0.97, 1., 1.);
+        let bar = |x, y, width, height| {
+            cairo_rectangle(c, x, y, width, height);
+            cairo_fill(c);
+        };
+        let slider = |x: f64, y: f64, length: f64, fraction: f64| {
+            let fill = length * fraction.clamp(0., 1.);
+            cairo_set_source_rgba(c, 0.36, 0.39, 0.44, 1.);
+            bar(x, y - 1.5, length, 3.);
+            cairo_set_source_rgba(c, 0.27, 0.78, 1., 1.);
+            bar(x, y - 1.5, fill, 3.);
+            white();
+            cairo_arc(c, x + fill, y, 4., 0., std::f64::consts::TAU);
+            cairo_fill(c);
+        };
+        cairo_set_source_rgba(c, 0.045, 0.055, 0.08, 0.9);
+        bar(0., 0., w, 46.);
+        slider(
+            12.,
+            8.,
+            w - 24.,
+            if state.duration > 0. {
+                state.time / state.duration
+            } else {
+                0.
+            },
+        );
+        if state.playing {
+            bar(14., 22., 4., 14.);
+            bar(22., 22., 4., 14.);
+        } else {
+            cairo_move_to(c, 15., 21.);
+            cairo_line_to(c, 27., 29.);
+            cairo_line_to(c, 15., 37.);
+            cairo_fill(c);
+        }
+        let label = |x, text: String| {
+            cairo_set_font_size(c, 12.);
+            cairo_move_to(c, x, 33.);
+            cairo_show_text(c, CString::new(text).unwrap().as_ptr());
+        };
+        label(
+            39.,
+            if state.failed {
+                "Unavailable".into()
+            } else {
+                format!("{} / {}", clock(state.time), clock(state.duration))
+            },
+        );
+        let v = w - 148.;
+        bar(v, 26., 5., 7.);
+        cairo_move_to(c, v + 4., 26.);
+        cairo_line_to(c, v + 10., 22.);
+        cairo_line_to(c, v + 10., 37.);
+        cairo_line_to(c, v + 4., 33.);
+        cairo_fill(c);
+        if state.muted || state.volume == 0. {
+            label(v + 12., "x".into());
+        } else {
+            cairo_set_line_width(c, 1.6);
+            cairo_arc(c, v + 9., 29.5, 7., -0.9, 0.9);
+            cairo_stroke(c);
+        }
+        slider(
+            w - 121.,
+            29.,
+            49.,
+            if state.muted { 0. } else { state.volume },
+        );
+        label(w - 61., format!("{}x", state.rate));
+        for (x, dx) in [(w - 23., 5.), (w - 9., -5.)] {
+            for (y, dy) in [(23., 5.), (35., -5.)] {
+                cairo_move_to(c, x + dx, y);
+                cairo_line_to(c, x, y);
+                cairo_line_to(c, x, y + dy);
+                cairo_set_line_width(c, 1.8);
+                cairo_stroke(c);
+            }
+        }
+        cairo_restore(c);
+    }
+}
+
+fn paint_caption(c: *mut CairoContext, rect: Rect, text: &str, controls: bool) {
+    if rect.width < 80. || rect.height < 40. {
+        return;
+    }
+    unsafe {
+        cairo_save(c);
+        cairo_rectangle(c, rect.x, rect.y, rect.width, rect.height);
+        cairo_clip(c);
+        let layout = pango_cairo_create_layout(c);
+        let font = pango_font_description_new();
+        pango_font_description_set_absolute_size(font, (rect.height / 18.).clamp(14., 40.) * 1024.);
+        pango_layout_set_font_description(layout, font);
+        pango_font_description_free(font);
+        pango_layout_set_width(layout, (rect.width * 0.76 * 1024.) as i32);
+        pango_layout_set_alignment(layout, 1);
+        pango_layout_set_text(layout, text.as_ptr().cast(), text.len() as i32);
+        let mut h = 0;
+        pango_layout_get_size(layout, std::ptr::null_mut(), &mut h);
+        let height = f64::from(h) / 1024.;
+        let top = rect.bottom() - height - if controls { 80. } else { 10. };
+        cairo_set_source_rgba(c, 0., 0., 0., 0.75);
+        cairo_rectangle(
+            c,
+            rect.x + rect.width * 0.12 - 5.,
+            top - 3.,
+            rect.width * 0.76 + 10.,
+            height + 6.,
+        );
+        cairo_fill(c);
+        cairo_set_source_rgba(c, 1., 1., 1., 1.);
+        cairo_move_to(c, rect.x + rect.width * 0.12, top);
+        pango_cairo_show_layout(c, layout);
+        g_object_unref(layout.cast());
+        cairo_restore(c);
     }
 }

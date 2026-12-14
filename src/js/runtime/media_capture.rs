@@ -34,6 +34,12 @@ pub(super) enum Method {
     Stop,
     PlayVideo,
     PauseVideo,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    CanPlayVideoType,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    LoadMedia,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    Audio,
 }
 
 #[derive(Debug)]
@@ -71,6 +77,18 @@ pub(super) struct State {
     paused: std::collections::HashSet<NodeId>,
     streams: HashMap<u64, ObjectId>,
     recordings: Vec<ObjectId>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    file_intent: Option<(NodeId, bool)>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    file_load: Option<NodeId>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    file_pending: Option<(NodeId, ObjectId)>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    file_playing: Option<NodeId>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    file_owner: Option<NodeId>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(super) sources: HashMap<NodeId, url::Url>,
 }
 
 impl State {
@@ -87,10 +105,199 @@ impl State {
         {
             mark.object(id);
         }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if let Some((_, id)) = self.file_pending {
+            mark.object(id);
+        }
     }
 }
 
 impl ScriptPage {
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn file_video_pending(&self) -> bool {
+        self.realm.media_capture.file_intent.is_some()
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn owns_file_video(&self, node: NodeId) -> bool {
+        self.realm.media_capture.file_owner == Some(node)
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn file_video_event(&mut self, node: NodeId, name: &'static str) {
+        self.realm
+            .dom
+            .as_mut()
+            .unwrap()
+            .resource_events
+            .push_back((node, name));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn finish_file_video(&mut self, node: NodeId, duration: f64) {
+        let state = self.realm.dom.as_mut().unwrap().document.media_mut(node);
+        if !state.duration.is_finite() {
+            state.duration = duration;
+        }
+        state.time = state.duration;
+        state.ended = true;
+        self.file_video_event(node, "timeupdate");
+        self.file_video_playing(node, false);
+        self.file_video_event(node, "ended");
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn abort_file_video(&mut self, node: NodeId) {
+        if self
+            .realm
+            .media_capture
+            .file_pending
+            .is_some_and(|(id, _)| id == node)
+        {
+            self.run_permission_job(|realm| realm.interrupt_file_play());
+        }
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn take_media_load(&mut self, node: NodeId) -> bool {
+        self.realm.media_capture.file_load.take() == Some(node)
+    }
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn take_file_video_intent(&mut self) -> Option<(NodeId, bool)> {
+        self.realm.media_capture.file_intent.take()
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn file_video_uses_stream(&self, node: NodeId) -> bool {
+        self.realm.media_capture.preview.contains_key(&node)
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn toggle_file_video(&mut self, node: NodeId) {
+        let state = &mut self.realm.media_capture;
+        state.file_intent = Some((node, state.file_playing != Some(node)));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn set_media_source(&mut self, node: NodeId, url: url::Url) {
+        self.realm.media_capture.sources.insert(node, url);
+    }
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn clear_media_tracks(&mut self, node: NodeId) {
+        let doc = &mut self.realm.dom.as_mut().unwrap().document;
+        doc.media_track = None;
+        doc.media_mut(node).caption_index = 0;
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn add_media_track(
+        &mut self,
+        node: NodeId,
+        track: crate::browser::media_captions::Track,
+    ) {
+        let doc = &mut self.realm.dom.as_mut().unwrap().document;
+        let (_, tracks) = doc.media_track.get_or_insert_with(|| (node, Vec::new()));
+        tracks.push(Arc::new(track));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn media_control(&mut self, node: NodeId, name: &str, value: f64) {
+        self.run_permission_job(|realm| realm.change_media(node, name, value));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn file_video_playing(&mut self, node: NodeId, playing: bool) {
+        let state = &mut self.realm.media_capture;
+        let dom = self.realm.dom.as_mut().unwrap();
+        if state.file_owner != Some(node) {
+            if let Some(previous) = state.file_owner {
+                dom.document.canvas_images.remove(&previous);
+                let old = dom.document.media_mut(previous);
+                old.playing = false;
+                old.ready = false;
+                dom.document.revision = dom.document.revision.wrapping_add(1);
+            }
+            state.file_owner = Some(node);
+        }
+        let media = dom.document.media_mut(node);
+        media.playing = playing;
+        if playing && state.file_playing != Some(node) {
+            let resume = media.ready && !media.seeking;
+            media.ended = false;
+            state.file_playing = Some(node);
+            self.file_video_event(node, "play");
+            if resume {
+                self.file_video_event(node, "playing");
+            }
+        } else if !playing && state.file_playing == Some(node) {
+            state.file_playing = None;
+            self.file_video_event(node, "pause");
+        }
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn set_file_video_frame(
+        &mut self,
+        node: NodeId,
+        time: f64,
+        duration: f64,
+        image: Option<Arc<RasterImage>>,
+    ) {
+        let dom = self.realm.dom.as_mut().unwrap();
+        let media = dom.document.media_mut(node);
+        if duration > 0.0 && media.duration != duration {
+            media.duration = duration;
+            dom.resource_events.push_back((node, "durationchange"));
+        }
+        let first = !media.ready;
+        if first {
+            media.ready = true;
+            media.failed = false;
+            for name in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+                dom.resource_events.push_back((node, name));
+            }
+        }
+        let seek = media.seeking;
+        if media.seeking {
+            media.seeking = false;
+            dom.resource_events.push_back((node, "timeupdate"));
+            dom.resource_events.push_back((node, "seeked"));
+        } else if (media.time * 4.0).floor() != (time * 4.0).floor() {
+            dom.resource_events.push_back((node, "timeupdate"));
+        }
+        if (first || seek && self.realm.media_capture.file_pending.is_some()) && media.playing {
+            dom.resource_events.push_back((node, "playing"));
+        }
+        media.time = time;
+        if let Some(image) = image {
+            dom.document.canvas_images.insert(node, image);
+        }
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn complete_file_video_start(&mut self, node: NodeId, error: Option<&'static str>) {
+        if error.is_some() {
+            let media = self.realm.dom.as_mut().unwrap().document.media_mut(node);
+            media.seeking = false;
+            media.failed = true;
+            self.file_video_event(node, "error");
+        }
+        if let Some((target, promise)) = self.realm.media_capture.file_pending
+            && target == node
+        {
+            self.run_permission_job(|realm| {
+                let value = if let Some(message) = error {
+                    realm.dom_exception("NotSupportedError".into(), message.into())?
+                } else {
+                    Value::Undefined
+                };
+                realm.media_capture.file_pending = None;
+                realm.settle(promise, value, error.is_some());
+                Ok(())
+            });
+        }
+    }
+
     pub(crate) fn receive_capture_sample(&mut self, sample: CaptureSample) -> bool {
         self.realm.capture_sample(sample)
     }
@@ -111,6 +318,11 @@ fn media_error(message: &str) -> Error {
 
 impl Realm {
     pub(super) fn install_capture(&mut self, event_target: ObjectId) {
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let audio = self.function_builtin("Audio", 1, Native::Capture(Method::Audio));
+            self.define_global("Audio", audio);
+        }
         for (name, constructor, methods) in [
             (
                 "MediaStream",
@@ -307,6 +519,48 @@ impl Realm {
                 mime.is_empty() || mime.eq_ignore_ascii_case("audio/wav"),
             ));
         }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if matches!(method, Method::Audio) {
+            if self.dom.is_none() {
+                return Err(media_error("Audio requires a document").into());
+            }
+            let node = self.create_dom_node(
+                crate::html::NodeKind::Element {
+                    namespace: crate::html::Namespace::Html,
+                    name: "audio".into(),
+                    attributes: Vec::new(),
+                },
+                crate::html::Document::ROOT,
+            )?;
+            if first != Value::Undefined {
+                let src = self.as_string(first)?.to_string_lossy();
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute(node, "src".into(), Some(src));
+            }
+            return Ok(Value::Object(self.dom_wrapper(node)?));
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if matches!(method, Method::LoadMedia) {
+            let node = self.node_id(&receiver)?;
+            let entry = self.dom.as_ref().unwrap().document.node(node);
+            if !matches!(entry.name(), Some("video" | "audio")) {
+                return Err(media_error("media receiver required").into());
+            }
+            self.reset_file_video(node);
+            self.media_capture.file_load = Some(node);
+            self.media_capture.file_intent = Some((node, false));
+            return Ok(Value::Undefined);
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if matches!(method, Method::CanPlayVideoType) {
+            let mime = self.as_string(first)?.to_string_lossy();
+            return Ok(Value::String(
+                crate::browser::video_service::can_play_type(&mime).into(),
+            ));
+        }
         if matches!(method, Method::Recorder) {
             let audio = self
                 .stream_track(first, Kind::Microphone)
@@ -345,6 +599,36 @@ impl Realm {
                 && !crate::html::forms::is_html(document.node(node), "audio")
             {
                 return Err(media_error("video receiver required").into());
+            }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            if !self.media_capture.preview.contains_key(&node)
+                && crate::browser::video_service::available()
+            {
+                let playing = matches!(method, Method::PlayVideo);
+                if !playing
+                    && self.media_capture.file_playing != Some(node)
+                    && !self
+                        .media_capture
+                        .file_intent
+                        .is_some_and(|(id, _)| id == node)
+                {
+                    return Ok(Value::Undefined);
+                }
+                if playing
+                    && let Some((id, promise)) = self.media_capture.file_pending
+                    && node == id
+                {
+                    return Ok(Value::Object(promise));
+                }
+                self.media_capture.file_load = None;
+                self.media_capture.file_intent = Some((node, playing));
+                self.interrupt_file_play()?;
+                if !playing {
+                    return Ok(Value::Undefined);
+                }
+                let promise = self.host_promise()?;
+                self.media_capture.file_pending = Some((node, promise));
+                return Ok(Value::Object(promise));
             }
             #[cfg(any(target_os = "linux", windows))]
             if let Some(peer) = self.remote_audio_owner(node) {
@@ -497,7 +781,151 @@ impl Realm {
     }
 
     pub(super) fn capture_video_paused(&self, node: NodeId) -> bool {
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if !self.media_capture.preview.contains_key(&node) {
+            return self
+                .media_capture
+                .file_intent
+                .filter(|(id, _)| *id == node)
+                .map_or(
+                    self.media_capture.file_playing != Some(node),
+                    |(_, play)| !play,
+                );
+        }
         !self.media_capture.preview.contains_key(&node) || self.media_capture.paused.contains(&node)
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    fn interrupt_file_play(&mut self) -> RuntimeResult<()> {
+        if let Some((_, previous)) = self.media_capture.file_pending.take() {
+            let error = self.dom_exception(
+                "AbortError".into(),
+                "The previous play request was interrupted".into(),
+            )?;
+            self.settle(previous, error, true);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(super) fn reset_file_video(&mut self, node: NodeId) {
+        let state = &mut self.media_capture;
+        let doc = &mut self.dom.as_mut().unwrap().document;
+        if doc.media_track.as_ref().is_some_and(|(id, _)| *id == node) {
+            doc.media_track = None;
+        }
+        state.sources.remove(&node);
+        if let Some(old) = doc.media.remove(&node) {
+            let media = doc.media_mut(node);
+            media.muted = old.muted;
+            media.rate = old.rate;
+            media.volume = old.volume;
+            doc.revision = doc.revision.wrapping_add(1);
+        }
+        if state.file_owner == Some(node) {
+            state.file_owner = None;
+            state.file_playing = None;
+            let dom = self.dom.as_mut().unwrap();
+            dom.resource_events.retain(|(id, _)| *id != node);
+            dom.document.canvas_images.remove(&node);
+            dom.resource_events.push_back((node, "emptied"));
+        }
+        if state.file_load == Some(node) {
+            state.file_load = None;
+        }
+        if state.file_intent.is_some_and(|(id, _)| id == node) {
+            state.file_intent = None;
+        }
+        if state.file_pending.is_some_and(|(id, _)| id == node) {
+            let _ = self.interrupt_file_play();
+        }
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(super) fn change_media(
+        &mut self,
+        node: NodeId,
+        name: &str,
+        value: f64,
+    ) -> RuntimeResult<()> {
+        if !value.is_finite() {
+            return Err(media_error("finite media value required").into());
+        }
+        let dom = self.dom.as_mut().unwrap();
+        let count = dom.document.media_tracks(node).len();
+        let media = dom.document.media_mut(node);
+        let event = match name {
+            "currentTime" => {
+                media.time = value.clamp(
+                    0.0,
+                    if media.duration.is_finite() {
+                        media.duration
+                    } else {
+                        3599999.0
+                    },
+                );
+                media.ended = false;
+                let play = self
+                    .media_capture
+                    .file_intent
+                    .filter(|(id, _)| *id == node)
+                    .map_or(media.playing, |(_, play)| play);
+                self.media_capture.file_intent = Some((node, play));
+                if media.seeking {
+                    return Ok(());
+                }
+                media.seeking = true;
+                "seeking"
+            }
+            "captions" => {
+                if count == 0 {
+                    return Ok(());
+                }
+                if media.captions && media.caption_index + 1 < count {
+                    media.caption_index += 1;
+                } else {
+                    media.caption_index = 0;
+                    media.captions = !media.captions;
+                }
+                "change"
+            }
+            "volume" => {
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(super::Fault::Throw(self.dom_exception(
+                        "IndexSizeError".into(),
+                        "volume must be between zero and one".into(),
+                    )?));
+                }
+                if media.volume == value {
+                    return Ok(());
+                }
+                media.volume = value;
+                "volumechange"
+            }
+            "muted" => {
+                if media.muted == (value != 0.0) {
+                    return Ok(());
+                }
+                media.muted = value != 0.0;
+                "volumechange"
+            }
+            _ => {
+                if !(0.25..=4.0).contains(&value) {
+                    return Err(super::Fault::Throw(self.dom_exception(
+                        "NotSupportedError".into(),
+                        "unsupported playback rate".into(),
+                    )?));
+                }
+                if media.rate == value {
+                    return Ok(());
+                }
+                media.rate = value;
+                "ratechange"
+            }
+        };
+        dom.document.revision = dom.document.revision.wrapping_add(1);
+        dom.resource_events.push_back((node, event));
+        Ok(())
     }
 
     pub(super) fn get_video_stream(&self, node: NodeId) -> Value {
@@ -527,6 +955,8 @@ impl Realm {
             }
             self.media_capture.preview.insert(node, id);
         }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        self.reset_file_video(node);
         let document = &mut self.dom.as_mut().unwrap().document;
         document.canvas_images.remove(&node);
         document.revision = document.revision.wrapping_add(1);
@@ -711,6 +1141,119 @@ mod tests {
     use super::*;
     use crate::browser::permissions::{Operation, Result as Outcome};
     use crate::js::Limits;
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[test]
+    fn file_video_events_and_dynamic_source_reset() {
+        let mut page = ScriptPage::parse(
+            "<video id=v><source></video><audio id=a></audio>",
+            Limits::default(),
+        );
+        page.set_location(&url::Url::parse("https://example.test/clips/").unwrap());
+        let node = page.document().element_by_id("v").unwrap();
+        page.evaluate(
+            r#"
+            var video = document.querySelector('video'), events = [];
+            var source = document.querySelector('source');
+            source.src = 'first.webm';
+            video.src = '../movie.mp4';
+            for (const name of ['play','loadedmetadata','loadeddata','canplay','playing',
+                                'timeupdate','pause','ended','emptied','error']) {
+                video.addEventListener(name, e => events.push(e.type));
+            }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            page.evaluate("source.src + ' ' + video.src").unwrap(),
+            Value::String(
+                "https://example.test/clips/first.webm https://example.test/movie.mp4".into()
+            )
+        );
+        let image = Arc::new(RasterImage::transparent(16, 9).unwrap());
+        page.file_video_playing(node, true);
+        page.set_file_video_frame(node, 0.0, 0.5, Some(Arc::clone(&image)));
+        page.set_file_video_frame(node, 0.25, 0.5, Some(image));
+        assert_eq!(page.evaluate("!video.paused && !video.ended && video.currentTime === 0.25 && video.videoWidth === 16").unwrap(), Value::Boolean(true));
+        page.finish_file_video(node, 0.5);
+        for _ in 0..12 {
+            page.poll_timer();
+        }
+        assert_eq!(
+            page.evaluate("events.join(',')").unwrap(),
+            Value::String(
+                "play,loadedmetadata,loadeddata,canplay,playing,timeupdate,timeupdate,pause,ended"
+                    .into()
+            )
+        );
+        assert_eq!(
+            page.evaluate("video.ended && video.paused && video.currentTime === 0.5")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        let audio = page.document().element_by_id("a").unwrap();
+        page.file_video_playing(audio, true);
+        assert_eq!(
+            page.evaluate("video.ended && video.paused").unwrap(),
+            Value::Boolean(true)
+        );
+        page.file_video_playing(audio, false);
+        page.file_video_playing(node, true);
+        page.evaluate("video.src = 'new.webm'").unwrap();
+        assert!(!page.owns_file_video(node));
+        page.complete_file_video_start(node, Some("Invalid video"));
+        for _ in 0..6 {
+            page.poll_timer();
+        }
+        assert_eq!(page.evaluate("!video.ended && video.currentTime === 0 && video.videoWidth === 0 && events.slice(-2).join(',') === 'emptied,error'").unwrap(), Value::Boolean(true));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[test]
+    fn audio_controls_reflect_attributes_and_validate_numeric_values() {
+        let mut page = ScriptPage::parse("<audio id=a muted controls></audio>", Limits::default());
+        page.set_location(&url::Url::parse("https://example.test/page").unwrap());
+        assert_eq!(
+            page.evaluate(
+                r#"
+            var a=document.querySelector('audio');
+            a.muted && a.defaultMuted && a.controls && a.paused && !a.ended &&
+            a.volume===1 && a.playbackRate===1 && a.currentTime===0 && a.readyState===0 &&
+            typeof a.play==='function' && typeof a.pause==='function' && typeof a.load==='function'
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+        assert_eq!(
+            page.evaluate(
+                r#"
+            var count=0;
+            a.loop=true;
+            a.volume=0.25;
+            a.muted=false;
+            a.playbackRate=1.5;
+            try { a.volume=2; } catch(e) { if(e.name==='IndexSizeError') count++; }
+            try { a.playbackRate=0; } catch(e) { if(e.name==='NotSupportedError') count++; }
+            a.currentTime=2;
+            count===2 && a.hasAttribute('loop') && a.volume===0.25 && !a.muted && a.defaultMuted &&
+            a.playbackRate===1.5 && a.seeking && a.currentTime===2
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+        assert_eq!(
+            page.evaluate(
+                r#"
+            var clip=new Audio('music.mp3');
+            clip.src==='https://example.test/music.mp3' && clip.paused && !clip.controls
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+    }
 
     #[test]
     fn capture_stream_previews_video_records_pcm_and_stops_tracks() {

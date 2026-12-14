@@ -311,6 +311,13 @@ pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
 
 pub(super) fn sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
     let image = document.node(id);
+    if image.name() == Some("video") {
+        return image
+            .attribute("poster")
+            .and_then(|src| image_address(base, src))
+            .into_iter()
+            .collect();
+    }
     let mut result = Vec::new();
     if let Some(source) = picture_sources(document, id, viewport)
         .map(|source| candidates(source, base, viewport))

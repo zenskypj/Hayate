@@ -66,7 +66,7 @@ static UNHEALTHY: AtomicBool = AtomicBool::new(false);
 const MAX_SINKS: usize = 4;
 struct Slot {
     header: Header,
-    pcm: [i16; FRAMES],
+    pcm: Box<[i16]>,
     prepared: bool,
 }
 impl Slot {
@@ -82,7 +82,7 @@ impl Slot {
                 next: null_mut(),
                 reserved: 0,
             },
-            pcm: [0; FRAMES],
+            pcm: vec![0; FRAMES].into_boxed_slice(),
             prepared: false,
         });
         slot.header.data = slot.pcm.as_mut_ptr().cast();
@@ -101,12 +101,20 @@ pub(crate) struct WindowsPcmSink {
 unsafe impl Send for WindowsPcmSink {}
 impl WindowsPcmSink {
     pub(crate) fn open() -> io::Result<Self> {
+        Self::open_format(8000, 1)
+    }
+
+    pub(crate) fn media() -> io::Result<Self> {
+        Self::open_format(48000, 2)
+    }
+
+    fn open_format(rate: u32, channels: u16) -> io::Result<Self> {
         let fmt = WaveFormat {
             tag: 1,
-            channels: 1,
-            rate: 8000,
-            bytes_per_sec: 16000,
-            align: 2,
+            channels,
+            rate,
+            bytes_per_sec: rate * u32::from(channels) * 2,
+            align: channels * 2,
             bits: 16,
             extra: 0,
         };
@@ -136,7 +144,11 @@ impl WindowsPcmSink {
     /// Returns false if all three slots are in use or if output is unavailable.
     /// No retries/queue expansion, no blocking wait and no page-controlled volume.
     pub(crate) fn try_play(&mut self, block: [i16; FRAMES]) -> bool {
-        if self.broken {
+        self.try_samples(&block)
+    }
+
+    pub(crate) fn try_samples(&mut self, block: &[i16]) -> bool {
+        if block.is_empty() || block.len() > 16000 || self.broken {
             return false;
         }
         let n = size_of::<Header>() as u32;
@@ -153,7 +165,12 @@ impl WindowsPcmSink {
                     }
                 }
             }
-            slot.pcm = block;
+            if slot.pcm.len() != block.len() {
+                slot.pcm = vec![0; block.len()].into_boxed_slice();
+                slot.header.data = slot.pcm.as_mut_ptr().cast();
+                slot.header.length = (block.len() * 2) as u32;
+            }
+            slot.pcm.copy_from_slice(block);
             slot.header.flags = 0;
             if unsafe { (self.driver.prepare)(self.out, &raw mut slot.header, n) } != 0 {
                 self.broken = true;

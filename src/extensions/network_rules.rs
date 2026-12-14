@@ -198,6 +198,8 @@ pub(crate) enum Kind {
     Image,
     #[serde(rename = "font")]
     Font,
+    #[serde(rename = "media")]
+    Media,
     #[serde(rename = "xmlhttprequest")]
     Fetch,
     #[serde(other)]

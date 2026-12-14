@@ -7,7 +7,7 @@ mod xhtml;
 pub use tokenizer::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer};
 pub(crate) use tree::{
     AttributeHandle, AttributeState, CssomRule, CssomSheet, CustomElementMutation, InsertPosition,
-    LiveCursor, Mutation, MutationRecord, ObserverKey, ObserverOptions, TreeError,
+    LiveCursor, MediaState, Mutation, MutationRecord, ObserverKey, ObserverOptions, TreeError,
     parse_with_initial_document,
 };
 pub use tree::{

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Run against a Linux desktop build under Xvfb. Requires FFmpeg, bwrap."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+
+import signal
+
+
+PAGE = b"""<!doctype html><title>Media smoke test</title>
+<video controls muted preload="metadata"><source src="/clip.mp4"></video>
+<script>
+const v = document.querySelector('video');
+const fail = () => fetch('/failed');
+v.onerror = fail;
+v.onloadedmetadata = () => {
+    if (v.videoWidth !== 160 || !v.paused || !v.currentSrc.endsWith('/clip.mp4')) {
+        fail();
+        return;
+    }
+    v.play().then(() => {
+        v.pause();
+        v.currentTime = 1;
+    }).catch(fail);
+};
+v.onseeked = () => {
+    if (!v.paused || v.currentTime !== 1) {
+        fail();
+        return;
+    }
+    v.playbackRate = 2;
+    v.play().catch(fail);
+};
+v.onended = () => {
+    const a = new Audio('/sound.wav');
+    a.muted = true;
+    a.volume = 0.5;
+    a.onerror = fail;
+    a.onended = () => {
+        if (v.ended && a.ended && a.paused && a.duration > 0 && a.volume === 0.5) {
+            fetch('/passed');
+        } else {
+            fail();
+        }
+    };
+    a.play().catch(fail);
+};
+</script>"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path)
+    binary = parser.parse_args().binary.resolve(strict=True)
+    with TemporaryDirectory(prefix='hayate-media-') as directory:
+        home = Path(directory)
+        files = {'/': ('text/html', PAGE)}
+        for name, mime, source in [
+            ('clip.mp4', 'video/mp4', 'color=c=red:s=160x90:r=24:d=2'),
+            ('sound.wav', 'audio/wav', 'sine=frequency=440:duration=0.5'),
+        ]:
+            output = home / name
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source,
+                            '-threads', '1', str(output)], check=True)
+            files['/' + name] = (mime, output.read_bytes())
+        requests = []
+        finished = Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                mime, body = files.get(self.path, ('text/plain', b''))
+                self.send_response(200)
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                if self.path in ('/passed', '/failed'):
+                    finished.set()
+
+        profile = home / 'kaze' / 'page-data'
+        profile.mkdir(parents=True)
+        (profile / 'settings.json').write_text('{"setup_complete":true}')
+        env = dict(os.environ, HOME=directory, XDG_CONFIG_HOME=directory, XDG_CACHE_HOME=directory,
+                   XDG_DATA_HOME=directory, TMPDIR=directory, GDK_BACKEND='x11')
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            browser = subprocess.Popen(
+                [str(binary), '--browse', f'http://127.0.0.1:{server.server_port}/'],
+                start_new_session=True, env=env)
+            try:
+                if (not finished.wait(20) or '/passed' not in requests
+                        or requests.count('/clip.mp4') != 1 or requests.count('/sound.wav') != 1):
+                    raise RuntimeError(f'Media smoke test failed, requests were {requests}')
+            finally:
+                if browser.poll() is None:
+                    os.killpg(browser.pid, signal.SIGTERM)
+                    try:
+                        browser.wait(5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(browser.pid, signal.SIGKILL)
+                        browser.wait()
+                server.shutdown()
+                thread.join()
+
+
+if __name__ == '__main__':
+    main()

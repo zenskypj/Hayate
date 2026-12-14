@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "hayate"
-version = "0.3.10"
+version = "0.3.2"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -1275,6 +1275,7 @@ dependencies = [
  "webpki-roots",
  "webrtc",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
  "zeroize",
  "zip",

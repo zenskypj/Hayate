@@ -5,6 +5,8 @@ use std::{
 };
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod ffmpeg;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) mod page_engine;
 #[cfg(windows)]
 mod windows;

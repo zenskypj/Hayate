@@ -650,7 +650,7 @@ pub(super) struct DomState {
     prepared_dynamic: Option<(NodeId, String, super::ScriptDownload)>,
     image_sources_changed: bool,
     pending_image_events: HashSet<NodeId>,
-    image_events: std::collections::VecDeque<(NodeId, bool)>,
+    pub(super) resource_events: std::collections::VecDeque<(NodeId, &'static str)>,
     inserted_stylesheets: HashMap<NodeId, Option<String>>,
     pub(super) current_script: Option<NodeId>,
     pub(super) animations: Vec<ObjectId>,
@@ -1089,7 +1089,8 @@ impl ScriptPage {
             let loaded = resources.images.contains_key(&node);
             if loaded || resources.failed_images.contains_key(&node) {
                 dom.pending_image_events.remove(&node);
-                dom.image_events.push_back((node, loaded));
+                dom.resource_events
+                    .push_back((node, if loaded { "load" } else { "error" }));
             }
         }
         dom.geometry = None;
@@ -1521,7 +1522,7 @@ impl ScriptPage {
         (self.realm.pending_intersection_notifications()
             || self.realm.window_task_pending()
             || self.realm.dom.as_ref().unwrap().has_scroll_events()
-            || !self.realm.dom.as_ref().unwrap().image_events.is_empty())
+            || !self.realm.dom.as_ref().unwrap().resource_events.is_empty())
         .then_some(std::time::Duration::ZERO)
         .into_iter()
         .chain(self.realm.next_timer_delay())
@@ -1543,10 +1544,27 @@ impl ScriptPage {
         )
     }
 
+    fn poll_resource_event(&mut self) -> bool {
+        let Some((node, name)) = self.realm.dom.as_mut().unwrap().resource_events.pop_front()
+        else {
+            return false;
+        };
+        self.realm.reset_budget();
+        if let Ok(target) = self.realm.dom_wrapper(node) {
+            self.realm
+                .dispatch_event_with(target, name, false, None, &[]);
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if name == "playing" && !self.file_video_pending() {
+            self.complete_file_video_start(node, None);
+        }
+        true
+    }
+
     pub fn poll_timer(&mut self) -> bool {
         let window_changed = self.realm.poll_window_task();
         let scroll_changed = self.realm.poll_scroll_event();
-        let image_changed = self.realm.poll_image_event();
+        let resource_changed = self.poll_resource_event();
         let intersections_changed = self.realm.notify_intersection_observers();
         let page_changed = self.realm.poll_timer();
         let worker_changed = self.realm.poll_workers();
@@ -1557,7 +1575,7 @@ impl ScriptPage {
             .poll_timer(self.realm.dom.as_mut().unwrap());
         window_changed
             || scroll_changed
-            || image_changed
+            || resource_changed
             || intersections_changed
             || page_changed
             || worker_changed
@@ -3661,7 +3679,7 @@ impl Realm {
             prepared_dynamic: None,
             image_sources_changed: false,
             pending_image_events: HashSet::new(),
-            image_events: Default::default(),
+            resource_events: Default::default(),
             inserted_stylesheets: HashMap::new(),
             current_script: None,
             animations: Vec::new(),
@@ -3936,6 +3954,15 @@ impl Realm {
     }
 
     fn set_dom_attribute(&mut self, node: NodeId, name: String, value: Option<String>) {
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if name == "src"
+            && matches!(
+                self.dom.as_ref().unwrap().document.node(node).name(),
+                Some("audio" | "video")
+            )
+        {
+            self.reset_file_video(node);
+        }
         let dom = self.dom.as_mut().unwrap();
         if name == "type" && forms::is_html(dom.document.node(node), "input") {
             dom.forms.set_input_type(&mut dom.document, node, value);
@@ -3991,18 +4018,29 @@ impl Realm {
             "srcObject" if forms::is_html(entry, "video") || forms::is_html(entry, "audio") => {
                 self.get_video_stream(node)
             }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "load" if matches!(entry.name(), Some("video" | "audio")) => {
+                return Ok(Value::Object(self.function_builtin(
+                    "load",
+                    0,
+                    Native::Capture(super::media_capture::Method::LoadMedia),
+                )));
+            }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "canPlayType" if matches!(entry.name(), Some("video" | "audio")) => {
+                let method = self.function_builtin(
+                    "canPlayType",
+                    1,
+                    Native::Capture(super::media_capture::Method::CanPlayVideoType),
+                );
+                return Ok(Value::Object(method));
+            }
             "play" | "pause"
-                if forms::is_html(entry, "video")
-                    || (forms::is_html(entry, "audio")
-                        && !self.get_video_stream(node).nullish()) =>
+                if forms::is_html(entry, "video") || forms::is_html(entry, "audio") =>
             {
                 return self.capture_video_method(name == "play");
             }
-            "paused"
-                if forms::is_html(entry, "video")
-                    || (forms::is_html(entry, "audio")
-                        && !self.get_video_stream(node).nullish()) =>
-            {
+            "paused" if forms::is_html(entry, "video") || forms::is_html(entry, "audio") => {
                 Value::Boolean(self.capture_video_paused(node))
             }
             "videoWidth" | "videoHeight" if forms::is_html(entry, "video") => {
@@ -4014,8 +4052,75 @@ impl Realm {
                     })
                 }))
             }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "currentTime" | "duration" | "volume" | "muted" | "playbackRate" | "seeking"
+            | "readyState" | "networkState"
+                if matches!(entry.name(), Some("video" | "audio"))
+                    && self.get_video_stream(node).nullish() =>
+            {
+                let media = dom.document.media_state(node);
+                match name.as_str() {
+                    "currentTime" => Value::Number(media.time),
+                    "duration" => Value::Number(media.duration),
+                    "volume" => Value::Number(media.volume),
+                    "playbackRate" => Value::Number(media.rate),
+                    "muted" => Value::Boolean(media.muted),
+                    "seeking" => Value::Boolean(media.seeking),
+                    "readyState" => Value::Number(if media.ready { 4.0 } else { 0.0 }),
+                    _ => Value::Number(if media.failed {
+                        3.0
+                    } else if media.ready {
+                        1.0
+                    } else if media.playing || media.seeking {
+                        2.0
+                    } else {
+                        0.0
+                    }),
+                }
+            }
+            "controls" | "loop" | "autoplay" | "defaultMuted"
+                if matches!(entry.name(), Some("video" | "audio")) =>
+            {
+                Value::Boolean(
+                    entry
+                        .attribute(if name == "defaultMuted" {
+                            "muted"
+                        } else {
+                            &name
+                        })
+                        .is_some(),
+                )
+            }
 
-            "src" if forms::is_html(entry, "iframe") => {
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "ended" if matches!(entry.name(), Some("video" | "audio")) => {
+                Value::Boolean(dom.document.media_state(node).ended)
+            }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "currentSrc" if matches!(entry.name(), Some("video" | "audio")) => Value::String(
+                self.media_capture
+                    .sources
+                    .get(&node)
+                    .map_or("", |url| url.as_str())
+                    .into(),
+            ),
+            "preload" if matches!(entry.name(), Some("video" | "audio")) => {
+                Value::String(entry.attribute("preload").unwrap_or("metadata").into())
+            }
+            "poster" if forms::is_html(entry, "video") => {
+                let base = crate::browser::document_base(&dom.document, &dom.location);
+                Value::String(
+                    entry
+                        .attribute("poster")
+                        .and_then(|value| base.join(value).ok())
+                        .map_or_else(|| "".into(), |url| url.as_str().into()),
+                )
+            }
+            "src"
+                if ["video", "audio", "source", "iframe"]
+                    .iter()
+                    .any(|tag| forms::is_html(entry, tag)) =>
+            {
                 let Some(src) = entry.attribute("src") else {
                     return Ok(Value::String("".into()));
                 };
@@ -5390,6 +5495,36 @@ impl Realm {
             .name()
             .is_some();
         match name.as_str() {
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            "currentTime" | "volume" | "muted" | "playbackRate"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).name(),
+                    Some("video" | "audio")
+                ) && self.get_video_stream(node).nullish() =>
+            {
+                let number = if name == "muted" {
+                    f64::from(u8::from(value.truthy()))
+                } else {
+                    self.as_number(value)?
+                };
+                return self.change_media(node, &name, number);
+            }
+            "controls" | "loop" | "autoplay" | "defaultMuted"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).name(),
+                    Some("video" | "audio")
+                ) =>
+            {
+                self.set_dom_attribute(
+                    node,
+                    if name == "defaultMuted" {
+                        "muted".into()
+                    } else {
+                        name
+                    },
+                    value.truthy().then(String::new),
+                );
+            }
             "scrollTop" | "scrollLeft" if element => {
                 let number = self.as_number(value)?;
                 let mut position = self.element_scroll_position(node)?;
@@ -5425,21 +5560,30 @@ impl Realm {
             "baseURI" => {}
             "contentWindow" | "contentDocument"
                 if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe") => {}
+            "preload" | "poster"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).name(),
+                    Some("audio" | "video")
+                ) =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                if name == "poster" {
+                    self.dom.as_mut().unwrap().image_sources_changed = true;
+                }
+                self.set_dom_attribute(node, name, Some(text));
+            }
             "src" | "srcdoc" | "name" | "content"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
-                    (name != "content" && forms::is_html(entry, "iframe"))
+                    (name == "src" && matches!(entry.name(), Some("video" | "audio" | "source")))
+                        || (name != "content" && forms::is_html(entry, "iframe"))
                         || (name == "name" && document_all::reflects_name(entry))
                         || (name == "content" && forms::is_html(entry, "meta"))
                 } =>
             {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.allocate()?;
-                self.dom
-                    .as_mut()
-                    .unwrap()
-                    .document
-                    .set_attribute(node, name, Some(text));
+                self.set_dom_attribute(node, name, Some(text));
             }
             "href" | "rel"
                 if ["a", "area", "link"].iter().any(|tag| {
@@ -5790,7 +5934,7 @@ impl Realm {
         Ok(())
     }
 
-    fn node_id(&self, value: &Value) -> RuntimeResult<NodeId> {
+    pub(super) fn node_id(&self, value: &Value) -> RuntimeResult<NodeId> {
         if let Value::Object(id) = value
             && let ObjectKind::DomNode(node) = self.objects[id.0].kind
         {

@@ -166,7 +166,7 @@ impl Realm {
                 && (dom.document.script_images.contains(&node)
                     || dom.document.script_images.len() < 512)
             {
-                dom.image_events.retain(|(queued, _)| *queued != node);
+                dom.resource_events.retain(|(queued, _)| *queued != node);
                 dom.css_resources.images.remove(&node);
                 dom.css_resources.failed_images.remove(&node);
                 dom.image_sources_changed = true;
@@ -223,21 +223,5 @@ impl Realm {
             return Ok(Value::String(attribute.into()));
         }
         Ok(Value::String(attribute.into()))
-    }
-    pub(super) fn poll_image_event(&mut self) -> bool {
-        let Some((node, loaded)) = self.dom.as_mut().unwrap().image_events.pop_front() else {
-            return false;
-        };
-        self.reset_budget();
-        if let Ok(target) = self.dom_wrapper(node) {
-            self.dispatch_event_with(
-                target,
-                if loaded { "load" } else { "error" },
-                false,
-                None,
-                &[],
-            );
-        }
-        true
     }
 }

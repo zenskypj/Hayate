@@ -24,8 +24,13 @@ install_asset() {
         return
     fi
     temporary="$work/$filename"
-    curl -sSfL --max-time 90 -H 'Accept: application/octet-stream' \
-        "https://api.github.com/repos/AppImage/$repository/releases/assets/$id" -o "$temporary"
+    if ! curl -sSfL --max-time 90 -H 'Accept: application/octet-stream' \
+        "https://api.github.com/repos/AppImage/$repository/releases/assets/$id" -o "$temporary"; then
+        # Shared CI runners may hit the unauthenticated API limit. The same
+        # pinned checksum below applies even if the continuous tag moves.
+        curl -sSfL --max-time 90 --retry 2 \
+            "https://github.com/AppImage/$repository/releases/download/continuous/$filename" -o "$temporary"
+    fi
     printf '%s  %s\n' "$expected" "$temporary" | sha256sum -c -
     chmod 755 "$temporary"
     mv -f -- "$temporary" "$asset"
@@ -52,7 +57,7 @@ install_nsis() {
         expected=$3
         temporary="$work/$package.deb"
         curl -sSfL --max-time 120 \
-            "http://archive.ubuntu.com/ubuntu/pool/universe/n/nsis/${package}_${version}_${architecture}.deb" \
+            "https://archive.ubuntu.com/ubuntu/pool/universe/n/nsis/${package}_${version}_${architecture}.deb" \
             -o "$temporary"
         printf '%s  %s\n' "$expected" "$temporary" | sha256sum -c -
         dpkg-deb -x "$temporary" "$work/nsis-root"

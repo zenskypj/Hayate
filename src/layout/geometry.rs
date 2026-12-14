@@ -89,6 +89,9 @@ pub enum FragmentKind {
 
 #[derive(Clone, Debug)]
 pub struct ImagePaint {
+    pub(crate) caption: Option<Arc<str>>,
+    pub(crate) track_label: Option<Arc<str>>,
+    pub(crate) media: Option<crate::html::MediaState>,
     pub image: Arc<crate::resources::RasterImage>,
     pub fit: ObjectFit,
     pub position: [crate::css::Length; 2],
@@ -683,6 +686,36 @@ impl LayoutPage {
             }
             pending.extend(fragment.children.iter_mut().rev());
         }
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn replace_video_frame(
+        &mut self,
+        node: NodeId,
+        doc: &crate::html::Document,
+    ) -> bool {
+        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
+        let mut replaced = false;
+        while let Some(fragment) = pending.pop() {
+            if fragment.node == Some(node)
+                && let FragmentKind::Image(paint) = &mut fragment.kind
+            {
+                if let Some(image) = doc.canvas_images.get(&node) {
+                    if paint.image.width != image.width || paint.image.height != image.height {
+                        return false;
+                    }
+                    paint.image = Arc::clone(image);
+                }
+                paint.caption = doc.media_caption(node);
+                paint.track_label = doc.track_label(node);
+                if paint.media.is_some() {
+                    paint.media = Some(doc.media_state(node));
+                }
+                replaced = true;
+            }
+            pending.extend(fragment.children.iter_mut());
+        }
+        replaced
     }
 
     pub fn fragments(&self) -> impl Iterator<Item = (Rect, &Fragment)> {

@@ -1018,7 +1018,7 @@ impl Cascade {
             }
             if matches!(
                 tag,
-                "table" | "td" | "th" | "col" | "colgroup" | "img" | "iframe"
+                "table" | "td" | "th" | "col" | "colgroup" | "img" | "iframe" | "video"
             ) {
                 let picture = (tag == "img")
                     .then(|| {
@@ -1057,6 +1057,18 @@ impl Cascade {
                             hint(name, &format!("{number}{unit}"));
                         }
                     }
+                }
+            }
+            if matches!(tag, "source" | "track")
+                || (tag == "audio" && element.attribute("controls").is_none())
+            {
+                hint("display", "none");
+            } else if matches!(tag, "video" | "audio") {
+                hint("display", "inline-block");
+                hint("object-fit", "contain");
+                hint("background-color", "black");
+                if element.attribute("controls").is_some() {
+                    hint("cursor", "pointer");
                 }
             }
         }

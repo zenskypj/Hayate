@@ -511,7 +511,25 @@ impl Client {
             } else {
                 process.env("KAZE_PRIVATE", "1");
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let media = ["/usr/bin/ffmpeg", "/usr/bin/bwrap"]
+                .iter()
+                .all(|file| Path::new(file).is_file())
+                .then(|| std::os::unix::net::UnixStream::pair().ok())
+                .flatten();
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Some((_, worker)) = &media {
+                crate::browser::video_service::attach(&mut process, worker);
+            }
             let mut child = process.spawn()?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Some((desktop, worker)) = media {
+                drop(worker);
+                let _ = thread::Builder::new()
+                    .name("hayate-media-service".into())
+                    .stack_size(128 * 1024)
+                    .spawn(move || crate::browser::video_service::serve(desktop));
+            }
             let stdout = child.stdout.take().expect("worker stdout is piped");
             let stdin = child.stdin.take().expect("worker stdin is piped");
             let stderr = child.stderr.take().expect("worker stderr is piped");
@@ -1089,6 +1107,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
+        crate::browser::video_service::initialize_page();
         use std::os::unix::fs::DirBuilderExt;
         let profile = arguments.first().map(Path::new);
         if let Some(profile) = profile {

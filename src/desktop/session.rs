@@ -111,6 +111,7 @@ pub(super) enum Command {
         version: u64,
     },
     Resume,
+    ExitMedia,
     ClearData {
         request: u64,
         since: i64,
@@ -189,6 +190,7 @@ pub(super) enum Command {
         version: u64,
     },
     ExtendSelection {
+        released: bool,
         point: (f64, f64),
         version: u64,
     },
@@ -264,6 +266,7 @@ pub(super) struct View {
     pub forward: bool,
     #[serde(skip)]
     pub frame: Option<Frame>,
+    pub expanded_media: bool,
     pub layout_generation: u64,
     pub page_height: Option<f64>,
     pub viewport: Viewport,
@@ -592,6 +595,8 @@ impl Session {
         }
         let page = self.page.as_ref()?;
         [
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            page.file_video_delay(),
             self.trim_at
                 .map(|at| at.saturating_duration_since(Instant::now())),
             page.has_history_changes().then_some(Duration::ZERO),
@@ -677,6 +682,8 @@ impl Session {
             .decoration_deadline()
             .is_some_and(|time| time <= started);
         let Some(page) = &mut self.page else { return };
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        let file_video_frame = page.poll_file_video(&self.network);
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO)
             && self.next_layout.is_none_or(|next| next <= started);
         let image_due = decoration_due
@@ -743,6 +750,24 @@ impl Session {
             }
         } else if image_due && let Some(layout) = &self.layout {
             self.emit(Some(Frame::new(Arc::clone(layout))), None, false);
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if self.refresh_period.is_some()
+            && let Some(node) = file_video_frame
+        {
+            let doc = self.page.as_ref().unwrap().document();
+            if forms::is_html(doc.node(node), "audio")
+                && doc.node(node).attribute("controls").is_none()
+            {
+                // Background audio needs no paint.
+            } else if let Some(layout) = &mut self.layout
+                && Arc::make_mut(layout).replace_video_frame(node, doc)
+            {
+                let frame = Frame::new(Arc::clone(layout));
+                self.emit(Some(frame), None, false);
+            } else {
+                self.render(None, false);
+            }
         }
         self.poll_navigation(self.viewport_offset, &cancel);
         if let Some(page) = &mut self.page {
@@ -1162,6 +1187,11 @@ impl Session {
                 }
                 session.render(None, false);
             }
+            Command::ExitMedia => {
+                if let Some((_, _, scroll)) = session.expanded_media.take() {
+                    session.render(Some(Jump::Offset(scroll)), false);
+                }
+            }
             Command::Resume => {
                 session.frozen = false;
             }
@@ -1268,8 +1298,12 @@ impl Session {
             } if version == session.version => {
                 session.select_text(point, unit);
             }
-            Command::ExtendSelection { point, version } if version == session.version => {
-                session.extend_selection(point);
+            Command::ExtendSelection {
+                point,
+                version,
+                released,
+            } if version == session.version => {
+                session.extend_selection(point, released);
             }
             Command::PrintPage(version) => {
                 if version == session.version {
@@ -1418,6 +1452,7 @@ struct Session {
     loading: bool,
     background_cancel: Arc<AtomicBool>,
     pending_jump: Option<Jump>,
+    expanded_media: Option<(u64, NodeId, f64)>,
     editing: Option<(NodeId, bool)>,
     script_redraw: Option<Instant>,
     last_page_turn: Instant,
@@ -1533,6 +1568,7 @@ impl Session {
             loading: false,
             background_cancel: Arc::default(),
             pending_jump: None,
+            expanded_media: None,
             editing: None,
             script_redraw: None,
             last_page_turn: Instant::now(),
@@ -2084,11 +2120,38 @@ impl Session {
         }
     }
 
-    fn extend_selection(&mut self, point: (f64, f64)) {
+    fn extend_selection(&mut self, point: (f64, f64), released: bool) {
         let (Some(start), Some(layout)) = (self.selection_start, &self.layout) else {
             return;
         };
         if self.scrollbar_drag.is_some() {
+            return;
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if let SelectionStart::Point(origin) = start
+            && let Some((node, fragment)) = layout.content_at(origin.0, origin.1)
+            && matches!(&fragment.kind,FragmentKind::Image(paint) if paint.media.is_some())
+            && let Some((rect, _)) = layout.fragments().find(|(_, f)| std::ptr::eq(*f, fragment))
+            && let Some(page) = &mut self.page
+        {
+            let scale = (rect.width / 300.).min(rect.height / 46.).min(1.);
+            let bottom = (rect.bottom() - origin.1) / scale;
+            let right = (rect.right() - origin.0) / scale;
+            if (30.0..=46.0).contains(&bottom) {
+                // Seek once at release so a drag cannot start a decoder per pointer event.
+                let duration = page.document().media_state(node).duration;
+                if released && duration > 0. {
+                    let fraction = ((point.0 - rect.x - 12. * scale) / (rect.width - 24. * scale))
+                        .clamp(0., 1.);
+                    page.scripts()
+                        .media_control(node, "currentTime", fraction * duration);
+                }
+            } else if bottom < 30. && (67.0..126.0).contains(&right) {
+                let volume = ((121. - (rect.right() - point.0) / scale) / 49.).clamp(0., 1.);
+                page.scripts().media_control(node, "volume", volume);
+                page.scripts().media_control(node, "muted", 0.);
+                self.script_redraw = Some(Instant::now());
+            }
             return;
         }
         let start = match start {
@@ -2327,6 +2390,26 @@ impl Session {
                 false
             }
         };
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if default
+            && !input.middle
+            && page.media_action(
+                target,
+                " ",
+                input.viewport_point.and_then(|[x, y]| {
+                    self.layout
+                        .as_ref()?
+                        .fragments()
+                        .find(|(_, f)| {
+                            f.node == Some(target) && matches!(f.kind, FragmentKind::Image(_))
+                        })
+                        .map(|(rect, _)| (rect, x, y + scroll))
+                }),
+            )
+        {
+            self.update_media_controls(scroll);
+            return;
+        }
         let link = page
             .link_target(target)
             .map(|link| (link.url, link.download.map(str::to_owned), link.new_context));
@@ -3001,6 +3084,20 @@ impl Session {
         self.render(None, true);
     }
 
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    fn update_media_controls(&mut self, scroll: f64) {
+        if let Some(node) = self.page.as_mut().and_then(|page| page.take_media_expand()) {
+            if let Some((_, _, old)) = self.expanded_media.take() {
+                self.render(Some(Jump::Offset(old)), false);
+            } else {
+                self.expanded_media = Some((self.document, node, scroll));
+                self.render(Some(Jump::Top), false);
+            }
+        } else {
+            self.script_redraw = Some(Instant::now());
+        }
+    }
+
     fn render(&mut self, jump: Option<Jump>, done: bool) {
         self.hover_redraw = None;
         let started = Instant::now();
@@ -3030,6 +3127,33 @@ impl Session {
             if retry {
                 self.script_redraw
                     .get_or_insert(Instant::now() + Duration::from_millis(17));
+            }
+            if let Some((document, node, _)) = self.expanded_media {
+                let image = layout
+                    .fragments()
+                    .find(|(_, f)| {
+                        f.node == Some(node)
+                            && matches!(&f.kind,FragmentKind::Image(p) if p.media.is_some())
+                    })
+                    .map(|(_, f)| f.clone());
+                if document == self.document
+                    && let Some(mut image) = image
+                {
+                    layout.container = Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: self.viewport.width,
+                        height: self.viewport.height,
+                    };
+                    image.rect = layout.container;
+                    if let FragmentKind::Image(paint) = &mut image.kind {
+                        paint.fit = crate::css::ObjectFit::Contain;
+                    }
+                    layout.background = crate::css::Color::BLACK;
+                    layout.fragments = vec![image];
+                } else {
+                    self.expanded_media = None;
+                }
             }
             self.scroll_regions = layout.scroll_regions().collect();
             if let Some(top) = page.scripts().take_viewport_scroll() {
@@ -3208,6 +3332,7 @@ impl Session {
             viewport: self.viewport,
             page_background: frame.as_ref().map(Frame::background),
             frame,
+            expanded_media: self.expanded_media.is_some(),
             zoom: self.zoom,
             jump,
             scroll_delta: std::mem::take(&mut self.scroll_delta),
@@ -4065,7 +4190,7 @@ mod history_tests {
             session.selection_start,
             Some(SelectionStart::Point(_))
         ));
-        session.extend_selection((rect.right() - 1.0, rect.y + 2.0));
+        session.extend_selection((rect.right() - 1.0, rect.y + 2.0), true);
         assert!(session.selected_text.contains("Manual"));
         assert!(session.hover_redraw.is_some());
         session.hover_redraw = Some(Instant::now());
