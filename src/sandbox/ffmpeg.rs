@@ -198,7 +198,11 @@ pub(crate) fn spawn_with_log(
             "-cpucount",
             "1",
             "-max_alloc",
-            "16777216",
+            if protocols == "fd,pipe" {
+                "134217728"
+            } else {
+                "16777216"
+            },
             "-filter_threads",
             "1",
             "-filter_complex_threads",
@@ -230,6 +234,10 @@ pub(crate) fn spawn_with_log(
                 (libc::RLIMIT_CORE, 0),
                 (libc::RLIMIT_NOFILE, 64),
             ] {
+                // Long playback uses the per-read watchdog and inherits the host CPU limit.
+                if r == libc::RLIMIT_CPU && n == libc::RLIM_INFINITY {
+                    continue;
+                }
                 let lim = libc::rlimit {
                     rlim_cur: n,
                     rlim_max: n,

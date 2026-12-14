@@ -14,6 +14,7 @@ import signal
 
 PAGE = b"""<!doctype html><title>Media smoke test</title>
 <video controls muted preload="metadata"><source src="/clip.mp4"></video>
+<video id="live" muted></video>
 <script>
 const v = document.querySelector('video');
 const fail = () => fetch('/failed');
@@ -43,7 +44,20 @@ v.onended = () => {
     a.onerror = fail;
     a.onended = () => {
         if (v.ended && a.ended && a.paused && a.duration > 0 && a.volume === 0.5) {
-            fetch('/passed');
+            const live = document.querySelector('#live');
+            live.onerror = fail;
+            live.onloadedmetadata = () => {
+                if (live.videoWidth !== 1280 || live.videoHeight !== 720 ||
+                    live.duration !== Infinity || !live.canPlayType('application/vnd.apple.mpegurl')) {
+                    fail();
+                }
+            };
+            live.onended = () => {
+                if (live.duration >= 1.9 && live.duration < 3) fetch('/passed');
+                else fail();
+            };
+            live.src = '/master.m3u8';
+            live.play().catch(fail);
         } else {
             fail();
         }
@@ -68,6 +82,15 @@ def main():
             subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', source,
                             '-threads', '1', str(output)], check=True)
             files['/' + name] = (mime, output.read_bytes())
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i',
+                        'color=c=blue:s=1280x720:r=24:d=2', '-f', 'lavfi', '-i',
+                        'sine=duration=2', '-threads', '1', '-g', '24', '-hls_time', '1',
+                        '-f', 'hls', 'live.m3u8'], cwd=home, check=True)
+        for segment in home.glob('*.ts'):
+            files['/' + segment.name] = ('video/mp2t', segment.read_bytes())
+        mime = 'application/vnd.apple.mpegurl'
+        files['/master.m3u8'] = (mime, b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlive.m3u8')
+        files['/live.m3u8'] = (mime, (home / 'live.m3u8').read_bytes())
         requests = []
         finished = Event()
 
@@ -75,6 +98,8 @@ def main():
             def do_GET(self):
                 requests.append(self.path)
                 mime, body = files.get(self.path, ('text/plain', b''))
+                if self.path == '/live.m3u8' and requests.count(self.path) == 1:
+                    body = body.split(b'live0.ts')[0] + b'live0.ts\n'
                 self.send_response(200)
                 self.send_header('Content-Type', mime)
                 self.send_header('Content-Length', str(len(body)))
@@ -95,7 +120,9 @@ def main():
                 [str(binary), '--browse', f'http://127.0.0.1:{server.server_port}/'],
                 start_new_session=True, env=env)
             try:
-                if (not finished.wait(20) or '/passed' not in requests
+                if (not finished.wait(40) or '/failed' in requests
+                        or requests.count('/live0.ts') != 1 or requests.count('/live1.ts') != 1
+                        or requests.count('/live.m3u8') != 2 or '/passed' not in requests
                         or requests.count('/clip.mp4') != 1 or requests.count('/sound.wav') != 1):
                     raise RuntimeError(f'Media smoke test failed, requests were {requests}')
             finally:

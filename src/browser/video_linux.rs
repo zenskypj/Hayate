@@ -7,7 +7,7 @@ use std::{
         unix::{net::UnixStream, process::CommandExt},
     },
     process::Command,
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool, mpsc::SyncSender},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -141,7 +141,7 @@ pub(crate) fn stream(
     source: &[u8],
     audio_only: bool,
     offset: Duration,
-    sender: &SyncSender<io::Result<VideoFrame>>,
+    sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> io::Result<()> {
     let transport = PAGE_MEDIA
         .get()
@@ -155,7 +155,7 @@ fn receive_frames(
     source: &[u8],
     audio_only: bool,
     offset: Duration,
-    sender: &SyncSender<io::Result<VideoFrame>>,
+    sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> io::Result<()> {
     if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
         return Err(invalid_stream());
@@ -175,6 +175,7 @@ fn receive_frames(
                 let count = u32::from_le_bytes(read_array(socket)?) as usize;
                 if width > MAX_WIDTH
                     || height > MAX_HEIGHT
+                    || width * height > 16_777_216
                     || (width == 0) != (height == 0)
                     || count > SAMPLES
                     || !count.is_multiple_of(2)
@@ -192,15 +193,13 @@ fn receive_frames(
                 let mut rgba = vec![0; (width * height * 4) as usize];
                 socket.read_exact(&mut rgba)?;
                 if !cancelled
-                    && sender
-                        .send(Ok(VideoFrame {
-                            width,
-                            height,
-                            rgba,
-                            pcm,
-                            duration,
-                        }))
-                        .is_err()
+                    && !sender(VideoFrame {
+                        width,
+                        height,
+                        rgba,
+                        pcm,
+                        duration,
+                    })
                 {
                     cancelled = true;
                     socket.write_all(b"C")?;

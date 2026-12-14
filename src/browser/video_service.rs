@@ -7,7 +7,7 @@ mod platform;
 mod platform;
 pub(crate) use platform::*;
 
-pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const FRAME_RATE: u32 = 24;
 pub(super) const SAMPLES: usize = 48_000 * 2 / FRAME_RATE as usize;
 
@@ -27,6 +27,13 @@ pub(crate) fn can_play_type(value: &str) -> &'static str {
     let lower = value.to_ascii_lowercase();
     let mut parts = lower.split(';').map(str::trim);
     let compatible: &[&str] = match parts.next() {
+        Some(
+            "application/vnd.apple.mpegurl"
+            | "application/x-mpegurl"
+            | "audio/mpegurl"
+            | "audio/x-mpegurl"
+            | "video/mp2t",
+        ) => return "maybe",
         Some("audio/mpeg" | "audio/mp3") => &["mp3", "mp4a"],
         Some("audio/wav" | "audio/wave" | "audio/x-wav") => &["1", "pcm"],
         Some("audio/mp4" | "audio/aac" | "audio/x-m4a") => &["mp4a", "aac", "alac"],

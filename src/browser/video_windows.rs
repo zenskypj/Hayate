@@ -1,6 +1,6 @@
 //! Decode only bytes fetched by the page loader. Never hand a URL to the OS.
 use super::{FRAME_RATE, MAX_SOURCE_BYTES, SAMPLES, VideoFrame};
-use std::{collections::VecDeque, io, sync::mpsc::SyncSender, time::Duration};
+use std::{collections::VecDeque, io, time::Duration};
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
@@ -35,7 +35,7 @@ pub(crate) fn stream(
     source: &[u8],
     audio_only: bool,
     offset: Duration,
-    sender: &SyncSender<io::Result<VideoFrame>>,
+    sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> io::Result<()> {
     if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
         return Err(io::Error::other("invalid media length"));
@@ -108,9 +108,8 @@ fn rgb(reader: &IMFSourceReader, bytes: &[u8], frame: &mut VideoFrame) -> Result
     if pitch < w * 4 || pitch * h > bytes.len() {
         return Err(Error::empty());
     }
-    let scale = (960.0 / w as f64).min(540.0 / h as f64).min(1.0);
-    frame.width = (w as f64 * scale).round().max(1.0) as u32;
-    frame.height = (h as f64 * scale).round().max(1.0) as u32;
+    frame.width = w as u32;
+    frame.height = h as u32;
     frame
         .rgba
         .reserve((frame.width * frame.height * 4) as usize);
@@ -131,7 +130,7 @@ fn decode(
     source: &[u8],
     audio_only: bool,
     offset: Duration,
-    sender: &SyncSender<io::Result<VideoFrame>>,
+    sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> Result<()> {
     // One MTA and one synchronous source reader per decoder thread.
     unsafe {
@@ -245,7 +244,7 @@ fn decode(
                     Ok(())
                 };
             }
-            if sender.send(Ok(frame)).is_err() {
+            if !sender(frame) {
                 break;
             }
         }

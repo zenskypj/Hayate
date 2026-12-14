@@ -109,7 +109,11 @@ impl Page {
                 self.document.media_control(node, "captions", 0.0);
                 return true;
             }
-            if bottom <= 46.0 && bottom >= 30.0 && media.duration > 0.0 {
+            if bottom <= 46.0
+                && bottom >= 30.0
+                && media.duration.is_finite()
+                && media.duration > 0.0
+            {
                 let fraction =
                     ((x - rect.x - 12.0 * scale) / (rect.width - 24.0 * scale)).clamp(0.0, 1.0);
                 self.document
@@ -465,15 +469,19 @@ impl Page {
                 stop: token,
             })
         });
-        let token = Arc::new(AtomicBool::new(false));
-        let stop = token.clone();
+        let stop = cancel.clone();
         if thread::Builder::new()
             .name("hayate-video-source".into())
             .spawn(move || {
                 let mut error = io::Error::other("No supported video source");
                 let cached = cache.lock().unwrap().clone();
-                if let Some((_, bytes)) = cached {
-                    if let Err(error) = video_service::stream(&bytes, audio_only, offset, &sender) {
+                let mut forward = |frame| sender.send(Ok(frame)).is_ok();
+                if let Some((_, bytes)) = cached
+                    && !bytes.is_empty()
+                {
+                    if let Err(error) =
+                        video_service::stream(&bytes, audio_only, offset, &mut forward)
+                    {
                         let _ = sender.send(Err(error));
                     }
                     return;
@@ -482,13 +490,50 @@ impl Page {
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let Some(bytes) = load_source(&network, &parent, url.clone(), &policy, &stop)
+                    let Some((base, bytes)) =
+                        fetch_media(&network, &parent, url.clone(), &policy, &stop)
                     else {
                         continue;
                     };
+                    if bytes.starts_with(b"#EXTM3U") {
+                        *cache.lock().unwrap() = Some((url, Arc::default()));
+                        let mut started = false;
+                        let result = super::hls::play(
+                            base,
+                            bytes,
+                            offset,
+                            |url| fetch_media(&network, &parent, url, &policy, &stop),
+                            |data, seek, duration| {
+                                video_service::stream(data, audio_only, seek, &mut |mut frame| {
+                                    started = true;
+                                    frame.duration = duration;
+                                    forward(frame)
+                                })
+                            },
+                            |delay| {
+                                let until = Instant::now() + delay;
+                                while !stop.load(Ordering::Acquire) {
+                                    let left = until.saturating_duration_since(Instant::now());
+                                    if left.is_zero() {
+                                        return false;
+                                    }
+                                    thread::sleep(left.min(Duration::from_millis(50)));
+                                }
+                                true
+                            },
+                        );
+                        match result {
+                            Ok(()) => return,
+                            Err(next) => error = next,
+                        }
+                        if started {
+                            break;
+                        }
+                        continue;
+                    }
                     let bytes = Arc::new(bytes);
                     *cache.lock().unwrap() = Some((url, Arc::clone(&bytes)));
-                    match video_service::stream(&bytes, audio_only, offset, &sender) {
+                    match video_service::stream(&bytes, audio_only, offset, &mut forward) {
                         Ok(()) => return,
                         Err(next) => error = next,
                     }
@@ -578,6 +623,16 @@ fn load_source(
     policy: &SourceLists,
     cancel: &AtomicBool,
 ) -> Option<Vec<u8>> {
+    fetch_media(network, parent, url, policy, cancel).map(|(_, bytes)| bytes)
+}
+
+fn fetch_media(
+    network: &Network,
+    parent: &Url,
+    url: Url,
+    policy: &SourceLists,
+    cancel: &AtomicBool,
+) -> Option<(Url, Vec<u8>)> {
     if !policy.allows(parent, &url) {
         return None;
     }
@@ -587,14 +642,16 @@ fn load_source(
         }
         let source = data_url::DataUrl::process(url.as_str()).ok()?;
         let (bytes, _) = source.decode_to_vec().ok()?;
-        return (bytes.len() <= MAX_SOURCE_BYTES).then_some(bytes);
+        return (bytes.len() <= MAX_SOURCE_BYTES).then_some((url, bytes));
     }
     let mut load = Load::new(network, cancel, Some(parent.clone()), false);
     load.media_sources = Some(policy);
     let response = load
         .fetch(url, Kind::Video, parent.scheme() == "https")
         .ok()?;
-    (response.data.len() <= MAX_SOURCE_BYTES).then_some(response.data)
+    (200..300)
+        .contains(&response.status)
+        .then_some((response.url, response.data))
 }
 
 #[cfg(test)]

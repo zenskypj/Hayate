@@ -3105,16 +3105,20 @@ fn paint_media(c: *mut CairoContext, rect: Rect, state: crate::html::MediaState)
         };
         cairo_set_source_rgba(c, 0.045, 0.055, 0.08, 0.9);
         bar(0., 0., w, 46.);
-        slider(
-            12.,
-            8.,
-            w - 24.,
-            if state.duration > 0. {
-                state.time / state.duration
-            } else {
-                0.
-            },
-        );
+        if state.duration.is_infinite() {
+            white();
+        } else {
+            slider(
+                12.,
+                8.,
+                w - 24.,
+                if state.duration > 0. {
+                    state.time / state.duration
+                } else {
+                    0.
+                },
+            );
+        }
         if state.playing {
             bar(14., 22., 4., 14.);
             bar(22., 22., 4., 14.);
@@ -3133,6 +3137,8 @@ fn paint_media(c: *mut CairoContext, rect: Rect, state: crate::html::MediaState)
             39.,
             if state.failed {
                 "Unavailable".into()
+            } else if state.duration.is_infinite() {
+                format!("LIVE  {}", clock(state.time))
             } else {
                 format!("{} / {}", clock(state.time), clock(state.duration))
             },

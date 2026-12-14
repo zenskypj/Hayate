@@ -13,8 +13,8 @@ use std::{
 };
 
 use super::video_service::{FRAME_RATE, SAMPLES, VideoFrame};
-pub(super) const MAX_WIDTH: u32 = 960;
-pub(super) const MAX_HEIGHT: u32 = 540;
+pub(super) const MAX_WIDTH: u32 = 8192;
+pub(super) const MAX_HEIGHT: u32 = 8192;
 
 pub(crate) struct VideoDecoder {
     child: Child,
@@ -62,9 +62,7 @@ impl Read for DecoderOutput {
 impl VideoDecoder {
     pub(crate) fn open(input: File, start: Duration, cancel: Arc<AtomicBool>) -> io::Result<Self> {
         let offset = start.as_secs_f64().to_string();
-        let scale = format!(
-            "fps={FRAME_RATE},scale='min({MAX_WIDTH},iw)':'min({MAX_HEIGHT},ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear"
-        );
+        let scale = format!("fps={FRAME_RATE}");
         let mut child = crate::sandbox::ffmpeg::spawn(
             &[
                 "-threads",
@@ -100,7 +98,7 @@ impl VideoDecoder {
             ],
             Stdio::from(input),
             "fd,pipe",
-            60,
+            libc::RLIM_INFINITY,
         )?;
         let stdout = child.stdout.take().expect("video decoder stdout pipe");
         Ok(Self {
@@ -130,6 +128,9 @@ impl VideoDecoder {
                 let height = height
                     .filter(|height| (1..=MAX_HEIGHT).contains(height))
                     .ok_or_else(invalid_frame)?;
+                if width * height > 16_777_216 {
+                    return Err(invalid_frame());
+                }
                 let mut rgba = vec![0; (width * height * 4) as usize];
                 self.output.read_exact(&mut rgba)?;
                 return Ok(Some(VideoFrame {
@@ -215,7 +216,7 @@ impl AudioDecoder {
             ],
             Stdio::from(input),
             "fd,pipe",
-            60,
+            libc::RLIM_INFINITY,
             true,
         )?;
         let stdout = child.stdout.take().unwrap();
@@ -277,5 +278,5 @@ fn duration_seconds(line: &str) -> Option<f64> {
     let h = parts.next()?.parse::<u32>().ok()?;
     let m = parts.next()?.parse::<u32>().ok()?;
     let s = parts.next()?.parse::<f64>().ok()?;
-    (h < 1000 && m < 60 && (0.0..60.0).contains(&s)).then_some(f64::from(h * 3600 + m * 60) + s)
+    (m < 60 && (0.0..60.0).contains(&s)).then_some(f64::from(h) * 3600.0 + f64::from(m * 60) + s)
 }

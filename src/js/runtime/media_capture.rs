@@ -136,11 +136,15 @@ impl ScriptPage {
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn finish_file_video(&mut self, node: NodeId, duration: f64) {
         let state = self.realm.dom.as_mut().unwrap().document.media_mut(node);
+        let live = state.duration.is_infinite();
         if !state.duration.is_finite() {
             state.duration = duration;
         }
         state.time = state.duration;
         state.ended = true;
+        if live {
+            self.file_video_event(node, "durationchange");
+        }
         self.file_video_event(node, "timeupdate");
         self.file_video_playing(node, false);
         self.file_video_event(node, "ended");
@@ -856,12 +860,15 @@ impl Realm {
         let media = dom.document.media_mut(node);
         let event = match name {
             "currentTime" => {
+                if media.duration.is_infinite() {
+                    return Ok(());
+                }
                 media.time = value.clamp(
                     0.0,
                     if media.duration.is_finite() {
                         media.duration
                     } else {
-                        3599999.0
+                        f64::from(u32::MAX)
                     },
                 );
                 media.ended = false;

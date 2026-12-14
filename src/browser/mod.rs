@@ -21,6 +21,8 @@ mod interruptible;
 pub(crate) use internal::escape_markup;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod file_video;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+mod hls;
 pub(crate) mod media_captions;
 mod paint_resources;
 pub(crate) mod permissions;
@@ -2089,6 +2091,14 @@ pub(crate) fn fetch_site(initiator: Option<&Url>, target: &Url) -> &'static str 
 }
 
 impl Kind {
+    fn is_media(self) -> bool {
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        if self == Self::Video {
+            return true;
+        }
+        false
+    }
+
     fn rule_kind(self) -> RuleKind {
         match self {
             Self::Document => RuleKind::MainFrame,
@@ -2156,7 +2166,9 @@ impl Kind {
                 "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
             }
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-            Self::Video => "video/*,audio/*,application/ogg,text/vtt;q=0.9,*/*;q=0.1",
+            Self::Video => {
+                "video/*,audio/*,application/vnd.apple.mpegurl,application/x-mpegurl,application/ogg,text/vtt;q=0.9,*/*;q=0.1"
+            }
         }
     }
 }
@@ -2451,12 +2463,14 @@ impl<'a> Load<'a> {
             let hints = identity.client_hints(&url);
             let language = self.preferences.accept_language();
             let timeout = Some(duration.min(Duration::from_secs(6)));
-            let document_timeout = if allow_downloads {
+            let document_timeout = if kind.is_media() {
+                None
+            } else if allow_downloads {
                 Some(Duration::from_secs(15 * 60))
             } else {
                 timeout
             };
-            let io_timeout = allow_downloads.then_some(Duration::from_secs(6));
+            let io_timeout = (allow_downloads || kind.is_media()).then_some(Duration::from_secs(6));
             let cookies = if mask_origin.is_some() {
                 String::new()
             } else {
@@ -2520,7 +2534,11 @@ impl<'a> Load<'a> {
                     crate::console_log::target(&url)
                 ),
             );
-            let cached = self.network.cache.lookup(&cache_request);
+            let cached = if kind.is_media() {
+                cache::Lookup::Miss
+            } else {
+                self.network.cache.lookup(&cache_request)
+            };
             let mut from_cache = matches!(cached, cache::Lookup::Fresh(_));
             let mut response = if let cache::Lookup::Fresh(value) = &cached {
                 value.response()
@@ -2692,7 +2710,8 @@ impl<'a> Load<'a> {
                 media,
                 body: response,
                 posted: post.is_some(),
-                cache_request: (!from_cache && post.is_none()).then_some(cache_request),
+                cache_request: (!from_cache && post.is_none() && !kind.is_media())
+                    .then_some(cache_request),
             });
         }
         Err(LoadError::Redirect)
@@ -2726,7 +2745,13 @@ impl<'a> Load<'a> {
     fn read_inner(&self, kind: Kind, mut opened: Opened) -> Result<Response, LoadError> {
         let deadline = self.deadline;
         let (opened, data) = self.io(kind, move |cancel| -> Result<_, LoadError> {
-            const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+            let limit = 64 * 1024 * 1024;
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            let limit = if kind.is_media() {
+                video_service::MAX_SOURCE_BYTES
+            } else {
+                limit
+            };
             let mut reader = opened.body.body_mut().as_reader();
             let mut data = Vec::new();
             let mut buffer = [0; 16 * 1024];
@@ -2734,14 +2759,14 @@ impl<'a> Load<'a> {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(LoadError::Cancelled);
                 }
-                if Instant::now() > deadline {
+                if !kind.is_media() && Instant::now() > deadline {
                     return Err(LoadError::Budget);
                 }
                 let read = reader.read(&mut buffer).map_err(ureq::Error::Io)?;
                 if read == 0 {
                     break;
                 }
-                if read > MAX_RESPONSE_BYTES - data.len() {
+                if read > limit - data.len() {
                     return Err(LoadError::Budget);
                 }
                 data.try_reserve(read)
