@@ -96,7 +96,8 @@ impl SourceLists {
 
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(super) fn add_media_policy(&mut self, policy: &str) {
-        if let Some(value) = sources(policy, "media-src").or_else(|| sources(policy, "default-src")) {
+        if let Some(value) = sources(policy, "media-src").or_else(|| sources(policy, "default-src"))
+        {
             self.0.push(value.to_owned());
         }
     }
