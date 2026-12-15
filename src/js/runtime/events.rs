@@ -1393,6 +1393,7 @@ impl Realm {
                     ObjectKind::Global
                         | ObjectKind::DomNode(_)
                         | ObjectKind::AbortSignal(_)
+                        | ObjectKind::Animation(_)
                         | ObjectKind::MediaList(_)
                         | ObjectKind::EventTarget
                         | ObjectKind::Worker

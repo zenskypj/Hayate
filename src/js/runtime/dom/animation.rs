@@ -33,6 +33,7 @@ pub(in crate::js::runtime) enum Method {
     GetKeyframes(ObjectId),
     GetTiming(ObjectId),
     FinishTimer(ObjectId),
+    PlaybackEvent(ObjectId, &'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,9 +94,9 @@ const APPLIED: [&str; 8] = [
 ];
 
 impl Realm {
-    pub(super) fn install_animation(&mut self, element_prototype: ObjectId) {
+    pub(super) fn install_animation(&mut self, target_prototype: ObjectId) {
         let prototype = self.builtin(ObjectKind::Ordinary);
-        self.objects[prototype.0].prototype = Some(element_prototype);
+        self.objects[prototype.0].prototype = Some(target_prototype);
         let constructor = self.animation_function("Animation", 0, Method::Interface);
         self.link_constructor(constructor, prototype);
         self.define_global("Animation", constructor);
@@ -231,8 +232,8 @@ impl Realm {
                         Value::Object(ObjectId::GLOBAL),
                         vec![Value::Object(callback), Value::Number(total)],
                     )?;
-                } else {
-                    self.finish_animation(object);
+                } else if total.is_finite() {
+                    self.finish_animation(object)?;
                 }
                 Ok(Value::Object(object))
             }
@@ -359,7 +360,13 @@ impl Realm {
                 Ok(Value::Object(timing))
             }
             Method::FinishTimer(id) => {
-                self.finish_animation(id);
+                if self.animation_state(id)?.play_state == PlayState::Running {
+                    self.finish_animation(id)?;
+                }
+                Ok(Value::Undefined)
+            }
+            Method::PlaybackEvent(id, name) => {
+                self.fire_event(id, name, false, None, &[], true);
                 Ok(Value::Undefined)
             }
         }
@@ -393,6 +400,9 @@ impl Realm {
                 self.set_style_property(node, "animationPlayState", "paused".into());
             }
             Method::Cancel => {
+                if state.play_state == PlayState::Idle {
+                    return Ok(());
+                }
                 for property in APPLIED {
                     self.remove_style_property(node, property);
                 }
@@ -403,6 +413,7 @@ impl Realm {
                 let error =
                     self.dom_exception("AbortError".into(), "the animation was cancelled".into())?;
                 self.settle(finished, error, true);
+                self.queue_playback_event(id, "cancel")?;
             }
             Method::Finish => {
                 if !matches!(fill.as_str(), "forwards" | "both") {
@@ -410,7 +421,7 @@ impl Realm {
                 }
                 self.set_style_property(node, "animationDuration", "0ms".into());
                 self.set_style_property(node, "animationDelay", "0ms".into());
-                self.finish_animation(id);
+                self.finish_animation(id)?;
             }
             Method::Reverse => {
                 let direction = self.animation_state(id)?.direction.clone();
@@ -427,12 +438,26 @@ impl Realm {
         Ok(())
     }
 
-    fn finish_animation(&mut self, id: ObjectId) {
-        let Ok(state) = self.animation_state(id) else {
-            return;
-        };
+    // Promise reactions run before the playback event, including when a
+    // zero-duration animation finishes before the caller installs listeners.
+    fn queue_playback_event(&mut self, id: ObjectId, name: &'static str) -> RuntimeResult<()> {
+        let callback = self.function_builtin(
+            "animation playback event",
+            0,
+            Native::Animation(Method::PlaybackEvent(id, name)),
+        );
+        self.timer_native(
+            timers::Method::Timeout,
+            Value::Object(ObjectId::GLOBAL),
+            vec![Value::Object(callback), Value::Number(0.0)],
+        )?;
+        Ok(())
+    }
+
+    fn finish_animation(&mut self, id: ObjectId) -> RuntimeResult<()> {
+        let state = self.animation_state(id)?;
         if state.play_state == PlayState::Finished {
-            return;
+            return Ok(());
         }
         let node = state.node;
         let fill = state.fill.clone();
@@ -455,7 +480,8 @@ impl Realm {
                 }
             }
         }
-        self.settle(finished, Value::Undefined, false);
+        self.settle(finished, Value::Object(id), false);
+        self.queue_playback_event(id, "finish")
     }
 
     fn animation_effect(&mut self, id: ObjectId) -> RuntimeResult<Value> {

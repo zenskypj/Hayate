@@ -32,6 +32,8 @@ pub(super) struct Geometry {
     viewport: Viewport,
     boxes: HashMap<NodeId, BoxGeometry>,
     grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
+    // Only retain the hit-test scene when a script actually requests it.
+    hit_scene: Option<(u64, LayoutPage)>,
 }
 
 impl Realm {
@@ -176,6 +178,7 @@ impl Realm {
             viewport,
             boxes,
             grid_tracks: layout.grid_tracks.clone(),
+            hit_scene: None,
         });
     }
 
@@ -206,38 +209,42 @@ impl Realm {
     ) -> RuntimeResult<BoxGeometry> {
         let viewport = self.dom.as_ref().unwrap().viewport;
         if !self.layout_geometry_current(viewport) {
-            if self.trace_enabled {
-                eprintln!(
-                    "KAZE_LAYOUT geometry revision={}",
-                    self.dom.as_ref().unwrap().document.revision
-                );
-            }
-            self.charge(self.dom.as_ref().unwrap().document.node_count().max(1))?;
-            let dom = self.dom.as_mut().unwrap();
-            if dom.measurement.is_none() {
-                dom.measurement = Some(Box::new(Measurement {
-                    cascade: Default::default(),
-                    text: RasterMeasurer::new()
-                        .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?,
-                }));
-            }
-            let measure = dom.measurement.as_mut().unwrap();
-            let cascade = measure
-                .cascade
-                .prepare(&dom.document, viewport, &dom.css_resources);
-            let layout = crate::layout::layout_with_cascade(
-                &dom.document,
-                &dom.css_resources,
-                &dom.forms,
-                viewport,
-                &mut measure.text,
-                cascade,
-                false,
-                false,
-            );
+            let layout = self.measure_geometry(viewport)?;
             self.remember_layout_geometry(&layout, viewport);
         }
         Ok(self.cached_node_geometry(node))
+    }
+
+    fn measure_geometry(&mut self, viewport: Viewport) -> RuntimeResult<LayoutPage> {
+        if self.trace_enabled {
+            eprintln!(
+                "KAZE_LAYOUT geometry revision={}",
+                self.dom.as_ref().unwrap().document.revision
+            );
+        }
+        self.charge(self.dom.as_ref().unwrap().document.node_count().max(1))?;
+        let dom = self.dom.as_mut().unwrap();
+        if dom.measurement.is_none() {
+            dom.measurement = Some(Box::new(Measurement {
+                cascade: Default::default(),
+                text: RasterMeasurer::new()
+                    .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?,
+            }));
+        }
+        let measure = dom.measurement.as_mut().unwrap();
+        let cascade = measure
+            .cascade
+            .prepare(&dom.document, viewport, &dom.css_resources);
+        Ok(crate::layout::layout_with_cascade(
+            &dom.document,
+            &dom.css_resources,
+            &dom.forms,
+            viewport,
+            &mut measure.text,
+            cascade,
+            false,
+            false,
+        ))
     }
 
     pub(super) fn offset_parent(&mut self, node: NodeId) -> RuntimeResult<Option<NodeId>> {
@@ -323,44 +330,55 @@ fn union(a: Rect, b: Rect) -> Rect {
 impl Realm {
     /// Hit test used by `document.elementFromPoint`.
     pub(super) fn element_at_point(&mut self, x: f64, y: f64) -> RuntimeResult<Option<NodeId>> {
-        let document = &self.dom.as_ref().unwrap().document;
-        let root = document
+        let dom = self.dom.as_ref().unwrap();
+        let viewport = dom.viewport;
+        if !(0.0..viewport.width).contains(&x) || !(0.0..viewport.height).contains(&y) {
+            return Ok(None);
+        }
+        let revision = dom.scroll.revision;
+        if !self.layout_geometry_current(viewport)
+            || dom
+                .geometry
+                .as_ref()
+                .and_then(|g| g.hit_scene.as_ref())
+                .is_none_or(|(scroll, _)| *scroll != revision)
+        {
+            let mut layout = self.measure_geometry(viewport)?;
+            self.remember_layout_geometry(&layout, viewport);
+            let dom = self.dom.as_mut().unwrap();
+            layout.offset_scroll_contents(|id| dom.scroll.offsets.get(&id).copied());
+            layout.update_sticky(viewport, self.window_scroll[1]);
+            if self.window_scroll != [0.0; 2] {
+                // Hit coordinates below are in document space. Fixed boxes
+                // are anchored to the viewport, including their descendants.
+                let mut pending: Vec<_> = layout.fragments.iter_mut().collect();
+                while let Some(fragment) = pending.pop() {
+                    if matches!(&fragment.kind, FragmentKind::Box(paint) if paint.viewport_fixed) {
+                        fragment.rect = fragment
+                            .rect
+                            .offset(self.window_scroll[0], self.window_scroll[1]);
+                    } else {
+                        pending.extend(&mut fragment.children);
+                    }
+                }
+            }
+            dom.geometry.as_mut().unwrap().hit_scene = Some((revision, layout));
+        }
+        let dom = self.dom.as_ref().unwrap();
+        let (_, layout) = dom.geometry.as_ref().unwrap().hit_scene.as_ref().unwrap();
+        let mut hit = layout.node_at(x + self.window_scroll[0], y + self.window_scroll[1]);
+        while let Some(node) = hit {
+            if dom.document.node(node).name().is_some() {
+                return Ok(Some(node));
+            }
+            hit = dom.document.dom_parent(node);
+        }
+        Ok(dom
+            .document
             .node(crate::html::Document::ROOT)
             .children
             .iter()
             .copied()
-            .find(|node| {
-                matches!(
-                    document.node(*node).kind,
-                    crate::html::NodeKind::Element { .. }
-                )
-            })
-            .unwrap_or(crate::html::Document::ROOT);
-        self.node_geometry(root)?;
-        let dom = self.dom.as_ref().unwrap();
-        let Some(geometry) = &dom.geometry else {
-            return Ok(None);
-        };
-        let mut best = None;
-        let mut stack = vec![root];
-        while let Some(node) = stack.pop() {
-            let entry = dom.document.node(node);
-            if !matches!(entry.kind, crate::html::NodeKind::Element { .. }) {
-                continue;
-            }
-            let inside = geometry.boxes.get(&node).is_some_and(|box_geometry| {
-                box_geometry.border.width > 0.0
-                    && box_geometry.border.height > 0.0
-                    && box_geometry.border.x <= x
-                    && x <= box_geometry.border.x + box_geometry.border.width
-                    && box_geometry.border.y <= y
-                    && y <= box_geometry.border.y + box_geometry.border.height
-            });
-            if inside {
-                best = Some(node);
-                stack.extend(entry.children.iter().copied());
-            }
-        }
-        Ok(best)
+            .find(|&node| dom.document.node(node).name().is_some()))
     }
 }

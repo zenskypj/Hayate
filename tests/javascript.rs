@@ -5522,3 +5522,91 @@ fn async_switch_resumes_in_the_selected_case_and_breaks_at_the_nearest_target() 
         Value::String("a-bc-d-done".into())
     );
 }
+
+#[test]
+fn intrinsic_constructor_names_support_runtime_prop_types() {
+    let mut realm = Realm::new(Limits::default());
+    assert_eq!(realm.evaluate(r#"
+        let types=[Boolean, String, Number, Array, Object, TypeError];
+        let before=types.map(ctor=>ctor.name).join();
+        let desc=Object.getOwnPropertyDescriptor(Boolean,'name');
+        Object.defineProperty(Boolean,'name',{value:'changed'});
+        before==='Boolean,String,Number,Array,Object,TypeError' &&
+        types.every(ctor=>ctor.length===1) && !desc.writable && !desc.enumerable && desc.configurable &&
+        Function.prototype.toString.call(Boolean)==='function Boolean() { [native code] }'
+    "#).unwrap(), Value::Boolean(true));
+}
+
+#[test]
+fn numeric_operators_preserve_signed_unsigned_and_exception_semantics() {
+    let mut realm = Realm::new(Limits::default());
+    assert_eq!(realm.evaluate(r#"
+        function bits(x){return x>>>0}
+        function test(x,y){return [x==y,x!=y,x>>y,x<<y,x&y,x^y,x|y].join()}
+        function has(x,y){return x in y}
+        let caught=false;try{has(1,2)}catch(e){caught=e instanceof TypeError}
+        caught && test(-3,1)==='false,true,-2,-6,1,-4,-3' &&
+        [NaN,Infinity,-Infinity,-1.9,2147483648,-2147483648,4294967295.75,4294967296,-4294967297].map(bits).join()==='0,0,0,4294967295,2147483648,2147483648,4294967295,0,4294967295'
+    "#).unwrap(),Value::Boolean(true));
+}
+
+#[test]
+fn specialized_elements_keep_their_web_idl_brand_in_reactive_code() {
+    let mut page = ScriptPage::parse("<body><img><input>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"(() => {
+        const brand = x => Object.prototype.toString.call(x);
+        const reactive = x => brand(x) === "[object Object]" ? new Proxy(x, {}) : x;
+        const img = reactive(document.querySelector("img"));
+        let seen = false;
+        img.addEventListener("mouseover", event => seen = event.target === img);
+        img.dispatchEvent(new Event("mouseover"));
+        screen.orientation.addEventListener("change", () => {});
+        return seen && brand(new Image()) === "[object HTMLImageElement]"
+            && brand(document.querySelector("input")) === "[object HTMLInputElement]"
+            && brand(document.createTextNode("text")) === "[object Text]";
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn animation_playback_events_follow_promises_and_ignore_cancelled_timers() {
+    let mut page = ScriptPage::parse(
+        r#"<body><div></div><script>
+        const box = document.querySelector("div");
+        const anim = box.animate([{opacity:0}, {opacity:1}], 0);
+        const order = [];
+        if (!(anim instanceof EventTarget) || anim instanceof Element) throw "prototype";
+        anim.finished.then(a => { if (a === anim) order.push("promise") });
+        anim.addEventListener("finish", e => {
+            if (e.target === anim && !e.bubbles) order.push("finish");
+        });
+        const stopped = box.animate([{opacity:0}, {opacity:1}], 1);
+        stopped.oncancel = () => order.push("cancel");
+        stopped.onfinish = () => order.push("unexpected");
+        stopped.finished.catch(() => {});
+        stopped.cancel();
+        stopped.cancel();
+        </script>"#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for _ in 0..8 {
+        if !page.poll_timer() {
+            break;
+        }
+    }
+    assert_eq!(
+        page.evaluate(
+            "order.join(',') === 'promise,finish,cancel' && stopped.playState === 'idle'"
+        )
+        .unwrap(),
+        Value::Boolean(true),
+        "{:?}",
+        page.evaluate("order.join(',')")
+    );
+}

@@ -2403,7 +2403,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut positioned = Vec::new();
         let mut y = 0.0;
         let mut margins = CollapsedMargins::default();
-        let mut children = children.into_iter().peekable();
+        let source_order = children;
+        let mut children = source_order.iter().copied().peekable();
         while let Some(id) = children.next() {
             if !self.step(depth) {
                 break;
@@ -2633,6 +2634,44 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 Some((style.z_index.unwrap_or(0), child))
             })
             .collect();
+        // Out-of-flow boxes are measured after normal flow. Merge positioned
+        // siblings back in tree order before sorting by stacking level, so a
+        // fixed backdrop cannot cover a later relatively positioned panel.
+        if !positioned.is_empty()
+            && fragments.iter().any(|fragment| {
+                fragment.node.is_some_and(|node| {
+                    self.styles.get(&node).is_some_and(|s| {
+                        matches!(s.position, Position::Relative | Position::Sticky)
+                    })
+                })
+            })
+        {
+            let order: HashMap<_, _> = source_order
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, node)| (node, index))
+                .collect();
+            let mut normal = Vec::with_capacity(fragments.len());
+            for fragment in fragments {
+                if let Some(node) = fragment.node
+                    && let Some(style) = self.styles.get(&node)
+                    && matches!(style.position, Position::Relative | Position::Sticky)
+                    && matches!(fragment.kind, FragmentKind::Box(_))
+                {
+                    positioned.push((style.z_index.unwrap_or(0), fragment));
+                } else {
+                    normal.push(fragment);
+                }
+            }
+            fragments = normal;
+            positioned.sort_by_key(|(_, fragment)| {
+                fragment
+                    .node
+                    .and_then(|node| order.get(&node).copied())
+                    .unwrap_or(usize::MAX)
+            });
+        }
         positioned.sort_by_key(|(z, _)| *z);
         let boundary = positioned.partition_point(|(z, _)| *z < 0);
         let positive = positioned.split_off(boundary);

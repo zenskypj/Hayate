@@ -97,3 +97,20 @@ fn callback_clock_never_overrides_a_shorter_deadline_or_leaks_to_another_job() {
     assert!(realm.callback_clock.is_none());
     assert!(realm.deadline.unwrap() >= hard);
 }
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn active_frame_credit_is_single_use_and_respects_shorter_budgets() {
+    use super::{Limits, ScriptPage};
+    let mut page = ScriptPage::parse("<p>frame</p>", Limits::for_browsing());
+    page.set_callback_budget(Duration::from_secs(10));
+    let realm = &mut page.realm;
+    realm.reset_budget();
+    let deadline = realm.deadline.unwrap();
+    let clock = realm.callback_clock.as_ref().unwrap();
+    assert_eq!(clock.hard - deadline, Duration::from_secs(5));
+    assert_eq!(clock.remaining(deadline, deadline, clock.cpu_end), None);
+    realm.limits.wall_clock = Some(Duration::from_secs(2));
+    realm.reset_budget();
+    assert!(realm.callback_clock.is_none());
+}

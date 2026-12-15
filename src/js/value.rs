@@ -299,8 +299,13 @@ pub(super) fn string_number(value: &JsString) -> f64 {
     text.parse().unwrap_or(f64::NAN)
 }
 
+#[inline]
 pub(super) fn to_u32(value: f64) -> u32 {
-    if value.is_finite() {
+    // Signed and unsigned 32-bit operands need only truncation. Avoid
+    // floating-point remainder in the common bitwise/shift path.
+    if (-2147483648.0..4294967296.0).contains(&value) {
+        value as i64 as u32
+    } else if value.is_finite() {
         value.trunc().rem_euclid(4294967296.0) as u32
     } else {
         0

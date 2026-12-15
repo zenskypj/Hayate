@@ -2586,3 +2586,69 @@ fn centered_oversized_inline_images_overflow_at_the_inline_end() {
         assert!((rect.x - expected).abs() < 0.1, "{id}: {rect:?}");
     }
 }
+
+#[test]
+fn equal_level_positioned_siblings_use_tree_order_for_paint_and_hits() {
+    for (first, last) in [
+        ("fixed", "relative"),
+        ("relative", "fixed"),
+        ("absolute", "relative"),
+        ("relative", "absolute"),
+    ] {
+        let doc = parse(&format!(
+            r#"<style>
+            body{{margin:0}}div{{inset:0;width:100px;height:80px}}
+            #first{{position:{first};background:blue}}
+            #last{{position:{last};background:red}}
+        </style><div id=first></div><div id=last></div>"#
+        ));
+        let page = calculate(&doc, 200.0);
+        assert_eq!(
+            page.node_at(20.0, 20.0),
+            doc.element_by_id("last"),
+            "{first} before {last}"
+        );
+        let painted = page
+            .fragments()
+            .filter_map(|(_, f)| f.node)
+            .filter(|&id| {
+                Some(id) == doc.element_by_id("first") || Some(id) == doc.element_by_id("last")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            painted,
+            [
+                doc.element_by_id("first").unwrap(),
+                doc.element_by_id("last").unwrap()
+            ]
+        );
+    }
+}
+
+#[test]
+fn element_from_point_follows_paint_order_and_invalidates_on_mutation() {
+    let mut script = ScriptPage::parse(
+        r#"<style>
+        body{margin:0} #base{position:fixed;inset:0}
+        #panel{position:relative;width:150px;height:65px}
+        #over{position:absolute;left:15px;top:5px;width:80px;height:30px;z-index:3}
+        #veil{position:fixed;inset:0;z-index:4;pointer-events:none}
+        </style>
+        <div id=base></div><div id=panel></div><div id=over>text</div><div id=veil></div>"#,
+        Limits::default(),
+    );
+    assert_eq!(
+        script
+            .evaluate(
+                r#"
+        const at=(x,y)=>document.elementFromPoint(x,y)?.id;
+        const before=[at(30,10),at(10,40),at(180,80)];
+        document.getElementById("over").style.pointerEvents="none";
+        before.join()==="over,panel,base" && at(30,10)==="panel" &&
+        document.elementFromPoint(-1,10)===null && document.elementFromPoint(1,100000)===null
+    "#
+            )
+            .unwrap(),
+        hayate::js::Value::Boolean(true)
+    );
+}

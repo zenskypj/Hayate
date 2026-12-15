@@ -706,7 +706,8 @@ impl Native {
             Self::Animation(
                 super::dom::animation::Method::GetKeyframes(id)
                 | super::dom::animation::Method::GetTiming(id)
-                | super::dom::animation::Method::FinishTimer(id),
+                | super::dom::animation::Method::FinishTimer(id)
+                | super::dom::animation::Method::PlaybackEvent(id, _),
             ) => mark.object(*id),
             Self::Promise(method) => method.trace(mark),
             Self::Resumable(super::resumable::Method::Resume(id, _)) => mark.object(*id),

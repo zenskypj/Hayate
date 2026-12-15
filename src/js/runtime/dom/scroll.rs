@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(Default)]
 pub(super) struct ScrollState {
-    offsets: HashMap<NodeId, [f64; 2]>,
+    pub(super) offsets: HashMap<NodeId, [f64; 2]>,
     pending: VecDeque<NodeId>,
     viewport_request: bool,
     pub(super) revision: u64,

@@ -823,6 +823,10 @@ impl Realm {
                         ("<", Value::Number(a), Value::Number(b)) => Value::Boolean(a < b),
                         ("===", ..) => Value::Boolean(left == right),
                         ("!==", ..) => Value::Boolean(left != right),
+                        ("==", Value::Number(a), Value::Number(b)) => Value::Boolean(a == b),
+                        ("!=", Value::Number(a), Value::Number(b)) => Value::Boolean(a != b),
+                        ("in" | "instanceof", ..) => self.binary(op, left, right)?,
+                        (_, Value::Number(a), Value::Number(b)) => Self::number_binary(op, *a, *b),
                         _ => self.binary(op, left, right)?,
                     };
                     stack.push(value);

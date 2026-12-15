@@ -1513,7 +1513,7 @@ impl ScriptPage {
         self.realm.window_task_pending()
     }
 
-    /// Adjust this page's callback cap without extending the overall task deadline.
+    /// Set the callback CPU allowance. Only a directly activated frame uses the full ten seconds.
     pub fn set_callback_budget(&mut self, duration: std::time::Duration) {
         self.realm.callback_budget = duration.min(std::time::Duration::from_secs(10));
     }
@@ -3577,9 +3577,33 @@ impl Realm {
         self.install_style_property(element_prototype);
         let media_prototype = self.install_media(events.target_prototype);
         let image_prototype = self.install_image(html_element_prototype);
+        // Reactive libraries use Object.prototype.toString to decide which
+        // values can be wrapped in a Proxy. Preserve Web IDL brands on the
+        // specialized interfaces outside ELEMENT_INTERFACES as well.
+        for (prototype, name) in [
+            (node_prototype, "Node"),
+            (document_prototype, "HTMLDocument"),
+            (fragment_prototype, "DocumentFragment"),
+            (shadow_prototype, "ShadowRoot"),
+            (character_data_prototype, "CharacterData"),
+            (text_prototype, "Text"),
+            (comment_prototype, "Comment"),
+            (element_prototype, "Element"),
+            (html_element_prototype, "HTMLElement"),
+            (svg_element_prototype, "SVGElement"),
+            (unknown_prototype, "HTMLUnknownElement"),
+            (input_prototype, "HTMLInputElement"),
+            (image_prototype, "HTMLImageElement"),
+            (iframe_prototype, "HTMLIFrameElement"),
+            (dialog_prototype, "HTMLDialogElement"),
+            (script_prototype, "HTMLScriptElement"),
+            (window_prototype, "Window"),
+        ] {
+            self.dom_interface_tag(prototype, name);
+        }
         let canvas = self.install_canvas(Some(html_element_prototype));
         self.install_path2d(html_element_prototype);
-        self.install_animation(html_element_prototype);
+        self.install_animation(events.target_prototype);
         self.install_websocket(events.target_prototype);
         let history = self.install_history();
         let mutation_observers = self.install_mutation_observers();

@@ -856,7 +856,7 @@ impl Realm {
             ("URIError", Native::Error("URIError")),
             ("EvalError", Native::Error("EvalError")),
         ] {
-            let object = realm.builtin(ObjectKind::Native(native));
+            let object = realm.function_builtin(name, 1, native);
             realm.define_global(name, object);
             if matches!(native, Native::ToString) {
                 realm.install_string_raw(object);
@@ -931,13 +931,13 @@ impl Realm {
             realm.install_builtin_method(events, name, method);
         }
         realm.define_global("sj_evt", events);
-        let object = realm.builtin(ObjectKind::Native(Native::Object));
+        let object = realm.function_builtin("Object", 1, Native::Object);
         realm.link_constructor(object, object_prototype);
         let same_value = realm.builtin(ObjectKind::Native(Native::SameValue));
         realm.install_builtin_method(object, "is", same_value);
         realm.define_global("Object", object);
         realm.install_object_methods(object, object_prototype);
-        let array = realm.builtin(ObjectKind::Native(Native::Array));
+        let array = realm.function_builtin("Array", 1, Native::Array);
         realm.link_constructor(array, array_prototype);
         let is_array = realm.builtin(ObjectKind::Native(Native::IsArray));
         realm.install_builtin_method(array, "isArray", is_array);
@@ -1366,6 +1366,21 @@ impl Realm {
             .limits
             .wall_clock
             .map(|limit| std::time::Instant::now() + limit);
+        // A directly activated frame already uses the full browsing window.
+        // Account for descheduling here too, but only once and for at most
+        // five extra seconds of wall time. Custom shorter limits still win.
+        if self.dom.is_some()
+            && self.extension.is_none()
+            && self.callback_budget == std::time::Duration::from_secs(10)
+            && self.limits.wall_clock == Some(self.callback_budget)
+            && let Some(deadline) = self.deadline
+        {
+            self.callback_clock = callback_clock::CallbackClock::start(
+                deadline,
+                deadline + std::time::Duration::from_secs(5),
+                self.callback_budget,
+            );
+        }
     }
 
     /// Shortens the wall-clock window for a single non-loading task (timer,
@@ -3297,9 +3312,25 @@ impl Realm {
             )
             .as_str()
             .into(),
-            ObjectKind::Native(_) | ObjectKind::BoundFunction(_) => {
-                "function () { [native code] }".into()
+            ObjectKind::Native(native) => {
+                // The original built-in name survives redefinition of .name.
+                let name = match native {
+                    Native::Object => "Object",
+                    Native::Array => "Array",
+                    Native::FunctionConstructor => "Function",
+                    Native::ToNumber => "Number",
+                    Native::ToString => "String",
+                    Native::ToBoolean => "Boolean",
+                    Native::IsNaN => "isNaN",
+                    Native::IsFinite => "isFinite",
+                    Native::Error(name) => *name,
+                    _ => "",
+                };
+                format!("function {name}() {{ [native code] }}")
+                    .as_str()
+                    .into()
             }
+            ObjectKind::BoundFunction(_) => "function () { [native code] }".into(),
             ObjectKind::Error => {
                 let text = |name: &str| match self.property(&Value::Object(id), &name.into()) {
                     Value::String(text) => text.to_string_lossy(),

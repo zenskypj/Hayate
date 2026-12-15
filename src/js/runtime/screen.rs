@@ -126,7 +126,7 @@ impl Realm {
         );
         self.link_constructor(constructor, prototype);
         self.define_global("ScreenOrientation", constructor);
-        let orientation = self.builtin(ObjectKind::Ordinary);
+        let orientation = self.builtin(ObjectKind::EventTarget);
         self.objects[orientation.0].prototype = Some(prototype);
         orientation
     }
