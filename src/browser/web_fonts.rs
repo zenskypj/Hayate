@@ -3,8 +3,8 @@
 use super::{Kind, Load};
 use crate::{
     css::{
-        Cascade, Component, ComputedStyle, Rule, Stylesheet, Token, Viewport, parse_declarations,
-        parse_stylesheet, serialize_components,
+        Cascade, Component, ComputedStyle, PseudoElement, Rule, Stylesheet, Token, Viewport,
+        parse_declarations, parse_stylesheet, serialize_components,
     },
     fonts::{DOCUMENT_FONT_LIMIT, FONT_LIMIT, FontFace, FontFile, WebFonts},
     html::{Document, NodeKind},
@@ -211,6 +211,7 @@ impl Load<'_> {
         let mut styles = HashMap::from([(Document::ROOT, Rc::new(ComputedStyle::default()))]);
         let mut used: HashMap<String, HashSet<u32>> = HashMap::new();
         let mut hidden = HashSet::new();
+        let forms = crate::html::forms::FormState::default();
         let mut add_text = |style: &ComputedStyle, text: &str| {
             if !style.visible || text.is_empty() {
                 return;
@@ -249,6 +250,40 @@ impl Load<'_> {
                         .or_else(|| value.attribute("placeholder"))
                         .unwrap_or(""),
                 );
+            }
+            // Icon fonts often have no text nodes. Their private-use glyphs
+            // only occur in generated content, sometimes on empty elements.
+            if cascade.has_generated_rules
+                && style.display != crate::css::Display::None
+                && !matches!(
+                    value.name(),
+                    Some(
+                        "img"
+                            | "input"
+                            | "textarea"
+                            | "select"
+                            | "br"
+                            | "wbr"
+                            | "hr"
+                            | "iframe"
+                            | "object"
+                    )
+                )
+            {
+                for pseudo in [PseudoElement::Before, PseudoElement::After] {
+                    if let Some(generated) = cascade.computed_pseudo(
+                        document,
+                        node,
+                        &style,
+                        16.0,
+                        self.network.viewport,
+                        &forms,
+                        pseudo,
+                    ) && let Some(text) = generated.content.as_deref()
+                    {
+                        add_text(&generated, text);
+                    }
+                }
             }
             styles.insert(node, style);
         }
@@ -621,17 +656,17 @@ mod tests {
         });
         let css = format!(
             r#"
-            @font-face{{font-family:Allowed;src:url('{target}/allowed');unicode-range:U+0-7F;font-display:swap}}
+            @font-face{{font-family:Allowed;src:url('{target}/allowed');unicode-range:U+EA95;font-display:swap}}
             @font-face{{font-family:Denied;src:url('{target}/denied')}}
             @font-face{{font-family:Unused;src:url('{target}/unused')}}
             @font-face{{font-family:Hidden;src:url('{target}/hidden')}}
             @font-face{{font-family:Range;src:url('{target}/range');unicode-range:U+400-4FF}}
-            h1{{font-family:Allowed}} h2{{font-family:Denied}} aside{{display:none;font-family:Hidden}}
+            h1::before{{content:"\ea95";font-family:Allowed}} h2{{font-family:Denied}} aside{{display:none;font-family:Hidden}}
             p{{font-family:Range}} .absent{{font-family:Unused}}
         "#
         );
         let document = crate::html::parse(
-            "<style id=fonts></style><h1>Allowed text</h1><h2>Denied text</h2><aside><span>Hidden text</span></aside><p>ASCII range</p>",
+            "<style id=fonts></style><h1></h1><h2>Denied text</h2><aside><span>Hidden text</span></aside><p>ASCII range</p>",
         );
         let network = super::super::Network {
             progressive_images: true,

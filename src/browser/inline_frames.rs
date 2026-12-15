@@ -553,14 +553,27 @@ impl Page {
             let Some(shared) = &slot.page else { continue };
             let mut frame = shared.borrow_mut();
             let page = &mut *frame;
+            // A frame receiving direct input may need a full script turn
+            // to process the follow-up message. Keep the document watchdog
+            // and return to the shorter callback cap when focus moves.
+            page.scripts()
+                .set_callback_budget(if self.inline_frames.focused == Some(id) {
+                    Duration::from_secs(10)
+                } else {
+                    Duration::from_secs(6)
+                });
             let (images_changed, images_finished, painted) = page.poll_images();
             let mut child_changed =
                 page.scripts().take_parent_activity() | page.scripts().poll_fetch();
+            let batch_start = Instant::now();
             for _ in 0..8 {
                 if crate::js::input::pending() || !page.scripts().poll_timer() {
                     break;
                 }
                 child_changed = true;
+                if batch_start.elapsed() >= Duration::from_millis(16) {
+                    break;
+                }
             }
             if child_changed {
                 page.sync_script_url();
@@ -728,6 +741,7 @@ impl Page {
         let child_layout = child.layout(viewport, measure);
         if !input.middle && !slot.inert {
             self.inline_frames.focused = Some(id);
+            child.scripts().set_callback_budget(Duration::from_secs(10));
         }
         let point = (
             x - area.x + paint.scroll_offset[0],
