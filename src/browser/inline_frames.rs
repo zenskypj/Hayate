@@ -95,6 +95,8 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
         })
         .take(MAX_INLINE_FRAMES)
         .collect::<Vec<_>>();
+    page.document
+        .sync_frame_names(candidates.iter().map(|(id, ..)| *id));
     let retained = candidates
         .iter()
         .map(|(id, ..)| *id)

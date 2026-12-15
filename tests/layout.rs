@@ -2561,3 +2561,28 @@ fn adjacent_inline_blocks_with_centered_tables_keep_their_top_edges() {
         assert_eq!(bounds(&page, &doc, id).y, 0.0, "{id}");
     }
 }
+
+#[test]
+fn centered_oversized_inline_images_overflow_at_the_inline_end() {
+    let doc = parse(
+        r#"<style>
+        body {margin:0;text-align:center}
+        div {width:95px;overflow:hidden}
+        canvas {width:400%;height:30px;position:relative}
+        </style>
+        <div><canvas id=start></canvas></div>
+        <div><canvas id=end style="left:-300%"></canvas></div>
+        <div style="direction:rtl"><canvas id=rtl></canvas></div>
+        <div><canvas id=small style="width:55px"></canvas></div>"#,
+    );
+    let page = calculate(&doc, 400.0);
+    for (id, expected) in [
+        ("start", 0.0),
+        ("end", -285.0),
+        ("rtl", -285.0),
+        ("small", 20.0),
+    ] {
+        let rect = bounds(&page, &doc, id);
+        assert!((rect.x - expected).abs() < 0.1, "{id}: {rect:?}");
+    }
+}

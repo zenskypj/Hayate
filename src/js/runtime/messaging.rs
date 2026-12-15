@@ -185,7 +185,7 @@ impl Realm {
                 let data = super::structured_clone::Graph::capture_with_ports(
                     self,
                     data,
-                    super::worker::MAX_BYTES.min(32768),
+                    super::worker::MAX_BYTES,
                     &prepared.ports,
                 )?;
                 let ports = self.commit_transfers(prepared, mailboxes.as_ref())?;
@@ -196,6 +196,12 @@ impl Realm {
                     if let Ok(mut mailbox) = mailbox_arc.lock()
                         && mailbox.active
                         && mailbox.port_queue.len() < super::windows::MAX_QUEUED_MESSAGES
+                        && mailbox
+                            .port_queue
+                            .iter()
+                            .map(|item| item.data.bytes)
+                            .sum::<usize>()
+                            <= super::worker::MAX_BYTES - data.bytes
                     {
                         if self.trace_enabled {
                             eprintln!(
@@ -396,6 +402,10 @@ impl Realm {
                 Arc::as_ptr(&self.windows.own) as usize
             );
         }
+        // A queued port message is a new task, independent of the sender
+        // and of the preceding script in this realm.
+        self.reset_budget();
+        self.cap_task_budget();
         let result = (|| {
             let ports = self.attach_transferred_ports(&message.ports, &message.source)?;
             let data = self.unpack(message.data)?;
@@ -426,6 +436,23 @@ impl Realm {
 mod tests {
     use super::*;
     use crate::js::{Limits, ScriptPage};
+
+    #[test]
+    fn port_delivery_has_a_fresh_budget_and_accepts_large_messages() {
+        let mut page = ScriptPage::parse("", Limits::default());
+        page.evaluate(
+            r#"
+            let received = 0;
+            const pipe = new MessageChannel();
+            pipe.port1.onmessage = e => received = e.data.length;
+            pipe.port2.postMessage("a".repeat(50000));
+        "#,
+        )
+        .unwrap();
+        page.realm.steps = 0;
+        assert!(page.poll_timer());
+        assert_eq!(page.evaluate("received").unwrap(), Value::Number(50000.0));
+    }
 
     #[test]
     fn structured_clone_transferred_channel_endpoints_remain_entangled_in_the_receiver() {

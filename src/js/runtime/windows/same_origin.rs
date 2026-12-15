@@ -298,6 +298,83 @@ impl Realm {
         id: ObjectId,
         key: &PropertyKey,
     ) -> Option<RuntimeResult<Value>> {
+        if matches!(self.objects[id.0].kind, ObjectKind::WindowProxy)
+            && let Some(name) = key.as_string()
+            && !self.objects[id.0].properties.contains_key(key)
+            && !self.objects[id.0].descriptors.contains_key(key)
+            && let Some(endpoint) = self.windows.references.get(&id)?.upgrade()
+        {
+            let index = super::super::array_index(name.units());
+            let name = name.to_string_lossy();
+            let child = {
+                let window = endpoint.lock().ok()?;
+                if name == "length" {
+                    return Some(Ok(Value::Number(window.children.len() as f64)));
+                }
+                if let Some(index) = index {
+                    window.children.get(index as usize)
+                } else {
+                    window
+                        .children
+                        .iter()
+                        .find(|(key, _)| !key.is_empty() && *key == name)
+                }
+                .map(|(_, reference)| reference.clone())
+            };
+            if let Some(child) = child
+                && let Some(target) = child.upgrade()
+            {
+                let origin = target.lock().ok()?.origin.clone();
+                if index.is_some() || origin == self.windows.own.lock().ok()?.origin {
+                    return Some(self.window_proxy(child).map(Value::Object));
+                }
+            }
+        }
+        // An initial about:blank document lives in the creator's realm until
+        // a real frame is installed. Resolve standard globals on demand so a
+        // navigation or sandbox change cannot leave them on the window proxy.
+        if matches!(self.objects[id.0].kind, ObjectKind::WindowProxy)
+            && let Some(name) = key.as_string()
+            && matches!(
+                name.to_string_lossy().as_str(),
+                "JSON"
+                    | "Math"
+                    | "Object"
+                    | "Array"
+                    | "String"
+                    | "Number"
+                    | "Boolean"
+                    | "Date"
+                    | "RegExp"
+                    | "Promise"
+                    | "Error"
+                    | "TypeError"
+                    | "Symbol"
+                    | "Map"
+                    | "Set"
+                    | "Uint8Array"
+                    | "ArrayBuffer"
+                    | "Reflect"
+            )
+            && !self.objects[id.0].properties.contains_key(key)
+            && let Some(endpoint) = self.windows.references.get(&id)?.upgrade()
+            && !endpoint.lock().ok()?.active
+            && let Some((&node, _)) = self
+                .windows
+                .children
+                .iter()
+                .find(|(_, entry)| Arc::ptr_eq(&endpoint, &entry.endpoint))
+            && let Some(dom) = self.dom.as_ref()
+            && dom.tree_root(node, true) == Document::ROOT
+            && let element = dom.document.node(node)
+            && element.attribute("sandbox").is_none()
+            && element.attribute("srcdoc").is_none()
+            && element.attribute("src").is_none_or(|url| {
+                url.trim().is_empty() || url.trim().eq_ignore_ascii_case("about:blank")
+            })
+        {
+            return Some(Ok(self.property(&Value::Object(ObjectId::GLOBAL), key)));
+        }
         let reference = self.reference_for(id)?;
         if reference.object == ObjectId::GLOBAL
             && matches!(

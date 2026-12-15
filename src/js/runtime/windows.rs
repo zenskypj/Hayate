@@ -44,6 +44,7 @@ pub(super) struct PortMessage {
 }
 
 pub(super) struct Mailbox {
+    children: Vec<(String, WindowRef)>,
     origin: Origin,
     pub(super) active: bool,
     sequence: u64,
@@ -66,6 +67,7 @@ impl Default for Mailbox {
         Self {
             origin: Url::parse("about:blank").unwrap().origin(),
             active: false,
+            children: Vec::new(),
             sequence: 0,
             queue: VecDeque::new(),
             port_queue: VecDeque::new(),
@@ -75,6 +77,7 @@ impl Default for Mailbox {
 
 #[derive(Clone)]
 pub(crate) struct FrameWindow {
+    name: String,
     endpoint: Endpoint,
     parent: WindowRef,
     top: WindowRef,
@@ -132,6 +135,21 @@ pub(super) enum Method {
 }
 
 impl ScriptPage {
+    pub(crate) fn sync_frame_names(&mut self, nodes: impl Iterator<Item = NodeId>) {
+        let mut entries = Vec::new();
+        for node in nodes {
+            let name = self
+                .document()
+                .node(node)
+                .attribute("name")
+                .unwrap_or_default()
+                .to_owned();
+            let child = self.realm.windows.children.entry(node).or_default();
+            entries.push((name, Arc::downgrade(&child.endpoint)));
+        }
+        self.realm.windows.own.lock().unwrap().children = entries;
+    }
+
     pub(crate) fn frame_window(&mut self, node: NodeId) -> FrameWindow {
         let parent = Arc::downgrade(&self.realm.windows.own);
         let top = self
@@ -141,6 +159,12 @@ impl ScriptPage {
             .clone()
             .unwrap_or_else(|| parent.clone());
         FrameWindow {
+            name: self
+                .document()
+                .node(node)
+                .attribute("name")
+                .unwrap_or_default()
+                .to_owned(),
             endpoint: Arc::clone(
                 &self
                     .realm
@@ -184,6 +208,9 @@ impl ScriptPage {
 
 impl Realm {
     pub(super) fn install_window_api(&mut self) {
+        self.objects[ObjectId::GLOBAL.0]
+            .properties
+            .insert("name".into(), Value::String("".into()));
         let post = self.function_builtin("postMessage", 1, Native::Window(Method::PostMessage));
         self.define_global("postMessage", post);
         for (name, absolute) in [("scrollTo", true), ("scrollBy", false), ("scroll", true)] {
@@ -236,9 +263,13 @@ impl Realm {
             } else {
                 url.origin()
             };
+            mailbox.children.clear();
             mailbox.queue.clear();
             mailbox.active = true;
         }
+        self.objects[ObjectId::GLOBAL.0]
+            .properties
+            .insert("name".into(), Value::String(frame.name.as_str().into()));
         self.windows.own = frame.endpoint;
         self.windows.top = Some(frame.top.clone());
         for (name, reference) in [("parent", frame.parent), ("top", frame.top)] {
@@ -673,6 +704,72 @@ mod tests {
         assert_eq!(
             parent.evaluate("records.join(',')").unwrap(),
             Value::String("load,ready,first,second".into())
+        );
+    }
+
+    #[test]
+    fn named_sibling_frames_support_messages_and_respect_origin_and_detachment() {
+        let mut parent = ScriptPage::parse(
+            "<iframe id=a name=first></iframe><iframe id=b name=second></iframe><iframe id=c name=other></iframe>",
+            Limits::default(),
+        );
+        parent.set_location(&Url::parse("https://host.example/").unwrap());
+        let [a, b, c] = ["a", "b", "c"].map(|id| parent.document().element_by_id(id).unwrap());
+        parent.sync_frame_names([a, b, c].into_iter());
+        let mut load = |node, url| {
+            ScriptPage::parse_with_loader(
+                "",
+                Limits::default(),
+                None,
+                None,
+                Viewport::default(),
+                EmbeddedPage(parent.frame_window(node), Url::parse(url).unwrap()),
+            )
+        };
+        let mut first = load(a, "https://widget.example/a");
+        let mut second = load(b, "https://widget.example/b");
+        let _other = load(c, "https://elsewhere.example/");
+        first
+            .evaluate("let got = ''; onmessage = e => got = e.data")
+            .unwrap();
+        assert_eq!(
+            second
+                .evaluate(
+                    r#"
+            parent.frames.first.postMessage('ok', 'https://widget.example');
+            name === 'second' && parent.frames.length === 3 &&
+            parent.frames[0] === parent.frames.first && parent.frames[1] === window &&
+            parent.frames.other === undefined
+        "#
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        first.poll_timer();
+        assert_eq!(first.evaluate("got").unwrap(), Value::String("ok".into()));
+        parent.sync_frame_names([b, c].into_iter());
+        assert_eq!(
+            second
+                .evaluate("parent.frames.first === undefined")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+    }
+
+    #[test]
+    fn blank_frame_globals_follow_the_document_access_checks() {
+        let mut page = ScriptPage::parse("<iframe id=f></iframe>", Limits::default());
+        assert_eq!(
+            page.evaluate(
+                r#"
+            const f = document.querySelector('iframe'), view = f.contentWindow;
+            const parsed = view.JSON.parse('{"ok":true}').ok && view.String(42) === '42';
+            f.setAttribute('sandbox','');
+            parsed && view.JSON === undefined && view.String === undefined
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
         );
     }
 

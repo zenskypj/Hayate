@@ -18,6 +18,7 @@ const MAX_TRANSFERS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub(super) struct Graph {
+    pub(super) bytes: usize,
     root: StoredValue,
     objects: Vec<StoredObject>,
     // A queued graph owns response reservations independently of its source
@@ -335,6 +336,7 @@ impl Graph {
         };
         let root = builder.copy(realm, value, 0)?;
         Ok(Self {
+            bytes: max_bytes - builder.remaining,
             root,
             objects: builder.objects,
             budgets: builder.budgets,

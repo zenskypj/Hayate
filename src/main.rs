@@ -199,6 +199,12 @@ fn probe_url(
         );
         report_page(page.scripts());
     }
+    for line in page.take_embedded_output() {
+        println!("frame console: {line}");
+    }
+    for error in page.embedded_script_errors() {
+        println!("frame script error: {error}");
+    }
     if let Some(path) = shot {
         let mut measure = RasterMeasurer::new()?;
         let (layout, _) = page.render_layout(viewport, &mut measure, 1.0);

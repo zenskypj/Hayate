@@ -964,7 +964,13 @@ fn run_worker(
             }
         },
     };
-    let mut realm = Realm::new_with_agent(super::Limits::default(), agent);
+    let limits = super::Limits {
+        steps: 8_000_000,
+        allocations: 1_000_000,
+        wall_clock: Some(Duration::from_secs(10)),
+        ..super::Limits::default()
+    };
+    let mut realm = Realm::new_with_agent(limits, agent);
     realm.windows.own = mailbox;
     if let Ok(mut own) = realm.windows.own.lock() {
         own.active = true;
@@ -1106,6 +1112,10 @@ impl Realm {
         let Some(message) = message else {
             return false;
         };
+        // A queued port message is a new task, independent of the sender
+        // and of the preceding script in this realm.
+        self.reset_budget();
+        self.cap_task_budget();
         let result = (|| {
             let Some(port) = self.message_endpoints.get(&message.endpoint).copied() else {
                 return Ok(());

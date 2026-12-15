@@ -595,6 +595,15 @@ impl Inline {
                 alignment = TextAlign::Right;
             }
         }
+        // An overfull line overflows at the inline end, even when centered.
+        // Otherwise the leading part of a clipped image becomes unreachable.
+        if available < 0.0 {
+            alignment = if rtl {
+                TextAlign::Right
+            } else {
+                TextAlign::Left
+            };
+        }
         let offset = left
             + match alignment {
                 TextAlign::Center => available / 2.0,
