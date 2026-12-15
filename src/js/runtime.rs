@@ -1360,6 +1360,14 @@ impl Realm {
     /// later script fails before it runs.
     pub(super) fn reset_budget(&mut self) {
         super::input::end_job();
+        // Animated styles are stable within one task, but a new task must
+        // resample both the animation and any animated container sizes.
+        if let Some(dom) = &mut self.dom
+            && dom.animation_start.is_some()
+        {
+            dom.style_snapshot.get_mut().take();
+            dom.query_containers.get_mut().take();
+        }
         self.callback_clock = None;
         self.steps = self.limits.steps;
         self.deadline = self

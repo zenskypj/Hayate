@@ -548,21 +548,16 @@ impl Realm {
         let Some((node, pseudo)) = target else {
             return Ok(None);
         };
-        let (revision, forms_revision, viewport, cacheable) = {
+        let (revision, forms_revision, viewport) = {
             let dom = self.dom.as_ref().unwrap();
-            (
-                dom.document.revision,
-                dom.forms.revision,
-                dom.viewport,
-                dom.animation_start.is_none(),
-            )
+            (dom.document.revision, dom.forms.revision, dom.viewport)
         };
         // Scripts read geometry in tight loops (Bing's BM walks `offsetLeft`
         // and `offsetParent` for every match), so a cascade rebuilt per read
         // made the whole loop quadratic and blew the step budget. Reuse the
         // previous cascade and its computed results until the document,
         // form state or viewport changes.
-        if cacheable {
+        {
             let cached = {
                 let dom = self.dom.as_ref().unwrap();
                 dom.style_snapshot.borrow().as_ref().and_then(|snapshot| {
@@ -583,7 +578,7 @@ impl Realm {
                 return Ok(Some(style));
             }
         }
-        if cacheable {
+        {
             let stale = {
                 let dom = self.dom.as_ref().unwrap();
                 dom.style_snapshot.borrow().as_ref().is_none_or(|snapshot| {
@@ -608,7 +603,12 @@ impl Realm {
                     dom.viewport,
                     &dom.css_resources,
                 );
-                cascade.animation_time = None;
+                // Sample animations once per script task. A DOM mutation still
+                // invalidates the entire snapshot, including container sizes.
+                if let Some(start) = dom.animation_start {
+                    cascade.animation_time = Some(start.elapsed().as_secs_f64());
+                    cascade.transitions = Some(std::rc::Rc::clone(&dom.css_transitions));
+                }
                 cascade.add_user_agent_css(USER_AGENT_CSS);
                 if cascade.has_container_queries {
                     let key = (dom.document.revision, dom.forms.revision, dom.viewport);
@@ -669,67 +669,8 @@ impl Realm {
                 (result, chain.len())
             };
             self.charge(2 + result.1)?;
-            return Ok(Some(result.0));
+            Ok(Some(result.0))
         }
-        // While a CSS animation is running the computed style changes every
-        // frame, so there is nothing to reuse.
-        self.charge(
-            32 + self
-                .dom
-                .as_ref()
-                .unwrap()
-                .document
-                .node_count()
-                .saturating_mul(2),
-        )?;
-        let dom = self.dom.as_ref().unwrap();
-        let mut cascade =
-            Cascade::for_viewport_with_styles(&dom.document, dom.viewport, &dom.css_resources);
-        cascade.animation_time = dom
-            .animation_start
-            .map(|start| start.elapsed().as_secs_f64());
-        cascade.transitions = Some(std::rc::Rc::clone(&dom.css_transitions));
-        cascade.add_user_agent_css(USER_AGENT_CSS);
-        if cascade.has_container_queries {
-            let key = (dom.document.revision, dom.forms.revision, dom.viewport);
-            let mut cached = dom.query_containers.borrow_mut();
-            if let Some((_, containers)) = cached
-                .as_ref()
-                .filter(|(stamp, _)| *stamp == key && dom.animation_start.is_none())
-            {
-                cascade.containers.clone_from(containers);
-            } else {
-                let mut measure = RasterMeasurer::new()
-                    .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
-                crate::layout::layout_with_cascade(
-                    &dom.document,
-                    &dom.css_resources,
-                    &dom.forms,
-                    dom.viewport,
-                    &mut measure,
-                    &mut cascade,
-                    false,
-                    false,
-                );
-                if dom.animation_start.is_none() {
-                    *cached = Some((key, cascade.containers.clone()));
-                }
-            }
-        }
-        let shadow = crate::css::ShadowStyles::new(&dom.document, dom.viewport, &dom.css_resources);
-        let Some(chain) = style_chain(&dom.document, shadow.as_ref(), node) else {
-            return Ok(None);
-        };
-        Ok(Some(style_for_chain(
-            &cascade,
-            shadow.as_ref(),
-            &dom.document,
-            &dom.forms,
-            dom.viewport,
-            &chain,
-            node,
-            pseudo,
-        )))
     }
 }
 
@@ -882,4 +823,37 @@ fn css_name(name: &str) -> String {
         }
     }
     result
+}
+
+#[test]
+fn animation_style_snapshot_tracks_task_and_mutation_boundaries() {
+    use crate::js::{Limits, ScriptPage};
+    let mut page = ScriptPage::parse(
+        "<style>@keyframes fade{from{opacity:0}to{opacity:1}}div{animation:fade 2s linear forwards}</style><div></div>",
+        Limits::default(),
+    );
+    page.enable_css_animations();
+    let value = page
+        .evaluate(
+            r#"(() => {
+        const el = document.querySelector("div");
+        const style = getComputedStyle(el);
+        const first = style.opacity;
+        if (style.opacity !== first) return false;
+        el.style.width = "125px";
+        if (style.width !== "125px") return false;
+        el.style.width = "150px";
+        return style.width === "150px";
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(value, Value::Boolean(true));
+    let before = page
+        .evaluate("Number(getComputedStyle(document.querySelector('div')).opacity)")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let after = page
+        .evaluate("Number(getComputedStyle(document.querySelector('div')).opacity)")
+        .unwrap();
+    assert!(matches!((before, after), (Value::Number(a), Value::Number(b)) if b > a));
 }
