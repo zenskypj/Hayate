@@ -720,7 +720,8 @@ impl Page {
         self.inline_frames.paint(&mut layout, measure);
         layout
     }
-    pub(crate) fn enable_css_animations(&mut self) {
+    /// Start the animation clock used by interactive rendering and live page probes.
+    pub fn enable_css_animations(&mut self) {
         self.document.enable_css_animations();
     }
 

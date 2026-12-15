@@ -151,6 +151,7 @@ fn probe_url(
         .with_viewport(viewport)
         .with_isolated_processing();
     let mut page = network.load(hayate::browser::address(url)?, &cancel)?;
+    page.enable_css_animations();
     println!("Probed {}", page.url());
     pump_page(
         &network,
@@ -257,7 +258,19 @@ fn pump_page(
             Some(delay) if delay <= remaining => {
                 std::thread::sleep(delay);
                 let mut changed = page.scripts().poll_fetch();
-                changed |= page.scripts().poll_timer();
+                // Match the desktop event loop's bounded batch. Rendering a
+                // full page after each timer can starve animation callbacks
+                // behind a burst of resource notifications.
+                let started = Instant::now();
+                for _ in 0..8 {
+                    if !page.scripts().poll_timer() {
+                        break;
+                    }
+                    changed = true;
+                    if started.elapsed() >= Duration::from_millis(4) || Instant::now() >= deadline {
+                        break;
+                    }
+                }
                 if changed {
                     page.sync_script_url();
                     network.refresh_assets(page, &cancel);
