@@ -68,7 +68,8 @@ input:is([type="button" i], [type="reset" i], [type="image" i], [type="file" i],
          [type="range" i], [type="color" i]) { width: 13em }
 textarea { height: 3.5em }
 input[type="hidden" i] { display: none !important }
-input[type="radio" i], input[type="checkbox" i] { width: 1.25em; padding: 0 2px }
+input[type="checkbox" i] { width: 1.25em; padding: 0 2px }
+input[type="radio" i] { width: 13px; height: 13px; padding: 0; margin: 3px 3px 0 5px; border-radius: 50% }
 button, input[type="submit" i] { background: #eee; padding: 2px .6em }
 button { font-size: 13.3333px; padding: 2px 6px; overflow: visible }
 input[type="submit" i] { width: auto }

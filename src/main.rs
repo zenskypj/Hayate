@@ -242,6 +242,7 @@ fn pump_page(
         let delay = [
             page.has_pending_fetch().then_some(Duration::from_millis(5)),
             page.next_timer_delay(),
+            page.next_embedded_task_delay(),
         ]
         .into_iter()
         .flatten()
@@ -259,7 +260,7 @@ fn pump_page(
             Some(_) => std::thread::sleep(Duration::from_millis(10)),
             None => std::thread::sleep(remaining.min(Duration::from_millis(20))),
         }
-        if page.has_pending_embedded_loads() {
+        if page.next_embedded_task_delay().is_some() {
             page.poll_embedded_tasks(&cancel);
         }
         let _ = page.render_layout(viewport, &mut measure, 1.0);

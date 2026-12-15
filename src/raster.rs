@@ -2483,20 +2483,62 @@ fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
             cairo_restore(cairo);
         });
     }
-    let uniform = top == right
-        && right == bottom
-        && bottom == left
-        && top > 0.0
-        && style
-            .border_color
-            .iter()
-            .all(|color| *color == style.border_color[0]);
-    if rounded && uniform {
-        context.color(style.border_color[0]);
+    if rounded && style.border_width.iter().any(|width| *width > 0.0) {
+        // Clip to the ring between the outer and inner border edges. Each
+        // side gets its own portion of the curved corners, even when the
+        // adjacent side is transparent.
+        let inner = Rect {
+            x: rect.x + left,
+            y: rect.y + top,
+            width: (rect.width - left - right).max(0.0),
+            height: (rect.height - top - bottom).max(0.0),
+        };
+        let corners = |r: Rect| {
+            [
+                (r.x, r.y),
+                (r.right(), r.y),
+                (r.right(), r.bottom()),
+                (r.x, r.bottom()),
+            ]
+        };
         unsafe {
+            cairo_save(cairo);
             rounded_path(cairo, rect, radii);
-            cairo_set_line_width(cairo, top);
-            cairo_stroke(cairo);
+            if inner.width > 0.0 && inner.height > 0.0 {
+                let inner_radii = std::array::from_fn(|i| {
+                    let (x, y) = radii[i];
+                    (
+                        (x - if i == 0 || i == 3 { left } else { right }).max(0.0),
+                        (y - if i < 2 { top } else { bottom }).max(0.0),
+                    )
+                });
+                append_rounded_path(cairo, inner, inner_radii);
+            }
+            cairo_set_fill_rule(cairo, 1);
+            cairo_clip(cairo);
+            if style
+                .border_color
+                .iter()
+                .all(|color| *color == style.border_color[0])
+            {
+                context.fill(rect, style.border_color[0]);
+            } else {
+                let outer = corners(rect);
+                let center = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                for (i, color) in style.border_color.into_iter().enumerate() {
+                    if color.3 == 0 || style.border_width[i] <= 0.0 {
+                        continue;
+                    }
+                    let j = (i + 1) % 4;
+                    context.color(color);
+                    cairo_move_to(cairo, outer[i].0, outer[i].1);
+                    for (x, y) in [outer[j], center] {
+                        cairo_line_to(cairo, x, y);
+                    }
+                    cairo_fill(cairo);
+                }
+            }
+            cairo_restore(cairo);
         }
         return;
     }
@@ -2610,11 +2652,15 @@ fn corner_radii(rect: Rect, values: [[crate::css::Length; 2]; 4]) -> [(f64, f64)
 }
 
 fn rounded_path(cairo: *mut CairoContext, rect: Rect, radii: [(f64, f64); 4]) {
+    unsafe { cairo_new_path(cairo) };
+    append_rounded_path(cairo, rect, radii);
+}
+
+fn append_rounded_path(cairo: *mut CairoContext, rect: Rect, radii: [(f64, f64); 4]) {
     const KAPPA: f64 = 0.552_284_749_830_793_6;
     let (x0, y0, x1, y1) = (rect.x, rect.y, rect.right(), rect.bottom());
     let [(tlx, tly), (trx, try_0), (brx, bry), (blx, bly)] = radii;
     unsafe {
-        cairo_new_path(cairo);
         cairo_move_to(cairo, x0 + tlx, y0);
         cairo_line_to(cairo, x1 - trx, y0);
         cairo_curve_to(
@@ -2750,6 +2796,31 @@ fn gradient_source(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+
+    #[test]
+    fn transparent_sides_preserve_the_curved_border_ring() {
+        let document = crate::html::parse(
+            r#"<style>body {margin:0;background:white}
+            div {width:24px;height:24px;border:6px solid blue;border-radius:50%;
+            border-bottom-color:transparent;border-left-color:transparent}</style><div></div>"#,
+        );
+        let viewport = crate::css::Viewport {
+            width: 50.0,
+            height: 50.0,
+        };
+        let mut measure = RasterMeasurer::new().unwrap();
+        let page = crate::layout::layout(&document, viewport, &mut measure);
+        let tile = Frame::new(Arc::new(page)).tile(50, 50, 1.0, 0.0).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let index = (y * tile.width as usize + x) * 4;
+            u32::from_ne_bytes(tile.pixels[index..index + 4].try_into().unwrap())
+        };
+        assert_eq!(pixel(34, 1), 0xffffffff);
+        assert_eq!(pixel(30, 9), 0xff0000ff);
+        assert_eq!(pixel(28, 8), 0xff0000ff);
+        assert_eq!(pixel(17, 17), 0xffffffff);
+        assert_eq!(pixel(3, 18), 0xffffffff);
+    }
 
     #[test]
     fn reused_pixels_are_reset_at_every_background_opacity() {

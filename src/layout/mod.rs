@@ -1905,9 +1905,29 @@ impl<M: TextMeasurer> Engine<'_, M> {
             );
         }
         let text = match kind {
-            Input::Checkbox | Input::Radio if self.forms.checked(self.document, id) => {
-                "✓".to_owned()
+            Input::Radio if self.forms.checked(self.document, id) && style.visible => {
+                let height = space.height.unwrap_or(space.width);
+                let size = space.width.min(height) * 0.65;
+                let mut dot = BoxPaint::new(style.color, style.border, [0.; 4], style.color, false);
+                dot.radius = [[crate::css::Length::percent(0.5); 2]; 4];
+                return Content {
+                    height,
+                    fragments: vec![Fragment {
+                        node: Some(id),
+                        pointer_events: false,
+                        cursor: style.cursor,
+                        rect: Rect {
+                            x: (space.width - size) / 2.0,
+                            y: (height - size) / 2.0,
+                            width: size,
+                            height: size,
+                        },
+                        kind: FragmentKind::Box(dot),
+                        children: Vec::new(),
+                    }],
+                };
             }
+            Input::Checkbox if self.forms.checked(self.document, id) => "✓".to_owned(),
             Input::Checkbox | Input::Radio | Input::Hidden => String::new(),
             Input::Password if !value.is_empty() => "•".repeat(value.chars().take(2048).count()),
             Input::Submit => node.attribute("value").unwrap_or("送信").to_owned(),
