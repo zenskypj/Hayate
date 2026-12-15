@@ -4,6 +4,7 @@ mod audio;
 mod bigint;
 mod binary;
 mod bytecode;
+mod callback_clock;
 mod classes;
 mod collections;
 mod crypto;
@@ -577,6 +578,7 @@ pub struct Realm {
     limits: Limits,
     string_units: usize,
     callback_budget: std::time::Duration,
+    callback_clock: Option<callback_clock::CallbackClock>,
     dom: Option<dom::DomState>,
     steps: usize,
     charge_ticks: u32,
@@ -693,6 +695,7 @@ impl Realm {
             limits,
             string_units: limits.value_units(),
             callback_budget: std::time::Duration::from_secs(6),
+            callback_clock: None,
             dom: None,
             steps: limits.steps,
             charge_ticks: 0,
@@ -1357,6 +1360,7 @@ impl Realm {
     /// later script fails before it runs.
     pub(super) fn reset_budget(&mut self) {
         super::input::end_job();
+        self.callback_clock = None;
         self.steps = self.limits.steps;
         self.deadline = self
             .limits
@@ -1375,6 +1379,8 @@ impl Realm {
         if let Some(deadline) = self.deadline.as_mut() {
             let limit = std::time::Instant::now() + self.callback_budget;
             if *deadline > limit {
+                self.callback_clock =
+                    callback_clock::CallbackClock::start(limit, *deadline, self.callback_budget);
                 *deadline = limit;
             }
         }
@@ -1433,6 +1439,12 @@ impl Realm {
             );
         }
         if now >= deadline {
+            if let Some(clock) = self.callback_clock.take()
+                && let Some(until) = clock.resume_until(deadline, now)
+            {
+                self.deadline = Some(until);
+                return Ok(());
+            }
             self.steps = 0;
             let mut message = String::from("script exceeded its time budget");
             if self.trace_enabled || self.profile.is_some() {
