@@ -1784,6 +1784,7 @@ impl Realm {
         if variable_scope != scope {
             for statement in statements {
                 if let Stmt::Function(function) = statement
+                    && !function.strict
                     && let Some(name) = function.name.as_deref()
                     && let Some(value) = self.scopes[scope]
                         .bindings

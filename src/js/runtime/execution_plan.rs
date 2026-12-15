@@ -132,7 +132,11 @@ impl FunctionPlan {
         let parameter_names = parameter_names.into_iter().map(str::to_owned).collect();
 
         let mut variable_names = Vec::new();
-        parser::collect_var_names(&function.body, &mut variable_names);
+        if function.strict {
+            parser::collect_strict_var_names(&function.body, &mut variable_names);
+        } else {
+            parser::collect_var_names(&function.body, &mut variable_names);
+        }
         let mut variable_set = HashSet::new();
         let variables: Box<[String]> = variable_names
             .into_iter()

@@ -2506,6 +2506,18 @@ pub(super) fn collect_var_names<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a s
     collect_var_names_impl(statements, vars, true);
 }
 
+pub(super) fn collect_strict_var_names<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a str>) {
+    // Annex B hoisting of block functions only applies to non-strict code.
+    collect_var_names_without_functions(statements, vars);
+    for statement in statements {
+        if let Stmt::Function(function) = statement
+            && let Some(name) = function.name.as_deref()
+        {
+            vars.push(name);
+        }
+    }
+}
+
 fn collect_var_names_without_functions<'a>(statements: &'a [Stmt], vars: &mut Vec<&'a str>) {
     collect_var_names_impl(statements, vars, false);
 }

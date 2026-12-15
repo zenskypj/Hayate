@@ -60,6 +60,7 @@ struct List {
     body: Arc<[Stmt]>,
     statement: usize,
     binding: usize,
+    switch_body: bool,
 }
 
 #[derive(Debug)]
@@ -383,6 +384,7 @@ impl Realm {
                 body,
                 statement: 0,
                 binding: 0,
+                switch_body: false,
             }],
             resume: Resume::Ignore,
             phase: None,
@@ -825,6 +827,7 @@ impl Realm {
                         body: Arc::from([*statement]),
                         statement: 0,
                         binding: 0,
+                        switch_body: false,
                     });
                 }
             }
@@ -836,6 +839,7 @@ impl Realm {
                         body: Arc::clone(&entry.body),
                         statement: 0,
                         binding: 0,
+                        switch_body: false,
                     });
                 } else {
                     task.loops.pop();
@@ -1004,6 +1008,7 @@ impl Realm {
             body,
             statement: 0,
             binding: 0,
+            switch_body: false,
         });
         Ok(())
     }
@@ -1113,6 +1118,25 @@ impl Realm {
                         continue;
                     }
                     self.initialize(scope, *kind, std::slice::from_ref(declaration))?;
+                    continue;
+                }
+                Stmt::Switch(input, cases, body) if body.iter().any(statement_suspends) => {
+                    let value = self.eval(scope, input)?;
+                    list.statement += 1;
+                    self.push_resumable_block(task, scope, Arc::clone(body))?;
+                    let branch = task.stack.last_mut().unwrap();
+                    branch.switch_body = true;
+                    branch.statement = body.len();
+                    for (test, index) in cases {
+                        if let Some(test) = test {
+                            if self.eval(branch.scope, test)? == value {
+                                branch.statement = *index;
+                                break;
+                            }
+                        } else {
+                            branch.statement = *index;
+                        }
+                    }
                     continue;
                 }
                 Stmt::Block(body) => {
@@ -1260,6 +1284,7 @@ impl Realm {
                 body: Arc::from([initializer.clone()]),
                 statement: 0,
                 binding: 0,
+                switch_body: false,
             });
         }
         Ok(())
@@ -1271,6 +1296,26 @@ impl Realm {
         label: Option<u32>,
         continuing: bool,
     ) -> RuntimeResult<()> {
+        if !continuing
+            && label.is_none()
+            && let Some(index) = task.stack.iter().rposition(|list| list.switch_body)
+            && task.loops.last().is_none_or(|entry| entry.depth <= index)
+        {
+            if task
+                .handlers
+                .iter()
+                .any(|handler| handler.depth > index && handler.finally.is_some())
+            {
+                return Err(Error::new(
+                    ErrorKind::Type,
+                    "switch break across a suspended finally block is unsupported",
+                )
+                .into());
+            }
+            task.handlers.retain(|handler| handler.depth <= index);
+            task.stack.truncate(index);
+            return Ok(());
+        }
         let Some(index) = task
             .loops
             .iter()
@@ -1326,6 +1371,7 @@ impl Realm {
                 body: Arc::clone(&entry.body),
                 statement: 0,
                 binding: 0,
+                switch_body: false,
             });
             return Ok(None);
         }
@@ -1404,6 +1450,7 @@ impl Realm {
                 body: Arc::clone(&entry.body),
                 statement: 0,
                 binding: 0,
+                switch_body: false,
             });
             return Ok(None);
         }
@@ -1433,6 +1480,7 @@ impl Realm {
                     body: Arc::from([Stmt::Expression(update)]),
                     statement: 0,
                     binding: 0,
+                    switch_body: false,
                 });
                 return Ok(None);
             }
@@ -2054,7 +2102,7 @@ pub(super) fn statement_suspends(statement: &Stmt) -> bool {
             bindings::suspends(&declaration.pattern)
                 || declaration.init.as_ref().is_some_and(expression_suspends)
         }),
-        Stmt::Block(body) => body.iter().any(statement_suspends),
+        Stmt::Block(body) | Stmt::Switch(_, _, body) => body.iter().any(statement_suspends),
         Stmt::ForIn(_, input, body) => expression_suspends(input) || statement_suspends(body),
         Stmt::ForOf(_, input, body, awaited) => {
             *awaited || expression_suspends(input) || statement_suspends(body)

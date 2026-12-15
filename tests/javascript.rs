@@ -5465,3 +5465,60 @@ fn inserted_inline_scripts_see_all_siblings_and_skip_disconnected_candidates() {
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(page.take_output(), ["before", "true true", "after true"]);
 }
+
+#[test]
+fn strict_block_functions_do_not_conflict_with_outer_lexical_bindings() {
+    let mut realm = Realm::new(Limits::default());
+    let result = realm
+        .evaluate(
+            r#"
+        function boot() {
+            'use strict';
+            const e = 2;
+            let inner;
+            if (true) {
+                inner = e();
+                function e() { return 3; }
+            }
+            return e + inner + topLevel();
+            function topLevel() { return 4; }
+        }
+        boot()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Number(9.0));
+}
+
+#[test]
+fn async_switch_resumes_in_the_selected_case_and_breaks_at_the_nearest_target() {
+    let mut realm = Realm::new(Limits::default());
+    realm
+        .evaluate(
+            r#"
+        let log = '';
+        async function route() {
+            for (let i = 0; i < 3; i++) {
+                switch (i) {
+                    default: log += 'd'; break;
+                    case 0: {
+                        const item = await Promise.resolve('a');
+                        log += item;
+                        break;
+                    }
+                    case 1:
+                        for (;;) { log += 'b'; break; }
+                        log = log + await Promise.resolve('c');
+                }
+                log += '-';
+            }
+        }
+        route().then(() => log += 'done');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        realm.evaluate("log").unwrap(),
+        Value::String("a-bc-d-done".into())
+    );
+}
