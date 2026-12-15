@@ -1451,7 +1451,10 @@ fn navigation_timing_exposes_the_actual_network_and_document_milestones() {
         .evaluate(
             r#"
         const entry = performance.getEntriesByType("navigation")[0];
-        observedBeforeLoad && entry.name === location.href && entry.startTime === 0
+        observedBeforeLoad && entry instanceof PerformanceNavigationTiming
+            && entry instanceof PerformanceResourceTiming && entry instanceof PerformanceEntry
+            && Object.prototype.toString.call(entry) === "[object PerformanceNavigationTiming]"
+            && entry.initiatorType === "navigation" && entry.name === location.href && entry.startTime === 0
             && entry.responseStart - entry.fetchStart >= 35
             && entry.responseEnd >= entry.responseStart
             && entry.domInteractive >= entry.responseEnd

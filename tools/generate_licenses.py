@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "OPEN_SOURCE_LICENSES.html"
 
 ASSETS = (
+    ("jemalloc (Linux x86-64)", "BSD-2-Clause", "LICENSES/jemalloc-COPYING.txt"),
     ("PDFium Foxit fallback PDF fonts (hayro-font)", "BSD-3-Clause", "LICENSES/PDFium-Foxit-Fonts-BSD-3-Clause.txt"),
     ("Adobe PDF CMaps (hayro-cmap)", "BSD-3-Clause", "LICENSES/Adobe-CMaps-BSD-3-Clause.txt"),
     ("PDF / JPEG 2000 color profiles (hayro)", "CC0-1.0", "LICENSES/Hayro-Color-Profiles-CC0-1.0.txt"),

@@ -1,8 +1,9 @@
-//! Most functions and prototypes have exactly one explicit descriptor.
-//! A B-tree leaf reserves space for eleven keys and accessor pairs. Delay
-//! that allocation until there is a second key, preserving sorted iteration.
+//! Most functions and prototypes have few explicit descriptors. Keep those
+//! entries in a sorted slice before reserving a B-tree leaf.
 use super::{PropertyKey, properties::Attributes};
 use std::{collections::BTreeMap, sync::LazyLock};
+
+const SMALL_LIMIT: usize = 8;
 
 #[derive(Clone, Debug, Default)]
 pub(super) enum Descriptors {
@@ -11,7 +12,7 @@ pub(super) enum Descriptors {
     // Only fixed string keys and data flags are shared. No realm values
     // or accessors can be captured by these process-wide templates.
     Shared(&'static Descriptors),
-    One(Box<(PropertyKey, Attributes)>),
+    Small(Box<[(PropertyKey, Attributes)]>),
     Many(Box<BTreeMap<PropertyKey, Attributes>>),
 }
 
@@ -62,7 +63,7 @@ impl Descriptors {
         match self {
             Self::Empty => 0,
             Self::Shared(template) => template.len(),
-            Self::One(_) => 1,
+            Self::Small(entries) => entries.len(),
             Self::Many(map) => map.len(),
         }
     }
@@ -77,7 +78,10 @@ impl Descriptors {
 
     pub(super) fn get(&self, key: &PropertyKey) -> Option<&Attributes> {
         match self {
-            Self::One(pair) if pair.0 == *key => Some(&pair.1),
+            Self::Small(entries) => {
+                let i = entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+                Some(&entries[i].1)
+            }
             Self::Shared(template) => template.get(key),
             Self::Many(map) => map.get(key),
             _ => None,
@@ -94,16 +98,21 @@ impl Descriptors {
                 self.detach();
                 return self.insert(key, value);
             }
-            Self::Empty => *self = Self::One(Box::new((key, value))),
-            Self::One(pair) if pair.0 == key => {
-                return Some(std::mem::replace(&mut pair.1, value));
-            }
-            Self::One(_) => {
-                let Self::One(old) = std::mem::take(self) else {
-                    unreachable!()
-                };
-                *self = Self::Many(Box::new(BTreeMap::from([*old, (key, value)])));
-            }
+            Self::Empty => *self = Self::Small(Box::new([(key, value)])),
+            Self::Small(entries) => match entries.binary_search_by(|(k, _)| k.cmp(&key)) {
+                Ok(i) => return Some(std::mem::replace(&mut entries[i].1, value)),
+                Err(i) => {
+                    let mut entries = std::mem::take(entries).into_vec();
+                    if entries.len() < SMALL_LIMIT {
+                        entries.insert(i, (key, value));
+                        *self = Self::Small(entries.into_boxed_slice());
+                    } else {
+                        let mut map: BTreeMap<_, _> = entries.into_iter().collect();
+                        map.insert(key, value);
+                        *self = Self::Many(Box::new(map));
+                    }
+                }
+            },
             Self::Many(map) => return map.insert(key, value),
         }
         None
@@ -111,11 +120,12 @@ impl Descriptors {
 
     pub(super) fn remove(&mut self, key: &PropertyKey) -> Option<Attributes> {
         match self {
-            Self::One(pair) if pair.0 == *key => {
-                let Self::One(old) = std::mem::take(self) else {
-                    unreachable!()
-                };
-                Some(old.1)
+            Self::Small(entries) => {
+                let i = entries.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+                let mut entries = std::mem::take(entries).into_vec();
+                let (_, old) = entries.remove(i);
+                self.set_small(entries);
+                Some(old)
             }
             Self::Shared(template) if template.contains_key(key) => {
                 self.detach();
@@ -137,10 +147,22 @@ impl Descriptors {
                     *self = owned;
                 }
             }
-            Self::One(pair) if !keep(&pair.0, &pair.1) => self.clear(),
+            Self::Small(entries) => {
+                let mut entries = std::mem::take(entries).into_vec();
+                entries.retain(|(key, value)| keep(key, value));
+                self.set_small(entries);
+            }
             Self::Many(map) => map.retain(|key, value| keep(key, value)),
             _ => {}
         }
+    }
+
+    fn set_small(&mut self, entries: Vec<(PropertyKey, Attributes)>) {
+        *self = if entries.is_empty() {
+            Self::Empty
+        } else {
+            Self::Small(entries.into_boxed_slice())
+        };
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&PropertyKey, &Attributes)> {
@@ -148,17 +170,16 @@ impl Descriptors {
             Self::Shared(template) => *template,
             other => other,
         };
-        let one = if let Self::One(pair) = map {
-            Some((&pair.0, &pair.1))
-        } else {
-            None
+        let (small, many) = match map {
+            Self::Small(entries) => (Some(entries.iter()), None),
+            Self::Many(map) => (None, Some(map.iter())),
+            _ => (None, None),
         };
-        let many = if let Self::Many(map) = map {
-            Some(map.iter())
-        } else {
-            None
-        };
-        one.into_iter().chain(many.into_iter().flatten())
+        small
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k, v))
+            .chain(many.into_iter().flatten())
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &PropertyKey> {
@@ -176,7 +197,7 @@ fn singleton_replacement_promotion_and_removal_keep_key_order() {
     let data = Attributes::data(true, true, true);
     let b = PropertyKey::from("b");
     map.insert(b.clone(), data.clone());
-    assert!(matches!(map, Descriptors::One(_)));
+    assert!(matches!(&map, Descriptors::Small(entries) if entries.len() == 1));
     let hidden = Attributes::data(false, false, false);
     assert!(map.insert(b.clone(), hidden).unwrap().enumerable);
     assert!(!map.remove(&b).unwrap().enumerable);

@@ -266,6 +266,8 @@ pub(super) struct View {
     pub forward: bool,
     #[serde(skip)]
     pub frame: Option<Frame>,
+    #[serde(skip)]
+    pub retains_layout: bool,
     pub expanded_media: bool,
     pub layout_generation: u64,
     pub page_height: Option<f64>,
@@ -460,6 +462,27 @@ impl Actions {
 }
 
 impl Command {
+    fn needs_layout(&self) -> bool {
+        matches!(
+            self,
+            Self::AgentPage { .. }
+                | Self::Keyboard { .. }
+                | Self::Click { .. }
+                | Self::ViewportOffset { .. }
+                | Self::Choose { .. }
+                | Self::Commit { .. }
+                | Self::Hover(Some(_))
+                | Self::BeginSelection { .. }
+                | Self::SelectText { .. }
+                | Self::ExtendSelection { .. }
+                | Self::SelectAll(_)
+                | Self::ContextMenu { .. }
+                | Self::ImageAction { .. }
+                | Self::Scroll { .. }
+                | Self::Find(..)
+        )
+    }
+
     fn input_counter<'a>(
         &self,
         input: &'a crate::js::input::PendingInput,
@@ -565,6 +588,7 @@ pub(super) fn start(
                 }
                 session.poll_scripts();
                 crate::js::input::end_job();
+                session.trim_idle_layout();
                 session.trim_idle_memory();
                 if crate::diagnostics::has_pending() {
                     session.emit(None, None, false);
@@ -581,6 +605,8 @@ pub(super) fn start(
 // maintain their own deadlines. A hidden tab has no presentation deadline.
 
 impl Session {
+    const HIDDEN_LAYOUT_IDLE: Duration = Duration::from_secs(4);
+
     fn decoration_deadline(&self) -> Option<Instant> {
         self.paint_animation
             .then_some(self.last_image_frame)
@@ -598,6 +624,8 @@ impl Session {
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             page.file_video_delay(),
             self.trim_at
+                .map(|at| at.saturating_duration_since(Instant::now())),
+            self.layout_trim_at
                 .map(|at| at.saturating_duration_since(Instant::now())),
             page.has_history_changes().then_some(Duration::ZERO),
             self.initial_script_navigation.then_some(Duration::ZERO),
@@ -619,7 +647,8 @@ impl Session {
                     delay.max(next.saturating_duration_since(Instant::now()))
                 })
             }),
-            self.last_image_frame
+            self.refresh_period
+                .and(self.last_image_frame)
                 .and_then(|painted| page.next_image_frame(painted))
                 .map(|next| next.saturating_duration_since(Instant::now())),
             self.script_redraw
@@ -638,6 +667,31 @@ impl Session {
         .min()
     }
 
+    fn trim_idle_layout(&mut self) {
+        if self.layout_trim_at.is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        self.layout_trim_at = None;
+        if self.loading || self.editing.is_some() || self.scrollbar_drag.is_some() {
+            self.layout_trim_at = Some(Instant::now() + Self::HIDDEN_LAYOUT_IDLE);
+            return;
+        }
+        if self.refresh_period.is_none() && self.layout.take().is_some() {
+            self.measurer = None;
+            self.last_image_frame = None;
+            self.network.trim_idle_http_memory();
+            self.trim_at = Some(Instant::now());
+            // The snapshot reader also holds this layout for rasterization.
+            self.emit(None, None, false);
+        }
+    }
+
+    fn ensure_layout(&mut self) {
+        if self.layout.is_none() && self.page.is_some() && !self.loading && !self.frozen {
+            self.render(None, false);
+        }
+    }
+
     fn trim_idle_memory(&mut self) {
         if self.trim_at.is_none_or(|at| at > Instant::now()) {
             return;
@@ -653,10 +707,14 @@ impl Session {
             self.trim_at = Some(Instant::now() + Duration::from_secs(2));
             return;
         }
-        // This cache is reconstructed on the next layout. The existing
-        // layout, event listeners, timers and the document remain live.
+        // Measurement caches are rebuilt on demand. The current layout
+        // and live document remain available while the tab is idle.
         self.measurer = None;
-        page.scripts().trim_idle_heap();
+        page.scripts().trim_idle_memory();
+        #[cfg(target_os = "linux")]
+        if self.refresh_period.is_none() {
+            crate::raster::release_thread_font_map();
+        }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         // SAFETY: glibc's thread-safe trim only releases unused allocator pages.
         unsafe {
@@ -688,7 +746,8 @@ impl Session {
             && self.next_layout.is_none_or(|next| next <= started);
         let image_due = decoration_due
             || self
-                .last_image_frame
+                .refresh_period
+                .and(self.last_image_frame)
                 .and_then(|painted| page.next_image_frame(painted))
                 .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished, painted) = page.poll_images();
@@ -940,6 +999,9 @@ impl Session {
             Command::Stop(_) => session.background_cancel = Arc::default(),
             _ => {}
         }
+        if command.needs_layout() {
+            session.ensure_layout();
+        }
         match command {
             Command::AgentPage { request, cancel } => {
                 let id = request.id;
@@ -1164,6 +1226,12 @@ impl Session {
             Command::RefreshPeriod(micros) => {
                 session.refresh_period =
                     (micros != 0).then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
+                if session.refresh_period.is_some() {
+                    session.layout_trim_at = None;
+                    session.ensure_layout();
+                } else if session.layout.is_some() {
+                    session.layout_trim_at = Some(Instant::now() + Self::HIDDEN_LAYOUT_IDLE);
+                }
             }
             Command::Resize {
                 viewport,
@@ -1194,6 +1262,7 @@ impl Session {
             }
             Command::Resume => {
                 session.frozen = false;
+                session.ensure_layout();
             }
             Command::PrepareDiscard { version } => {
                 let safe = version == session.version && session.can_discard();
@@ -1240,8 +1309,8 @@ impl Session {
                     if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
                         page.scripts().set_viewport_scroll(scroll);
                         page.prioritize_visible_frames(layout, session.viewport, scroll);
+                        page.prioritize_images(&session.network, None, session.viewport, scroll);
                         if page.observes_intersections() {
-                            page.prioritize_images(None, session.viewport, scroll);
                             page.scripts()
                                 .sample_intersections(layout, session.viewport, scroll);
                         }
@@ -1457,6 +1526,7 @@ struct Session {
     script_redraw: Option<Instant>,
     last_page_turn: Instant,
     trim_at: Option<Instant>,
+    layout_trim_at: Option<Instant>,
     resize_assets_due: Option<Instant>,
     hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
@@ -1573,6 +1643,7 @@ impl Session {
             script_redraw: None,
             last_page_turn: Instant::now(),
             trim_at: None,
+            layout_trim_at: None,
             resize_assets_due: None,
             hover_redraw: None,
             initial_script_navigation: false,
@@ -2704,7 +2775,12 @@ impl Session {
         let frame = Frame::new(Arc::clone(layout));
         if let Some(page) = &mut self.page {
             page.prioritize_visible_frames(layout, self.viewport, self.viewport_offset);
-            page.prioritize_images(Some(layout), self.viewport, self.viewport_offset);
+            page.prioritize_images(
+                &self.network,
+                Some(layout),
+                self.viewport,
+                self.viewport_offset,
+            );
             page.scripts()
                 .sample_intersections(layout, self.viewport, self.viewport_offset);
         }
@@ -3184,7 +3260,12 @@ impl Session {
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
-            page.prioritize_images(Some(&layout), self.viewport, self.viewport_offset);
+            page.prioritize_images(
+                &self.network,
+                Some(&layout),
+                self.viewport,
+                self.viewport_offset,
+            );
             page.scripts()
                 .sample_intersections(&layout, self.viewport, self.viewport_offset);
             self.find_clip = layout.container;
@@ -3227,7 +3308,8 @@ impl Session {
     }
 
     fn print_pdf(&mut self) {
-        let Some(page) = &self.page else { return };
+        let Some(page) = &mut self.page else { return };
+        page.load_deferred_images_for_print(&self.network, &self.background_cancel);
         let render = || {
             let mut measurer = RasterMeasurer::new()?;
             let layout = page.layout(
@@ -3289,6 +3371,9 @@ impl Session {
         self.loading &= !done;
         if let Some(frame) = &frame {
             self.last_image_frame = Some(frame.time());
+            if self.refresh_period.is_none() {
+                self.layout_trim_at = Some(Instant::now() + Self::HIDDEN_LAYOUT_IDLE);
+            }
         }
         let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
         let _ = self.sender.send(View {
@@ -3332,6 +3417,7 @@ impl Session {
             viewport: self.viewport,
             page_background: frame.as_ref().map(Frame::background),
             frame,
+            retains_layout: self.layout.is_some(),
             expanded_media: self.expanded_media.is_some(),
             zoom: self.zoom,
             jump,
@@ -3647,6 +3733,58 @@ mod history_tests {
         session.paint_animation = false;
         session.handle(Command::RefreshPeriod(8_333));
         assert_eq!(session.decoration_deadline(), None);
+    }
+
+    #[test]
+    fn hidden_layout_can_be_rebuilt_from_the_same_live_page() {
+        crate::fonts::initialize();
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        session.page = Some(
+            session
+                .network
+                .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+                .unwrap(),
+        );
+        session.handle(Command::RefreshPeriod(16_667));
+        let first = views.try_iter().last().unwrap();
+        assert!(first.retains_layout && first.frame.is_some());
+        drop(first);
+
+        session.handle(Command::RefreshPeriod(0));
+        session.layout_trim_at = Some(Instant::now());
+        session.trim_idle_layout();
+        let hidden = views.try_iter().last().unwrap();
+        assert!(!hidden.retains_layout && hidden.frame.is_none());
+        assert!(session.layout.is_none());
+        session
+            .page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate(
+                "document.body.innerHTML = '<p>Alive while hidden</p>'; globalThis.kept = 17;",
+            )
+            .unwrap();
+
+        session.handle(Command::Resume);
+        let resumed = views.try_iter().last().unwrap();
+        assert!(resumed.retains_layout && resumed.frame.is_some());
+        assert!(resumed.layout_generation > hidden.layout_generation);
+        assert_eq!(resumed.document_id, hidden.document_id);
+        assert_eq!(
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate("kept")
+                .unwrap(),
+            Value::Number(17.0),
+        );
+        assert!(session.layout.as_ref().unwrap().fragments().any(|(_, fragment)| {
+            matches!(&fragment.kind, FragmentKind::Text(text) if text.text.contains("Alive"))
+        }));
     }
 
     #[test]

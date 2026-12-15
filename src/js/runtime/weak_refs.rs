@@ -17,7 +17,7 @@ impl Target {
     pub(super) fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Object(id) => Some(Self::Object(*id)),
-            Value::Symbol(symbol) => Some(Self::Symbol(symbol.id)),
+            Value::Symbol(symbol) => Some(Self::Symbol(symbol.id())),
             _ => None,
         }
     }

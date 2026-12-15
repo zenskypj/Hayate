@@ -24,6 +24,7 @@ pub(super) enum Method {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PerformanceMethod {
+    IllegalConstructor,
     Mark,
     Measure,
     Entries,
@@ -213,10 +214,39 @@ impl Realm {
         self.timers.time_origin = since_epoch;
         let performance = self.builtin(ObjectKind::Performance(start));
         self.timers.performance = Some(performance);
+        let mut parent = None;
+        for name in [
+            "PerformanceEntry",
+            "PerformanceResourceTiming",
+            "PerformanceNavigationTiming",
+        ] {
+            let prototype = self.builtin(ObjectKind::Ordinary);
+            let constructor = self.function_builtin(
+                name,
+                0,
+                Native::Performance(PerformanceMethod::IllegalConstructor),
+            );
+            self.link_constructor(constructor, prototype);
+            if let Some((base, base_constructor)) = parent {
+                self.objects[prototype.0].prototype = Some(base);
+                self.objects[constructor.0].prototype = Some(base_constructor);
+            }
+            self.symbol_property(
+                prototype,
+                self.symbol_key(super::symbols::WellKnown::ToStringTag),
+                Value::String(name.into()),
+                Attributes::data(false, false, true),
+            );
+            self.define_global(name, constructor);
+            parent = Some((prototype, constructor));
+        }
         // Navigation timing is always resolvable by name; pages measure against
         // `navigationStart` before creating any marks of their own.
         if let Ok(object) = self.object(ObjectKind::Ordinary) {
+            self.objects[object.0].prototype = parent.map(|(prototype, _)| prototype);
             for (key, value) in [
+                ("initiatorType", Value::String("navigation".into())),
+                ("redirectCount", Value::Number(0.0)),
                 ("name", Value::String("navigationStart".into())),
                 ("entryType", Value::String("navigation".into())),
                 ("type", Value::String("navigate".into())),
@@ -413,6 +443,9 @@ impl Realm {
         let now = self.performance_now(receiver)?;
         let argument = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
         match method {
+            PerformanceMethod::IllegalConstructor => {
+                return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
+            }
             PerformanceMethod::Mark => {
                 if arguments.is_empty() {
                     return Err(Error::new(ErrorKind::Type, "mark requires a name").into());

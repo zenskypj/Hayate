@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io::{self, Cursor, Read, Write},
     sync::Arc,
@@ -75,10 +76,10 @@ pub struct RasterImage {
 }
 
 impl RasterImage {
-    pub(crate) fn frame_pixels(&self, time: Option<Instant>) -> &[u8] {
+    pub(crate) fn frame_pixels(&self, time: Option<Instant>) -> Cow<'_, [u8]> {
         time.zip(self.animation.as_ref())
             .and_then(|(time, animation)| animation.pixels(animation.frame(time).0))
-            .unwrap_or(&self.pixels)
+            .unwrap_or_else(|| Cow::Borrowed(self.pixels.as_ref()))
     }
 
     pub(crate) fn next_frame_after(&self, time: Instant) -> Option<Instant> {
@@ -308,7 +309,7 @@ impl RasterImage {
         let mut frame = crate::sandbox::capture(
             &["--decode-image".into(), "-".into()],
             input,
-            // Each GIF image descriptor takes more bytes than its packet timestamp.
+            // Each GIF frame's encoded overhead covers its packet header.
             IMAGE_HEADER + IMAGE_PIXELS * 4 + gif::PACKET_HEADER + input.len(),
         )
         .ok()?;
@@ -396,6 +397,7 @@ pub struct Resources {
     pub(crate) extension_styles: Vec<Arc<Stylesheet>>,
     pub(crate) isolate_stylesheets: bool,
     pub(crate) isolate_images: bool,
+    pub(crate) defer_images: bool,
     pub images: HashMap<NodeId, Arc<RasterImage>>,
     pub(crate) failed_images: HashMap<NodeId, Instant>,
     pub(crate) backgrounds: HashMap<NodeId, Arc<RasterImage>>,

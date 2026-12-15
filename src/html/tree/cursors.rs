@@ -213,7 +213,7 @@ impl Document {
             .collect();
         self.cursor_replace_data(node, offset, count, value.encode_utf16().count());
         // `replace_text` would apply a second, full-data range adjustment.
-        match &mut self.nodes[node.0].kind {
+        match &mut self.nodes[node.index()].kind {
             NodeKind::Text(text)
             | NodeKind::Comment(text)
             | NodeKind::ProcessingInstruction { data: text, .. } => {

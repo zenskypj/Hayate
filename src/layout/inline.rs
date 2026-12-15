@@ -48,6 +48,7 @@ struct Piece {
     fragment: Fragment,
     baseline: f64,
     outer_height: f64,
+    align: crate::css::VerticalAlign,
 }
 
 pub(super) struct Inline {
@@ -383,12 +384,23 @@ impl Inline {
             },
             baseline,
             outer_height: height,
+            align: crate::css::VerticalAlign::Baseline,
         });
         self.used += metrics.advance;
     }
 
-    pub fn atomic(&mut self, item: ElementBox, measure: &mut impl TextMeasurer) {
-        let baseline = last_baseline(&item.fragment)
+    pub fn atomic(
+        &mut self,
+        item: ElementBox,
+        align: crate::css::VerticalAlign,
+        table_only: bool,
+        measure: &mut impl TextMeasurer,
+    ) {
+        // A block table establishes its own formatting context. Its cell
+        // text is not a line box of the enclosing inline-block.
+        let baseline = (!table_only)
+            .then(|| last_baseline(&item.fragment))
+            .flatten()
             .unwrap_or(item.fragment.rect.height + item.edges.margin(2));
         self.atomic_piece(
             item.fragment,
@@ -396,6 +408,12 @@ impl Inline {
             baseline,
             measure,
         );
+        if let Some(piece) = self.line.last_mut() {
+            piece.align = align;
+            if align == crate::css::VerticalAlign::Middle {
+                piece.baseline = piece.outer_height / 2.0 + self.parent.font.size / 4.0;
+            }
+        }
     }
 
     pub(super) fn atomic_piece(
@@ -429,6 +447,7 @@ impl Inline {
             fragment,
             baseline: baseline + top,
             outer_height,
+            align: crate::css::VerticalAlign::Baseline,
         });
         self.used += width;
         self.trailing = None;
@@ -475,16 +494,35 @@ impl Inline {
             return;
         }
         let (strut, natural) = line_metrics(&self.parent, measure.measure(&self.parent.font, ""));
-        let ascent = self
+        use crate::css::VerticalAlign;
+        let normal =
+            |piece: &&Piece| !matches!(piece.align, VerticalAlign::Top | VerticalAlign::Bottom);
+        let mut ascent = self
             .line
             .iter()
+            .filter(normal)
             .map(|piece| piece.baseline)
             .fold(strut, f64::max);
-        let descent = self
+        let mut descent = self
             .line
             .iter()
+            .filter(normal)
             .map(|piece| piece.outer_height - piece.baseline)
             .fold(natural - strut, f64::max);
+        for piece in &self.line {
+            match piece.align {
+                VerticalAlign::Top => descent = descent.max(piece.outer_height - ascent),
+                VerticalAlign::Bottom => ascent = ascent.max(piece.outer_height - descent),
+                _ => {}
+            }
+        }
+        for piece in &mut self.line {
+            match piece.align {
+                VerticalAlign::Top => piece.baseline = ascent,
+                VerticalAlign::Bottom => piece.baseline = piece.outer_height - descent,
+                _ => {}
+            }
+        }
         let (left, right) = self.bounds();
         let line_width = (right - left).max(0.0);
         if self.parent.text_overflow == crate::css::TextOverflow::Ellipsis
@@ -513,6 +551,7 @@ impl Inline {
                         fragment,
                         baseline,
                         outer_height,
+                        align: crate::css::VerticalAlign::Baseline,
                     }
                 })
                 .collect();

@@ -1807,8 +1807,14 @@ impl ScriptPage {
         self.realm.collect_garbage();
     }
 
-    pub(crate) fn trim_idle_heap(&mut self) {
+    pub(crate) fn trim_idle_memory(&mut self) {
         self.realm.trim_idle_heap();
+        let dom = self.realm.dom.as_mut().unwrap();
+        // Style queries can rebuild these from the live document. Keep the
+        // current geometry for observers and scroll APIs.
+        dom.measurement = None;
+        dom.style_snapshot.get_mut().take();
+        dom.query_containers.get_mut().take();
     }
 
     pub fn live_objects(&self) -> usize {

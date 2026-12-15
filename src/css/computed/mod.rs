@@ -125,6 +125,7 @@ keywords!(UnicodeBidi: "normal" => Normal, "embed" => Embed, "isolate" => Isolat
 keywords!(WritingMode: "horizontal-tb" => HorizontalTb, "vertical-lr" => VerticalLr, "vertical-rl" => VerticalRl);
 keywords!(Float: "none" => None, "left" => Left, "right" => Right);
 keywords!(Clear: "none" => None, "left" => Left, "right" => Right, "both" => Both);
+keywords!(VerticalAlign: "baseline" => Baseline, "top" => Top, "middle" => Middle, "bottom" => Bottom);
 keywords!(CaptionSide: "top" => Top, "bottom" => Bottom);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -402,6 +403,7 @@ pub struct ComputedStyle {
     pub justify_self: Alignment,
     pub border_spacing: [Length; 2],
     pub border_collapse: bool,
+    pub(crate) vertical_align: VerticalAlign,
     pub(crate) caption_side: CaptionSide,
     pub position: Position,
     pub float: Float,
@@ -519,6 +521,7 @@ impl Default for ComputedStyle {
             justify_self: Alignment::Auto,
             border_spacing: [Length::ZERO; 2],
             border_collapse: false,
+            vertical_align: VerticalAlign::Baseline,
             caption_side: CaptionSide::Top,
             position: Position::Static,
             float: Float::None,
@@ -1966,6 +1969,7 @@ impl ComputedStyle {
                     _ => None,
                 }
             ),
+            "vertical-align" => field!(vertical_align, false, first.and_then(VerticalAlign::parse)),
             "caption-side" => field!(caption_side, true, first.and_then(CaptionSide::parse)),
             "clip" => field!(
                 clip_rect,

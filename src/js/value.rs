@@ -88,14 +88,31 @@ impl ObjectId {
 }
 
 #[derive(Clone, Debug)]
-pub struct Symbol {
-    pub(super) id: u64,
-    pub(super) description: Option<JsString>,
+pub struct Symbol(Arc<SymbolData>);
+
+#[derive(Debug)]
+struct SymbolData {
+    id: u64,
+    description: Option<JsString>,
+}
+
+impl Symbol {
+    pub(super) fn new(id: u64, description: Option<JsString>) -> Self {
+        Self(Arc::new(SymbolData { id, description }))
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    pub(super) fn description(&self) -> Option<&JsString> {
+        self.0.description.as_ref()
+    }
 }
 
 impl PartialEq for Symbol {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id() == other.id()
     }
 }
 
@@ -109,13 +126,13 @@ impl PartialOrd for Symbol {
 
 impl Ord for Symbol {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.id.cmp(&other.id)
+        self.id().cmp(&other.id())
     }
 }
 
 impl Hash for Symbol {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
+        self.id().hash(state);
     }
 }
 
@@ -129,25 +146,33 @@ impl PropertyKey {
     /// Common array indices are reused by indexed reads, iterator operations
     /// and new arrays. Store their canonical decimal spelling only once.
     pub(super) fn index(index: usize) -> Self {
-        const COUNT: usize = 4096;
-        static SMALL: [OnceLock<JsString>; COUNT] = [const { OnceLock::new() }; COUNT];
-        fn decimal(mut number: usize) -> JsString {
-            let mut units = [0u16; 20];
-            let mut cursor = units.len();
-            loop {
-                cursor -= 1;
-                units[cursor] = b'0' as u16 + (number % 10) as u16;
-                number /= 10;
-                if number == 0 {
-                    break;
-                }
+        Self::cached_index(index)
+            .cloned()
+            .unwrap_or_else(|| Self::decimal_index(index))
+    }
+
+    pub(super) const CACHED_INDEX_COUNT: usize = 4096;
+
+    pub(super) fn cached_index(index: usize) -> Option<&'static Self> {
+        static SMALL: [OnceLock<PropertyKey>; PropertyKey::CACHED_INDEX_COUNT] =
+            [const { OnceLock::new() }; PropertyKey::CACHED_INDEX_COUNT];
+        SMALL
+            .get(index)
+            .map(|slot| slot.get_or_init(|| Self::decimal_index(index)))
+    }
+
+    fn decimal_index(mut number: usize) -> Self {
+        let mut units = [0u16; 20];
+        let mut cursor = units.len();
+        loop {
+            cursor -= 1;
+            units[cursor] = b'0' as u16 + (number % 10) as u16;
+            number /= 10;
+            if number == 0 {
+                break;
             }
-            JsString::from_slice(&units[cursor..])
         }
-        Self::String(match SMALL.get(index) {
-            Some(slot) => slot.get_or_init(|| decimal(index)).clone(),
-            None => decimal(index),
-        })
+        Self::String(JsString::from_slice(&units[cursor..]))
     }
 
     pub(super) fn as_string(&self) -> Option<&JsString> {

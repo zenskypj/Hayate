@@ -69,7 +69,7 @@ use std::{
     fmt,
     io::Read,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -345,6 +345,8 @@ pub struct Page {
     html_source: Option<Arc<[u8]>>,
     viewport: crate::css::Viewport,
     asset_sources: HashMap<NodeId, AssetSource>,
+    lazy_image_bounds: HashMap<NodeId, crate::layout::Rect>,
+    lazy_images_stopped: bool,
     pending_images: Option<images::PendingImages>,
     pending_fonts: Option<web_fonts::PendingFonts>,
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -505,6 +507,8 @@ impl Page {
             html_source: None,
             viewport: crate::css::Viewport::default(),
             asset_sources: HashMap::new(),
+            lazy_image_bounds: HashMap::new(),
+            lazy_images_stopped: false,
             pending_images: None,
             pending_fonts: None,
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -617,6 +621,15 @@ impl Page {
             paint.cancel();
         }
         self.pending_images = None;
+        self.lazy_images_stopped = true;
+        self.lazy_image_bounds.clear();
+        for (id, source) in &mut self.asset_sources {
+            if let AssetSource::Image(_, _, mode @ ImageLoading::InRange) = source
+                && !self.resources.images.contains_key(id)
+            {
+                *mode = ImageLoading::Deferred;
+            }
+        }
         if self.pending_fonts.take().is_some() {
             self.resources
                 .attempted_fonts
@@ -817,7 +830,7 @@ impl Page {
     }
 
     pub(crate) fn image_url(&self, id: NodeId) -> Option<Url> {
-        if let Some(AssetSource::Image(urls, _)) = self.asset_sources.get(&id) {
+        if let Some(AssetSource::Image(urls, ..)) = self.asset_sources.get(&id) {
             return urls.first().cloned();
         }
         let document = self.document();
@@ -872,8 +885,7 @@ pub(crate) struct Link<'a> {
 #[derive(Clone)]
 pub struct Network {
     pub(crate) site_permissions: bool,
-    agent: ureq::Agent,
-    direct: ureq::Agent,
+    agents: Arc<Mutex<HttpAgents>>,
     cookies: Arc<CookieJar>,
     cache: Arc<cache::HttpCache>,
     https: Arc<https::Policy>,
@@ -891,6 +903,11 @@ pub struct Network {
     preferences: Option<Arc<Settings>>,
 }
 
+struct HttpAgents {
+    proxied: ureq::Agent,
+    direct: Option<ureq::Agent>,
+}
+
 impl Default for Network {
     fn default() -> Self {
         let config = || {
@@ -902,8 +919,10 @@ impl Default for Network {
         };
         Self {
             site_permissions: false,
-            agent: config().build().into(),
-            direct: config().proxy(None).build().into(),
+            agents: Arc::new(Mutex::new(HttpAgents {
+                proxied: config().build().into(),
+                direct: Some(config().proxy(None).build().into()),
+            })),
             cookies: Arc::default(),
             cache: Arc::default(),
             https: Arc::default(),
@@ -940,8 +959,10 @@ impl Network {
             .tls_config(tls)
             .build()
             .into();
-        self.agent = agent.clone();
-        self.direct = agent;
+        self.agents = Arc::new(Mutex::new(HttpAgents {
+            proxied: agent,
+            direct: None,
+        }));
         Ok(self)
     }
 
@@ -953,6 +974,20 @@ impl Network {
 
     pub(crate) fn clear_http_cache(&self) {
         self.cache.clear();
+    }
+
+    pub(crate) fn trim_idle_http_memory(&self) {
+        self.cache.trim_to(4 * 1024 * 1024);
+        let mut agents = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Request clones and streaming bodies own their connections. Replacing
+        // the pools releases idle buffers without interrupting those requests.
+        agents.proxied = agents.proxied.config().clone().into();
+        if let Some(direct) = &mut agents.direct {
+            *direct = direct.config().clone().into();
+        }
     }
 
     pub(crate) fn clear_site_storage(&self, origin: &str) -> Result<(), storage::Failure> {
@@ -1201,6 +1236,8 @@ impl Network {
             html_source: None,
             viewport: self.viewport,
             asset_sources: HashMap::new(),
+            lazy_image_bounds: HashMap::new(),
+            lazy_images_stopped: false,
             pending_images: None,
             pending_fonts: None,
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -1324,6 +1361,10 @@ impl Network {
         if let Some(frame) = &frame {
             loading.deadline = loading.deadline.min(frame.deadline);
             loading.frame = Some(frame);
+        } else {
+            // Split bundles can import hundreds of chunks. Keep the shared
+            // deadline and the smaller request limit for nested frames.
+            loading.requests_left.store(256, Ordering::Relaxed);
         }
         let kind = if frame.is_some() {
             Kind::Frame
@@ -1440,6 +1481,10 @@ impl Network {
         let mut pending_fonts = None;
         let mut social_posts = HashSet::new();
         let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
+        resources.defer_images = frame.is_none()
+            && self.progressive_images
+            && scripted_html
+            && matches!(url.scheme(), "http" | "https");
         let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
         let frame_preview = (inert_frame && response.status == 200)
             .then(|| social_embeds::frame_preview(&mut loading, &url))
@@ -1616,6 +1661,8 @@ impl Network {
             html_source: (scripted_html && frame.is_none()).then(|| response.data.into()),
             viewport: self.viewport,
             asset_sources,
+            lazy_image_bounds: HashMap::new(),
+            lazy_images_stopped: false,
             pending_images,
             pending_fonts,
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -1695,14 +1742,22 @@ impl Network {
         }
     }
 
-    fn agent(&self, url: &Url) -> &ureq::Agent {
+    fn agent(&self, url: &Url) -> ureq::Agent {
         let loopback = match url.host() {
             Some(Host::Ipv4(host)) => host.is_loopback(),
             Some(Host::Ipv6(host)) => host.is_loopback(),
             Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
             None => false,
         };
-        if loopback { &self.direct } else { &self.agent }
+        let agents = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loopback && let Some(direct) = &agents.direct {
+            direct.clone()
+        } else {
+            agents.proxied.clone()
+        }
     }
 }
 
@@ -2057,8 +2112,26 @@ impl ParserResources for PageResources<'_, '_> {
 enum AssetSource {
     Stylesheet(Url),
     InlineStyle { base: Url, text: Arc<str> },
-    Image(Vec<Url>, referrer::Policy),
+    Image(Vec<Url>, referrer::Policy, ImageLoading),
     Background(Url, referrer::Policy),
+}
+
+impl AssetSource {
+    fn same_resource(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Image(urls, policy, _), Self::Image(other_urls, other_policy, _)) => {
+                urls == other_urls && policy == other_policy
+            }
+            _ => self == other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageLoading {
+    Eager,
+    Deferred,
+    InRange,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2881,7 +2954,23 @@ impl<'a> Load<'a> {
                             .attribute("referrerpolicy")
                             .and_then(referrer::Policy::parse)
                             .unwrap_or(referrer);
-                        AssetSource::Image(urls, policy)
+                        let mode = if assets.defer_images
+                            && node
+                                .attribute("loading")
+                                .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
+                        {
+                            match previous.get(&id) {
+                                Some(AssetSource::Image(old_urls, old_policy, mode))
+                                    if *old_policy == policy && *old_urls == urls =>
+                                {
+                                    *mode
+                                }
+                                _ => ImageLoading::Deferred,
+                            }
+                        } else {
+                            ImageLoading::Eager
+                        };
+                        AssetSource::Image(urls, policy, mode)
                     }
                     Some("body") if load_images => {
                         let src = node.attribute("background")?.trim();
@@ -2908,7 +2997,7 @@ impl<'a> Load<'a> {
             if !icons.is_empty() {
                 pending.push((
                     Document::ROOT,
-                    AssetSource::Image(icons, referrer::Policy::None),
+                    AssetSource::Image(icons, referrer::Policy::None, ImageLoading::Eager),
                 ));
             }
         }
@@ -2931,14 +3020,17 @@ impl<'a> Load<'a> {
             .styles
             .retain(|id, _| previous.get(id) == current.get(id) && current.contains_key(id));
         // A top-level image is represented by an img without a src attribute.
-        assets
-            .images
-            .retain(|id, _| previous.get(id) == current.get(id));
+        let same_resource = |id| match (previous.get(&id), current.get(&id)) {
+            (Some(old), Some(new)) => old.same_resource(new),
+            (None, None) => true,
+            _ => false,
+        };
+        assets.images.retain(|id, _| same_resource(*id));
         assets
             .backgrounds
             .retain(|id, _| previous.get(id) == current.get(id) && current.contains_key(id));
         assets.failed_images.retain(|id, when| {
-            previous.get(id) == current.get(id)
+            same_resource(*id)
                 && current.contains_key(id)
                 && when.elapsed() < Duration::from_secs(10)
         });
@@ -2950,7 +3042,11 @@ impl<'a> Load<'a> {
             && (pending_images.is_none() || image_sources_changed(previous, &current))
         {
             *pending_images = None;
-            *pending_images = self.image_assets(&pending, assets, secure);
+            *pending_images = self.image_assets(
+                pending.iter().map(|(id, source)| (id, source)),
+                assets,
+                secure,
+            );
         }
         let mut sheets = HashMap::<Url, Option<StylesheetResource>>::new();
         for (&id, source) in &current {
@@ -2990,29 +3086,35 @@ impl<'a> Load<'a> {
         self.font_assets(document, url, assets, progressive);
         if load_images
             && !progressive_images
-            && let Some(batch) = self.image_assets(&pending, assets, secure)
+            && let Some(batch) = self.image_assets(
+                pending.iter().map(|(id, source)| (id, source)),
+                assets,
+                secure,
+            )
         {
             batch.wait(assets, self.cancel);
         }
         *previous = current;
     }
 
-    fn image_assets(
+    fn image_assets<'b>(
         &self,
-        pending: &[(NodeId, AssetSource)],
+        pending: impl IntoIterator<Item = (&'b NodeId, &'b AssetSource)>,
         assets: &mut Resources,
         secure: bool,
     ) -> Option<images::PendingImages> {
         let mut known = HashMap::new();
         let destinations = pending
-            .iter()
+            .into_iter()
             .filter_map(|(id, source)| {
                 let id = *id;
                 if assets.failed_images.contains_key(&id) {
                     return None;
                 }
                 let (source, background) = match source {
-                    AssetSource::Image(urls, policy) => ((urls.clone(), *policy), false),
+                    AssetSource::Image(urls, policy, mode) if *mode != ImageLoading::Deferred => {
+                        ((urls.clone(), *policy), false)
+                    }
                     AssetSource::Background(url, policy) => ((vec![url.clone()], *policy), true),
                     _ => return None,
                 };
@@ -3639,6 +3741,9 @@ mod loading_tests {
                 "%3Crect%20width='16'%20height='16'%20fill='red'/%3E%3C/svg%3E",
                 r#""><img id="photo" src="data:image/svg+xml,"#,
                 "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/%3E",
+                r#""><div style="height:3000px"></div>"#,
+                r#"<img id="deferred" loading="lazy" width="20" height="10" src="data:image/svg+xml,"#,
+                "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='20'%20height='10'/%3E",
                 r#"">"#,
             );
             write!(
@@ -3649,10 +3754,8 @@ mod loading_tests {
             .unwrap();
         });
         let cancel = AtomicBool::new(false);
-        let mut page = Network::default()
-            .with_interactive_loading()
-            .load(address, &cancel)
-            .unwrap();
+        let network = Network::default().with_interactive_loading();
+        let mut page = network.load(address, &cancel).unwrap();
         server.join().unwrap();
         let photo = page.document().element_by_id("photo").unwrap();
         assert!(page.has_pending_images());
@@ -3669,6 +3772,35 @@ mod loading_tests {
         let icon = page.tab_icon().expect("declared favicon");
         assert_eq!(icon.len(), 16 * 16 * 4);
         assert_eq!(&icon[..4], &[255, 0, 0, 255]);
+
+        let deferred = page.document().element_by_id("deferred").unwrap();
+        let viewport = crate::css::Viewport::default();
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let layout = page.layout(viewport, &mut measure);
+        page.prioritize_images(&network, Some(&layout), viewport, 0.0);
+        assert!(!page.has_pending_images());
+        assert!(!page.resources.images.contains_key(&deferred));
+        assert_eq!(
+            page.scripts()
+                .evaluate("document.getElementById('deferred').complete")
+                .unwrap(),
+            crate::js::Value::Boolean(false),
+        );
+
+        page.prioritize_images(&network, None, viewport, 2500.0);
+        assert!(page.has_pending_images());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while page.has_pending_images() && Instant::now() < deadline {
+            page.poll_images();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(page.resources.images.contains_key(&deferred));
+        assert_eq!(
+            page.scripts()
+                .evaluate("document.getElementById('deferred').complete")
+                .unwrap(),
+            crate::js::Value::Boolean(true),
+        );
     }
 
     #[test]
@@ -3690,6 +3822,45 @@ mod loading_tests {
         let response = load.read(Kind::Document, opened).unwrap();
         assert_eq!(response.data.len(), size);
         assert_eq!(response.data.last(), Some(&b'z'));
+    }
+
+    #[test]
+    fn idle_http_trim_allows_a_streaming_response_to_finish() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::mpsc,
+            thread,
+        };
+
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();
+        let (send_body, wait_for_trim) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n")
+                .unwrap();
+            wait_for_trim.recv_timeout(Duration::from_secs(3)).unwrap();
+            stream.write_all(b"payload").unwrap();
+        });
+        let network = Network::default();
+        let mut response = network.agent(&url).get(url.as_str()).call().unwrap();
+        network.trim_idle_http_memory();
+        send_body.send(()).unwrap();
+        assert_eq!(response.body_mut().read_to_string().unwrap(), "payload");
+        server.join().unwrap();
     }
 
     #[test]

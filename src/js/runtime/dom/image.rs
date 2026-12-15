@@ -19,6 +19,7 @@ pub(in crate::js::runtime) enum Method {
 pub(in crate::js::runtime) enum Field {
     Src,
     Alt,
+    Loading,
     Width,
     Height,
     NaturalWidth,
@@ -31,6 +32,7 @@ impl Field {
         match self {
             Self::Src => "src",
             Self::Alt => "alt",
+            Self::Loading => "loading",
             Self::Width => "width",
             Self::Height => "height",
             Self::NaturalWidth => "naturalWidth",
@@ -59,6 +61,7 @@ impl Realm {
         for field in [
             Field::Src,
             Field::Alt,
+            Field::Loading,
             Field::Width,
             Field::Height,
             Field::NaturalWidth,
@@ -182,6 +185,12 @@ impl Realm {
             return Ok(Value::Undefined);
         }
         match field {
+            Field::Loading => {
+                let lazy = entry
+                    .attribute("loading")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("lazy"));
+                return Ok(Value::String(if lazy { "lazy" } else { "eager" }.into()));
+            }
             Field::NaturalWidth | Field::NaturalHeight => {
                 let dimension = dom.css_resources.images.get(&node).map_or(0, |image| {
                     if matches!(field, Field::NaturalWidth) {

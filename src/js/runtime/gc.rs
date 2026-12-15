@@ -52,7 +52,7 @@ impl Mark {
     pub(super) fn value(&mut self, value: &Value) {
         match value {
             Value::Object(id) => self.object(*id),
-            Value::Symbol(symbol) => self.symbol(symbol.id),
+            Value::Symbol(symbol) => self.symbol(symbol.id()),
             _ => {}
         }
     }
@@ -65,7 +65,7 @@ impl Mark {
 
     pub(super) fn property_key(&mut self, key: &PropertyKey) {
         if let PropertyKey::Symbol(symbol) = key {
-            self.symbol(symbol.id);
+            self.symbol(symbol.id());
         }
     }
 

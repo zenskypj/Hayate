@@ -196,9 +196,7 @@ impl Realm {
         if let Value::Object(array) = self.adopted_stylesheets()? {
             let object = &mut self.objects[array.0];
             object.kind = ObjectKind::Array(sheets.len() as u32);
-            object
-                .properties
-                .retain(|name, _| array_index(name.units()).is_none());
+            object.properties.truncate_array(0);
             object
                 .descriptors
                 .retain(|name, _| array_index(name.units()).is_none());

@@ -688,9 +688,10 @@ impl Tab {
                     && self.title.contains(&title)
                 {
                     eprintln!(
-                        "tab-trace {} layout {}",
+                        "tab-trace {} layout {} {}",
                         self.id,
-                        self.engine.as_ref().map_or(0, engine::Client::pid)
+                        self.engine.as_ref().map_or(0, engine::Client::pid),
+                        self.address,
                     );
                 }
                 self.tile = None;

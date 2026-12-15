@@ -10,15 +10,67 @@ pub(crate) use observers::{Mutation, MutationRecord, ObserverKey, ObserverOption
 use std::{
     cell::RefCell,
     collections::HashMap,
+    num::NonZeroU32,
     sync::{Arc, Mutex, Weak},
 };
 
 use super::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer, forms};
 
 #[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+    Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
-pub struct NodeId(usize);
+#[serde(try_from = "u32", into = "u32")]
+pub struct NodeId(NonZeroU32);
+
+impl NodeId {
+    fn from_index(index: usize) -> Self {
+        u32::try_from(index)
+            .ok()
+            .and_then(|index| Self::try_from(index).ok())
+            .expect("document node index exceeds the supported range")
+    }
+
+    fn index(self) -> usize {
+        u32::from(self) as usize
+    }
+}
+
+impl TryFrom<u32> for NodeId {
+    type Error = &'static str;
+
+    fn try_from(index: u32) -> Result<Self, Self::Error> {
+        index
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+            .map(Self)
+            .ok_or("document node index exceeds the supported range")
+    }
+}
+
+impl From<NodeId> for u32 {
+    fn from(id: NodeId) -> Self {
+        id.0.get() - 1
+    }
+}
+
+impl std::fmt::Debug for NodeId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("NodeId")
+            .field(&self.index())
+            .finish()
+    }
+}
+
+#[test]
+fn node_ids_keep_zero_based_serialization() {
+    assert_eq!(serde_json::to_string(&Document::ROOT).unwrap(), "0");
+    let index = u32::MAX - 1;
+    let id = serde_json::from_str::<NodeId>(&index.to_string()).unwrap();
+    assert_eq!(id.index(), index as usize);
+    assert_eq!(serde_json::to_string(&id).unwrap(), index.to_string());
+    assert!(serde_json::from_str::<NodeId>(&u32::MAX.to_string()).is_err());
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Namespace {
@@ -277,7 +329,7 @@ impl Default for Document {
 }
 
 impl Document {
-    pub const ROOT: NodeId = NodeId(0);
+    pub const ROOT: NodeId = NodeId(NonZeroU32::MIN);
 
     fn new() -> Self {
         Self {
@@ -318,7 +370,7 @@ impl Document {
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
-        &self.nodes[id.0]
+        &self.nodes[id.index()]
     }
 
     // Keep IDs only. A failed client-side hydration may empty a server-rendered
@@ -352,8 +404,8 @@ impl Document {
     pub(crate) fn header_fallback(&self, headers: &[(NodeId, NodeId)]) -> Option<Self> {
         let mut snapshot = None;
         for &(root, header) in headers {
-            let parent = self.nodes.get(root.0)?;
-            let original = self.nodes.get(header.0)?;
+            let parent = self.nodes.get(root.index())?;
+            let original = self.nodes.get(header.index())?;
             if original.parent.is_some()
                 || !(original.name() == Some("header")
                     || original.name() == Some("div")
@@ -380,8 +432,8 @@ impl Document {
                 tree.translations.clone_from(&self.translations);
                 tree
             });
-            tree.nodes[root.0].children.push(header);
-            tree.nodes[header.0].parent = Some(root);
+            tree.nodes[root.index()].children.push(header);
+            tree.nodes[header.index()].parent = Some(root);
         }
         snapshot
     }
@@ -519,7 +571,7 @@ impl Document {
         }
         loop {
             self.cssom_sheets.remove(&node);
-            let Some(parent) = self.nodes[node.0].parent else {
+            let Some(parent) = self.nodes[node.index()].parent else {
                 break;
             };
             node = parent;
@@ -593,14 +645,14 @@ impl Document {
     pub(crate) fn is_svg_subtree(&self, node: NodeId) -> bool {
         let mut current = Some(node);
         while let Some(id) = current {
-            match &self.nodes[id.0].kind {
+            match &self.nodes[id.index()].kind {
                 NodeKind::Element {
                     namespace: Namespace::Svg,
                     ..
                 } => return true,
                 _ => {}
             }
-            current = self.nodes[id.0].parent;
+            current = self.nodes[id.index()].parent;
         }
         false
     }
@@ -652,7 +704,7 @@ impl Document {
         self.revision += 1;
         self.note_svg_change(node);
         self.invalidate_stylesheet_ancestors(node);
-        match &mut self.nodes[node.0].kind {
+        match &mut self.nodes[node.index()].kind {
             NodeKind::Text(text)
             | NodeKind::Comment(text)
             | NodeKind::ProcessingInstruction { data: text, .. } => {
@@ -700,7 +752,7 @@ impl Document {
         set: impl FnOnce(&mut Self, Attribute),
     ) -> Option<(Attribute, AttributeHandle)> {
         let key = attribute_key(node, &attribute);
-        let NodeKind::Element { attributes, .. } = &mut self.nodes[node.0].kind else {
+        let NodeKind::Element { attributes, .. } = &mut self.nodes[node.index()].kind else {
             return None;
         };
         let replaced = attributes
@@ -737,7 +789,7 @@ impl Document {
     }
 
     pub(crate) fn set_attribute(&mut self, node: NodeId, name: String, value: Option<String>) {
-        let NodeKind::Element { attributes, .. } = &self.nodes[node.0].kind else {
+        let NodeKind::Element { attributes, .. } = &self.nodes[node.index()].kind else {
             return;
         };
         let index = attributes
@@ -756,7 +808,7 @@ impl Document {
     }
 
     pub(crate) fn set_attribute_ns(&mut self, node: NodeId, mut attribute: Attribute) {
-        let NodeKind::Element { attributes, .. } = &self.nodes[node.0].kind else {
+        let NodeKind::Element { attributes, .. } = &self.nodes[node.index()].kind else {
             return;
         };
         let index = attributes.iter().position(|existing| {
@@ -773,7 +825,7 @@ impl Document {
         namespace: Option<&AttributeNamespace>,
         local_name: &str,
     ) {
-        let NodeKind::Element { attributes, .. } = &self.nodes[node.0].kind else {
+        let NodeKind::Element { attributes, .. } = &self.nodes[node.index()].kind else {
             return;
         };
         if let Some(index) = attributes.iter().position(|attribute| {
@@ -799,7 +851,7 @@ impl Document {
         mut new_attribute: Attribute,
         value: Option<String>,
     ) {
-        let NodeKind::Element { attributes, .. } = &mut self.nodes[node.0].kind else {
+        let NodeKind::Element { attributes, .. } = &mut self.nodes[node.index()].kind else {
             return;
         };
         let removed = value.is_none();
@@ -862,7 +914,7 @@ impl Document {
     }
 
     pub(crate) fn create_node(&mut self, kind: NodeKind) -> NodeId {
-        let id = NodeId(self.nodes.len());
+        let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
             kind,
             parent: None,
@@ -913,14 +965,14 @@ impl Document {
     }
 
     fn detach_node(&mut self, node: NodeId, preserve_state: bool) {
-        if let Some(parent) = self.nodes[node.0].parent {
+        if let Some(parent) = self.nodes[node.index()].parent {
             if let Some(index) = self.dom_children(parent).iter().position(|&id| id == node) {
                 self.cursor_remove(node, parent, index);
             }
             self.invalidate_stylesheet_ancestors(parent);
             self.preserve_subtree_observers(parent, node);
-            self.nodes[node.0].parent = None;
-            let children = &mut self.nodes[parent.0].children;
+            self.nodes[node.index()].parent = None;
+            let children = &mut self.nodes[parent.index()].children;
             if let Some(index) = children.iter().position(|&id| id == node) {
                 let previous = index.checked_sub(1).map(|index| children[index]);
                 let next = children.get(index + 1).copied();
@@ -939,8 +991,8 @@ impl Document {
         self.revision += 1;
         self.detach(node);
         self.invalidate_stylesheet_ancestors(parent);
-        self.nodes[node.0].parent = Some(parent);
-        let children = &mut self.nodes[parent.0].children;
+        self.nodes[node.index()].parent = Some(parent);
+        let children = &mut self.nodes[parent.index()].children;
         let index = before
             .and_then(|before| children.iter().position(|&id| id == before))
             .unwrap_or(children.len());
@@ -961,7 +1013,7 @@ impl Document {
     ) -> NodeId {
         self.revision += 1;
         self.invalidate_stylesheet_ancestors(parent);
-        let id = NodeId(self.nodes.len());
+        let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
             kind,
             parent: Some(parent),
@@ -969,8 +1021,8 @@ impl Document {
             children: Vec::new(),
         });
         let notify =
-            self.observers.is_some() && !matches!(self.nodes[id.0].kind, NodeKind::Fragment);
-        let children = &mut self.nodes[parent.0].children;
+            self.observers.is_some() && !matches!(self.nodes[id.index()].kind, NodeKind::Fragment);
+        let children = &mut self.nodes[parent.index()].children;
         let index = before
             .and_then(|before| children.iter().position(|&id| id == before))
             .unwrap_or(children.len());
@@ -999,7 +1051,7 @@ impl Document {
             None => children.last().copied(),
         };
         if let Some(id) = previous
-            && let NodeKind::Text(text) = &mut self.nodes[id.0].kind
+            && let NodeKind::Text(text) = &mut self.nodes[id.index()].kind
         {
             let old = self.observers.is_some().then(|| text.clone());
             text.push_str(value);
@@ -1577,7 +1629,7 @@ impl Parser<'_> {
         if let NodeKind::Element {
             attributes: current,
             ..
-        } = &mut self.document.nodes[node.0].kind
+        } = &mut self.document.nodes[node.index()].kind
         {
             for attribute in attributes {
                 if !current
@@ -1838,11 +1890,11 @@ impl Parser<'_> {
                 .unwrap();
             let mut entry = self.formatting.remove(obsolete).unwrap();
             let clone = self.document.create_node(entry.element());
-            let children = std::mem::take(&mut self.document.nodes[block.0].children);
+            let children = std::mem::take(&mut self.document.nodes[block.index()].children);
             for &child in &children {
-                self.document.nodes[child.0].parent = Some(clone);
+                self.document.nodes[child.index()].parent = Some(clone);
             }
-            self.document.nodes[clone.0].children = children;
+            self.document.nodes[clone.index()].children = children;
             self.document.move_node(clone, block, None);
 
             bookmark -= usize::from(obsolete < bookmark);

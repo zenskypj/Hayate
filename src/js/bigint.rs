@@ -4,10 +4,12 @@
 //! limbs; zero is `negative: false, limbs: []`. Bitwise operators and shifts
 //! use two's complement semantics like the language requires.
 
+use std::sync::Arc;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigInt {
     negative: bool,
-    limbs: Vec<u32>,
+    limbs: Arc<[u32]>,
 }
 
 impl Default for BigInt {
@@ -20,7 +22,7 @@ impl BigInt {
     pub fn zero() -> Self {
         Self {
             negative: false,
-            limbs: Vec::new(),
+            limbs: Arc::default(),
         }
     }
 
@@ -36,11 +38,11 @@ impl BigInt {
     }
 
     pub fn from_u64(value: u64) -> Self {
-        let mut limbs = vec![value as u32, (value >> 32) as u32];
-        Self::trim(&mut limbs);
+        let limbs = [value as u32, (value >> 32) as u32];
+        let count = usize::from(value != 0) + usize::from(limbs[1] != 0);
         Self {
             negative: false,
-            limbs,
+            limbs: Arc::from(&limbs[..count]),
         }
     }
 
@@ -119,13 +121,12 @@ impl BigInt {
         if text.is_empty() || !(2..=36).contains(&radix) {
             return None;
         }
-        let mut result = Self::zero();
+        let mut limbs = Vec::new();
         for ch in text.chars() {
             let digit = ch.to_digit(radix)?;
-            result.mul_small(radix);
-            result.add_small(digit);
+            Self::accumulate_digit(&mut limbs, radix, digit);
         }
-        Some(result)
+        Some(Self::from_magnitude(limbs, false))
     }
 
     pub fn to_string_radix(&self, radix: u32) -> String {
@@ -133,7 +134,7 @@ impl BigInt {
             return "0".to_owned();
         }
         let radix = radix.clamp(2, 36);
-        let mut magnitude = self.limbs.clone();
+        let mut magnitude = self.limbs.to_vec();
         let mut digits = Vec::new();
         while !magnitude.is_empty() {
             let remainder = div_small(&mut magnitude, radix);
@@ -314,7 +315,7 @@ impl BigInt {
             return self.clone();
         }
         if self.negative {
-            let magnitude = Self::from_magnitude(self.limbs.clone(), false);
+            let magnitude = self.abs();
             let one = Self::from_u64(1);
             let ceil = magnitude
                 .add(&one.shl(count).sub(&one))
@@ -402,7 +403,10 @@ impl BigInt {
     fn from_magnitude(mut limbs: Vec<u32>, negative: bool) -> Self {
         Self::trim(&mut limbs);
         let negative = negative && !limbs.is_empty();
-        Self { negative, limbs }
+        Self {
+            negative,
+            limbs: limbs.into(),
+        }
     }
 
     fn trim(limbs: &mut Vec<u32>) {
@@ -412,7 +416,7 @@ impl BigInt {
     }
 
     fn to_twos(&self, width: usize) -> Vec<u32> {
-        let mut limbs = self.limbs.clone();
+        let mut limbs = self.limbs.to_vec();
         limbs.resize(width, 0);
         if !self.negative {
             return limbs;
@@ -433,11 +437,7 @@ impl BigInt {
     fn from_twos(mut limbs: Vec<u32>) -> Self {
         let negative = limbs.last().is_some_and(|limb| limb & 0x8000_0000 != 0);
         if !negative {
-            Self::trim(&mut limbs);
-            return Self {
-                negative: false,
-                limbs,
-            };
+            return Self::from_magnitude(limbs, false);
         }
         for limb in &mut limbs {
             *limb = !*limb;
@@ -448,38 +448,18 @@ impl BigInt {
             *limb = total as u32;
             carry = total >> 32;
         }
-        Self::trim(&mut limbs);
-        Self {
-            negative: !limbs.is_empty(),
-            limbs,
-        }
+        Self::from_magnitude(limbs, true)
     }
 
-    fn mul_small(&mut self, factor: u32) {
-        let mut carry = 0u64;
-        for limb in &mut self.limbs {
+    fn accumulate_digit(limbs: &mut Vec<u32>, factor: u32, digit: u32) {
+        let mut carry = u64::from(digit);
+        for limb in limbs.iter_mut() {
             let total = u64::from(*limb) * u64::from(factor) + carry;
             *limb = total as u32;
             carry = total >> 32;
         }
         if carry != 0 {
-            self.limbs.push(carry as u32);
-        }
-        Self::trim(&mut self.limbs);
-    }
-
-    fn add_small(&mut self, addend: u32) {
-        let mut carry = u64::from(addend);
-        for limb in &mut self.limbs {
-            if carry == 0 {
-                break;
-            }
-            let total = u64::from(*limb) + carry;
-            *limb = total as u32;
-            carry = total >> 32;
-        }
-        if carry != 0 {
-            self.limbs.push(carry as u32);
+            limbs.push(carry as u32);
         }
     }
 }

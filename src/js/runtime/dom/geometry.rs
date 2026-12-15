@@ -18,7 +18,6 @@ pub(in crate::js::runtime) struct BoxGeometry {
     pub scroll: [f64; 2],
     pub vertical: bool,
     pub layout_box: bool,
-    clip: Option<Rect>,
     pub(super) viewport_fixed: bool,
 }
 
@@ -40,6 +39,7 @@ impl Realm {
         let dom = self.dom.as_mut().unwrap();
         let mut boxes = HashMap::<NodeId, BoxGeometry>::new();
         let mut inline = HashMap::<NodeId, Rect>::new();
+        let mut clips = HashMap::<NodeId, Rect>::new();
         for (rect, fragment) in layout.fragments() {
             let Some(node) = fragment.node else {
                 continue;
@@ -63,25 +63,32 @@ impl Realm {
                     boxes
                         .entry(node)
                         .and_modify(|entry| entry.border = union(entry.border, rect))
-                        .or_insert(BoxGeometry {
-                            border: rect,
-                            content,
-                            overflow: client,
-                            client,
-                            client_origin: [left, top],
-                            scroll: [
-                                client[0] + paint.scroll_max[0],
-                                client[1] + paint.scroll_max[1],
-                            ],
-                            vertical: paint.vertical_writing,
-                            layout_box: true,
-                            clip: paint.clip.then_some(Rect {
-                                x: rect.x + left,
-                                y: rect.y + top,
-                                width: client[0],
-                                height: client[1],
-                            }),
-                            viewport_fixed: paint.viewport_fixed,
+                        .or_insert_with(|| {
+                            if paint.clip {
+                                clips.insert(
+                                    node,
+                                    Rect {
+                                        x: rect.x + left,
+                                        y: rect.y + top,
+                                        width: client[0],
+                                        height: client[1],
+                                    },
+                                );
+                            }
+                            BoxGeometry {
+                                border: rect,
+                                content,
+                                overflow: client,
+                                client,
+                                client_origin: [left, top],
+                                scroll: [
+                                    client[0] + paint.scroll_max[0],
+                                    client[1] + paint.scroll_max[1],
+                                ],
+                                vertical: paint.vertical_writing,
+                                layout_box: true,
+                                viewport_fixed: paint.viewport_fixed,
+                            }
                         });
                 }
                 FragmentKind::Text(_) | FragmentKind::Image(_) => {
@@ -142,7 +149,7 @@ impl Realm {
                 if entry.viewport_fixed {
                     break;
                 }
-                if let Some(clip) = entry.clip {
+                if let Some(&clip) = clips.get(&node) {
                     let Some(visible) = rect.intersection(clip) else {
                         break;
                     };

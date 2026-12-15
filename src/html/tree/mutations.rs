@@ -42,7 +42,7 @@ impl Document {
     }
 
     pub(crate) fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {
-        match &mut self.nodes[id.0].kind {
+        match &mut self.nodes[id.index()].kind {
             NodeKind::Text(text) => Some(text),
             _ => None,
         }
@@ -52,15 +52,15 @@ impl Document {
     pub(crate) fn set_owner_document(&mut self, id: NodeId, owner: NodeId) {
         let mut pending = vec![id];
         while let Some(node) = pending.pop() {
-            self.nodes[node.0].owner = owner;
-            pending.extend(self.nodes[node.0].children.iter().copied());
+            self.nodes[node.index()].owner = owner;
+            pending.extend(self.nodes[node.index()].children.iter().copied());
         }
     }
 
     pub(crate) fn create_dom_node(&mut self, kind: NodeKind, owner: NodeId) -> NodeId {
         let template = matches!(&kind, NodeKind::Element { namespace: super::Namespace::Html, name, .. } if name == "template");
         let node = self.create_node(kind);
-        self.nodes[node.0].owner = owner;
+        self.nodes[node.index()].owner = owner;
         if template {
             self.insert(node, None, NodeKind::Fragment);
         }
@@ -75,7 +75,7 @@ impl Document {
     ) -> NodeId {
         let cloned = self.create_node(self.node(root).kind.clone());
         let owner = self.owner_document(root).unwrap_or(cloned);
-        self.nodes[cloned.0].owner = owner;
+        self.nodes[cloned.index()].owner = owner;
         let mut pending = vec![(root, cloned)];
         while let Some((original, copy)) = pending.pop() {
             forms.clone_control(original, copy);
@@ -207,8 +207,8 @@ impl Document {
             for &child in &added {
                 self.cursor_remove(child, fragment, 0);
                 self.preserve_subtree_observers(fragment, child);
-                self.nodes[child.0].parent = None;
-                self.nodes[fragment.0].children.remove(0);
+                self.nodes[child.index()].parent = None;
+                self.nodes[fragment.index()].children.remove(0);
             }
             if self.observers.is_some() {
                 self.queue_child_list(fragment, Vec::new(), added.clone(), None, None);
@@ -234,8 +234,10 @@ impl Document {
                 self.cursor_remove(child, parent, index);
             }
             self.preserve_subtree_observers(parent, child);
-            self.nodes[child.0].parent = None;
-            self.nodes[parent.0].children.retain(|&id| id != child);
+            self.nodes[child.index()].parent = None;
+            self.nodes[parent.index()]
+                .children
+                .retain(|&id| id != child);
         }
         let dom_index =
             new_index.saturating_sub(usize::from(self.template_content(parent).is_some()));
@@ -260,17 +262,17 @@ impl Document {
         }
         let owner = self.owner_document(parent).unwrap_or(parent);
         for id in added {
-            self.nodes[id.0].parent = Some(parent);
+            self.nodes[id.index()].parent = Some(parent);
             if self.node(id).owner != owner {
                 let mut pending = vec![id];
                 while let Some(node) = pending.pop() {
-                    let entry = &mut self.nodes[node.0];
+                    let entry = &mut self.nodes[node.index()];
                     entry.owner = owner;
                     pending.extend_from_slice(&entry.children);
                 }
             }
         }
-        self.nodes[parent.0].children = children;
+        self.nodes[parent.index()].children = children;
         self.revision += 1;
         if self.is_svg_subtree(parent) {
             self.svg_epoch = self.svg_epoch.wrapping_add(1);

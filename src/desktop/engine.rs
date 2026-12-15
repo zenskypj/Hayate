@@ -492,6 +492,10 @@ impl Client {
             for (key, value) in [
                 ("MALLOC_ARENA_MAX", "2"),
                 ("MALLOC_MMAP_THRESHOLD_", "131072"),
+                (
+                    "_RJEM_MALLOC_CONF",
+                    "narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,tcache:false",
+                ),
             ] {
                 if std::env::var_os(key).is_none() {
                     process.env(key, value);
@@ -1256,6 +1260,8 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                 next_paint.lock().ok().and_then(|mut slot| slot.take())
                             else {
                                 cache = damage::PaintCache::default();
+                                #[cfg(target_os = "linux")]
+                                crate::raster::release_thread_font_map();
                                 continue;
                             };
                             let frame = paint_frame.lock().ok().and_then(|frame| frame.clone());
@@ -1350,6 +1356,16 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                         ),
                                         Arc::new(next),
                                     ));
+                                }
+                            } else if !view.retains_layout {
+                                let released = frame.lock().ok().and_then(|mut frame| frame.take());
+                                if released.is_some() {
+                                    drop(released);
+                                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                                    // SAFETY: glibc releases only unused allocator pages.
+                                    unsafe {
+                                        libc::malloc_trim(0);
+                                    }
                                 }
                             }
                             let download = view.download.take().and_then(|download| {

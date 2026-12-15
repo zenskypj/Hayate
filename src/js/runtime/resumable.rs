@@ -1127,7 +1127,9 @@ impl Realm {
                     finally,
                 } => {
                     let body = Arc::clone(body);
-                    let catch = catch.clone();
+                    let catch = catch
+                        .as_ref()
+                        .map(|(parameter, body)| (parameter.as_deref().cloned(), Arc::clone(body)));
                     let finally = finally.clone();
                     list.statement += 1;
                     task.handlers.push(Handler {
@@ -1203,8 +1205,8 @@ impl Realm {
                 body,
             } => (
                 initializer.as_deref(),
-                condition.clone(),
-                update.clone(),
+                condition.as_deref().cloned(),
+                update.as_deref().cloned(),
                 body,
                 false,
             ),
@@ -2073,8 +2075,8 @@ pub(super) fn statement_suspends(statement: &Stmt) -> bool {
             body,
         } => {
             initializer.as_deref().is_some_and(statement_suspends)
-                || condition.as_ref().is_some_and(expression_suspends)
-                || update.as_ref().is_some_and(expression_suspends)
+                || condition.as_deref().is_some_and(expression_suspends)
+                || update.as_deref().is_some_and(expression_suspends)
                 || statement_suspends(body)
         }
         Stmt::Try {
@@ -2084,7 +2086,7 @@ pub(super) fn statement_suspends(statement: &Stmt) -> bool {
         } => {
             body.iter().any(statement_suspends)
                 || catch.as_ref().is_some_and(|(parameter, body)| {
-                    parameter.as_ref().is_some_and(bindings::suspends)
+                    parameter.as_deref().is_some_and(bindings::suspends)
                         || body.iter().any(statement_suspends)
                 })
                 || finally

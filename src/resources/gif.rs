@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{self, Cursor, Write},
     sync::Arc,
     time::{Duration, Instant},
@@ -8,8 +9,9 @@ use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
 
 use super::{IMAGE_PIXELS, RasterImage, argb, pixel_bytes};
 
-const FRAME_END_BYTES: usize = size_of::<u64>();
-pub(super) const PACKET_HEADER: usize = size_of::<u32>() + FRAME_END_BYTES;
+const FRAME_HEADER: usize = size_of::<u64>() + size_of::<u32>();
+const FRAME_METADATA_PIXELS: usize = (size_of::<u64>() + size_of::<Box<[u8]>>()) / 4;
+pub(super) const PACKET_HEADER: usize = size_of::<u32>() * 2 + size_of::<u64>();
 
 #[derive(Debug)]
 pub(crate) struct Animation {
@@ -17,6 +19,9 @@ pub(crate) struct Animation {
     // A missing loop limit means the GIF repeats indefinitely.
     cycles: Option<u32>,
     ends: Vec<u64>,
+    frame_bytes: usize,
+    // A frame shorter than frame_bytes holds lossless DEFLATE data. Only
+    // frames actually used by a paint operation are expanded.
     later_pixels: Vec<Box<[u8]>>,
 }
 
@@ -47,18 +52,31 @@ impl Animation {
         (index, next)
     }
 
-    pub(super) fn pixels(&self, index: usize) -> Option<&[u8]> {
-        index
-            .checked_sub(1)
-            .and_then(|index| self.later_pixels.get(index))
-            .map(Box::as_ref)
+    pub(super) fn pixels(&self, index: usize) -> Option<Cow<'_, [u8]>> {
+        use flate2::{Decompress, FlushDecompress, Status};
+
+        let stored = self.later_pixels.get(index.checked_sub(1)?)?;
+        if stored.len() == self.frame_bytes {
+            return Some(Cow::Borrowed(stored));
+        }
+        let mut pixels = vec![0; self.frame_bytes];
+        let mut stream = Decompress::new(false);
+        let status = stream
+            .decompress(stored, &mut pixels, FlushDecompress::Finish)
+            .ok()?;
+        (status == Status::StreamEnd
+            && stream.total_in() == stored.len() as u64
+            && stream.total_out() == self.frame_bytes as u64)
+            .then_some(Cow::Owned(pixels))
     }
 
     pub(super) fn write(&self, mut output: impl Write) -> io::Result<()> {
         output.write_all(&self.cycles.unwrap_or(0).to_le_bytes())?;
+        output.write_all(&(self.ends.len() as u32).to_le_bytes())?;
         output.write_all(&self.ends[0].to_le_bytes())?;
         for (&end, pixels) in self.ends[1..].iter().zip(&self.later_pixels) {
             output.write_all(&end.to_le_bytes())?;
+            output.write_all(&(pixels.len() as u32).to_le_bytes())?;
             output.write_all(pixels)?;
         }
         Ok(())
@@ -66,35 +84,55 @@ impl Animation {
 
     pub(super) fn unpack(packet: &[u8], frame_bytes: usize) -> Option<Arc<Self>> {
         let cycles = u32::from_le_bytes(packet.get(..4)?.try_into().ok()?);
-        let first_end = u64::from_le_bytes(packet.get(4..PACKET_HEADER)?.try_into().ok()?);
-        let chunks = packet
-            .get(PACKET_HEADER..)?
-            .chunks_exact(FRAME_END_BYTES + frame_bytes);
-        let count = chunks.len() + 1;
-        if count < 2
-            || !chunks.remainder().is_empty()
-            || (frame_bytes / 4).checked_mul(count)? > IMAGE_PIXELS
+        let count = u32::from_le_bytes(packet.get(4..8)?.try_into().ok()?) as usize;
+        let first_end = u64::from_le_bytes(packet.get(8..PACKET_HEADER)?.try_into().ok()?);
+        let mut frames = packet.get(PACKET_HEADER..)?;
+        if !(2..=frames.len() / (FRAME_HEADER + 1) + 1).contains(&count)
+            || (frame_bytes / 4 + FRAME_METADATA_PIXELS).checked_mul(count)? > IMAGE_PIXELS
             || first_end == 0
         {
             return None;
         }
-        let mut ends = vec![first_end];
+        let mut ends = Vec::with_capacity(count);
+        ends.push(first_end);
         let mut later_pixels = Vec::with_capacity(count - 1);
-        for frame in chunks {
-            let end = u64::from_le_bytes(frame[..FRAME_END_BYTES].try_into().ok()?);
-            if end <= *ends.last()? {
+        for _ in 1..count {
+            let (header, rest) = frames.split_first_chunk::<FRAME_HEADER>()?;
+            let end = u64::from_le_bytes(header[..8].try_into().ok()?);
+            let length = u32::from_le_bytes(header[8..].try_into().ok()?) as usize;
+            if end <= *ends.last()? || !(1..=frame_bytes).contains(&length) {
                 return None;
             }
+            let (pixels, remaining) = rest.split_at_checked(length)?;
+            frames = remaining;
             ends.push(end);
-            later_pixels.push(frame[FRAME_END_BYTES..].into());
+            later_pixels.push(pixels.into());
+        }
+        if !frames.is_empty() {
+            return None;
         }
         Some(Arc::new(Self {
             started: Instant::now(),
             cycles: (cycles > 0).then_some(cycles),
             ends,
+            frame_bytes,
             later_pixels,
         }))
     }
+}
+
+fn pack_frame(pixels: Vec<u8>) -> Box<[u8]> {
+    if pixels.len() >= 1024 {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        if encoder.write_all(&pixels).is_ok()
+            && let Ok(packed) = encoder.finish()
+            && packed.len() < pixels.len()
+        {
+            return packed.into_boxed_slice();
+        }
+    }
+    pixels.into_boxed_slice()
 }
 
 pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
@@ -106,7 +144,8 @@ pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
     decoder.set_limits(limits).ok()?;
     let (count, cycles) = metadata(input).unwrap_or((1, Some(1)));
     // Keep every frame by downsampling the canvas to fit the decoded pixel budget.
-    let frame_budget = IMAGE_PIXELS / count;
+    let frame_budget =
+        (IMAGE_PIXELS / count).saturating_sub(if count > 1 { FRAME_METADATA_PIXELS } else { 0 });
     if frame_budget == 0 {
         return None;
     }
@@ -115,6 +154,7 @@ pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
     })?;
     let pixel_width = width.div_ceil(stride);
     let pixel_height = height.div_ceil(stride);
+    let frame_bytes = pixel_bytes(pixel_width, pixel_height)?;
     let mut ends = Vec::with_capacity(count);
     let mut frames = Vec::with_capacity(count);
     let mut end = 0;
@@ -126,7 +166,7 @@ pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
         end += u64::from(if delay < 20 { 100 } else { delay });
         ends.push(end);
         let buffer = frame.into_buffer();
-        let mut pixels = Vec::with_capacity(pixel_bytes(pixel_width, pixel_height)?);
+        let mut pixels = Vec::with_capacity(frame_bytes);
         for row in buffer
             .as_raw()
             .chunks_exact(width as usize * 4)
@@ -136,7 +176,11 @@ pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
                 pixels.extend_from_slice(&argb(color[0], color[1], color[2], color[3]));
             }
         }
-        frames.push(pixels.into_boxed_slice());
+        frames.push(if frames.is_empty() {
+            pixels.into_boxed_slice()
+        } else {
+            pack_frame(pixels)
+        });
     }
     if frames.len() != count {
         return None;
@@ -155,6 +199,7 @@ pub(super) fn decode(input: &[u8]) -> Option<RasterImage> {
                 started: Instant::now(),
                 cycles,
                 ends,
+                frame_bytes,
                 later_pixels: frames.collect(),
             })
         }),
@@ -211,7 +256,10 @@ mod tests {
         let elapsed = |ms| animation.started + Duration::from_millis(ms);
         assert_eq!(animation.frame(elapsed(49)).0, 0);
         assert_eq!(animation.frame(elapsed(50)).0, 1);
-        assert_eq!(animation.pixels(1), Some(argb(0, 0, 255, 255).as_slice()));
+        assert_eq!(
+            animation.pixels(1).as_deref(),
+            Some(argb(0, 0, 255, 255).as_slice())
+        );
         assert_eq!(animation.frame(elapsed(150)).0, 0);
         assert_eq!(animation.frame(elapsed(250)), (1, None));
     }
@@ -248,7 +296,7 @@ mod tests {
             count - 1
         );
         assert_eq!(
-            animation.pixels(count - 1),
+            animation.pixels(count - 1).as_deref(),
             Some(argb(0, 0, 255, 255).as_slice())
         );
         assert_eq!(
@@ -257,5 +305,28 @@ mod tests {
                 .0,
             0
         );
+    }
+
+    #[test]
+    fn compressed_frames_round_trip_and_invalid_lengths_are_rejected() {
+        let pixels = argb(0, 0, 255, 255).repeat(512);
+        let stored = pack_frame(pixels.clone());
+        assert!(stored.len() < pixels.len());
+        let animation = Animation {
+            started: Instant::now(),
+            cycles: None,
+            ends: vec![50, 150],
+            frame_bytes: pixels.len(),
+            later_pixels: vec![stored],
+        };
+        let mut packet = Vec::new();
+        animation.write(&mut packet).unwrap();
+        let unpacked = Animation::unpack(&packet, pixels.len()).unwrap();
+        assert_eq!(unpacked.pixels(1).as_deref(), Some(pixels.as_slice()));
+        assert!(Animation::unpack(&packet[..packet.len() - 1], pixels.len()).is_none());
+        // The renderer must check the decompressed length before passing a
+        // frame to Cairo, even if the worker sent a valid compressed stream.
+        let truncated = Animation::unpack(&packet, pixels.len() - 4).unwrap();
+        assert!(truncated.pixels(1).is_none());
     }
 }

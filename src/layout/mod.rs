@@ -2695,7 +2695,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 },
                 depth + 1,
             ) {
-                line.atomic(child, self.measure);
+                let table_only = style.display == Display::InlineBlock
+                    && matches!(child.fragment.children.as_slice(), [only] if only.node.is_some_and(|node| self.style(node).display == Display::Table));
+                line.atomic(child, style.vertical_align, table_only, self.measure);
             }
         } else {
             let children = self.children(id);

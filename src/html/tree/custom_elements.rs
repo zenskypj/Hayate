@@ -78,15 +78,15 @@ impl Document {
                         .or_default()
                         .push(child);
                 }
-                flat.nodes[child.0].parent = None;
+                flat.nodes[child.index()].parent = None;
             }
-            flat.nodes[host.0]
+            flat.nodes[host.index()]
                 .children
                 .clone_from(&self.node(root).children);
             for &child in &self.node(root).children {
-                flat.nodes[child.0].parent = Some(host);
+                flat.nodes[child.index()].parent = Some(host);
             }
-            flat.nodes[root.0].children.clear();
+            flat.nodes[root.index()].children.clear();
             for (id, node) in self.walk(root).skip(1) {
                 scopes.insert(id, root);
                 if node.namespace() != Some(Namespace::Html) || node.name() != Some("slot") {
@@ -95,12 +95,12 @@ impl Document {
                 // Only the first slot of a given name receives assigned nodes.
                 if let Some(assigned) = assignments.remove(node.attribute("name").unwrap_or("")) {
                     for &fallback in &node.children {
-                        flat.nodes[fallback.0].parent = None;
+                        flat.nodes[fallback.index()].parent = None;
                     }
                     for &child in &assigned {
-                        flat.nodes[child.0].parent = Some(id);
+                        flat.nodes[child.index()].parent = Some(id);
                     }
-                    flat.nodes[id.0].children = assigned;
+                    flat.nodes[id.index()].children = assigned;
                 }
             }
         }

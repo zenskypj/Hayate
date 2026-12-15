@@ -60,3 +60,37 @@ fn intl_formatters_cover_number_date_and_list_fallbacks_used_by_sites() {
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
 }
+
+#[test]
+fn relative_time_formats_feed_timestamps() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const ja = new Intl.RelativeTimeFormat('ja-JP', {numeric: 'auto'});
+        const en = new Intl.RelativeTimeFormat(['en-US']);
+        let errors = 0;
+        for (const args of [[Infinity, 'hour'], [2, 'invalid']]) {
+            try { en.format(...args); } catch(e) { if (e instanceof RangeError) errors++; }
+        }
+        ja instanceof Intl.RelativeTimeFormat && ja.format(-1, 'day') === '昨日'
+          && ja.format(-3, 'minutes') === '3 分前'
+          && en.format(-1, 'hour') === '1 hour ago'
+          && en.format(2, 'weeks') === 'in 2 weeks' && errors === 2
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn narrow_weekdays_preserve_multibyte_characters() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const fmt = new Intl.DateTimeFormat('ja-JP', {weekday:'narrow', timeZone:'UTC'});
+        fmt.format(0).includes('木')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

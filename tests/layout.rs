@@ -2523,3 +2523,41 @@ fn table_avoids_a_floated_figure_or_moves_below_it() {
         }
     }
 }
+
+#[test]
+fn direct_table_cells_center_controls_in_the_full_table_height() {
+    let doc = parse(
+        r#"<style>body {margin:0}
+      #box {display:table; height:74px; width:206px}
+      .cell {display:table-cell; vertical-align:middle}
+      #check {width:28px;height:28px;margin:0 12px}
+      #label {width:152px}
+    </style><div id=box><div class=cell><div id=check></div></div>
+    <div class=cell id=label>check</div></div>"#,
+    );
+    let page = calculate(&doc, 302.0);
+    let check = bounds(&page, &doc, "check");
+    let label = bounds(&page, &doc, "label");
+    assert!((check.y - 23.0).abs() < 0.1, "{check:?}");
+    assert!(
+        label.x >= check.right() && label.width >= 152.0,
+        "{label:?}"
+    );
+}
+
+#[test]
+fn adjacent_inline_blocks_with_centered_tables_keep_their_top_edges() {
+    let doc = parse(
+        r#"<style>body {margin:0}
+      section {display:inline-block;height:74px}
+      .box {display:table;height:100%}
+      .cell {display:table-cell;vertical-align:middle}
+      #icon {width:28px;height:28px}
+      #footer {vertical-align:top}
+    </style><section id=first><div class=box><div class=cell><div id=icon></div></div></div></section><section id=second><div class=box><div class=cell>Some<br>text</div></div></section><section id=footer>Footer</section>"#,
+    );
+    let page = calculate(&doc, 302.0);
+    for id in ["first", "second", "footer"] {
+        assert_eq!(bounds(&page, &doc, id).y, 0.0, "{id}");
+    }
+}

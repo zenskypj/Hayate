@@ -17,11 +17,14 @@ use crate::{
     resources::{RasterImage, Resources},
 };
 
-use super::{Kind, Load, Media, referrer::Policy, resource_address};
+use super::{
+    AssetSource, ImageLoading, Kind, Load, Media, Network, referrer::Policy, resource_address,
+};
 
 const MAX_FALLBACKS: usize = 5;
 const WORKERS: usize = 4;
 const PAGE_PIXELS: u64 = 96_000_000;
+const LAZY_PREFETCH_MARGIN: f64 = 400.0;
 
 type ImageJob = ((Vec<Url>, Policy), Vec<(NodeId, bool)>);
 type ImageResult = (usize, Option<RasterImage>);
@@ -234,22 +237,123 @@ impl PendingImages {
 impl super::Page {
     pub(crate) fn prioritize_images(
         &mut self,
+        network: &Network,
         layout: Option<&LayoutPage>,
         size: Viewport,
         scroll: f64,
     ) {
+        let viewport = Rect {
+            y: scroll,
+            width: size.width,
+            height: size.height,
+            ..Rect::default()
+        };
+        if !self.lazy_images_stopped
+            && let Some(layout) = layout
+        {
+            self.lazy_image_bounds.clear();
+            if self.asset_sources.values().any(is_deferred) {
+                for (rect, fragment) in layout.fragments() {
+                    if let Some(id) = fragment.node
+                        && self.asset_sources.get(&id).is_some_and(is_deferred)
+                    {
+                        self.lazy_image_bounds
+                            .entry(id)
+                            .and_modify(|bounds| *bounds = bounds.union(rect))
+                            .or_insert(rect);
+                    }
+                }
+            }
+        }
+        let preload = Rect {
+            x: -LAZY_PREFETCH_MARGIN,
+            y: viewport.y - LAZY_PREFETCH_MARGIN,
+            width: viewport.width + 2.0 * LAZY_PREFETCH_MARGIN,
+            height: viewport.height + 2.0 * LAZY_PREFETCH_MARGIN,
+        };
+        self.lazy_image_bounds.retain(|id, rect| {
+            let Some(AssetSource::Image(_, _, mode @ ImageLoading::Deferred)) =
+                self.asset_sources.get_mut(id)
+            else {
+                return false;
+            };
+            if rect.intersection(preload).is_some() {
+                *mode = ImageLoading::InRange;
+                false
+            } else {
+                true
+            }
+        });
+        if !self.lazy_images_stopped
+            && self.pending_images.is_none()
+            && self.asset_sources.iter().any(|(id, source)| {
+                matches!(source, AssetSource::Image(_, _, ImageLoading::InRange))
+                    && !self.resources.images.contains_key(id)
+                    && !self.resources.failed_images.contains_key(id)
+            })
+        {
+            self.pending_images = self.start_eligible_images(network, &AtomicBool::new(false));
+        }
         if let Some(batch) = &mut self.pending_images {
             if let Some(layout) = layout {
                 batch.update_bounds(layout);
             }
-            batch.prioritize(Rect {
-                y: scroll,
-                width: size.width,
-                height: size.height,
-                ..Rect::default()
-            });
+            batch.prioritize(viewport);
         }
     }
+
+    fn start_eligible_images(
+        &mut self,
+        network: &Network,
+        cancel: &AtomicBool,
+    ) -> Option<PendingImages> {
+        let loading = Load::new(network, cancel, Some(self.url.clone()), false);
+        let mut sources = self
+            .asset_sources
+            .iter()
+            .filter(|(id, source)| match source {
+                AssetSource::Image(..) => !self.resources.images.contains_key(id),
+                AssetSource::Background(..) => !self.resources.backgrounds.contains_key(id),
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+        sources.sort_unstable_by_key(|(id, _)| **id);
+        loading.image_assets(sources, &mut self.resources, self.url.scheme() == "https")
+    }
+
+    pub(crate) fn load_deferred_images_for_print(
+        &mut self,
+        network: &Network,
+        cancel: &AtomicBool,
+    ) {
+        if !self.asset_sources.values().any(|source| {
+            matches!(
+                source,
+                AssetSource::Image(_, _, ImageLoading::Deferred | ImageLoading::InRange)
+            )
+        }) {
+            return;
+        }
+        for source in self.asset_sources.values_mut() {
+            if let AssetSource::Image(_, _, mode @ ImageLoading::Deferred) = source {
+                *mode = ImageLoading::InRange;
+            }
+        }
+        self.lazy_image_bounds.clear();
+        self.pending_images = None;
+        let network = Network {
+            progressive_images: false,
+            ..network.clone()
+        };
+        if let Some(batch) = self.start_eligible_images(&network, cancel) {
+            batch.wait(&mut self.resources, cancel);
+        }
+        self.document.set_resources(&self.resources);
+    }
+}
+
+fn is_deferred(source: &AssetSource) -> bool {
+    matches!(source, AssetSource::Image(_, _, ImageLoading::Deferred))
 }
 
 impl Drop for PendingImages {

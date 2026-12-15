@@ -126,6 +126,13 @@ impl Widgets {
             let zoom_in = Icon::Add.button(c"ページを拡大 (Ctrl++)");
             let fullscreen = Icon::Fullscreen.button(c"全画面表示を切り替え (F11)");
             gtk_box_pack_start(main, zoom, 0, 0, 0);
+            add_action(
+                main,
+                Icon::Tab,
+                "外部ブラウザで開く…",
+                "",
+                menu_external as Handler,
+            );
             let tools = branch(main, Icon::Find, "ページの操作");
             divider(main);
             add_action(
@@ -523,6 +530,120 @@ extern "C" fn menu_history(_item: *mut Widget, data: *mut c_void) {
         state.open_library(true);
         0
     });
+}
+
+fn external_page(address: &str) -> Option<url::Url> {
+    let url = url::Url::parse(address).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+fn external_browser() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let candidates = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .flat_map(|root| {
+            [
+                "Microsoft/Edge/Application/msedge.exe",
+                "Google/Chrome/Application/chrome.exe",
+                "Mozilla Firefox/firefox.exe",
+            ]
+            .map(|path| std::path::PathBuf::from(&root).join(path))
+        });
+    #[cfg(not(windows))]
+    let candidates = [
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/firefox",
+        "/snap/bin/firefox",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from);
+    candidates
+        .into_iter()
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+extern "C" fn menu_external(_item: *mut Widget, data: *mut c_void) {
+    callback(data, |state| {
+        state.dismiss_popovers();
+        let Some(index) = state.current() else {
+            return 0;
+        };
+        let Some(url) = external_page(&state.tabs[index].displayed_address) else {
+            state.show_text_dialog(
+                c"外部ブラウザ",
+                "ユーザー情報を含まない HTTP / HTTPS ページで利用できます。",
+            );
+            return 0;
+        };
+        let Some(path) = external_browser() else {
+            state.show_text_dialog(
+                c"外部ブラウザ",
+                "Chrome、Edge、Chromium または Firefox が標準のインストール先に見つかりません。",
+            );
+            return 0;
+        };
+        let message = format!(
+            "{} の通常ウィンドウに次の URL を渡します。\nプライベート閲覧中でも外部に履歴が残る場合があります。\nCookie や入力内容は引き継がれません。\n\n{}",
+            path.display(),
+            url
+        );
+        unsafe {
+            let dialog = super::modal::Dialog::new(state.window, c"外部ブラウザで開きますか？");
+            dialog.button(c"キャンセル", -6);
+            dialog.button(c"開く", -3);
+            dialog.default(-6);
+            let label = gtk_label_new(ctext(&message).as_ptr());
+            gtk_label_set_line_wrap(label, 1);
+            gtk_label_set_max_width_chars(label, 64);
+            gtk_box_pack_start(dialog.content, label, 1, 1, 12);
+            let response = dialog.run();
+            gtk_widget_destroy(dialog.widget);
+            if response != -3 {
+                return 0;
+            }
+        }
+        let mut command = std::process::Command::new(path);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("APPIMAGE").is_some() {
+            for variable in super::agent_ui::APPIMAGE_ENV {
+                command.env_remove(variable.to_str().expect("ASCII environment key"));
+            }
+        }
+        match command.arg(url.as_str()).spawn() {
+            Ok(mut child) => {
+                let _ = std::thread::Builder::new()
+                    .name("hayate-browser".into())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+            }
+            Err(error) => {
+                state.show_text_dialog(c"外部ブラウザを起動できません", &error.to_string())
+            }
+        }
+        0
+    });
+}
+
+#[test]
+fn external_page_only_accepts_web_urls_without_credentials() {
+    for address in [
+        "hayate:settings",
+        "file:///tmp/test",
+        "javascript:void(0)",
+        "https://user:pass@example.org/",
+        "--help",
+    ] {
+        assert!(external_page(address).is_none());
+    }
+    let url = "https://example.org/login?next=/home#form";
+    assert_eq!(external_page(url).unwrap().as_str(), url);
 }
 
 extern "C" fn menu_find(_item: *mut Widget, data: *mut c_void) {

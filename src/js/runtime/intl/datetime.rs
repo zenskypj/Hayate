@@ -639,7 +639,10 @@ fn weekday_name(data: &LocaleData, weekday: usize, width: Width) -> &'static str
     match width {
         Width::Long => data.weekdays_long[weekday],
         Width::Short => data.weekdays_short[weekday],
-        Width::Narrow => &data.weekdays_short[weekday][..data.weekdays_short[weekday].len().min(1)],
+        Width::Narrow => {
+            let short = data.weekdays_short[weekday];
+            &short[..short.ceil_char_boundary(1.min(short.len()))]
+        }
     }
 }
 

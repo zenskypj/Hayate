@@ -93,6 +93,30 @@ struct Entries {
     sequence: u64,
 }
 
+impl Entries {
+    fn trim_to(&mut self, limit: usize) {
+        while self.bytes > limit {
+            let oldest = self
+                .rows
+                .iter()
+                .flat_map(|(key, rows)| {
+                    rows.iter()
+                        .enumerate()
+                        .map(move |(index, row)| (key, index, row.used))
+                })
+                .min_by_key(|(_, _, used)| *used);
+            let Some((key, index, _)) = oldest else { break };
+            let key = key.clone();
+            let rows = self.rows.get_mut(&key).unwrap();
+            let removed = rows.remove(index).size;
+            if rows.is_empty() {
+                self.rows.remove(&key);
+            }
+            self.bytes -= removed;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct HttpCache(Mutex<Entries>);
 
@@ -176,6 +200,14 @@ fn freshness(headers: &HeaderMap) -> Duration {
 }
 
 impl HttpCache {
+    pub(super) fn trim_to(&self, limit: usize) {
+        let mut entries = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.trim_to(limit);
+    }
+
     pub(super) fn clear(&self) {
         *self
             .0
@@ -316,24 +348,7 @@ impl HttpCache {
         rows.retain(keep);
         rows.push(row);
         entries.bytes = entries.bytes - removed + size;
-        while entries.bytes > LIMIT {
-            let oldest = entries
-                .rows
-                .iter()
-                .flat_map(|(key, rows)| {
-                    rows.iter()
-                        .enumerate()
-                        .map(move |(index, row)| (key.clone(), index, row.used))
-                })
-                .min_by_key(|(_, _, used)| *used);
-            let Some((key, index, _)) = oldest else { break };
-            let rows = entries.rows.get_mut(&key).unwrap();
-            let removed = rows.remove(index).size;
-            if rows.is_empty() {
-                entries.rows.remove(&key);
-            }
-            entries.bytes -= removed;
-        }
+        entries.trim_to(LIMIT);
     }
 
     pub(super) fn revalidated(
@@ -394,6 +409,26 @@ mod tests {
         cache.store(&request(false, "ja"), 200, &headers, b"secret");
         assert!(matches!(cache.lookup(&request(false, "ja")), Lookup::Miss));
     }
+    #[test]
+    fn trimming_keeps_recent_variants_and_retained_responses() {
+        let cache = HttpCache::default();
+        let mut headers = HeaderMap::new();
+        headers.insert("cache-control", "max-age=60".parse().unwrap());
+        headers.insert("vary", "accept-language".parse().unwrap());
+        let older = request(false, "ja");
+        let newer = request(false, "en");
+        cache.store(&newer, 200, &headers, b"newer");
+        cache.store(&older, 200, &headers, b"older");
+        let Lookup::Fresh(retained) = cache.lookup(&older) else {
+            panic!("missing response")
+        };
+        assert!(matches!(cache.lookup(&newer), Lookup::Fresh(_)));
+        cache.trim_to(retained.size);
+        assert!(matches!(cache.lookup(&older), Lookup::Miss));
+        assert!(matches!(cache.lookup(&newer), Lookup::Fresh(_)));
+        assert_eq!(&*retained.body, b"older");
+    }
+
     #[test]
     fn permanent_redirects_preserve_status_vary_and_expiry() {
         let cache = HttpCache::default();

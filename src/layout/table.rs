@@ -62,13 +62,32 @@ impl<M: TextMeasurer> Engine<'_, M> {
         heads.extend(feet);
         heads.retain(|&row| self.style(row).display == Display::TableRow);
         heads.truncate(MAX_TRACKS);
-        let rows = heads
+        let mut rows = heads
             .into_iter()
             .map(|id| Row {
                 node: Some(id),
                 children: self.children(id),
             })
             .collect::<Vec<_>>();
+        // Direct cells need an anonymous row inside the table so they share
+        // its column widths and any remaining height.
+        if rows.is_empty() {
+            let mut cells = Vec::new();
+            anonymous_cell.retain(|&id| {
+                if self.style(id).display == Display::TableCell {
+                    cells.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+            if !cells.is_empty() {
+                rows.push(Row {
+                    node: None,
+                    children: cells,
+                });
+            }
+        }
         let mut table = Vec::new();
         let mut cursor = 0.0;
         self.table_captions(top_captions, space, &mut table, &mut cursor, depth);
@@ -136,7 +155,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         style: &ComputedStyle,
         depth: usize,
     ) -> super::Intrinsic {
-        let rows = self
+        let mut rows = self
             .children(id)
             .into_iter()
             .flat_map(|child| match self.style(child).display {
@@ -153,6 +172,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 children: self.children(row),
             })
             .collect::<Vec<_>>();
+        if rows.is_empty() {
+            let cells = self
+                .children(id)
+                .into_iter()
+                .filter(|&id| self.style(id).display == Display::TableCell)
+                .collect::<Vec<_>>();
+            if !cells.is_empty() {
+                rows.push(Row {
+                    node: None,
+                    children: cells,
+                });
+            }
+        }
         let (cells, columns) = self.table_cells(&rows);
         let hints = self.column_width_hints(id);
         let columns = columns.max(hints.len());
@@ -538,6 +570,17 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         depth + 1,
                     ) {
                         child = final_cell;
+                    }
+                }
+                let extra = (total - child.fragment.rect.height).max(0.0);
+                let shift = match computed.vertical_align {
+                    crate::css::VerticalAlign::Middle => extra / 2.0,
+                    crate::css::VerticalAlign::Bottom => extra,
+                    _ => 0.0,
+                };
+                if shift > 0.0 {
+                    for fragment in &mut child.fragment.children {
+                        fragment.rect.y += shift;
                     }
                 }
                 child.fragment.rect.height = total;

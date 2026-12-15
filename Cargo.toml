@@ -1,6 +1,6 @@
 [package]
 name = "hayate"
-version = "0.3.21"
+version = "0.3.25"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
@@ -32,6 +32,7 @@ prost = "=0.14.6"
 psl = "=2.1.270"
 regex = "=1.13.1"
 fancy-regex = { version = "=0.21.0", default-features = false, features = ["std", "unicode", "perf"] }
+flate2 = { version = "=1.1.11", default-features = false }
 ring = "=0.17.14"
 roxmltree = "=0.21.2"
 rusqlite = { version = "=0.41.0", features = ["bundled", "fallible_uint"] }
@@ -73,6 +74,9 @@ libloading = "=0.8.9"
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc = "=0.2.191"
 landlock = "=0.4.8"
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = "=0.8.0"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "=0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell"] }

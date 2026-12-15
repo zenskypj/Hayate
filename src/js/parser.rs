@@ -130,7 +130,7 @@ pub(super) struct ClassElement {
 
 #[derive(Clone, Debug)]
 pub(super) enum ClassElementValue {
-    Method(Function, Option<bool>),
+    Method(Arc<Function>, Option<bool>),
     Field(Option<Arc<Expr>>),
     StaticBlock(Arc<[Stmt]>),
 }
@@ -141,17 +141,17 @@ pub(super) enum Property {
     /// `__proto__: value` sets the prototype instead of defining a property.
     Proto(Expr),
     Spread,
-    Method(Function),
+    Method(Arc<Function>),
     Accessor {
         get: bool,
-        function: Function,
+        function: Arc<Function>,
     },
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum IterationTarget {
-    Binding(BindingKind, Declarator),
-    Assignment(Expr),
+    Binding(BindingKind, Box<Declarator>),
+    Assignment(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -164,15 +164,15 @@ pub(super) enum Stmt {
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
     DoWhile(Expr, Box<Stmt>),
-    Switch(Expr, Vec<(Option<Expr>, usize)>, Arc<[Stmt]>),
+    Switch(Box<Expr>, Vec<(Option<Expr>, usize)>, Arc<[Stmt]>),
     For {
         initializer: Option<Box<Stmt>>,
-        condition: Option<Expr>,
-        update: Option<Expr>,
+        condition: Option<Box<Expr>>,
+        update: Option<Box<Expr>>,
         body: Box<Stmt>,
     },
-    ForIn(IterationTarget, Expr, Box<Stmt>),
-    ForOf(IterationTarget, Expr, Box<Stmt>, bool),
+    ForIn(IterationTarget, Box<Expr>, Box<Stmt>),
+    ForOf(IterationTarget, Box<Expr>, Box<Stmt>, bool),
     Return(Option<Expr>),
     With(Expr, Box<Stmt>),
     Label(Vec<u32>, Box<Stmt>),
@@ -181,7 +181,7 @@ pub(super) enum Stmt {
     Throw(Expr),
     Try {
         body: Arc<[Stmt]>,
-        catch: Option<(Option<ParameterPattern>, Arc<[Stmt]>)>,
+        catch: Option<(Option<Box<ParameterPattern>>, Arc<[Stmt]>)>,
         finally: Option<Arc<[Stmt]>>,
     },
 }
@@ -740,7 +740,7 @@ impl<'a> Parser<'a> {
             }
             self.expect("}")?;
             self.validate_declarations(&body, true)?;
-            return Ok(Stmt::Switch(expression, cases, body.into()));
+            return Ok(Stmt::Switch(Box::new(expression), cases, body.into()));
         }
         if self.eat("for") {
             return self.for_statement(context);
@@ -826,7 +826,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(")")?;
-                    Some(name)
+                    Some(Box::new(name))
                 } else {
                     None
                 };
@@ -967,7 +967,7 @@ impl<'a> Parser<'a> {
                 }
                 return self.for_each_body(
                     context,
-                    IterationTarget::Binding(kind, declarations.pop().unwrap()),
+                    IterationTarget::Binding(kind, Box::new(declarations.pop().unwrap())),
                     iterate,
                     awaited,
                 );
@@ -986,7 +986,7 @@ impl<'a> Parser<'a> {
                 }
                 return self.for_each_body(
                     context,
-                    IterationTarget::Assignment(target),
+                    IterationTarget::Assignment(Box::new(target)),
                     iterate,
                     awaited,
                 );
@@ -1002,13 +1002,13 @@ impl<'a> Parser<'a> {
         let condition = if self.punct(";") {
             None
         } else {
-            Some(self.expression(1)?)
+            Some(Box::new(self.expression(1)?))
         };
         self.expect(";")?;
         let update = if self.punct(")") {
             None
         } else {
-            Some(self.expression(1)?)
+            Some(Box::new(self.expression(1)?))
         };
         self.expect(")")?;
         let body = self.iteration_body(context)?;
@@ -1041,7 +1041,7 @@ impl<'a> Parser<'a> {
         if awaited && !iterate {
             return Err(self.error("for await requires an of clause"));
         }
-        let input = self.expression(if iterate { 2 } else { 1 })?;
+        let input = Box::new(self.expression(if iterate { 2 } else { 1 })?);
         self.expect(")")?;
         let body = self.iteration_body(context)?;
         if let IterationTarget::Binding(BindingKind::Let | BindingKind::Const, declaration) =
@@ -1452,7 +1452,7 @@ impl<'a> Parser<'a> {
                 } else {
                     elements.push(ClassElement {
                         key,
-                        value: ClassElementValue::Method(function, accessor),
+                        value: ClassElementValue::Method(Arc::new(function), accessor),
                         is_static,
                     });
                 }
@@ -2410,7 +2410,7 @@ impl<'a> Parser<'a> {
                 let (body, strict) = self.method_body(kind, &parameters, rest.as_ref())?;
                 self.function_kind = parent_kind;
                 self.super_context = parent_super;
-                let function = Function {
+                let function = Arc::new(Function {
                     name: None,
                     offset: 0,
                     parameters,
@@ -2421,7 +2421,7 @@ impl<'a> Parser<'a> {
                     constructible: false,
                     needs_arguments: self.arguments_references != arguments_references,
                     kind,
-                };
+                });
                 match accessor {
                     Some(get) => Property::Accessor { get, function },
                     None => Property::Method(function),

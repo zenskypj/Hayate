@@ -50,6 +50,8 @@ pub(super) enum FormatMethod {
     DateFormat,
     DateResolvedOptions,
     DateFormatToParts,
+    RelativeConstructor,
+    RelativeFormat,
     ListConstructor,
     ListFormat,
     SupportedLocalesOf,
@@ -66,6 +68,7 @@ pub(super) enum DateDefaults {
 pub(super) enum Formatter {
     Number { compact: bool, percent: bool },
     Date(Box<datetime::Options>),
+    Relative { japanese: bool, auto: bool },
     List { conjunction: bool },
 }
 
@@ -128,6 +131,11 @@ impl Realm {
                 "DateTimeFormat",
                 FormatMethod::DateConstructor,
                 FormatMethod::DateFormat,
+            ),
+            (
+                "RelativeTimeFormat",
+                FormatMethod::RelativeConstructor,
+                FormatMethod::RelativeFormat,
             ),
             (
                 "ListFormat",
@@ -611,6 +619,32 @@ impl Realm {
                     DateDefaults::Date,
                 )?))
             }
+            FormatMethod::RelativeConstructor => {
+                let locales = self.requested_locales(args.first().unwrap_or(&Value::Undefined))?;
+                let locale = locales
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.web_preferences.preferred_language());
+                let mut auto = false;
+                if let Some(id) = options {
+                    let numeric = self.read_property(&Value::Object(id), &"numeric".into())?;
+                    if numeric != Value::Undefined {
+                        auto = match self.as_string(numeric)?.to_string_lossy().as_str() {
+                            "auto" => true,
+                            "always" => false,
+                            _ => {
+                                return Err(
+                                    Error::new(ErrorKind::Range, "Invalid numeric option").into()
+                                );
+                            }
+                        };
+                    }
+                }
+                Formatter::Relative {
+                    japanese: locale.split('-').next() == Some("ja"),
+                    auto,
+                }
+            }
             FormatMethod::ListConstructor => Formatter::List { conjunction: true },
             _ => return Err(Error::new(ErrorKind::Type, "Intl formatter requires new").into()),
         };
@@ -618,6 +652,7 @@ impl Realm {
         let format_method = match method {
             FormatMethod::NumberConstructor => FormatMethod::NumberFormat,
             FormatMethod::DateConstructor => FormatMethod::DateFormat,
+            FormatMethod::RelativeConstructor => return Ok(Value::Object(object)),
             FormatMethod::ListConstructor => FormatMethod::ListFormat,
             _ => unreachable!(),
         };
@@ -749,6 +784,14 @@ impl Realm {
                 }
                 self.array_values(values.into_iter())
             }
+            (FormatMethod::RelativeFormat, Formatter::Relative { japanese, auto }) => {
+                let number = self.as_number(args.first().cloned().unwrap_or(Value::Undefined))?;
+                let unit = self
+                    .as_string(args.get(1).cloned().unwrap_or(Value::Undefined))?
+                    .to_string_lossy();
+                let text = relative_time(number, &unit, *japanese, *auto)?;
+                Ok(Value::String(text.as_str().into()))
+            }
             (FormatMethod::ListFormat, Formatter::List { conjunction }) => {
                 let object = self.to_object(args.first().cloned().unwrap_or(Value::Undefined))?;
                 let length_value = self.read_property(&Value::Object(object), &"length".into())?;
@@ -802,4 +845,61 @@ fn invalid_locale() -> Error {
 
 fn locale_receiver() -> Error {
     Error::new(ErrorKind::Type, "Intl.Locale receiver required")
+}
+
+fn relative_time(value: f64, unit: &str, japanese: bool, auto: bool) -> Result<String, Error> {
+    if !value.is_finite() {
+        return Err(Error::new(ErrorKind::Range, "Non-finite relative time"));
+    }
+    let unit = unit.strip_suffix('s').unwrap_or(unit);
+    let (suffix, words, ja_words) = match unit {
+        "second" => ("秒", ["", "now", ""], ["", "今", ""]),
+        "minute" => ("分", ["", "this minute", ""], ["", "1 分以内", ""]),
+        "hour" => ("時間", ["", "this hour", ""], ["", "1 時間以内", ""]),
+        "day" => (
+            "日",
+            ["yesterday", "today", "tomorrow"],
+            ["昨日", "今日", "明日"],
+        ),
+        "week" => (
+            "週間",
+            ["last week", "this week", "next week"],
+            ["先週", "今週", "来週"],
+        ),
+        "month" => (
+            "か月",
+            ["last month", "this month", "next month"],
+            ["先月", "今月", "来月"],
+        ),
+        "quarter" => (
+            "四半期",
+            ["last quarter", "this quarter", "next quarter"],
+            ["前四半期", "今四半期", "翌四半期"],
+        ),
+        "year" => (
+            "年",
+            ["last year", "this year", "next year"],
+            ["昨年", "今年", "来年"],
+        ),
+        _ => return Err(Error::new(ErrorKind::Range, "Invalid relative time unit")),
+    };
+    if auto && value.abs() <= 1.0 && value.fract() == 0.0 {
+        let word = (if japanese { ja_words } else { words })[(value + 1.0) as usize];
+        if !word.is_empty() {
+            return Ok(word.to_owned());
+        }
+    }
+    let count = value.abs();
+    let past = value.is_sign_negative();
+    if japanese {
+        let direction = if past { "前" } else { "後" };
+        return Ok(format!("{count} {suffix}{direction}"));
+    }
+    let plural = if count == 1.0 { "" } else { "s" };
+    let time = format!("{count} {unit}{plural}");
+    Ok(if past {
+        format!("{time} ago")
+    } else {
+        format!("in {time}")
+    })
 }

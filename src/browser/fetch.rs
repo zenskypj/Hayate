@@ -442,7 +442,7 @@ fn exchange(
         let agent = network.agent(&url);
         if cors {
             cors::preflight(
-                agent,
+                &agent,
                 &url,
                 &origin,
                 &request,
@@ -523,8 +523,8 @@ fn exchange(
             value.response()
         } else {
             match request.body.clone() {
-                Some(body) => send(agent, builder.body(body), timeout),
-                None => send(agent, builder.body(()), timeout),
+                Some(body) => send(&agent, builder.body(body), timeout),
+                None => send(&agent, builder.body(()), timeout),
             }
             .map_err(|_| NETWORK_ERROR)?
         };

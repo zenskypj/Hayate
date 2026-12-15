@@ -210,7 +210,7 @@ impl Compiler<'_> {
                 if let Some(stmt) = initializer {
                     self.statement(stmt, depth)?;
                 }
-                self.loop_body(condition.as_ref(), update.as_ref(), body, depth)?;
+                self.loop_body(condition.as_deref(), update.as_deref(), body, depth)?;
             }
             Stmt::While(condition, body) => self.loop_body(Some(condition), None, body, depth)?,
             Stmt::Throw(value) => {
@@ -219,7 +219,12 @@ impl Compiler<'_> {
             }
             Stmt::ForIn(target, input, body) => {
                 let name = match target {
-                    IterationTarget::Assignment(Expr::Name(name)) => name,
+                    IterationTarget::Assignment(target) => {
+                        let Expr::Name(name) = target.as_ref() else {
+                            return None;
+                        };
+                        name
+                    }
                     IterationTarget::Binding(BindingKind::Var, decl) if decl.init.is_none() => {
                         let ParameterPattern::Name(name) = &decl.pattern else {
                             return None;

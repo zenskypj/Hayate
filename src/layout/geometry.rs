@@ -81,7 +81,9 @@ pub struct Fragment {
 
 #[derive(Clone, Debug)]
 pub enum FragmentKind {
-    Box(BoxPaint),
+    // Text runs and images share the fragment vector with boxes. Keep the
+    // larger box paint state out of those entries.
+    Box(Box<BoxPaint>),
     Text(TextPaint),
     Image(ImagePaint),
     TiledBackground(Arc<crate::resources::RasterImage>),
@@ -205,8 +207,8 @@ impl BoxPaint {
         widths: [f64; 4],
         ink: Color,
         clip: bool,
-    ) -> Self {
-        Self {
+    ) -> Box<Self> {
+        Box::new(Self {
             background,
             gradient: None,
             shadows: Vec::new(),
@@ -234,7 +236,7 @@ impl BoxPaint {
             isolate: false,
             background_bitmap: None,
             mask_image: None,
-        }
+        })
     }
 
     pub(crate) fn horizontal_bar(&self, rect: Rect) -> Option<(Rect, Rect)> {
@@ -749,7 +751,7 @@ impl LayoutPage {
                 && let FragmentKind::Box(paint) = &fragment.kind
                 && !paint.generated
             {
-                Some((rect, paint))
+                Some((rect, paint.as_ref()))
             } else {
                 None
             }

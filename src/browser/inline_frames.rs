@@ -24,13 +24,13 @@ const FRAME_NAVIGATION_TIMEOUT: Duration = Duration::from_secs(8);
 const FRAME_DOCUMENT_TIMEOUT: Duration = Duration::from_secs(20);
 const FRAME_LOAD_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn frame_load_timeout(parent: &Url, source: &Source, inert: bool) -> Duration {
-    // Script-created same-origin documents can load a dependency graph.
+fn frame_load_timeout(source: &Source, inert: bool) -> Duration {
+    // Script-created active documents can load a dependency graph.
     // Use the ordinary document deadline for that network work.
     // The caller's overall deadline and JS task budgets remain independent.
     if !inert
         && matches!(source, Source::Url(url)
-        if matches!(url.scheme(), "http" | "https") && url.origin() == parent.origin())
+        if matches!(url.scheme(), "http" | "https"))
     {
         FRAME_DOCUMENT_TIMEOUT
     } else {
@@ -405,7 +405,7 @@ impl Page {
             };
             let (source, network, inert) = (slot.source.clone(), slot.network.clone(), slot.inert);
             let timeout = if dynamic {
-                frame_load_timeout(&self.url, &source, inert)
+                frame_load_timeout(&source, inert)
             } else {
                 FRAME_LOAD_TIMEOUT
             };
@@ -757,6 +757,8 @@ impl Page {
             .pointer_click(target, input)
             .unwrap_or(false)
         {
+            // preventDefault cancels navigation, not changes made by the handler.
+            slot.network.refresh_assets(child, cancel);
             return Ok(Some(FrameNavigation::Stay));
         }
         let scripted = child
@@ -859,22 +861,13 @@ mod tests {
     }
 
     #[test]
-    fn active_same_origin_frame_loads_share_the_document_deadline() {
+    fn active_frame_loads_share_the_document_deadline() {
         let parent = Url::parse("https://example.org/page").unwrap();
         let local = Source::Url(parent.join("frame").unwrap());
         let remote = Source::Url(Url::parse("https://example.org:8443/frame").unwrap());
-        assert_eq!(
-            frame_load_timeout(&parent, &local, false),
-            FRAME_DOCUMENT_TIMEOUT
-        );
-        assert_eq!(
-            frame_load_timeout(&parent, &local, true),
-            FRAME_LOAD_TIMEOUT
-        );
-        assert_eq!(
-            frame_load_timeout(&parent, &remote, false),
-            FRAME_LOAD_TIMEOUT
-        );
+        assert_eq!(frame_load_timeout(&local, false), FRAME_DOCUMENT_TIMEOUT);
+        assert_eq!(frame_load_timeout(&local, true), FRAME_LOAD_TIMEOUT);
+        assert_eq!(frame_load_timeout(&remote, false), FRAME_DOCUMENT_TIMEOUT);
     }
 
     #[test]
@@ -1006,6 +999,52 @@ mod tests {
         let second = parent.document().element_by_id("second").unwrap();
         assert!(parent.inline_frames.slots[&first].pending);
         assert!(parent.inline_frames.slots[&second].page.is_some());
+    }
+
+    #[test]
+    fn cancelled_frame_click_still_loads_the_inserted_document() {
+        let mut parent = Page::internal(
+            Url::parse("https://example.org/host").unwrap(),
+            "<iframe id=frame src='https://example.net/widget'></iframe>".into(),
+        );
+        let network = Network::default();
+        refresh(&mut parent, &network);
+        install_child(
+            &mut parent,
+            "https://example.net/widget",
+            r#"
+            <button>Open</button><script>
+            document.querySelector("button").addEventListener("click", event => {
+                event.preventDefault();
+                let item = document.createElement("iframe");
+                item.srcdoc = "<p>Details</p>";
+                document.body.appendChild(item);
+            });
+            </script>"#,
+        );
+        let viewport = Viewport {
+            width: 400.0,
+            height: 300.0,
+        };
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let layout = parent.layout(viewport, &mut measure);
+        let (text, _) = layout
+            .fragments()
+            .find(|(_, f)| matches!(&f.kind, FragmentKind::Text(t) if t.text == "Open"))
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        parent
+            .activate_inline(
+                &layout,
+                (text.x + 2.0, text.y + 2.0),
+                PointerClick::default(),
+                &cancel,
+                &mut measure,
+            )
+            .unwrap();
+        assert!(parent.has_pending_embedded_loads());
+        parent.poll_embedded_tasks(&cancel);
+        assert_eq!(parent.frame_count(), 2);
     }
 
     #[test]

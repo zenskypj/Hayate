@@ -74,10 +74,10 @@ struct Registered {
 impl Registry {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         for symbol in &self.well_known {
-            mark.symbol(symbol.id);
+            mark.symbol(symbol.id());
         }
         for symbol in self.registered.borrow().by_key.values() {
-            mark.symbol(symbol.id);
+            mark.symbol(symbol.id());
         }
     }
 }
@@ -106,16 +106,13 @@ impl Default for Registry {
 
 fn fresh_symbol(description: Option<JsString>) -> Symbol {
     static NEXT: AtomicU64 = AtomicU64::new(WellKnown::ALL.len() as u64);
-    Symbol {
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
-        description,
-    }
+    Symbol::new(NEXT.fetch_add(1, Ordering::Relaxed), description)
 }
 
 impl Symbol {
     pub(super) fn descriptive_string(&self) -> JsString {
         let mut units = "Symbol(".encode_utf16().collect::<Vec<_>>();
-        if let Some(description) = &self.description {
+        if let Some(description) = self.description() {
             units.extend_from_slice(description.units());
         }
         units.push(u16::from(b')'));
@@ -144,10 +141,7 @@ impl Realm {
 
         for (well_known, name) in WellKnown::ALL {
             let id = well_known as u64;
-            let symbol = Symbol {
-                id,
-                description: Some(format!("Symbol.{name}").as_str().into()),
-            };
+            let symbol = Symbol::new(id, Some(format!("Symbol.{name}").as_str().into()));
             if self.symbols.well_known.len() == id as usize {
                 self.symbols.well_known.push(symbol.clone());
             }
@@ -268,9 +262,10 @@ impl Realm {
                     return Err(Error::new(ErrorKind::Type, "invalid Symbol receiver").into());
                 };
                 match method {
-                    Method::Description => {
-                        Ok(symbol.description.map_or(Value::Undefined, Value::String))
-                    }
+                    Method::Description => Ok(symbol
+                        .description()
+                        .cloned()
+                        .map_or(Value::Undefined, Value::String)),
                     Method::ToString => Ok(Value::String(symbol.descriptive_string())),
                     _ => Ok(Value::Symbol(symbol)),
                 }

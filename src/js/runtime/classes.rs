@@ -220,12 +220,11 @@ impl Realm {
                     let key = self.to_property_key(key)?;
                     let name = match &key {
                         PropertyKey::String(name) => name.to_string_lossy(),
-                        PropertyKey::Symbol(symbol) => symbol
-                            .description
-                            .as_ref()
-                            .map_or_else(String::new, |name| {
+                        PropertyKey::Symbol(symbol) => {
+                            symbol.description().map_or_else(String::new, |name| {
                                 format!("[{}]", name.to_string_lossy())
-                            }),
+                            })
+                        }
                     };
                     (ClassKey::Public(key), name)
                 }

@@ -212,6 +212,8 @@ struct Matrix {
 #[cfg_attr(windows, link(name = "libpangocairo-1.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     fn pango_cairo_font_map_get_default() -> *mut c_void;
+    #[cfg(target_os = "linux")]
+    fn pango_cairo_font_map_set_default(map: *mut c_void);
     fn pango_cairo_create_layout(context: *mut CairoContext) -> *mut PangoLayout;
     fn pango_cairo_show_layout(context: *mut CairoContext, layout: *mut PangoLayout);
     fn pango_cairo_layout_path(context: *mut CairoContext, layout: *mut PangoLayout);
@@ -783,6 +785,13 @@ thread_local! {
 pub(crate) fn refresh_ui_fonts() {
     FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     sync_font_map();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn release_thread_font_map() {
+    // SAFETY: NULL releases this thread's default font map. Pango preserves
+    // any live references and creates a new map when the thread needs one.
+    unsafe { pango_cairo_font_map_set_default(std::ptr::null_mut()) };
 }
 
 fn sync_font_map() {
@@ -2211,6 +2220,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                         | crate::css::ObjectFit::ScaleDown
                 );
                 // The Cairo surface is only a source. It is discarded after restoring the context.
+                let pixels = image.frame_pixels(context.1);
                 unsafe {
                     if clip {
                         cairo_save(cairo);
@@ -2225,7 +2235,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                     }
                     blit_source(
                         cairo,
-                        image.frame_pixels(context.1).as_ptr().cast_mut(),
+                        pixels.as_ptr().cast_mut(),
                         image.pixel_width as i32,
                         image.pixel_height as i32,
                         image.pixel_width as i32 * 4,
@@ -2276,9 +2286,10 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
         }
         FragmentKind::TiledBackground(image) => {
             if rect.width > 0.0 && rect.height > 0.0 && !outside_clip(cairo, rect) {
+                let pixels = image.frame_pixels(context.1);
                 unsafe {
                     let surface = cairo_image_surface_create_for_data(
-                        image.frame_pixels(context.1).as_ptr().cast_mut(),
+                        pixels.as_ptr().cast_mut(),
                         0,
                         image.pixel_width as i32,
                         image.pixel_height as i32,
@@ -2383,9 +2394,10 @@ fn with_image_pattern(
         x0: -dest.x * sx,
         y0: -dest.y * sy,
     };
+    let pixels = image.frame_pixels(time);
     unsafe {
         let surface = cairo_image_surface_create_for_data(
-            image.frame_pixels(time).as_ptr().cast_mut(),
+            pixels.as_ptr().cast_mut(),
             ARGB32,
             image.pixel_width as c_int,
             image.pixel_height as c_int,

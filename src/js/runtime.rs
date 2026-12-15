@@ -492,9 +492,14 @@ struct Object {
 impl Object {
     fn new(kind: ObjectKind) -> Self {
         let extensible = !matches!(kind, ObjectKind::RawJson(_));
+        let properties = if matches!(kind, ObjectKind::Array(_)) {
+            own_properties::OwnProperties::dense_array()
+        } else {
+            own_properties::OwnProperties::default()
+        };
         Self {
             kind,
-            properties: own_properties::OwnProperties::default(),
+            properties,
             descriptors: descriptors::Descriptors::default(),
             prototype: None,
             extensible,
@@ -1913,8 +1918,8 @@ impl Realm {
             } => self.loop_statement(
                 scope,
                 initializer.as_deref(),
-                condition.as_ref(),
-                update.as_ref(),
+                condition.as_deref(),
+                update.as_deref(),
                 body,
                 labels,
                 false,
@@ -1954,7 +1959,7 @@ impl Realm {
                     result = self.scoped_list(
                         scope,
                         handler,
-                        parameter.as_ref().map(|name| (name, error)),
+                        parameter.as_deref().map(|name| (name, error)),
                     );
                 }
                 if matches!(&result, Err(Fault::Error(error)) if error.kind == ErrorKind::Limit) {
@@ -2652,9 +2657,7 @@ impl Realm {
                 }
             })
             .fold(requested, u32::max);
-        object
-            .properties
-            .retain(|key, _| array_index(key.units()).is_none_or(|index| index < length));
+        object.properties.truncate_array(length);
         object
             .descriptors
             .retain(|key, _| array_index(key.units()).is_none_or(|index| index < length));
@@ -3060,8 +3063,7 @@ impl Realm {
                 let display_name = match &key {
                     PropertyKey::String(name) => name.to_string_lossy(),
                     PropertyKey::Symbol(symbol) => symbol
-                        .description
-                        .as_ref()
+                        .description()
                         .map_or_else(String::new, |name| format!("[{}]", name.to_string_lossy())),
                 };
                 let name = format!("{prefix}{display_name}");
@@ -4137,7 +4139,16 @@ impl Realm {
                 return self.construct_segmenter(Value::Object(id), arguments);
             }
             ObjectKind::Native(Native::IntlFormat(method)) => {
-                return self.construct_intl_format(*method, arguments);
+                let method = *method;
+                let value = self.construct_intl_format(method, arguments)?;
+                if matches!(method, intl::FormatMethod::RelativeConstructor)
+                    && let Value::Object(object) = value
+                    && let Value::Object(proto) =
+                        self.read_property(&Value::Object(id), &"prototype".into())?
+                {
+                    self.objects[object.0].prototype = Some(proto);
+                }
+                return Ok(value);
             }
             ObjectKind::Native(Native::Abort(
                 method @ (abort::Method::Controller | abort::Method::DomException),

@@ -511,7 +511,7 @@ properties! {
     "transition" => |_s: &ComputedStyle| "all 0s ease 0s".into(),
     "translate" => |_s: &ComputedStyle| "none".into(),
     "unicode-bidi" => |s: &ComputedStyle| s.unicode_bidi.as_css().into(),
-    "vertical-align" => |_s: &ComputedStyle| "baseline".into(),
+    "vertical-align" => |s: &ComputedStyle| s.vertical_align.as_css().into(),
     "view-timeline" => |_s: &ComputedStyle| "none".into(),
     "view-transition-name" => |_s: &ComputedStyle| "none".into(),
     "white-space-collapse" => |_s: &ComputedStyle| "collapse".into(),
