@@ -5610,3 +5610,34 @@ fn animation_playback_events_follow_promises_and_ignore_cancelled_timers() {
         page.evaluate("order.join(',')")
     );
 }
+
+#[test]
+fn form_boolean_properties_support_feature_detection_and_reflection() {
+    let mut page = ScriptPage::parse("<body>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"(() => {
+        for (const [key, tags] of Object.entries({
+            disabled: "button fieldset input optgroup option select textarea",
+            readOnly: "input textarea", required: "input select textarea",
+            multiple: "input select", noValidate: "form", formNoValidate: "button input"
+        })) {
+            for (const tag of tags.split(" ")) {
+                const el = document.createElement(tag);
+                if (!(key in el) || el[key] !== false) return false;
+                el.setAttribute(key, "false");
+                if (!el[key]) return false;
+                el[key] = false;
+                if (el.hasAttribute(key)) return false;
+                el[key] = true;
+                if (!el.hasAttribute(key)) return false;
+            }
+        }
+        return !("disabled" in document.createElement("div"))
+            && !("multiple" in document.createElement("button"))
+            && !("required" in document.createElement("form"));
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

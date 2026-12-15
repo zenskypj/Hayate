@@ -2272,6 +2272,26 @@ fn classic_javascript(media: Option<&str>) -> bool {
     )
 }
 
+const FORM_BOOLEAN_ATTRIBUTES: &[(&str, &[&str])] = &[
+    (
+        "disabled",
+        &[
+            "button", "fieldset", "input", "optgroup", "option", "select", "textarea",
+        ],
+    ),
+    ("required", &["input", "select", "textarea"]),
+    ("multiple", &["input", "select"]),
+    ("readOnly", &["input", "textarea"]),
+    ("noValidate", &["form"]),
+    ("formNoValidate", &["button", "input"]),
+];
+
+fn reflects_form_boolean(node: &crate::html::Node, name: &str) -> bool {
+    FORM_BOOLEAN_ATTRIBUTES
+        .iter()
+        .any(|(key, tags)| *key == name && tags.iter().any(|tag| forms::is_html(node, tag)))
+}
+
 impl Realm {
     fn print_profile(&mut self, label: &str) {
         if let Some(profile) = self.profile.as_mut()
@@ -3511,6 +3531,7 @@ impl Realm {
             let constructor = self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
+            self.dom_interface_tag(prototype, name);
             for tag in tags {
                 element_prototypes.insert(*tag, prototype);
             }
@@ -3537,6 +3558,7 @@ impl Realm {
             self.function_builtin("HTMLOptionElement", 0, Native::Dom(DomMethod::HtmlElement));
         self.link_constructor(constructor, option_prototype);
         self.define_global("HTMLOptionElement", constructor);
+        self.dom_interface_tag(option_prototype, "HTMLOptionElement");
         let factory = self.function_builtin("Option", 0, Native::Dom(DomMethod::OptionConstructor));
         self.objects[factory.0]
             .properties
@@ -3547,6 +3569,31 @@ impl Realm {
         );
         self.define_global("Option", factory);
         element_prototypes.insert("option", option_prototype);
+        // Frameworks choose property assignment or setAttribute with the
+        // "in" operator. For boolean attributes even the string "false"
+        // means present, so the prototype must expose the IDL setter.
+        for &(name, tags) in FORM_BOOLEAN_ATTRIBUTES {
+            for tag in tags {
+                let prototype = element_prototypes[tag];
+                let get = self.function_builtin(
+                    &format!("get {name}"),
+                    0,
+                    Native::TreeProperty(name, false),
+                );
+                let set = self.function_builtin(
+                    &format!("set {name}"),
+                    1,
+                    Native::TreeProperty(name, true),
+                );
+                self.define_accessor(
+                    prototype,
+                    name,
+                    Value::Object(get),
+                    Some(Value::Object(set)),
+                    true,
+                );
+            }
+        }
         let get = self.function_builtin("get size", 0, Native::InputSizeGet);
         let set = self.function_builtin("set size", 1, Native::InputSizeSet);
         self.objects[input_prototype.0].descriptors.insert(
@@ -3592,9 +3639,7 @@ impl Realm {
             (html_element_prototype, "HTMLElement"),
             (svg_element_prototype, "SVGElement"),
             (unknown_prototype, "HTMLUnknownElement"),
-            (input_prototype, "HTMLInputElement"),
             (image_prototype, "HTMLImageElement"),
-            (iframe_prototype, "HTMLIFrameElement"),
             (dialog_prototype, "HTMLDialogElement"),
             (script_prototype, "HTMLScriptElement"),
             (window_prototype, "Window"),
@@ -4336,9 +4381,7 @@ impl Realm {
             }
             "className" if element => Value::String(entry.attribute("class").unwrap_or("").into()),
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if ["input", "select", "textarea", "button", "form"]
-                    .iter()
-                    .any(|tag| forms::is_html(entry, tag)) =>
+                if reflects_form_boolean(entry, &name) =>
             {
                 Value::Boolean(entry.attribute(&name.to_ascii_lowercase()).is_some())
             }
@@ -5637,11 +5680,7 @@ impl Realm {
                 }
             }
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if ["input", "select", "textarea", "button", "form"]
-                    .iter()
-                    .any(|tag| {
-                        forms::is_html(self.dom.as_ref().unwrap().document.node(node), tag)
-                    }) =>
+                if reflects_form_boolean(self.dom.as_ref().unwrap().document.node(node), &name) =>
             {
                 self.set_dom_attribute(
                     node,
