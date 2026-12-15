@@ -364,6 +364,7 @@ impl Load<'_> {
             };
             if data.len() <= remaining
                 && let Some(file) = FontFile::new(face.face.clone(), &data)
+                && file.bytes <= remaining
             {
                 return Some(file);
             }

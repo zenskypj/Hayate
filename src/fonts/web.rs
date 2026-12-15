@@ -3,7 +3,7 @@
 //! object until they stop using it, including the temporary font files.
 use std::{
     collections::HashMap,
-    ffi::{CStr, CString, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void},
     io::Write,
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -22,6 +22,74 @@ pub(crate) struct FontFace {
     pub ranges: Vec<(u32, u32)>,
 }
 
+#[cfg_attr(
+    not(windows),
+    link(name = "libfreetype.so.6", kind = "dylib", modifiers = "+verbatim")
+)]
+#[cfg_attr(windows, link(name = "libfreetype-6", kind = "raw-dylib"))]
+unsafe extern "C" {
+    fn FT_Init_FreeType(library: *mut *mut c_void) -> c_int;
+    fn FT_Done_FreeType(library: *mut c_void) -> c_int;
+    fn FT_New_Memory_Face(
+        library: *mut c_void,
+        bytes: *const u8,
+        size: c_long,
+        index: c_long,
+        face: *mut *mut c_void,
+    ) -> c_int;
+    fn FT_Load_Sfnt_Table(
+        face: *mut c_void,
+        tag: c_ulong,
+        offset: c_long,
+        buffer: *mut u8,
+        length: *mut c_ulong,
+    ) -> c_int;
+}
+
+// Fontconfig can read compressed fonts even when HarfBuzz cannot shape
+// their glyphs. Give both consumers the same standalone sfnt stream.
+fn unpack_web_font(data: &[u8]) -> Option<Vec<u8>> {
+    let mut library = std::ptr::null_mut();
+    // SAFETY: data stays alive until the private library (including its
+    // face) is destroyed. Tag zero reads the entire decoded font, first
+    // querying its size and then copying at most that many bytes.
+    unsafe {
+        if FT_Init_FreeType(&mut library) != 0 {
+            return None;
+        }
+        let result = (|| {
+            let mut face = std::ptr::null_mut();
+            if FT_New_Memory_Face(
+                library,
+                data.as_ptr(),
+                data.len().try_into().ok()?,
+                0,
+                &mut face,
+            ) != 0
+            {
+                return None;
+            }
+            let mut size = 0;
+            if FT_Load_Sfnt_Table(face, 0, 0, std::ptr::null_mut(), &mut size) != 0
+                || !(12..=FONT_LIMIT as c_ulong).contains(&size)
+            {
+                return None;
+            }
+            let mut bytes = vec![0; size as usize];
+            if FT_Load_Sfnt_Table(face, 0, 0, bytes.as_mut_ptr(), &mut size) != 0
+                || size as usize != bytes.len()
+                || !matches!(&bytes[..4], b"OTTO" | b"\x00\x01\x00\x00")
+                || !supported_data(&bytes)
+            {
+                return None;
+            }
+            Some(bytes)
+        })();
+        FT_Done_FreeType(library);
+        result
+    }
+}
+
 pub(crate) struct FontFile {
     pub face: FontFace,
     file: tempfile::NamedTempFile,
@@ -32,10 +100,14 @@ impl FontFile {
         if !supported_data(data) {
             return None;
         }
-        // Pango/HarfBuzz uses the extension to recognize compressed web fonts.
+        let decoded;
+        let data = if matches!(&data[..4], b"wOFF" | b"wOF2") {
+            decoded = unpack_web_font(data)?;
+            decoded.as_slice()
+        } else {
+            data
+        };
         let suffix = match &data[..4] {
-            b"wOFF" => ".woff",
-            b"wOF2" => ".woff2",
             b"OTTO" => ".otf",
             _ => ".ttf",
         };
@@ -348,6 +420,24 @@ mod tests {
         woff[16..20].copy_from_slice(&((FONT_LIMIT as u32) + 1).to_be_bytes());
         assert!(!supported_data(&woff));
     }
+    #[test]
+    fn compressed_icon_font_is_registered_as_sfnt() {
+        // Synthetic two-glyph font with a triangle at U+EB4D.
+        let data = data_url::DataUrl::process("data:font/woff2;base64,d09GMgABAAAAAAEwAAoAAAAAAogAAADoAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAoYNgE2AiQDBgsGAAQgBXIHLxvqAQAuDsxTnw41FoajuJE1vgs1xPPPH+q57/10bSqFgh1LK7IWiMRa88nlqNuOoRiqIT9FMZSHMQ7j4WryeEEmFU5+HTXp5PhCqQQALUzjgDgJgjTACHMbwyF4BCkaL6iruh6yiUG0A66Fv+SwuikoNA604MAwxTCEv4tF1XUwFwAFBoLGEmAA0uvvr/4H8kAQ5pZ7n/5Xur/hyy7PODWrT7QCoaeLqAfurGYCAMh0kaC0gAIAwHAlIDYRUJZtahmr4tBBb2XL0WYq6Iyi8DjqE3bA9Sw3WgqFBDagT0IbwhWplXMbLQoAAA==")
+            .unwrap().decode_to_vec().unwrap().0;
+        let face = FontFace {
+            family: "Triangle".into(),
+            weight: (400.0, 400.0),
+            italic: false,
+            ranges: vec![],
+        };
+        let file = FontFile::new(face, &data).unwrap();
+        let sfnt = std::fs::read(file.file.path()).unwrap();
+        assert_eq!(&sfnt[..4], b"\x00\x01\x00\x00");
+        assert_eq!(file.bytes, sfnt.len());
+        assert!(file.bytes > data.len());
+    }
+
     #[test]
     fn font_contexts_are_isolated_and_expire_with_the_document() {
         let path = super::super::bundled_font("NotoSansJP-Regular.otf").unwrap();
