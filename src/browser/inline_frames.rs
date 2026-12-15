@@ -565,16 +565,21 @@ impl Page {
             let (images_changed, images_finished, painted) = page.poll_images();
             let mut child_changed =
                 page.scripts().take_parent_activity() | page.scripts().poll_fetch();
+            let revision = page.scripts().visual_revision();
             let batch_start = Instant::now();
             for _ in 0..8 {
                 if crate::js::input::pending() || !page.scripts().poll_timer() {
                     break;
                 }
-                child_changed = true;
                 if batch_start.elapsed() >= Duration::from_millis(16) {
                     break;
                 }
             }
+            // A timer can run without invalidating layout or resources.
+            // Keep navigation and frame messages independently scheduled.
+            child_changed |= page.scripts().visual_revision() != revision
+                || page.scripts().needs_script_resources()
+                || page.has_history_changes();
             if child_changed {
                 page.sync_script_url();
                 slot.network.refresh_assets(page, cancel);
@@ -874,6 +879,36 @@ mod tests {
         let mut child = Page::internal(url.clone(), html.into());
         child.scripts().attach_frame_window(frame, &url, false);
         parent.install_frame_page(id, Some(child));
+    }
+
+    #[test]
+    fn frame_timer_only_repaints_after_a_visible_change() {
+        let mut parent = Page::internal(
+            Url::parse("https://example.org/host").unwrap(),
+            "<iframe id=frame src='/child'></iframe>".into(),
+        );
+        refresh(&mut parent, &Network::default());
+        install_child(&mut parent, "https://example.org/child", "<p>start</p>");
+        let id = parent.document().element_by_id("frame").unwrap();
+        let child = parent.inline_frames.slots[&id].page.clone().unwrap();
+        let cancel = AtomicBool::new(false);
+        parent.poll_embedded_tasks(&cancel);
+        child
+            .borrow_mut()
+            .scripts()
+            .evaluate("var ticks=0; setTimeout(()=>ticks++,0)")
+            .unwrap();
+        assert!(!parent.poll_embedded_tasks(&cancel));
+        assert_eq!(
+            child.borrow_mut().scripts().evaluate("ticks").unwrap(),
+            crate::js::Value::Number(1.0)
+        );
+        child
+            .borrow_mut()
+            .scripts()
+            .evaluate("setTimeout(()=>document.querySelector('p').textContent='done',0)")
+            .unwrap();
+        assert!(parent.poll_embedded_tasks(&cancel));
     }
 
     #[test]
