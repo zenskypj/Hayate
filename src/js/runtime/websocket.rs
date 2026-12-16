@@ -208,6 +208,7 @@ impl Realm {
                 .properties
                 .insert(name.into(), Value::Null);
         }
+        self.websocket_tasks.push(socket);
         Ok(Value::Object(socket))
     }
 
@@ -341,24 +342,16 @@ impl Realm {
     }
 
     pub(super) fn has_pending_websockets(&self) -> bool {
-        self.objects.iter().any(|object| match &object.kind {
-            ObjectKind::WebSocket(socket) => {
-                socket.events.is_some() && socket.ready_state != CLOSED
-            }
-            _ => false,
+        self.websocket_tasks.iter().any(|id| {
+            matches!(&self.objects[id.0].kind, ObjectKind::WebSocket(socket)
+                if socket.events.is_some() && socket.ready_state != CLOSED)
         })
     }
 
     /// Drains worker events; called from the fetch pump.
     pub(super) fn poll_websockets(&mut self) -> (bool, Vec<Error>) {
-        let sockets = self
-            .objects
-            .iter()
-            .enumerate()
-            .filter_map(|(index, object)| {
-                matches!(object.kind, ObjectKind::WebSocket(_)).then_some(ObjectId::new(index))
-            })
-            .collect::<Vec<_>>();
+        // A callback can open a new socket. Poll those on the next turn.
+        let sockets = self.websocket_tasks.clone();
         let mut changed = false;
         let mut errors = Vec::new();
         for id in sockets {
@@ -390,6 +383,10 @@ impl Realm {
             }
             self.gc_release(root);
         }
+        self.websocket_tasks.retain(|id| {
+            matches!(&self.objects[id.0].kind, ObjectKind::WebSocket(socket)
+                if socket.events.is_some() && socket.ready_state != CLOSED)
+        });
         (changed, errors)
     }
 

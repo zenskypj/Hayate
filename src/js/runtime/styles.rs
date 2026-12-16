@@ -5,8 +5,8 @@ use super::{
 use crate::{
     css::{
         BoxSizing, Cascade, ComputedStyle, Declaration, Display, PseudoElement, STYLE_NAMES,
-        USER_AGENT_CSS, css_px, parse_inline_declaration, parse_inline_declarations,
-        serialize_components, serialize_declarations,
+        css_px, parse_inline_declaration, parse_inline_declarations, serialize_components,
+        serialize_declarations,
     },
     html::{Document, NodeId},
     raster::RasterMeasurer,
@@ -16,6 +16,7 @@ use crate::{
 pub(super) enum Method {
     Computed,
     Style,
+    SetStyle,
     Get,
     Item,
     Priority,
@@ -64,24 +65,14 @@ impl Realm {
     }
 
     pub(super) fn install_style_property(&mut self, element: ObjectId) {
-        let getter = self.builtin(ObjectKind::Native(Native::CssStyle(Method::Style)));
-        let function = &mut self.objects[getter.0];
-        function
-            .properties
-            .insert("name".into(), Value::String("get style".into()));
-        function
-            .properties
-            .insert("length".into(), Value::Number(0.0));
-        for property in ["name", "length"] {
-            function
-                .descriptors
-                .insert(property.into(), Attributes::data(false, false, true));
-        }
-        let object = &mut self.objects[element.0];
-        object.properties.insert("style".into(), Value::Undefined);
-        object.descriptors.insert(
-            "style".into(),
-            Attributes::accessor(Value::Object(getter), Value::Undefined),
+        let get = self.function_builtin("get style", 0, Native::CssStyle(Method::Style));
+        let set = self.function_builtin("set style", 1, Native::CssStyle(Method::SetStyle));
+        self.define_accessor(
+            element,
+            "style",
+            Value::Object(get),
+            Some(Value::Object(set)),
+            true,
         );
     }
 
@@ -143,7 +134,7 @@ impl Realm {
                 let value = self.remove_inline_property(node, &name);
                 Ok(Value::String(value.as_str().into()))
             }
-            Method::Computed | Method::Style => unreachable!(),
+            Method::Computed | Method::Style | Method::SetStyle => unreachable!(),
         }
     }
 
@@ -269,7 +260,7 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let arg = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
-        if matches!(method, Method::Style) {
+        if matches!(method, Method::Style | Method::SetStyle) {
             let Value::Object(element) = &receiver else {
                 return Err(type_error("Invalid style declaration receiver").into());
             };
@@ -286,6 +277,12 @@ impl Realm {
                 .is_none()
             {
                 return Err(type_error("Invalid style declaration receiver").into());
+            }
+            if matches!(method, Method::SetStyle) {
+                // CSSOM forwards assignment to cssText on the live declaration.
+                self.inline_style_assign(node, &"cssText".into(), arg(0))?;
+                self.run_custom_element_reactions()?;
+                return Ok(Value::Undefined);
             }
             if let Some(id) = self.dom.as_ref().unwrap().style_declarations.get(&node) {
                 return Ok(Value::Object(*id));
@@ -371,7 +368,7 @@ impl Realm {
                 Ok(Value::String("".into()))
             }
             Method::Set | Method::Remove => Err(self.readonly_style_error()),
-            Method::Computed | Method::Style => unreachable!(),
+            Method::Computed | Method::Style | Method::SetStyle => unreachable!(),
         }
     }
 
@@ -597,19 +594,17 @@ impl Realm {
                         .node_count()
                         .saturating_mul(2),
                 )?;
-                let dom = self.dom.as_ref().unwrap();
-                let mut cascade = Cascade::for_viewport_with_styles(
-                    &dom.document,
-                    dom.viewport,
-                    &dom.css_resources,
-                );
+                let dom = self.dom.as_mut().unwrap();
+                let cascade =
+                    dom.computed_cascade
+                        .prepare(&dom.document, dom.viewport, &dom.css_resources);
                 // Sample animations once per script task. A DOM mutation still
                 // invalidates the entire snapshot, including container sizes.
                 if let Some(start) = dom.animation_start {
                     cascade.animation_time = Some(start.elapsed().as_secs_f64());
                     cascade.transitions = Some(std::rc::Rc::clone(&dom.css_transitions));
                 }
-                cascade.add_user_agent_css(USER_AGENT_CSS);
+                let mut measured_layout = None;
                 if cascade.has_container_queries {
                     let key = (dom.document.revision, dom.forms.revision, dom.viewport);
                     let mut cached = dom.query_containers.borrow_mut();
@@ -618,18 +613,24 @@ impl Realm {
                     {
                         cascade.containers.clone_from(containers);
                     } else {
-                        let mut measure = RasterMeasurer::new()
-                            .map_err(|error| Error::new(ErrorKind::Type, error.to_string()))?;
-                        crate::layout::layout_with_cascade(
+                        // Container queries need used sizes. Keep text metrics across
+                        // tasks and reuse the same layout for subsequent geometry reads.
+                        if dom.style_text.is_none() {
+                            dom.style_text =
+                                Some(Box::new(RasterMeasurer::new().map_err(|error| {
+                                    Error::new(ErrorKind::Type, error.to_string())
+                                })?));
+                        }
+                        measured_layout = Some(crate::layout::layout_with_cascade(
                             &dom.document,
                             &dom.css_resources,
                             &dom.forms,
                             dom.viewport,
-                            &mut measure,
-                            &mut cascade,
+                            dom.style_text.as_deref_mut().unwrap(),
+                            cascade,
                             false,
                             false,
-                        );
+                        ));
                         *cached = Some((key, cascade.containers.clone()));
                     }
                 }
@@ -637,7 +638,6 @@ impl Realm {
                     revision,
                     forms: forms_revision,
                     viewport,
-                    cascade,
                     shadow: crate::css::ShadowStyles::new(
                         &dom.document,
                         dom.viewport,
@@ -645,6 +645,9 @@ impl Realm {
                     ),
                     styles: std::collections::HashMap::new(),
                 });
+                if let Some(layout) = measured_layout {
+                    self.remember_layout_geometry(&layout, viewport);
+                }
             }
             let result = {
                 let dom = self.dom.as_ref().unwrap();
@@ -654,7 +657,7 @@ impl Realm {
                     return Ok(None);
                 };
                 let result = style_for_chain(
-                    &snapshot.cascade,
+                    dom.computed_cascade.current(),
                     snapshot.shadow.as_ref(),
                     &dom.document,
                     &dom.forms,
@@ -680,7 +683,6 @@ pub(super) struct Snapshot {
     pub(super) revision: u64,
     pub(super) forms: u64,
     pub(super) viewport: crate::css::Viewport,
-    pub(super) cascade: Cascade,
     shadow: Option<crate::css::ShadowStyles>,
     pub(super) styles:
         std::collections::HashMap<(NodeId, Option<PseudoElement>), std::rc::Rc<ComputedStyle>>,

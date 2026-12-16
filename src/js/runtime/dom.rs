@@ -49,7 +49,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DomMethod {
     LiveCursor,
     SplitText,
@@ -267,8 +267,41 @@ impl DomMethod {
             Self::GetAnimations => "getAnimations",
         }
     }
-    fn on_prototype(self, kind: &NodeKind, active: bool) -> bool {
-        let common = matches!(
+    const ELEMENT_METHODS: &'static [Self] = &[
+        DomMethod::GetAttribute,
+        DomMethod::HasAttribute,
+        DomMethod::SetAttribute,
+        DomMethod::RemoveAttribute,
+        DomMethod::GetAttributeNs,
+        DomMethod::HasAttributeNs,
+        DomMethod::SetAttributeNs,
+        DomMethod::RemoveAttributeNs,
+        DomMethod::RemoveAttributeNode,
+        DomMethod::SetAttributeNodeNs,
+        DomMethod::GetAttributeNames,
+        DomMethod::ToggleAttribute,
+        DomMethod::InsertAdjacentHtml,
+        DomMethod::InsertAdjacentText,
+        DomMethod::InsertAdjacentElement,
+        DomMethod::AttachShadow,
+        DomMethod::Append,
+        DomMethod::Prepend,
+        DomMethod::ReplaceChildren,
+        DomMethod::MoveBefore,
+        DomMethod::Before,
+        DomMethod::After,
+        DomMethod::ReplaceWith,
+        DomMethod::Remove,
+        DomMethod::QuerySelector,
+        DomMethod::QuerySelectorAll,
+        DomMethod::Matches,
+        DomMethod::Closest,
+        DomMethod::GetElementsByTagName,
+        DomMethod::GetElementsByClassName,
+    ];
+
+    fn on_node_prototype(self) -> bool {
+        matches!(
             self,
             Self::InsertBefore
                 | Self::AppendChild
@@ -289,7 +322,11 @@ impl DomMethod {
                 | Self::InsertData
                 | Self::DeleteData
                 | Self::ReplaceData
-        );
+        )
+    }
+
+    fn on_prototype(self, kind: &NodeKind, active: bool) -> bool {
+        let common = self.on_node_prototype();
         match kind {
             NodeKind::Document => {
                 !common
@@ -559,7 +596,12 @@ pub(super) struct DomState {
     webgl_contexts: HashMap<NodeId, ObjectId>,
     geometry: Option<geometry::Geometry>,
     measurement: Option<Box<geometry::Measurement>>,
+    // Keep rule indices across paints. LayoutCascade rechecks sheet inputs
+    // and drops node-specific caches before each layout.
+    paint_sheets: std::cell::RefCell<Box<crate::css::LayoutCascade>>,
     scroll: scroll::ScrollState,
+    pub(super) computed_cascade: Box<crate::css::LayoutCascade>,
+    pub(super) style_text: Option<Box<crate::raster::RasterMeasurer>>,
     pub(super) style_snapshot: std::cell::RefCell<Option<super::styles::Snapshot>>,
     resize_interfaces: resize_observer::Interfaces,
     resize_observers: indexmap::IndexSet<ObjectId>,
@@ -1116,6 +1158,8 @@ impl ScriptPage {
         let mut realm = Realm::new_web(limits);
         realm.install_dom(crate::browser::USER_AGENT, Default::default());
         realm.install_timers();
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        realm.install_mse();
         realm.install_storage(Some(storage));
         let state = realm.dom.as_mut().unwrap();
         state.document = document;
@@ -1150,6 +1194,8 @@ impl ScriptPage {
         realm.site_permissions.enabled = loader.site_permissions();
         realm.site_permissions.blocked = loader.blocked_site_permissions();
         realm.install_timers();
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        realm.install_mse();
         if let Some((fetch, _)) = &web {
             if let Some(timing) = loader.navigation_timing() {
                 realm.start_navigation_timing(fetch.document_url(), timing);
@@ -1561,6 +1607,29 @@ impl ScriptPage {
         true
     }
 
+    /// Run due tasks up to the host's turn budget, reporting whether the
+    /// document or its external resources need refreshing before paint.
+    pub fn poll_timer_batch(&mut self, started: std::time::Instant, input_waiting: bool) -> bool {
+        use std::time::Duration;
+        let revision = self.visual_revision();
+        // Drain short tasks together. Check input between tasks even if
+        // the frame still has time left.
+        for index in 0..16 {
+            // Resource polling can consume the whole batch allowance on large
+            // pages. Always give a due timer one turn unless new input arrived.
+            let reserved = index == 0 && (input_waiting || !crate::js::input::pending());
+            if crate::js::input::cancelled()
+                || (!reserved
+                    && (crate::js::input::pending()
+                        || started.elapsed() >= Duration::from_millis(12)))
+                || !self.poll_timer()
+            {
+                break;
+            }
+        }
+        self.visual_revision() != revision || self.needs_script_resources()
+    }
+
     pub fn poll_timer(&mut self) -> bool {
         let window_changed = self.realm.poll_window_task();
         let scroll_changed = self.realm.poll_scroll_event();
@@ -1628,8 +1697,18 @@ impl ScriptPage {
         let resources = self.realm.dom.as_ref().unwrap().css_resources.clone();
         let (layout, _) =
             self.layout_with_resize_observers(viewport, &resources, measure, 1.0, false);
-        self.sample_intersections(&layout, viewport, 0.0);
+        self.sample_viewport_intersections(&layout, viewport);
         layout
+    }
+
+    pub(crate) fn sample_viewport_intersections(
+        &mut self,
+        layout: &crate::layout::LayoutPage,
+        viewport: Viewport,
+    ) {
+        let scroll =
+            self.realm.window_scroll[1].min((layout.container.height - viewport.height).max(0.0));
+        self.sample_intersections(layout, viewport, scroll);
     }
 
     pub(crate) fn sample_intersections(
@@ -1774,6 +1853,7 @@ impl ScriptPage {
             measure,
             script_failed,
             transparent_canvas,
+            &mut dom.paint_sheets.borrow_mut(),
             dom.animation_start
                 .map(|start| start.elapsed().as_secs_f64()),
             Some(std::rc::Rc::clone(&dom.css_transitions)),
@@ -3083,6 +3163,74 @@ impl Realm {
         self.define_global("ShadowRoot", shadow_constructor);
         let element_prototype = self.builtin(ObjectKind::Ordinary);
         let html_element_prototype = self.builtin(ObjectKind::Ordinary);
+        // Polyfills copy the original descriptors before patching prototypes.
+        // The saved accessors must keep using the underlying DOM after a patch.
+        for (prototype, names) in [
+            (
+                node_prototype,
+                &[
+                    "nodeType",
+                    "nodeName",
+                    "ownerDocument",
+                    "parentNode",
+                    "parentElement",
+                    "lastChild",
+                    "nextSibling",
+                    "previousSibling",
+                    "childNodes",
+                    "textContent",
+                    "isConnected",
+                ][..],
+            ),
+            (
+                element_prototype,
+                &[
+                    "previousElementSibling",
+                    "nextElementSibling",
+                    "className",
+                    "innerHTML",
+                    "shadowRoot",
+                ][..],
+            ),
+            (shadow_prototype, &["innerHTML"][..]),
+            (html_element_prototype, &["innerText"][..]),
+        ]
+        .into_iter()
+        .chain(
+            [element_prototype, document_prototype, fragment_prototype]
+                .into_iter()
+                .map(|p| {
+                    (
+                        p,
+                        &[
+                            "firstElementChild",
+                            "lastElementChild",
+                            "children",
+                            "childElementCount",
+                        ][..],
+                    )
+                }),
+        ) {
+            for &name in names {
+                let getter = self.function_builtin(
+                    &format!("get {name}"),
+                    0,
+                    Native::TreeProperty(name, false),
+                );
+                let setter = matches!(
+                    name,
+                    "className" | "innerHTML" | "textContent" | "innerText"
+                )
+                .then(|| {
+                    Value::Object(self.function_builtin(
+                        &format!("set {name}"),
+                        1,
+                        Native::TreeProperty(name, true),
+                    ))
+                });
+                self.define_accessor(prototype, name, Value::Object(getter), setter, true);
+            }
+        }
         let svg_element_prototype = self.builtin(ObjectKind::Ordinary);
         let input_prototype = self.builtin(ObjectKind::Ordinary);
         let iframe_prototype = self.builtin(ObjectKind::Ordinary);
@@ -3133,38 +3281,7 @@ impl Realm {
             };
             self.install_builtin_method(node_list_prototype, name, method);
         }
-        for method in [
-            DomMethod::GetAttribute,
-            DomMethod::HasAttribute,
-            DomMethod::SetAttribute,
-            DomMethod::RemoveAttribute,
-            DomMethod::GetAttributeNs,
-            DomMethod::HasAttributeNs,
-            DomMethod::SetAttributeNs,
-            DomMethod::RemoveAttributeNs,
-            DomMethod::RemoveAttributeNode,
-            DomMethod::SetAttributeNodeNs,
-            DomMethod::GetAttributeNames,
-            DomMethod::ToggleAttribute,
-            DomMethod::InsertAdjacentHtml,
-            DomMethod::InsertAdjacentText,
-            DomMethod::InsertAdjacentElement,
-            DomMethod::AttachShadow,
-            DomMethod::Append,
-            DomMethod::Prepend,
-            DomMethod::ReplaceChildren,
-            DomMethod::MoveBefore,
-            DomMethod::Before,
-            DomMethod::After,
-            DomMethod::ReplaceWith,
-            DomMethod::Remove,
-            DomMethod::QuerySelector,
-            DomMethod::QuerySelectorAll,
-            DomMethod::Matches,
-            DomMethod::Closest,
-            DomMethod::GetElementsByTagName,
-            DomMethod::GetElementsByClassName,
-        ] {
+        for &method in DomMethod::ELEMENT_METHODS {
             let name = method.name();
             self.install_builtin_method(element_prototype, name, methods[name].1);
         }
@@ -3301,6 +3418,26 @@ impl Realm {
             self.link_constructor(constructor, prototype);
             self.define_global(name, constructor);
             self.dom_interface_tag(prototype, name);
+            if matches!(*name, "HTMLAnchorElement" | "HTMLAreaElement") {
+                for field in [
+                    "protocol", "username", "password", "host", "hostname", "port", "pathname",
+                    "search", "hash", "origin",
+                ] {
+                    let get = self.function_builtin(
+                        &format!("get {field}"),
+                        0,
+                        Native::Hyperlink(field, false),
+                    );
+                    let set = (field != "origin").then(|| {
+                        Value::Object(self.function_builtin(
+                            &format!("set {field}"),
+                            1,
+                            Native::Hyperlink(field, true),
+                        ))
+                    });
+                    self.define_accessor(prototype, field, Value::Object(get), set, true);
+                }
+            }
             for tag in *tags {
                 element_prototypes.insert(*tag, prototype);
             }
@@ -3663,7 +3800,10 @@ impl Realm {
             webgl_contexts: HashMap::new(),
             geometry: None,
             measurement: None,
+            paint_sheets: Default::default(),
             scroll: Default::default(),
+            computed_cascade: Default::default(),
+            style_text: None,
             style_snapshot: std::cell::RefCell::new(None),
             resize_interfaces,
             resize_observers: Default::default(),
@@ -4037,6 +4177,7 @@ impl Realm {
             )
         {
             self.reset_file_video(node);
+            self.attach_mse(node, value.as_deref());
         }
         let dom = self.dom.as_mut().unwrap();
         if name == "type" && forms::is_html(dom.document.node(node), "input") {
@@ -4075,19 +4216,156 @@ impl Realm {
         node: NodeId,
         property: &JsString,
     ) -> RuntimeResult<Value> {
-        let name = property.to_string_lossy();
-        let dom = self.dom.as_ref().unwrap();
-        let entry = dom.document.node(node);
-        let element = entry.name().is_some();
         let key = super::PropertyKey::from(property.clone());
         if self.own_property(id, &key).is_some() || self.custom_element_overrides(node, id, &key) {
             return self.read_property(&Value::Object(id), &key);
         }
+        // A shadow DOM polyfill may upgrade a fragment by replacing its
+        // prototype. Honor its methods before the native Node shortcuts.
+        let dom = self.dom.as_ref().unwrap();
+        if matches!(dom.document.node(node).kind, NodeKind::Fragment) {
+            let mut next = self.objects[id.0].prototype;
+            while let Some(proto) = next.filter(|&p| p != dom.fragment_prototype) {
+                if self.own_property(proto, &key).is_some() {
+                    return self.read_property(&Value::Object(id), &key);
+                }
+                next = self.objects[proto.0].prototype;
+            }
+        }
+        self.builtin_dom_get(id, node, property)
+    }
+
+    pub(super) fn hyperlink_property(
+        &mut self,
+        receiver: Value,
+        field: &str,
+        assigned: Option<Value>,
+    ) -> RuntimeResult<Value> {
+        use url::quirks;
+        let node = self.node_id(&receiver)?;
+        let dom = self.dom.as_ref().unwrap();
+        let element = dom.document.node(node);
+        if !forms::is_html(element, "a") && !forms::is_html(element, "area") {
+            return Err(Error::new(ErrorKind::Type, "hyperlink receiver required").into());
+        }
+        let parsed = element.attribute("href").and_then(|source| {
+            crate::browser::document_base(&dom.document, &dom.location)
+                .join(source)
+                .ok()
+        });
+        if let Some(value) = assigned {
+            let text = self.as_string(value)?.to_string_lossy();
+            if let Some(mut url) = parsed {
+                let changed = match field {
+                    "protocol" => quirks::set_protocol(&mut url, &text).is_ok(),
+                    "username" => quirks::set_username(&mut url, &text).is_ok(),
+                    "password" => quirks::set_password(&mut url, &text).is_ok(),
+                    "host" => quirks::set_host(&mut url, &text).is_ok(),
+                    "hostname" => quirks::set_hostname(&mut url, &text).is_ok(),
+                    "port" => quirks::set_port(&mut url, &text).is_ok(),
+                    "pathname" => {
+                        quirks::set_pathname(&mut url, &text);
+                        true
+                    }
+                    "search" => {
+                        quirks::set_search(&mut url, &text);
+                        true
+                    }
+                    "hash" => {
+                        quirks::set_hash(&mut url, &text);
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    self.allocate()?;
+                    self.set_dom_attribute(node, "href".into(), Some(url.into()));
+                }
+            }
+            return Ok(Value::Undefined);
+        }
+        let empty = if field == "protocol" { ":" } else { "" };
+        let Some(url) = parsed else {
+            return Ok(Value::String(empty.into()));
+        };
+        let value = match field {
+            "protocol" => quirks::protocol(&url),
+            "username" => quirks::username(&url),
+            "password" => quirks::password(&url),
+            "host" => quirks::host(&url),
+            "hostname" => quirks::hostname(&url),
+            "port" => quirks::port(&url),
+            "pathname" => quirks::pathname(&url),
+            "search" => quirks::search(&url),
+            "hash" => quirks::hash(&url),
+            "origin" => return Ok(Value::String(quirks::origin(&url).as_str().into())),
+            _ => unreachable!(),
+        };
+        Ok(Value::String(value.into()))
+    }
+
+    pub(super) fn tree_property(
+        &mut self,
+        receiver: Value,
+        name: &str,
+        value: Option<Value>,
+    ) -> RuntimeResult<Value> {
+        if let Value::Object(id) = receiver
+            && matches!(self.objects[id.0].kind, ObjectKind::DomAttribute(_))
+            && value.is_none()
+            && matches!(name, "nodeType" | "nodeName")
+        {
+            return self.dom_attribute_get(id, &name.into());
+        }
+        let node = self.node_id(&receiver)?;
+        let Value::Object(id) = receiver else {
+            unreachable!()
+        };
+        let entry = self.dom.as_ref().unwrap().document.node(node);
+        if matches!(
+            name,
+            "className" | "shadowRoot" | "nextElementSibling" | "previousElementSibling"
+        ) && entry.name().is_none()
+            || name == "innerText" && entry.namespace() != Some(Namespace::Html)
+            || name == "innerHTML"
+                && entry.name().is_none()
+                && !matches!(entry.kind, NodeKind::Fragment)
+        {
+            return Err(Error::new(ErrorKind::Type, "invalid tree accessor receiver").into());
+        }
+        if let Some(value) = value {
+            // Accessor calls bypass set_property, including setters saved by
+            // polyfills. Deliver CEReactions before returning to the caller.
+            self.set_property(id, name.into(), value)?;
+            Ok(Value::Undefined)
+        } else {
+            self.builtin_dom_get(id, node, &name.into())
+        }
+    }
+
+    fn builtin_dom_get(
+        &mut self,
+        id: ObjectId,
+        node: NodeId,
+        property: &JsString,
+    ) -> RuntimeResult<Value> {
+        let name = property.to_string_lossy();
+        let dom = self.dom.as_ref().unwrap();
+        let entry = dom.document.node(node);
+        let element = entry.name().is_some();
         let is_document = matches!(entry.kind, NodeKind::Document);
-        if let Some(&(method, id)) = dom.methods.get(name.as_str())
+        if let Some(&(method, native)) = dom.methods.get(name.as_str())
             && method.applies_to(entry, node == Document::ROOT)
         {
-            return Ok(Value::Object(id));
+            // Libraries wrap prototype methods to observe DOM mutations.
+            // Respect accessors, replacements and deletion on the chain.
+            if method.on_node_prototype()
+                || (element && DomMethod::ELEMENT_METHODS.contains(&method))
+                || method.on_prototype(&entry.kind, node == Document::ROOT)
+            {
+                return self.read_property(&Value::Object(id), &property.clone().into());
+            }
+            return Ok(Value::Object(native));
         }
         Ok(match name.as_str() {
             "srcObject" if forms::is_html(entry, "video") || forms::is_html(entry, "audio") => {
@@ -4176,7 +4454,9 @@ impl Realm {
                 self.media_capture
                     .sources
                     .get(&node)
-                    .map_or("", |url| url.as_str())
+                    .map(url::Url::as_str)
+                    .or_else(|| self.attached_mse_url(node))
+                    .unwrap_or_default()
                     .into(),
             ),
             "preload" if matches!(entry.name(), Some("video" | "audio")) => {
@@ -4303,10 +4583,16 @@ impl Realm {
             {
                 let viewport = dom.viewport;
                 let root = forms::is_html(entry, "html") && entry.parent == Some(Document::ROOT);
+                if root && matches!(name.as_str(), "clientWidth" | "clientHeight") {
+                    let size = if name == "clientWidth" {
+                        viewport.width
+                    } else {
+                        viewport.height
+                    };
+                    return Ok(Value::Number(size.round()));
+                }
                 let geometry = self.node_geometry(node)?;
                 let dimension = match name.as_str() {
-                    "clientWidth" if root => viewport.width,
-                    "clientHeight" if root => viewport.height,
                     "clientWidth" => geometry.client[0],
                     "clientHeight" => geometry.client[1],
                     "offsetWidth" => geometry.border.width,
@@ -7750,6 +8036,12 @@ impl Realm {
     }
 
     fn dom_tree_result(&mut self, result: Result<(), TreeError>) -> RuntimeResult<()> {
+        if self.trace_enabled && result.is_err() {
+            eprintln!(
+                "KAZE_DOM_TREE_ERROR {:?}",
+                self.stack.iter().rev().take(12).collect::<Vec<_>>()
+            );
+        }
         let (name, message) = match result {
             Ok(()) => return Ok(()),
             Err(TreeError::NotFound) => (
@@ -8627,6 +8919,61 @@ mod tests {
         "#).unwrap(), Value::Boolean(true));
         page.collect_garbage();
         assert_eq!(page.evaluate("upload.value = ''; files.length === 0 && upload.validity.valueMissing && saved.size === 3").unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn hyperlink_accessors_resolve_relative_addresses() {
+        let mut page = ScriptPage::parse(
+            "<base href='https://example.test/a/'><a href='b?q=1#top'></a>",
+            Limits::default(),
+        );
+        let result = page
+            .evaluate(
+                r#"
+            const link = document.querySelector('a');
+            const old = [link.pathname, link.search, link.hash, link.origin, link.protocol];
+            link.pathname = '/updated';
+            link.search = '?q=2';
+            const area = document.createElement('area');
+            area.href = link.href;
+            old.join('|') === '/a/b|?q=1|#top|https://example.test|https:' &&
+                area.pathname === '/updated' &&
+                link.getAttribute('href') === 'https://example.test/updated?q=2#top' &&
+                document.createElement('a').pathname === ''
+        "#,
+            )
+            .unwrap();
+        assert_eq!(result, Value::Boolean(true));
+    }
+
+    #[test]
+    fn tree_accessors_and_named_attributes_work_when_copied() {
+        let mut page = ScriptPage::parse("<main><div class='x'></div></main>", Limits::default());
+        let result = page.evaluate(r#"
+            const child = document.querySelector('div'), main = child.parentNode;
+            for (const name of ['parentNode','childNodes','lastChild','previousSibling','nextSibling']) {
+                Object.defineProperty(Node.prototype,'saved_' + name,Object.getOwnPropertyDescriptor(Node.prototype,name));
+            }
+            const fragment = document.createDocumentFragment();
+            const extended = Object.create(DocumentFragment.prototype);
+            extended.appendChild = function(node) {
+                return this === node ? this : Node.prototype.appendChild.call(this, node);
+            };
+            Object.setPrototypeOf(fragment, extended);
+            if (fragment.appendChild(fragment) !== fragment) throw new Error('prototype ignored');
+            if (![child, main, document, document.createTextNode('x'), fragment]
+                .every(node => 'nodeType' in node && typeof node.nodeType === 'number')) {
+                throw new Error('DOM node type is missing');
+            }
+            const attributes = child.attributes;
+            const original = attributes.getNamedItem('CLASS');
+            child.className = 'y';
+            main.saved_lastChild === child && child.saved_parentNode === main &&
+                main.saved_childNodes[0] === child && child.saved_previousSibling === null &&
+                original === attributes.item(0) && original.value === 'y' &&
+                attributes.getNamedItemNS(null,'class') === original && attributes.getNamedItem('absent') === null
+        "#).unwrap();
+        assert_eq!(result, Value::Boolean(true));
     }
 
     #[test]

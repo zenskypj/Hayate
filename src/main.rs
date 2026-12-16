@@ -140,6 +140,21 @@ fn probe_url(
     pre_script: Option<&OsStr>,
     script: Option<&OsStr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let _media_directory = if ["/usr/bin/ffmpeg", "/usr/bin/bwrap"]
+        .iter()
+        .all(|path| std::path::Path::new(path).is_file())
+    {
+        // A probe runs once per process. File-backed media must stay inside
+        // the private directory passed to the decoding service.
+        let directory = tempfile::tempdir()?;
+        tempfile::env::override_temp_dir(directory.path())
+            .map_err(|_| std::io::Error::other("probe temporary directory already configured"))?;
+        hayate::browser::start_probe_media(&directory)?;
+        Some(directory)
+    } else {
+        None
+    };
     hayate::fonts::initialize();
     let viewport = Viewport {
         width: 1000.0,
@@ -200,6 +215,9 @@ fn probe_url(
         );
         report_page(page.scripts());
     }
+    for error in page.scripts().errors() {
+        println!("script error: {error}");
+    }
     for line in page.take_embedded_output() {
         println!("frame console: {line}");
     }
@@ -218,9 +236,6 @@ fn probe_url(
 fn report_page(scripts: &mut ScriptPage) {
     for line in scripts.take_output() {
         println!("console: {line}");
-    }
-    for error in scripts.errors() {
-        println!("script error: {error}");
     }
 }
 
@@ -250,6 +265,8 @@ fn pump_page(
             page.has_pending_fetch().then_some(Duration::from_millis(5)),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            page.file_video_delay(),
         ]
         .into_iter()
         .flatten()
@@ -257,22 +274,14 @@ fn pump_page(
         match delay {
             Some(delay) if delay <= remaining => {
                 std::thread::sleep(delay);
+                // Live probes need the same media service as the desktop to
+                // consume play requests and deliver decoded frames and events.
+                #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+                page.poll_file_video(network);
                 let mut changed = page.scripts().poll_fetch();
-                // Match the desktop event loop's bounded batch. Rendering a
-                // full page after each timer can starve animation callbacks
-                // behind a burst of resource notifications.
-                let started = Instant::now();
-                for _ in 0..8 {
-                    if !page.scripts().poll_timer() {
-                        break;
-                    }
-                    changed = true;
-                    if started.elapsed() >= Duration::from_millis(4) || Instant::now() >= deadline {
-                        break;
-                    }
-                }
+                changed |= page.scripts().poll_timer_batch(Instant::now(), false);
+                page.sync_script_url();
                 if changed {
-                    page.sync_script_url();
                     network.refresh_assets(page, &cancel);
                 }
             }

@@ -3,6 +3,7 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -70,7 +71,10 @@ v.onended = () => {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument('--large', action='store_true', help='exercise disk-backed seek above 256 MiB')
+    parser.add_argument('--software', action='store_true', help='disable hardware decoding')
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     with TemporaryDirectory(prefix='hayate-media-') as directory:
         home = Path(directory)
         files = {'/': ('text/html', PAGE)}
@@ -83,8 +87,8 @@ def main():
                             '-threads', '1', str(output)], check=True)
             files['/' + name] = (mime, output.read_bytes())
         subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i',
-                        'color=c=blue:s=1280x720:r=24:d=2', '-f', 'lavfi', '-i',
-                        'sine=duration=2', '-threads', '1', '-g', '24', '-hls_time', '1',
+                        'color=c=blue:s=1280x720:r=60:d=2', '-f', 'lavfi', '-i',
+                        'sine=duration=2', '-threads', '1', '-g', '60', '-hls_time', '1',
                         '-f', 'hls', 'live.m3u8'], cwd=home, check=True)
         for segment in home.glob('*.ts'):
             files['/' + segment.name] = ('video/mp2t', segment.read_bytes())
@@ -100,17 +104,24 @@ def main():
                 mime, body = files.get(self.path, ('text/plain', b''))
                 if self.path == '/live.m3u8' and requests.count(self.path) == 1:
                     body = body.split(b'live0.ts')[0] + b'live0.ts\n'
+                padding = 257 if args.large and self.path == '/clip.mp4' else 0
                 self.send_response(200)
                 self.send_header('Content-Type', mime)
-                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Content-Length', str(len(body) + padding * 1024 * 1024))
                 self.end_headers()
                 self.wfile.write(body)
+                if padding:
+                    chunk = bytes(1024 * 1024)
+                    for _ in range(padding):
+                        self.wfile.write(chunk)
                 if self.path in ('/passed', '/failed'):
                     finished.set()
 
         profile = home / 'kaze' / 'page-data'
         profile.mkdir(parents=True)
-        (profile / 'settings.json').write_text('{"setup_complete":true}')
+        (profile / 'settings.json').write_text(json.dumps({
+            'setup_complete': True, 'video_acceleration': not args.software,
+        }))
         env = dict(os.environ, HOME=directory, XDG_CONFIG_HOME=directory, XDG_CACHE_HOME=directory,
                    XDG_DATA_HOME=directory, TMPDIR=directory, GDK_BACKEND='x11')
         with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:

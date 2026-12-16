@@ -2652,3 +2652,60 @@ fn element_from_point_follows_paint_order_and_invalidates_on_mutation() {
         hayate::js::Value::Boolean(true)
     );
 }
+
+#[test]
+fn absolute_fill_uses_the_padding_box_of_a_ratio_container() {
+    let document = parse(
+        r#"<style>
+        body{margin:0} main{width:640px} article{position:relative;padding-top:56.25%}
+        #surface{position:absolute;inset:0} #nested{width:100%;height:100%}
+        #box{position:relative;padding:10px 20px;border:3px solid;width:100px;height:40px}
+        #inset{position:absolute;inset:0}
+    </style><main><article><div id=surface><div id=nested></div></div></article>
+    <div id=box><div id=inset></div></div></main>"#,
+    );
+    let page = calculate(&document, 800.0);
+    for name in ["surface", "nested"] {
+        let r = bounds(&page, &document, name);
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (0., 0., 640., 360.),
+            "{name}"
+        );
+    }
+    let r = bounds(&page, &document, "inset");
+    assert_eq!((r.x, r.y, r.width, r.height), (3., 363., 140., 60.));
+}
+
+#[test]
+fn css_sized_image_reserves_space_before_source_assignment() {
+    let doc = parse(
+        r#"<style>body{margin:0}section{width:200px;height:110px}img{vertical-align:top;width:100%;height:100%}</style>
+    <section><img id=placeholder></section>"#,
+    );
+    let page = calculate(&doc, 640.);
+    let image = bounds(&page, &doc, "placeholder");
+    assert_eq!(
+        (image.x, image.y, image.width, image.height),
+        (0., 0., 200., 110.)
+    );
+}
+
+#[test]
+fn absolute_overlay_uses_positioned_ancestor_across_static_wrappers() {
+    let doc = parse(
+        r#"<style>
+        body{margin:0}
+        main{position:relative;margin:20px;width:640px;height:360px;border:3px solid}
+        section{width:240px;padding:12px;height:60px}
+        #overlay{position:absolute;right:16px;bottom:10%;width:90px;height:32px}
+    </style><main id=player><section><div><div id=overlay></div></div></section></main>"#,
+    );
+    let page = calculate(&doc, 800.);
+    let overlay = bounds(&page, &doc, "overlay");
+    let parent = bounds(&page, &doc, "player");
+    assert_eq!(
+        (overlay.right(), overlay.bottom()),
+        (parent.right() - 19., parent.bottom() - 39.)
+    );
+}

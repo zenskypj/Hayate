@@ -28,6 +28,10 @@ impl Builtin {
 
 pub(super) static ARRAY_FROM_ASYNC: Builtin = Builtin::new(include_str!("array_from_async.js"));
 pub(super) static STREAMS: Builtin = Builtin::new(include_str!("streams_extras.js"));
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) static CLEAR_KEY: Builtin = Builtin::new(include_str!("clear_key.js"));
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) static MEDIA_SOURCE: Builtin = Builtin::new(include_str!("media_source.js"));
 pub(super) static DOM: Builtin = Builtin::new(include_str!("dom_extras.js"));
 pub(super) static CHARACTER_DATA: Builtin = Builtin::new(include_str!("dom_character_data.js"));
 pub(super) static XHR: Builtin = Builtin::new(include_str!("xml_http_request.js"));

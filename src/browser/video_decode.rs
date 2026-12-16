@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::video_service::{FRAME_RATE, SAMPLES, VideoFrame};
+use super::video_service::{FRAME_RATE, VideoFrame, playback_rate, samples};
 pub(super) const MAX_WIDTH: u32 = 8192;
 pub(super) const MAX_HEIGHT: u32 = 8192;
 
@@ -60,13 +60,20 @@ impl Read for DecoderOutput {
 }
 
 impl VideoDecoder {
-    pub(crate) fn open(input: File, start: Duration, cancel: Arc<AtomicBool>) -> io::Result<Self> {
+    pub(crate) fn open(
+        input: File,
+        start: Duration,
+        cancel: Arc<AtomicBool>,
+        fps: u32,
+        accelerate: bool,
+    ) -> io::Result<Self> {
         let offset = start.as_secs_f64().to_string();
-        let scale = format!("fps={FRAME_RATE}");
-        let mut child = crate::sandbox::ffmpeg::spawn(
+        let scale = format!("fps={fps}");
+        let mut child = crate::sandbox::ffmpeg::spawn_video(
+            accelerate,
             &[
                 "-threads",
-                "1",
+                "2",
                 "-max_pixels",
                 "16777216",
                 "-format_whitelist",
@@ -182,6 +189,7 @@ fn invalid_frame() -> io::Error {
 pub(super) struct AudioDecoder {
     decoder: VideoDecoder,
     duration: Arc<std::sync::OnceLock<f64>>,
+    fps: std::sync::mpsc::Receiver<u32>,
 }
 
 impl AudioDecoder {
@@ -230,6 +238,7 @@ impl AudioDecoder {
         };
         let duration = Arc::new(std::sync::OnceLock::new());
         let metadata = Arc::clone(&duration);
+        let (tx, fps) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("hayate-media-metadata".into())
             .spawn(move || {
@@ -240,17 +249,32 @@ impl AudioDecoder {
                         std::str::from_utf8(&line).ok().and_then(duration_seconds)
                     {
                         let _ = metadata.set(seconds);
+                    }
+                    if let Some(rate) = std::str::from_utf8(&line).ok().and_then(video_rate) {
+                        let _ = tx.try_send(rate);
                         break;
                     }
                     line.clear();
                 }
+                drop(tx);
                 let _ = io::copy(&mut log, &mut io::sink());
             })?;
-        Ok(Self { decoder, duration })
+        Ok(Self {
+            decoder,
+            duration,
+            fps,
+        })
     }
 
-    pub(super) fn read(&mut self, frame: &mut VideoFrame) -> io::Result<()> {
-        let mut bytes = [0; SAMPLES * 2];
+    pub(super) fn video_fps(&self) -> u32 {
+        self.fps
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or(FRAME_RATE)
+    }
+
+    pub(super) fn read(&mut self, frame: &mut VideoFrame, fps: u32) -> io::Result<()> {
+        let mut storage = [0; 16000];
+        let bytes = &mut storage[..samples(fps) * 2];
         let mut used = 0;
         while used < bytes.len() {
             let count = self.decoder.output.read(&mut bytes[used..])?;
@@ -268,6 +292,14 @@ impl AudioDecoder {
     }
 }
 
+fn video_rate(line: &str) -> Option<u32> {
+    let (_, info) = line.split_once("Video:")?;
+    let (prefix, _) = info.split_once(" fps")?;
+    Some(playback_rate(
+        prefix.split_whitespace().last()?.parse().ok()?,
+    ))
+}
+
 fn duration_seconds(line: &str) -> Option<f64> {
     let mut parts = line
         .trim_start()
@@ -279,4 +311,17 @@ fn duration_seconds(line: &str) -> Option<f64> {
     let m = parts.next()?.parse::<u32>().ok()?;
     let s = parts.next()?.parse::<f64>().ok()?;
     (m < 60 && (0.0..60.0).contains(&s)).then_some(f64::from(h) * 3600.0 + f64::from(m * 60) + s)
+}
+
+#[test]
+fn video_metadata_selects_clock() {
+    assert_eq!(
+        video_rate("Stream #0:0: Video: h264, yuv420p, 1920x1080, 59.94 fps, 60 tbr"),
+        Some(60)
+    );
+    assert_eq!(
+        video_rate("Stream #0:0: Video: vp9, 23.98 fps, 24 tbr"),
+        Some(24)
+    );
+    assert_eq!(video_rate("Stream #0:1: Audio: opus, 48000 Hz"), None);
 }

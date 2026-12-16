@@ -151,6 +151,20 @@ impl Realm {
                 Value::Undefined
             } else {
                 self.charge(usize::try_from(length).unwrap_or(usize::MAX))?;
+                // Dense queues have no holes or inherited indices. Keep exotic
+                // arrays and non-default descriptors on the observable path.
+                let array = &mut self.objects[object.0];
+                if let ObjectKind::Array(len) = &mut array.kind
+                    && array.descriptors.is_empty()
+                    && let super::own_properties::OwnProperties::Dense(values) =
+                        &mut array.properties
+                    && values.len() == *len as usize
+                {
+                    let first = values.remove(0);
+                    *len -= 1;
+                    self.update_adopted_styles_array(object);
+                    return Ok(first);
+                }
                 let value = self.read_property(&receiver, &"0".into())?;
                 for index in 1..length {
                     self.move_array_index(object, index, index - 1)?;

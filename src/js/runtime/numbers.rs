@@ -173,26 +173,12 @@ impl Realm {
                 let text = format!("{value:.*}", (precision as usize).saturating_sub(1));
                 return Ok(Value::String(text.as_str().into()));
             }
-            let grouping = match args.get(1) {
-                Some(options @ Value::Object(_)) => {
-                    self.read_property(options, &"useGrouping".into())? != Value::Boolean(false)
-                }
-                _ => true,
-            };
             let formatter = self.construct_intl_format(FormatMethod::NumberConstructor, args)?;
-            let formatted = self.intl_format_native(
+            return self.intl_format_native(
                 FormatMethod::NumberFormat,
                 formatter,
                 vec![Value::Number(value)],
-            )?;
-            return Ok(if grouping {
-                let Value::String(text) = formatted else {
-                    unreachable!()
-                };
-                Value::String(group_decimal(&text.to_string_lossy()).as_str().into())
-            } else {
-                formatted
-            });
+            );
         }
         let mut args = args.into_iter();
         let value = args.next().unwrap_or(Value::Undefined);
@@ -289,7 +275,7 @@ fn format_radix(value: f64, radix: u8) -> String {
     output
 }
 
-fn fixed_decimal(value: f64, precision: usize) -> String {
+pub(super) fn fixed_decimal(value: f64, precision: usize) -> String {
     use std::fmt::Write;
     let magnitude = value.abs();
     let mut output = String::new();
@@ -311,27 +297,6 @@ fn fixed_decimal(value: f64, precision: usize) -> String {
         output.push(char::from(last as u8 + 1));
     }
     output
-}
-
-fn group_decimal(text: &str) -> String {
-    let start = usize::from(text.starts_with('-'));
-    let digits = text.as_bytes()[start..]
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if digits <= 3 {
-        return text.to_owned();
-    }
-    let mut result = String::with_capacity(text.len() + digits / 3);
-    result.push_str(&text[..start]);
-    for index in 0..digits {
-        if index > 0 && (digits - index) % 3 == 0 {
-            result.push(',');
-        }
-        result.push(char::from(text.as_bytes()[start + index]));
-    }
-    result.push_str(&text[start + digits..]);
-    result
 }
 
 fn parse_integer(text: &str, mut radix: i32) -> f64 {

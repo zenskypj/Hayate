@@ -883,7 +883,14 @@ impl Document {
             }
             (None, None) => return,
         };
-        self.revision += 1;
+        // Identical writes still notify observers and custom elements. Avoid
+        // invalidating style and geometry unless the attribute has side effects.
+        if removed
+            || old_value.as_ref() != Some(&changed.value)
+            || matches!(changed.name.as_str(), "width" | "height" | "selected")
+        {
+            self.revision += 1;
+        }
         if changed.namespace.is_none() && matches!(changed.name.as_str(), "width" | "height") {
             if let Some(style) = self.canvas_styles.get_mut(&node) {
                 *style = Default::default();

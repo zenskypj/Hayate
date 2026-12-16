@@ -32,6 +32,8 @@ pub(super) enum Method {
     HeadersEntries,
     ResponseConstructor,
     RequestConstructor,
+    CloneRequest,
+    CloneResponse,
 }
 
 #[derive(Debug)]
@@ -169,9 +171,16 @@ impl Realm {
 
     pub(super) fn install_fetch_objects(&mut self) {
         let responses = self.builtin(ObjectKind::Ordinary);
+        let request = self.builtin(ObjectKind::Ordinary);
         let headers = self.builtin(ObjectKind::Ordinary);
         for (owner, name, method, length) in [
             (None, "fetch", Method::Fetch, 1),
+            (Some(request), "clone", Method::CloneRequest, 0),
+            (Some(responses), "clone", Method::CloneResponse, 0),
+            (Some(request), "text", Method::Text, 0),
+            (Some(request), "json", Method::Json, 0),
+            (Some(request), "arrayBuffer", Method::ArrayBuffer, 0),
+            (Some(request), "bytes", Method::Bytes, 0),
             (Some(responses), "text", Method::Text, 0),
             (Some(responses), "json", Method::Json, 0),
             (Some(responses), "arrayBuffer", Method::ArrayBuffer, 0),
@@ -239,7 +248,6 @@ impl Realm {
             self.function_builtin("Response", 0, Native::Fetch(Method::ResponseConstructor));
         self.link_constructor(constructor, responses);
         self.define_global("Response", constructor);
-        let request = self.builtin(ObjectKind::Ordinary);
         let constructor =
             self.function_builtin("Request", 1, Native::Fetch(Method::RequestConstructor));
         self.link_constructor(constructor, request);
@@ -425,6 +433,9 @@ impl Realm {
         let mut arguments = arguments.into_iter();
         let first = arguments.next().unwrap_or(Value::Undefined);
         match method {
+            Method::CloneRequest | Method::CloneResponse => {
+                self.clone_fetch_object(receiver, matches!(method, Method::CloneRequest))
+            }
             Method::Fetch => {
                 let promise = self.host_promise()?;
                 if self.fetch.is_none() {
@@ -604,16 +615,13 @@ impl Realm {
 
     fn start_fetch(&mut self, promise: ObjectId, url: Value, init: Value) -> RuntimeResult<()> {
         self.fetch_bodies.collect_strings();
-        let mut init = init;
-        let url = if let Value::Object(id) = &url {
-            if self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype {
-                if init.nullish() {
-                    init = url.clone();
-                }
-                self.read_property(&url, &"url".into())?
-            } else {
-                url
-            }
+        let mut inherited = None;
+        let url = if let Value::Object(id) = &url
+            && self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype
+            && matches!(self.objects[id.0].kind, ObjectKind::FetchResponse(_))
+        {
+            inherited = Some(url.clone());
+            self.read_property(&url, &"url".into())?
         } else {
             url
         };
@@ -622,13 +630,8 @@ impl Realm {
         if !matches!(init, Value::Undefined | Value::Null | Value::Object(_)) {
             return Err(type_error("Fetch options must be an object").into());
         }
-        let option = |realm: &mut Realm, name: &str| {
-            if init.nullish() {
-                Ok(Value::Undefined)
-            } else {
-                realm.read_property(&init, &name.into())
-            }
-        };
+        let option =
+            |realm: &mut Realm, name: &str| realm.request_option(&init, inherited.as_ref(), name);
         let integrity = option(self, "integrity")?;
         let check_integrity = !matches!(integrity, Value::Undefined)
             && !self.as_string(integrity)?.units().is_empty();
@@ -702,7 +705,8 @@ impl Realm {
             if matches!(method, HttpMethod::GET | HttpMethod::HEAD) {
                 return Err(type_error("GET and HEAD cannot have a request body").into());
             }
-            let (bytes, kind) = self.request_body(body, &mut headers)?;
+            let (bytes, kind) =
+                self.extract_request_body(body, inherited.as_ref(), &mut headers)?;
             self.charge(1 + bytes.len() / 16_384)?;
             if !headers.contains_key("content-type")
                 && let Some(kind) = kind
@@ -711,9 +715,19 @@ impl Realm {
             }
             Some(bytes)
         };
-        if let Ok(extension) = url::Url::parse(&address)
-            && matches!(extension.scheme(), "moz-extension" | "hayate-extension")
-        {
+        let local = self.extension.as_ref().and_then(|(id, _)| {
+            let base = self.fetch.as_ref()?.transport.document_url();
+            let url = base.join(&address).ok()?;
+            if !matches!(url.scheme(), "moz-extension" | "hayate-extension") {
+                return None;
+            }
+            let host = crate::extensions::extension_host(&id.to_string_lossy());
+            (url.host_str() == Some(host.as_str())).then_some(url)
+        });
+        if let Some(extension) = local {
+            if let Some(reason) = self.abort_reason(signal) {
+                return Err(Fault::Throw(reason));
+            }
             let resource = self
                 .fetch
                 .as_ref()
@@ -730,7 +744,7 @@ impl Realm {
                     );
                     self.fetch_response(
                         FetchResponse {
-                            url: address,
+                            url: extension.into(),
                             status: 200,
                             status_text: "OK",
                             redirected: false,
@@ -855,38 +869,27 @@ impl Realm {
         if !matches!(init, Value::Undefined | Value::Null | Value::Object(_)) {
             return Err(type_error("Request options must be an object").into());
         }
-        let address = match &input {
-            Value::Object(id) => {
-                if let ObjectKind::FetchResponse(_) = &self.objects[id.0].kind
-                    && self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype
-                {
-                    self.read_property(&input, &"url".into())?
-                } else {
-                    return Err(type_error("Invalid Request input").into());
-                }
+        let inherited = match &input {
+            Value::Object(id)
+                if matches!(self.objects[id.0].kind, ObjectKind::FetchResponse(_))
+                    && self.objects[id.0].prototype == self.intrinsics.fetch_request_prototype =>
+            {
+                Some(&input)
             }
-            _ => input.clone(),
+            _ => None,
+        };
+        let address = if inherited.is_some() {
+            self.read_property(&input, &"url".into())?
+        } else {
+            input.clone()
         };
         let address = self.as_string(address)?.to_string_lossy();
         self.charge(address.len())?;
         if address.contains(|ch: char| ch.is_control()) {
             return Err(type_error("Invalid Request URL").into());
         }
-        let option = |realm: &mut Realm, name: &str| {
-            if init.nullish() {
-                if let Value::Object(id) = &input
-                    && realm.objects[id.0].prototype == realm.intrinsics.fetch_request_prototype
-                {
-                    return realm.read_property(&input, &name.into());
-                }
-                return Ok(Value::Undefined);
-            }
-            realm.read_property(&init, &name.into())
-        };
+        let option = |realm: &mut Realm, name: &str| realm.request_option(&init, inherited, name);
         let body = option(self, "body")?;
-        if !body.nullish() {
-            return Err(type_error("Request bodies are not supported").into());
-        }
         let method = option(self, "method")?;
         let method = if method.nullish() {
             "GET".to_owned()
@@ -897,7 +900,12 @@ impl Realm {
                 b"CONNECT" | b"TRACE" | b"TRACK" => {
                     return Err(type_error("Forbidden fetch method").into());
                 }
-                _ => String::from_utf8_lossy(&text).into_owned(),
+                b"DELETE" | b"GET" | b"HEAD" | b"OPTIONS" | b"POST" | b"PUT" => {
+                    String::from_utf8_lossy(&upper).into_owned()
+                }
+                _ => HttpMethod::from_bytes(&text)
+                    .map_err(|_| type_error("Invalid fetch method"))?
+                    .to_string(),
             }
         };
         let headers = option(self, "headers")?;
@@ -906,12 +914,14 @@ impl Realm {
         } else {
             self.construct_headers(vec![headers])?
         };
+        let signal = option(self, "signal")?;
+        let source = self.signal_id(signal)?;
+        let signal = Value::Object(self.dependent_signal(source.as_slice())?);
         let mut fields = vec![
+            ("signal", signal),
             ("url", Value::String(address.as_str().into())),
             ("method", Value::String(method.as_str().into())),
-            ("headers", headers),
-            ("body", Value::Null),
-            ("bodyUsed", Value::Boolean(false)),
+            ("headers", headers.clone()),
             ("mode", Value::String("cors".into())),
             ("credentials", Value::String("same-origin".into())),
             ("cache", Value::String("default".into())),
@@ -940,10 +950,34 @@ impl Realm {
             }
             let _ = default;
         }
+        let stream = if body.nullish() {
+            None
+        } else {
+            if matches!(method.as_str(), "GET" | "HEAD") {
+                return Err(type_error("GET and HEAD cannot have a request body").into());
+            }
+            let Value::Object(header_id) = headers else {
+                unreachable!()
+            };
+            let mut map = HeaderMap::new();
+            self.fetch_request_headers(header_id, &mut map)?;
+            let (bytes, kind) = self.extract_request_body(body, inherited, &mut map)?;
+            if let Some(kind) = kind
+                && let ObjectKind::FetchHeaders(headers) = &mut self.objects[header_id.0].kind
+                && !headers.contains_key("content-type")
+            {
+                headers.insert("content-type", kind);
+            }
+            Some(self.buffered_stream(bytes, None)?)
+        };
+        fields.push(("body", stream.map_or(Value::Null, Value::Object)));
         let prototype = self.intrinsics.fetch_request_prototype;
-        let id = self.object(ObjectKind::FetchResponse(Response { body: None }))?;
+        let id = self.object(ObjectKind::FetchResponse(Response { body: stream }))?;
         let object = &mut self.objects[id.0];
         object.prototype = prototype;
+        object
+            .descriptors
+            .insert("bodyUsed".into(), Attributes::data(false, true, false));
         for (name, value) in fields {
             object.properties.insert(name.into(), value);
             object
@@ -951,6 +985,82 @@ impl Realm {
                 .insert(name.into(), Attributes::data(false, true, false));
         }
         Ok(Value::Object(id))
+    }
+
+    fn clone_fetch_object(&mut self, receiver: Value, request: bool) -> RuntimeResult<Value> {
+        let prototype = if request {
+            self.intrinsics.fetch_request_prototype
+        } else {
+            self.intrinsics.fetch_responses_prototype
+        };
+        let Value::Object(id) = receiver else {
+            return Err(type_error("Invalid clone receiver").into());
+        };
+        let ObjectKind::FetchResponse(original) = &self.objects[id.0].kind else {
+            return Err(type_error("Invalid clone receiver").into());
+        };
+        if self.objects[id.0].prototype != prototype {
+            return Err(type_error("Invalid clone receiver").into());
+        }
+        let body = original
+            .body
+            .map(|stream| self.clone_buffered_body(stream))
+            .transpose()?;
+        let fields: &[&str] = if request {
+            &[
+                "url",
+                "method",
+                "headers",
+                "mode",
+                "credentials",
+                "cache",
+                "redirect",
+                "referrer",
+                "referrerPolicy",
+                "integrity",
+                "keepalive",
+                "destination",
+                "signal",
+            ]
+        } else {
+            &[
+                "url",
+                "status",
+                "statusText",
+                "ok",
+                "redirected",
+                "type",
+                "headers",
+            ]
+        };
+        let mut values = vec![("body", body.map_or(Value::Null, Value::Object))];
+        for &key in fields {
+            let value = self
+                .object_property(id, &key.into())
+                .unwrap_or(Value::Undefined);
+            let value = match key {
+                "headers" => self.construct_headers(vec![value])?,
+                "signal" => {
+                    let source = self.signal_id(value)?;
+                    Value::Object(self.dependent_signal(source.as_slice())?)
+                }
+                _ => value,
+            };
+            values.push((key, value));
+        }
+        let copy = self.object(ObjectKind::FetchResponse(Response { body }))?;
+        let object = &mut self.objects[copy.0];
+        object.prototype = prototype;
+        for (key, value) in values {
+            object.properties.insert(key.into(), value);
+            object
+                .descriptors
+                .insert(key.into(), Attributes::data(false, true, false));
+        }
+        object
+            .descriptors
+            .insert("bodyUsed".into(), Attributes::data(false, true, false));
+        Ok(Value::Object(copy))
     }
 
     pub(super) fn construct_response(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
@@ -1008,13 +1118,15 @@ impl Realm {
                 ("redirected", Value::Boolean(false)),
                 ("type", Value::String("default".into())),
                 ("headers", Value::Object(headers_id)),
-                ("bodyUsed", Value::Boolean(false)),
             ] {
                 object.properties.insert(name.into(), value);
                 object
                     .descriptors
                     .insert(name.into(), Attributes::data(false, true, false));
             }
+            object
+                .descriptors
+                .insert("bodyUsed".into(), Attributes::data(false, true, false));
             object
                 .properties
                 .insert("body".into(), stream.map_or(Value::Null, Value::Object));
@@ -1023,6 +1135,40 @@ impl Realm {
                 .insert("body".into(), Attributes::data(false, true, false));
         }
         Ok(Value::Object(id))
+    }
+
+    fn request_option(
+        &mut self,
+        init: &Value,
+        inherited: Option<&Value>,
+        name: &str,
+    ) -> RuntimeResult<Value> {
+        if !init.nullish() {
+            let value = self.read_property(init, &name.into())?;
+            if value != Value::Undefined && !(name == "body" && value == Value::Null) {
+                return Ok(value);
+            }
+        }
+        match inherited {
+            Some(request) => self.read_property(request, &name.into()),
+            None => Ok(Value::Undefined),
+        }
+    }
+
+    fn extract_request_body(
+        &mut self,
+        body: Value,
+        inherited: Option<&Value>,
+        headers: &mut HeaderMap,
+    ) -> RuntimeResult<(Vec<u8>, Option<HeaderValue>)> {
+        if let Some(Value::Object(id)) = inherited
+            && let ObjectKind::FetchResponse(response) = &self.objects[id.0].kind
+            && let Some(stream) = response.body
+            && body == Value::Object(stream)
+        {
+            return Ok((self.take_buffered_body(stream)?.bytes, None));
+        }
+        self.request_body(body, headers)
     }
 
     /// Serialises a request body. Returns the bytes and the Content-Type the
@@ -1034,6 +1180,11 @@ impl Realm {
     ) -> RuntimeResult<(Vec<u8>, Option<HeaderValue>)> {
         if let Value::Object(id) = &body {
             match &self.objects[id.0].kind {
+                ObjectKind::ArrayBuffer(_)
+                | ObjectKind::TypedArray(_)
+                | ObjectKind::DataView(_) => {
+                    return Ok((self.body_bytes(body)?, None));
+                }
                 ObjectKind::FormData(_) => {
                     if headers.contains_key("content-type") {
                         let bytes = self.body_bytes(body.clone())?;
@@ -1421,6 +1572,19 @@ mod retained_body_tests {
             budget.reserve(bytes).is_some(),
             "unreachable response kept its reservation"
         );
+    }
+
+    #[test]
+    fn cloning_a_network_response_requires_room_for_both_copies() {
+        let (mut realm, budget) = response(b"12345678");
+        assert_eq!(
+            realm.evaluate("let rejected = false; try { response.clone() } catch (e) { rejected = e.name === 'TypeError' } rejected && !response.bodyUsed").unwrap(),
+            Value::Boolean(true)
+        );
+        reserved(&budget);
+        realm.evaluate("response = null").unwrap();
+        realm.collect_garbage();
+        released(&budget, 8);
     }
 
     #[test]

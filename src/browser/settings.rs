@@ -37,6 +37,7 @@ pub struct Settings {
     pub platform: Platform,
     pub social_embeds: bool,
     pub https_only: bool,
+    pub video_acceleration: bool,
     pub tab_limit: u16,
     pub prewarm_tabs: bool,
     pub discard_after_minutes: u16,
@@ -370,6 +371,7 @@ impl Default for Settings {
             platform: Platform::System,
             social_embeds: false,
             https_only: false,
+            video_acceleration: true,
             tab_limit: 64,
             prewarm_tabs: true,
             discard_after_minutes: 0,
@@ -542,6 +544,9 @@ impl Settings {
                 }
                 "assistant_character" if matches!(value.as_ref(), "0" | "1") => {
                     self.assistant_character = value == "1"
+                }
+                "video_acceleration" if matches!(value.as_ref(), "0" | "1") => {
+                    self.video_acceleration = value == "1"
                 }
                 "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
                 "prewarm_tabs" if value == "0" || value == "1" => self.prewarm_tabs = value == "1",
@@ -786,6 +791,18 @@ fn time_zone(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_acceleration_persists_and_supports_old_profiles() {
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.video_acceleration);
+        assert!(s.apply_query("video_acceleration=0"));
+        assert!(!s.apply_query("video_acceleration=unknown"));
+        let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(!saved.video_acceleration);
+        assert!(saved.apply_query("video_acceleration=1"));
+        assert!(saved.video_acceleration);
+    }
+
     #[test]
     fn appearance_style_is_independent_of_light_and_dark() {
         let mut settings: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();

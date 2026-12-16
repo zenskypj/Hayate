@@ -758,20 +758,7 @@ impl Session {
         if page.intersection_sample_delay() == Some(Duration::ZERO) {
             changed = true;
         }
-        let revision = page.scripts().visual_revision();
-        for index in 0..8 {
-            let reserved = index == 0 && input_waiting;
-            if crate::js::input::cancelled()
-                || (!reserved
-                    && (crate::js::input::pending()
-                        || started.elapsed() >= Duration::from_millis(4)))
-                || !page.scripts().poll_timer()
-            {
-                break;
-            }
-        }
-        changed |=
-            page.scripts().visual_revision() != revision || page.scripts().needs_script_resources();
+        changed |= page.scripts().poll_timer_batch(started, input_waiting);
         if changed {
             self.script_redraw
                 .get_or_insert(self.next_layout.unwrap_or(started));

@@ -9,6 +9,7 @@ use super::{
 
 #[derive(Clone)]
 pub(super) struct Constructor {
+    pub(super) source: (Arc<str>, std::ops::Range<usize>),
     prototype: ObjectId,
     derived: bool,
     default: bool,
@@ -301,6 +302,7 @@ impl Realm {
         self.classes.insert(
             id,
             Constructor {
+                source: class.source.clone(),
                 prototype,
                 derived: class.heritage.is_some(),
                 default: class.constructor.is_none(),
@@ -724,4 +726,27 @@ fn private_brand_error() -> super::Fault {
         "receiver does not have the private element",
     )
     .into()
+}
+
+#[cfg(test)]
+mod source_tests {
+    use crate::js::{Limits, Realm, Value};
+    #[test]
+    fn class_source_survives_feature_detection() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(
+            realm
+                .evaluate(
+                    r#"
+            class Base { /* 元 */ constructor() {} }
+            const derived = class extends Base {};
+            /\bclass\b/.test(class{}.toString()) &&
+                Base.toString() === 'class Base { /* 元 */ constructor() {} }' &&
+                Function.prototype.toString.call(derived) === 'class extends Base {}'
+        "#
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
+    }
 }

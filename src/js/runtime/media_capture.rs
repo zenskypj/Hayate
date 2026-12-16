@@ -554,6 +554,11 @@ impl Realm {
                 return Err(media_error("media receiver required").into());
             }
             self.reset_file_video(node);
+            // A metadata preload must not replace another element's pending
+            // play or pause. This element can still start via play() later.
+            if self.media_capture.file_intent.is_some() {
+                return Ok(Value::Undefined);
+            }
             self.media_capture.file_load = Some(node);
             self.media_capture.file_intent = Some((node, false));
             return Ok(Value::Undefined);
@@ -1148,6 +1153,20 @@ mod tests {
     use super::*;
     use crate::browser::permissions::{Operation, Result as Outcome};
     use crate::js::Limits;
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[test]
+    fn preview_load_preserves_another_elements_pending_play() {
+        let mut page = ScriptPage::parse(
+            "<video id=main></video><video id=preview></video>",
+            Limits::default(),
+        );
+        let main = page.document().element_by_id("main").unwrap();
+        page.toggle_file_video(main);
+        page.evaluate("document.getElementById('preview').load()")
+            .unwrap();
+        assert_eq!(page.take_file_video_intent(), Some((main, true)));
+    }
 
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     #[test]

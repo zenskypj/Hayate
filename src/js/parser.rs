@@ -115,6 +115,7 @@ pub(super) enum Suspension {
 
 #[derive(Clone, Debug)]
 pub(super) struct Class {
+    pub source: (Arc<str>, std::ops::Range<usize>),
     pub name: Option<String>,
     pub heritage: Option<Box<Expr>>,
     pub constructor: Option<Arc<Function>>,
@@ -345,6 +346,7 @@ fn diagnostic_token_kind(kind: &Kind) -> &'static str {
 }
 
 struct Parser<'a> {
+    class_source: Option<Arc<str>>,
     source: &'a str,
     tokens: VecDeque<Token>,
     lexer: Lexer<'a>,
@@ -374,6 +376,7 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
             source,
+            class_source: None,
             tokens: VecDeque::new(),
             lexer: Lexer::new(source),
             remaining_depth: MAX_SYNTAX_DEPTH,
@@ -678,8 +681,10 @@ impl<'a> Parser<'a> {
             };
             return Ok(Stmt::Function(self.function(true, kind)?));
         }
-        if self.eat("class") {
-            let class = self.class(true)?;
+        if self.word("class") {
+            let start = self.current().offset;
+            self.bump();
+            let class = self.class(true, start)?;
             let name = class.name.clone().unwrap();
             return Ok(Stmt::Bindings(
                 BindingKind::Let,
@@ -1269,7 +1274,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn class(&mut self, declaration: bool) -> Result<Class, Error> {
+    fn class(&mut self, declaration: bool, start: usize) -> Result<Class, Error> {
         self.enclosed(|parser| {
             let name = if declaration || !(parser.word("extends") || parser.punct("{")) {
                 Some(parser.identifier()?)
@@ -1457,9 +1462,15 @@ impl<'a> Parser<'a> {
                     });
                 }
             }
+            let end = parser.current().offset + 1;
             parser.expect("}")?;
             parser.finish_private_context()?;
+            // Nested classes share one source allocation per script.
+            let source = parser
+                .class_source
+                .get_or_insert_with(|| Arc::from(parser.source));
             Ok(Class {
+                source: (source.clone(), start..end),
                 name,
                 heritage,
                 constructor,
@@ -2156,7 +2167,7 @@ impl<'a> Parser<'a> {
             Kind::Word {
                 value,
                 escaped: false,
-            } if value == "class" => self.class(false).map(Box::new).map(Expr::Class),
+            } if value == "class" => self.class(false, offset).map(Box::new).map(Expr::Class),
             Kind::Word {
                 value,
                 escaped: false,

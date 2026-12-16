@@ -19,6 +19,8 @@ pub(super) enum Method {
     FromCodePoint,
     ToUpperCase,
     ToLowerCase,
+    ToLocaleLowerCase,
+    ToLocaleUpperCase,
     Normalize,
     LocaleCompare,
     Substring,
@@ -137,6 +139,8 @@ impl Realm {
             (string, "split", 2, Method::Split),
             (string, "toUpperCase", 0, Method::ToUpperCase),
             (string, "toLowerCase", 0, Method::ToLowerCase),
+            (string, "toLocaleLowerCase", 0, Method::ToLocaleLowerCase),
+            (string, "toLocaleUpperCase", 0, Method::ToLocaleUpperCase),
             (string, "normalize", 0, Method::Normalize),
             (string, "localeCompare", 1, Method::LocaleCompare),
             (string, "substring", 2, Method::Substring),
@@ -466,16 +470,33 @@ impl Realm {
                 args.get(2).cloned().unwrap_or(Value::Undefined),
             );
         }
-        if matches!(method, Method::ToUpperCase | Method::ToLowerCase) {
+        if matches!(
+            method,
+            Method::ToUpperCase
+                | Method::ToLowerCase
+                | Method::ToLocaleUpperCase
+                | Method::ToLocaleLowerCase
+        ) {
             self.charge(1 + text.units().len())?;
-            let uppercase = matches!(method, Method::ToUpperCase);
+            let uppercase = matches!(method, Method::ToUpperCase | Method::ToLocaleUpperCase);
+            let locale = if matches!(
+                method,
+                Method::ToLocaleUpperCase | Method::ToLocaleLowerCase
+            ) {
+                Some(self.first_requested_locale(first)?.id)
+            } else {
+                None
+            };
             let mut result = Vec::with_capacity(text.units().len());
             let mut run = String::new();
             let flush = |run: &mut String, result: &mut Vec<u16>| {
-                let converted = if uppercase {
-                    run.to_uppercase()
-                } else {
-                    run.to_lowercase()
+                let converted = match (&locale, uppercase) {
+                    (Some(id), true) => icu_casemap::CaseMapper::new().uppercase_to_string(run, id),
+                    (Some(id), false) => {
+                        icu_casemap::CaseMapper::new().lowercase_to_string(run, id)
+                    }
+                    (None, true) => run.to_uppercase().into(),
+                    (None, false) => run.to_lowercase().into(),
                 };
                 result.extend(converted.encode_utf16());
                 run.clear();

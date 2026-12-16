@@ -292,6 +292,37 @@ impl Realm {
         matches!(&self.objects[stream.0].kind, ObjectKind::Stream(state) if state.disturbed)
     }
 
+    // Fetch bodies are eagerly buffered in one private chunk. Give the clone
+    // independent storage so cancelling either reader cannot affect the other.
+    pub(super) fn clone_buffered_body(&mut self, stream: ObjectId) -> RuntimeResult<ObjectId> {
+        let state = self.stream(stream);
+        if state.disturbed || state.reader.is_some() {
+            return Err(Error::new(ErrorKind::Type, "Body is locked or has been consumed").into());
+        }
+        let signal = state.signal;
+        let Some(chunk) = state.queue.front().cloned() else {
+            return self.buffered_stream(Vec::new(), signal);
+        };
+        let budget = self
+            .fetch_value_budget(&chunk)
+            .map(|lease| {
+                lease
+                    .duplicate()
+                    .map(std::sync::Arc::new)
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "Fetch memory limit exceeded"))
+            })
+            .transpose()?;
+        let Value::Object(id) = chunk else {
+            unreachable!()
+        };
+        let bytes = self
+            .buffer_source(id)
+            .ok_or_else(|| Error::new(ErrorKind::Type, "Invalid body chunk"))?
+            .to_vec();
+        self.charge(1 + bytes.len() / 16_384)?;
+        self.buffered_stream_with_budget(bytes, signal, budget)
+    }
+
     pub(super) fn take_buffered_body(
         &mut self,
         stream: ObjectId,

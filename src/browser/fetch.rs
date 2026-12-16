@@ -69,6 +69,11 @@ pub(crate) struct FetchBudgetGuard {
 }
 
 impl FetchBudgetGuard {
+    /// A cloned buffered body owns a separate copy of the response bytes.
+    pub(crate) fn duplicate(&self) -> Option<Self> {
+        self.budget.reserve(self.reserved)
+    }
+
     fn grow(&mut self, bytes: usize) -> Result<(), &'static str> {
         let mut additional = self
             .budget

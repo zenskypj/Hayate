@@ -685,6 +685,14 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
             ("1", "有効", settings.prewarm_tabs),
         ]),
     );
+    let acceleration = select(
+        "video_acceleration",
+        "動画のハードウェアアクセラレーション",
+        &choices([
+            ("1", "有効", settings.video_acceleration),
+            ("0", "無効", !settings.video_acceleration),
+        ]),
+    );
     let https = select(
         "https_only",
         "暗号化された接続を使う（HTTPS）",
@@ -834,6 +842,7 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
         Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
         Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: format!("{language}{zone}{platform}") },
         Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing HeSearch POST GET カスタム 検索 URL search engine", body: format!(r#"{engine}{method}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。例は入力欄に表示しています。空欄で保存すると DuckDuckGo に戻ります。</p>"#) },
+        Group { section: Browser, id: "playback", title: "動画再生", description: "対応する GPU で動画をデコードします。利用できない場合は CPU で再生します。変更後は動画のページを再読み込みしてください。", keywords: "ハードウェアアクセラレーション GPU 動画 再生支援 VA-API DXVA video hardware acceleration", body: acceleration },
         Group { section: Browser, id: "setup", title: "セットアップ", description: "保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", keywords: "初回 ウィザード onboarding setup", body: format!(r#"{guide_mode}<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#) },
         Group { section: Browser, id: "ai", title: "アシスタント", description: "簡易アシストは端末内で指示を解析。AI 接続は不要です。", keywords: "AI chatgpt sidebar サイドパネル ローカル アバター キャラ オフライン", body: ai },
         Group { section: Browser, id: "persona",title:"キャラクター",description:"",keywords:"キャラ アバター 名前",body:format!("{avatar}{nickname}") },

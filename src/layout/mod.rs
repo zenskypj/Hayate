@@ -130,6 +130,7 @@ struct Engine<'a, M> {
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
     grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
     viewport_positions: HashMap<NodeId, [Option<f64>; 2]>,
+    nested_positions: HashMap<NodeId, (NodeId, usize)>,
     list_numbers: HashMap<NodeId, i64>,
     percent_heights: HashMap<NodeId, bool>,
     measure: &'a mut M,
@@ -222,6 +223,7 @@ pub(crate) fn layout_document(
         measure,
         script_failed,
         transparent_canvas,
+        &mut crate::css::LayoutCascade::default(),
         None,
         None,
     )
@@ -236,6 +238,7 @@ pub(crate) fn layout_document_at(
     measure: &mut impl TextMeasurer,
     script_failed: bool,
     transparent_canvas: bool,
+    sheets: &mut crate::css::LayoutCascade,
     animation_time: Option<f64>,
     transitions: Option<std::rc::Rc<std::cell::RefCell<crate::css::TransitionState>>>,
 ) -> (LayoutPage, bool) {
@@ -243,20 +246,19 @@ pub(crate) fn layout_document_at(
         width: finite_viewport(viewport.width),
         height: finite_viewport(viewport.height),
     };
-    let mut cascade = Cascade::for_viewport_with_styles(document, viewport, resources);
+    let cascade = sheets.prepare(document, viewport, resources);
     cascade.animation_time = animation_time;
     cascade.transitions = transitions;
     if let Some(state) = &cascade.transitions {
         state.borrow_mut().begin_frame();
     }
-    cascade.add_user_agent_css(crate::css::USER_AGENT_CSS);
     let layout = layout_with_cascade(
         document,
         resources,
         forms,
         viewport,
         measure,
-        &mut cascade,
+        cascade,
         script_failed,
         transparent_canvas,
     );
@@ -370,6 +372,7 @@ fn layout_pass(
         subgrids: HashMap::new(),
         grid_tracks: HashMap::new(),
         viewport_positions: HashMap::new(),
+        nested_positions: HashMap::new(),
         list_numbers: HashMap::new(),
         percent_heights: HashMap::new(),
         measure,
@@ -402,6 +405,7 @@ fn layout_pass(
         fragments: contents.fragments,
         grid_tracks: std::mem::take(&mut engine.grid_tracks),
     };
+    engine.resolve_nested_positions(&mut page.fragments);
     geometry::apply_viewport_positions(&mut page.fragments, &engine.viewport_positions);
     geometry::order_positioned_layers(&mut page.fragments);
     let bottom = page
@@ -1192,6 +1196,56 @@ impl<M: TextMeasurer> Engine<'_, M> {
         self.element_with_floats(id, space, force, depth, None)
     }
 
+    // Static wrappers give a positioned descendant its static location, but
+    // explicit insets and percentages refer to the ancestor's padding box.
+    // Auto heights and the wrapper offsets are both known after normal flow.
+    fn resolve_nested_positions(&mut self, fragments: &mut [Fragment]) {
+        if self.nested_positions.is_empty() {
+            return;
+        }
+        let mut boxes = HashMap::<NodeId, Rect>::new();
+        let mut pending: Vec<_> = fragments.iter_mut().map(|f| (f, 0., 0.)).collect();
+        while let Some((fragment, x, y)) = pending.pop() {
+            if let Some(id) = fragment.node
+                && matches!(&fragment.kind, FragmentKind::Box(paint) if !paint.generated)
+                && let Some(&(ancestor, depth)) = self.nested_positions.get(&id)
+                && let Some(&area) = boxes.get(&ancestor)
+            {
+                let space = Space {
+                    width: area.width,
+                    height: Some(area.height),
+                };
+                if let Some(mut resolved) = self.positioned_fragment(id, space, [0.; 2], depth) {
+                    let [top, right, bottom, left] = self.style(id).inset;
+                    resolved.rect = resolved.rect.offset(area.x - x, area.y - y);
+                    if left == Size::Auto && right == Size::Auto {
+                        resolved.rect.x = fragment.rect.x;
+                    }
+                    if top == Size::Auto && bottom == Size::Auto {
+                        resolved.rect.y = fragment.rect.y;
+                    }
+                    *fragment = resolved;
+                }
+            }
+            let rect = fragment.rect.offset(x, y);
+            if let (Some(id), FragmentKind::Box(paint)) = (fragment.node, &fragment.kind)
+                && !paint.generated
+            {
+                let [top, right, bottom, left] = paint.border_width;
+                boxes.insert(
+                    id,
+                    Rect {
+                        x: rect.x + left,
+                        y: rect.y + top,
+                        width: (rect.width - left - right).max(0.),
+                        height: (rect.height - top - bottom).max(0.),
+                    },
+                );
+            }
+            pending.extend(fragment.children.iter_mut().map(|f| (f, rect.x, rect.y)));
+        }
+    }
+
     fn positioned_fragment(
         &mut self,
         id: NodeId,
@@ -1206,6 +1260,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 || (style.position != Position::Fixed
                     && style_at_ancestor.position != Position::Static)
         });
+        if let Some(ancestor) = containing
+            && self.document.node(id).parent != Some(ancestor)
+            && style.inset.iter().any(|&side| side != Size::Auto)
+        {
+            self.nested_positions.insert(id, (ancestor, depth));
+        }
         let viewport_contained = containing.is_none();
         if viewport_contained {
             space = Space {
@@ -2328,7 +2388,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             self.split_inline_at_blocks(child, depth, &mut children);
         }
         let positioned_padding =
-            if parent.display == Display::TableCell && parent.position != Position::Static {
+            if parent.position != Position::Static || !parent.transform.is_empty() {
                 padding
             } else {
                 [0.0; 4]
@@ -2597,12 +2657,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .into_iter()
             .filter_map(|(id, static_y)| {
                 let style = self.style(id);
-                let initial = style.position == Position::Fixed
-                    || forms::ancestors(self.document, id)
-                        .all(|ancestor| self.style(ancestor).position == Position::Static);
+                let initial = forms::ancestors(self.document, id).all(|ancestor| {
+                    let ancestor = self.style(ancestor);
+                    ancestor.transform.is_empty()
+                        && (style.position == Position::Fixed
+                            || ancestor.position == Position::Static)
+                });
                 let containing_height = if initial {
                     Some(self.viewport.height)
-                } else if parent.position != Position::Static {
+                } else if parent.position != Position::Static || !parent.transform.is_empty() {
                     space.height.or_else(|| {
                         let edges = Self::edges(parent, space.width);
                         let minimum = box_dimension(
@@ -2617,7 +2680,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 } else {
                     space.height
                 };
-                // Flow coordinates start at the content edge. A cell's
+                // Flow coordinates start at the content edge. A positioned box's
                 // absolute-position containing block starts at the padding edge.
                 let [top, right, bottom, left] = if initial {
                     [0.0; 4]
@@ -2726,7 +2789,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             line.soft_break();
         } else if style.display == Display::Ruby {
             self.ruby_inline(id, line, space, positioned, depth + 1);
-        } else if name == "img" && self.image_dimensions(id).is_none() {
+        } else if name == "img"
+            && self.image_dimensions(id).is_none()
+            && (style.width == Size::Auto
+                || (style.height == Size::Auto && style.aspect_ratio.is_none()))
+        {
+            // A CSS-sized placeholder must keep its box before src is set,
+            // including for scripts that wait for an intersection to load it.
             let alt = self.document.node(id).attribute("alt").unwrap_or("");
             line.text(id, alt, style, self.measure);
         } else if matches!(name, "img" | "canvas")

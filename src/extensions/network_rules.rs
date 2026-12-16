@@ -35,6 +35,7 @@ struct Cache {
     packages: Vec<registry::EnabledPackage>,
     rules: Arc<Rules>,
     checked: Option<Instant>,
+    preferences: Option<super::ublock::Preferences>,
 }
 
 impl ProfileRules {
@@ -108,9 +109,11 @@ impl ProfileRules {
         db.busy_timeout(std::time::Duration::from_secs(2))?;
         let tx = db.transaction()?;
         let packages = registry::read_enabled(&tx)?;
-        if packages == cache.packages {
+        let preferences = super::ublock::Preferences::read(&tx, &packages)?;
+        if packages == cache.packages && cache.preferences == preferences {
             return Ok(());
         }
+        let mut lists = None;
         let mut network = Vec::new();
         let mut content = Vec::new();
         let mut remaining = MAX_PROFILE_RULES;
@@ -126,6 +129,17 @@ impl ProfileRules {
             let Ok(manifest) = archive.manifest() else {
                 continue;
             };
+            if let Some(prefs) = &preferences
+                && lists.is_none()
+            {
+                lists = super::ublock::Lists::load(package, &mut archive, &manifest, prefs);
+                // This package's lists are handled natively. Starting its JS
+                // compiler again for each document exhausts the realm budget
+                // and can persist an incomplete filter cache.
+                if lists.is_some() {
+                    continue;
+                }
+            }
             if remaining != 0 {
                 let compiled =
                     Ruleset::from_package(&mut archive, &manifest, remaining.min(MAX_STATIC_RULES));
@@ -171,7 +185,12 @@ impl ProfileRules {
         }
         *cache = Cache {
             packages,
-            rules: Arc::new(Rules { network, content }),
+            preferences,
+            rules: Arc::new(Rules {
+                network,
+                content,
+                lists,
+            }),
             checked: None,
         };
         Ok(())
@@ -180,6 +199,7 @@ impl ProfileRules {
 
 #[derive(Default)]
 pub(crate) struct Rules {
+    lists: Option<super::ublock::Lists>,
     network: Vec<Ruleset>,
     content: Vec<ExtensionContent>,
 }
@@ -214,6 +234,35 @@ pub(crate) enum Decision {
 }
 
 impl Rules {
+    pub(crate) fn update_cosmetic_styles(
+        &self,
+        url: &Url,
+        document: &crate::html::Document,
+        assets: &mut crate::resources::Resources,
+    ) {
+        let selectors = match &self.lists {
+            Some(lists) if !restricted_extension_page(url) => lists.selectors(url, document),
+            _ if assets.hidden_selectors.is_empty() => return,
+            _ => Vec::new(),
+        };
+        if selectors == assets.hidden_selectors {
+            return;
+        }
+        let mut styles = self.content_styles(url);
+        if !selectors.is_empty() {
+            let mut css = String::new();
+            for selector in &selectors {
+                css.push_str(selector);
+                css.push_str("{display:none!important}\n");
+            }
+            if let Ok(sheet) = crate::css::parse_isolated_stylesheet(&css) {
+                styles.push(Arc::new(sheet));
+            }
+        }
+        assets.extension_styles = styles;
+        assets.hidden_selectors = selectors;
+    }
+
     pub fn content_styles(&self, url: &Url) -> Vec<Arc<crate::css::Stylesheet>> {
         if restricted_extension_page(url) {
             return Vec::new();
@@ -256,10 +305,15 @@ impl Rules {
     }
 
     pub fn decide(&self, url: &Url, source: Option<&Url>, kind: Kind, method: &str) -> Decision {
-        if self.network.is_empty()
-            || restricted_extension_page(url)
-            || source.is_some_and(restricted_extension_page)
+        if restricted_extension_page(url) || source.is_some_and(restricted_extension_page) {
+            return Decision::Pass;
+        }
+        if let (Some(lists), Some(source)) = (&self.lists, source)
+            && lists.blocks(url, source, kind, method)
         {
+            return Decision::Block;
+        }
+        if self.network.is_empty() {
             return Decision::Pass;
         }
         let Some(host) = url.host_str() else {
@@ -700,6 +754,7 @@ mod tests {
             )
         };
         let mut rules = Rules {
+            lists: None,
             network: vec![parse(vec![
                 json!({"action":{"type":"block"},"condition":{"urlFilter":"||example.test^","resourceTypes":["script"]}}),
                 json!({"action":{"type":"allow"},"condition":{"urlFilter":"|https://cdn.example.test/important.js|"}}),
@@ -788,6 +843,68 @@ mod mv2_tests {
             zip.finish().unwrap();
         }
         bytes.into_inner()
+    }
+
+    #[test]
+    fn packaged_lists_follow_extension_preferences_and_enable_state() {
+        use super::{Decision, Kind, ProfileRules};
+        use url::Url;
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut registry = Registry::open(profile.path()).unwrap();
+        let bytes = package(
+            json!({
+                "manifest_version": 2, "name": "Fixture", "version": "1.0",
+                "permissions": ["webRequest", "webRequestBlocking", "<all_urls>"],
+                "background": {"scripts": ["background.js"]}
+            }),
+            &[
+                ("background.js", "throw new Error('duplicate compiler');"),
+                (
+                    "assets/assets.json",
+                    r#"{
+                    "default":{"content":"filters","contentURL":["https://example.test/filter","assets/a"]},
+                    "extra":{"off":true,"content":"filters","contentURL":["assets/b"]}
+                }"#,
+                ),
+                ("assets/a", "/banner.png$image"),
+                ("assets/b", "/optional.png$image"),
+            ],
+        );
+        registry
+            .write(
+                Entry {
+                    store: "firefox".into(),
+                    id: "uBlock0@raymondhill.net".into(),
+                    name: "Fixture".into(),
+                    version: "1.0".into(),
+                    source: "https://addons.mozilla.org/".into(),
+                    enabled: true,
+                },
+                &bytes,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let profile = ProfileRules::new(profile.path());
+        let source = Url::parse("https://news.test/").unwrap();
+        let check = |path: &str| {
+            let rules = profile.snapshot(true);
+            assert!(rules.content_scripts(&source).is_empty());
+            rules.decide(
+                &source.join(path).unwrap(),
+                Some(&source),
+                Kind::Image,
+                "GET",
+            )
+        };
+        assert_eq!(check("banner.png"), Decision::Block);
+        assert_eq!(check("optional.png"), Decision::Pass);
+        let db = rusqlite::Connection::open(&profile.path).unwrap();
+        db.execute(r#"INSERT INTO extension_storage VALUES ('firefox','uBlock0@raymondhill.net','selectedFilterLists','["extra"]')"#, []).unwrap();
+        assert_eq!(check("banner.png"), Decision::Pass);
+        assert_eq!(check("optional.png"), Decision::Block);
+        db.execute("UPDATE extensions SET enabled=0", []).unwrap();
+        assert_eq!(check("optional.png"), Decision::Pass);
     }
 
     #[test]

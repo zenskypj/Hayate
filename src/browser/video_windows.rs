@@ -1,14 +1,19 @@
 //! Decode only bytes fetched by the page loader. Never hand a URL to the OS.
-use super::{FRAME_RATE, MAX_SOURCE_BYTES, SAMPLES, VideoFrame};
+use super::{
+    Input, MAX_FILE_BYTES, MAX_SOURCE_BYTES, PlaybackOptions, VideoFrame, playback_rate, samples,
+};
 use std::{collections::VecDeque, io, time::Duration};
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
         System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, StructuredStorage::*},
+            Com::{
+                COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, STGM_READ,
+                STGM_SHARE_DENY_NONE, StructuredStorage::*,
+            },
             Variant::VT_I8,
         },
-        UI::Shell::SHCreateMemStream,
+        UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileW},
     },
     core::{Error, GUID, Result},
 };
@@ -32,15 +37,38 @@ impl Drop for Runtime {
 }
 
 pub(crate) fn stream(
-    source: &[u8],
-    audio_only: bool,
+    source: Input<'_>,
+    options: PlaybackOptions,
     offset: Duration,
     sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> io::Result<()> {
-    if source.is_empty() || source.len() > MAX_SOURCE_BYTES {
-        return Err(io::Error::other("invalid media length"));
+    match source {
+        Input::Bytes(v) | Input::Tracks(v, _) if !(1..=MAX_SOURCE_BYTES).contains(&v.len()) => {
+            return Err(io::Error::other("invalid media length"));
+        }
+        Input::File(f) if !(1..=MAX_FILE_BYTES).contains(&f.as_file().metadata()?.len()) => {
+            return Err(io::Error::other("invalid file length"));
+        }
+        _ => {}
     }
-    decode(source, audio_only, offset, sender).map_err(io::Error::other)
+    let mut started = false;
+    let result = decode(source, options, offset, &mut |frame| {
+        started = true;
+        sender(frame)
+    });
+    if result.is_err() && options.accelerate && !started {
+        return decode(
+            source,
+            PlaybackOptions {
+                accelerate: false,
+                ..options
+            },
+            offset,
+            sender,
+        )
+        .map_err(io::Error::other);
+    }
+    result.map_err(io::Error::other)
 }
 
 fn configure(reader: &IMFSourceReader, index: u32) -> Result<()> {
@@ -114,21 +142,52 @@ fn rgb(reader: &IMFSourceReader, bytes: &[u8], frame: &mut VideoFrame) -> Result
         .rgba
         .reserve((frame.width * frame.height * 4) as usize);
     for y in 0..frame.height as usize {
-        let row = y * h / frame.height as usize;
-        let start = if stride < 0 { h - 1 - row } else { row } * pitch;
-        for x in 0..frame.width as usize {
-            let i = start + (x * w / frame.width as usize) * 4;
-            frame
-                .rgba
-                .extend_from_slice(&[bytes[i + 2], bytes[i + 1], bytes[i], 255]);
-        }
+        let start = if stride < 0 { h - 1 - y } else { y } * pitch;
+        frame.rgba.extend_from_slice(&bytes[start..start + w * 4]);
+    }
+    // RGB32 from Media Foundation is already little-endian BGRX.
+    for pixel in frame.rgba.chunks_exact_mut(4) {
+        pixel[3] = 255;
     }
     Ok(())
 }
 
+fn enable_dxva(attributes: &IMFAttributes) -> Result<()> {
+    use windows::{
+        Win32::Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*},
+        core::Interface,
+    };
+    // The manager retains the video device and the reader retains the manager.
+    // Media Foundation may submit work from several decoder threads.
+    unsafe {
+        let mut device = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        let device = device.ok_or_else(Error::empty)?;
+        let _ = device
+            .cast::<ID3D11Multithread>()?
+            .SetMultithreadProtected(true);
+        let mut token = 0;
+        let mut manager = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.ok_or_else(Error::empty)?;
+        manager.ResetDevice(&device, token)?;
+        attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)
+    }
+}
+
 fn decode(
-    source: &[u8],
-    audio_only: bool,
+    source: Input<'_>,
+    options: PlaybackOptions,
     offset: Duration,
     sender: &mut dyn FnMut(VideoFrame) -> bool,
 ) -> Result<()> {
@@ -140,17 +199,59 @@ fn decode(
             return Err(error);
         }
         let _runtime = Runtime;
-        let memory = SHCreateMemStream(Some(source)).ok_or_else(Error::empty)?;
+        let memory = match source {
+            Input::Bytes(bytes) | Input::Tracks(bytes, _) => {
+                SHCreateMemStream(Some(bytes)).ok_or_else(Error::empty)?
+            }
+            Input::File(file) => SHCreateStreamOnFileW(
+                &windows::core::HSTRING::from(file.path().as_os_str()),
+                STGM_READ.0 | STGM_SHARE_DENY_NONE.0,
+            )?,
+        };
         let stream = MFCreateMFByteStreamOnStream(&memory)?;
         let mut attributes = None;
-        MFCreateAttributes(&mut attributes, 1)?;
+        MFCreateAttributes(&mut attributes, 4)?;
         let attributes = attributes.ok_or_else(Error::empty)?;
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        attributes.SetUINT32(
+            &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+            u32::from(options.accelerate),
+        )?;
+        attributes.SetUINT32(
+            &MF_SOURCE_READER_DISABLE_DXVA,
+            u32::from(!options.accelerate),
+        )?;
+        if options.accelerate {
+            enable_dxva(&attributes)?;
+        }
         let reader = MFCreateSourceReaderFromByteStream(&stream, &attributes)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-        let mut video = !audio_only && configure(&reader, VIDEO).is_ok();
-        let format = configure(&reader, AUDIO)
-            .and_then(|_| reader.GetCurrentMediaType(AUDIO))
+        let mut video = !options.audio_only && configure(&reader, VIDEO).is_ok();
+        if !video && options.accelerate {
+            return Err(Error::empty());
+        }
+        let fps = if video {
+            let ratio = reader
+                .GetCurrentMediaType(VIDEO)?
+                .GetUINT64(&MF_MT_FRAME_RATE)
+                .unwrap_or(0);
+            playback_rate((ratio >> 32) as f64 / (ratio as u32) as f64)
+        } else {
+            25
+        };
+        let block = samples(fps);
+        let separate = if let Input::Tracks(_, audio) = source {
+            let memory = SHCreateMemStream(Some(audio)).ok_or_else(Error::empty)?;
+            let stream = MFCreateMFByteStreamOnStream(&memory)?;
+            let audio_reader = MFCreateSourceReaderFromByteStream(&stream, None)?;
+            audio_reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            Some(audio_reader)
+        } else {
+            None
+        };
+        let sound = separate.as_ref().unwrap_or(&reader);
+        let format = configure(sound, AUDIO)
+            .and_then(|_| sound.GetCurrentMediaType(AUDIO))
             .and_then(|ty| {
                 Ok((
                     ty.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?,
@@ -163,7 +264,7 @@ fn decode(
         let mut audio =
             (8000..=192000).contains(&rate) && (1..=8).contains(&channels) && bits == 16;
         if !audio {
-            let _ = reader.SetStreamSelection(AUDIO, false);
+            let _ = sound.SetStreamSelection(AUDIO, false);
         }
         let mut phase = 0u32;
         if !video && !audio {
@@ -186,34 +287,35 @@ fn decode(
                 ..Default::default()
             });
             reader.SetCurrentPosition(&GUID::zeroed(), &position)?;
+            if separate.is_some() {
+                sound.SetCurrentPosition(&GUID::zeroed(), &position)?;
+            }
         }
         let mut pcm = VecDeque::new();
-        let mut image = None;
+
         let mut until = 0;
         for index in 0i64.. {
-            let now = start + index * TICKS / i64::from(FRAME_RATE);
+            let now = start + index * TICKS / i64::from(fps);
             let mut frame = VideoFrame {
                 duration,
+                fps,
                 ..Default::default()
             };
+            let mut image = None;
             while video && now >= until {
                 let Some((time, len, data)) = sample(&reader, VIDEO)? else {
                     video = false;
                     image = None;
                     break;
                 };
-                until = time.saturating_add(if len > 0 {
-                    len
-                } else {
-                    TICKS / i64::from(FRAME_RATE)
-                });
+                until = time.saturating_add(if len > 0 { len } else { TICKS / i64::from(fps) });
                 image = Some(data);
             }
             if let Some(ref bytes) = image {
                 rgb(&reader, bytes, &mut frame)?;
             }
-            while audio && pcm.len() < SAMPLES {
-                let Some((time, _, data)) = sample(&reader, AUDIO)? else {
+            while audio && pcm.len() < block {
+                let Some((time, _, data)) = sample(sound, AUDIO)? else {
                     audio = false;
                     break;
                 };
@@ -236,8 +338,8 @@ fn decode(
                     }
                 }
             }
-            frame.pcm = pcm.drain(..pcm.len().min(SAMPLES)).collect();
-            if frame.rgba.is_empty() && frame.pcm.is_empty() {
+            frame.pcm = pcm.drain(..pcm.len().min(block)).collect();
+            if !video && frame.rgba.is_empty() && frame.pcm.is_empty() {
                 return if index == 0 {
                     Err(Error::empty())
                 } else {

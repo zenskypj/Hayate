@@ -133,3 +133,51 @@ fn request_constructor_copies_options_and_input() {
         Value::Boolean(true)
     );
 }
+
+#[test]
+fn request_bodies_and_cancellation_follow_the_source() {
+    assert_eq!(
+        hayate::js::ScriptPage::parse("<!doctype html>", Limits::default())
+            .evaluate(
+                r#"
+        const control = new AbortController();
+        const first = new Request('/send', {method:'post', body:'example', signal:control.signal});
+        const second = new Request(first, {credentials:'omit'});
+        const before = first.bodyUsed && !second.bodyUsed && second.signal !== first.signal &&
+            second.signal instanceof AbortSignal && !second.signal.aborted;
+        control.abort('stop');
+        const read = second.text();
+        before && second.signal.reason === 'stop' && second.bodyUsed && read instanceof Promise &&
+            second.headers.get('content-type') === 'text/plain;charset=UTF-8' &&
+            new Request('/x').signal instanceof AbortSignal
+        "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn cloning_buffered_fetch_objects_keeps_readers_and_headers_independent() {
+    assert_eq!(
+        check(
+            r#"
+        const r = new Response('body', {status:201,headers:{'x-a':'a'}});
+        const c = r.clone();
+        c.headers.set('x-a','b');
+        const reader = c.body.getReader();
+        let locked = false, consumed = false;
+        try { c.clone(); } catch (e) { locked = e.name === 'TypeError'; }
+        reader.cancel();
+        r.text();
+        try { r.clone(); } catch (e) { consumed = e.name === 'TypeError'; }
+        const q = new Request('/a',{method:'POST',body:'payload'});
+        const other = q.clone();
+        other.bytes();
+        locked && consumed && r.bodyUsed && c.status === 201 && c.headers.get('x-a') === 'b' &&
+            r.headers.get('x-a') === 'a' && !q.bodyUsed && other.bodyUsed && other.method === 'POST'
+        "#
+        ),
+        Value::Boolean(true)
+    );
+}

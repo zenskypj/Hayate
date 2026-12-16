@@ -87,7 +87,7 @@ pub(super) enum ApiMethod {
 #[derive(Clone)]
 pub(super) struct Listener {
     pub(super) callback: Value,
-    pub(super) urls: Vec<MatchPattern>,
+    pub(super) urls: Option<Vec<MatchPattern>>,
     pub(super) types: Option<Vec<String>>,
     pub(super) blocking: bool,
 }
@@ -101,7 +101,9 @@ impl Listener {
         }) {
             return false;
         }
-        self.urls.is_empty() || self.urls.iter().any(|pattern| pattern.matches(url))
+        self.urls
+            .as_ref()
+            .is_none_or(|urls| urls.iter().any(|pattern| pattern.matches(url)))
     }
 }
 
@@ -347,13 +349,8 @@ impl Realm {
         let alarm = self.extension_event_object(EventKind::RuntimeStartup);
         self.set_property(alarms, "onAlarm".into(), Value::Object(alarm))
             .expect("alarms event");
-        let privacy = self.install_extension_namespace(api, "privacy");
-        let network = self.install_extension_namespace(privacy, "network");
-        let webrtc = self.install_extension_namespace(network, "webRTCIPHandlingPolicy");
-        for name in ["get", "set"] {
-            let method = self.extension_api_function(ApiMethod::PromiseStub);
-            self.install_builtin_method(webrtc, name, method);
-        }
+        // Extensions feature-detect privacy before configuring browser settings.
+        // Expose it only once settings can actually be read and applied.
         let dns = self.install_extension_namespace(api, "dns");
         let resolve = self.extension_api_function(ApiMethod::PromiseStub);
         self.install_builtin_method(dns, "resolve", resolve);
@@ -480,9 +477,9 @@ impl Realm {
     fn web_request_filter(
         &mut self,
         filter: Value,
-    ) -> RuntimeResult<(Vec<MatchPattern>, Option<Vec<String>>)> {
+    ) -> RuntimeResult<(Option<Vec<MatchPattern>>, Option<Vec<String>>)> {
         if filter.nullish() {
-            return Ok((Vec::new(), None));
+            return Ok((None, None));
         }
         let urls = self.object_property(
             match filter {
@@ -495,7 +492,10 @@ impl Realm {
             },
             &"urls".into(),
         );
+        // An explicit list with no supported patterns matches nothing.
+        // Only an omitted filter can apply to every URL.
         let mut patterns = Vec::new();
+        let restricted = !matches!(urls, None | Some(Value::Undefined));
         if let Some(Value::Object(urls)) = urls {
             if let ObjectKind::Array(length) = self.objects[urls.0].kind {
                 for index in 0..length {
@@ -530,7 +530,7 @@ impl Realm {
             }
             _ => None,
         };
-        Ok((patterns, types))
+        Ok((restricted.then_some(patterns), types))
     }
 
     fn web_request_blocking(&mut self, extras: Value) -> RuntimeResult<bool> {

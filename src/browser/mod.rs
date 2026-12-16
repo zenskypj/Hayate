@@ -20,10 +20,14 @@ mod internal;
 mod interruptible;
 pub(crate) use internal::escape_markup;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod clear_key;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod file_video;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod hls;
 pub(crate) mod media_captions;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod media_source;
 mod paint_resources;
 pub(crate) mod permissions;
 mod referrer;
@@ -59,6 +63,12 @@ pub(crate) mod video_decode;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod video_service;
 mod web_fonts;
+
+/// Connect a standalone CLI probe to the media service in its private temp directory.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn start_probe_media(directory: &tempfile::TempDir) -> std::io::Result<()> {
+    video_service::start_probe_service(directory.path().to_path_buf())
+}
 
 pub(crate) use frames::FrameNavigation;
 pub use submission::Submission;
@@ -754,7 +764,8 @@ impl Page {
         scale: f64,
     ) -> (crate::layout::LayoutPage, bool) {
         let (layout, retry) = self.layout_for_render(viewport, measure, scale);
-        self.document.sample_intersections(&layout, viewport, 0.0);
+        self.document
+            .sample_viewport_intersections(&layout, viewport);
         (layout, retry)
     }
 
@@ -2876,6 +2887,7 @@ impl<'a> Load<'a> {
         pending_images: &mut Option<images::PendingImages>,
         pending_fonts: &mut Option<web_fonts::PendingFonts>,
     ) {
+        self.rules.update_cosmetic_styles(url, document, assets);
         assets.isolate_stylesheets = self.network.isolate_stylesheets;
         assets.isolate_images = self.network.isolate_images;
         let base = document_base(document, url);

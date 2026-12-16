@@ -529,10 +529,11 @@ impl Client {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if let Some((desktop, worker)) = media {
                 drop(worker);
+                let media_dir = temporary.path().to_owned();
                 let _ = thread::Builder::new()
                     .name("hayate-media-service".into())
                     .stack_size(128 * 1024)
-                    .spawn(move || crate::browser::video_service::serve(desktop));
+                    .spawn(move || crate::browser::video_service::serve(desktop, &media_dir));
             }
             let stdout = child.stdout.take().expect("worker stdout is piped");
             let stdin = child.stdin.take().expect("worker stdin is piped");

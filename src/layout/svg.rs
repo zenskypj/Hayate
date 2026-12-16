@@ -77,9 +77,66 @@ pub(crate) struct Images {
     entries: HashMap<(u64, u32, u32, bool), Option<Arc<RasterImage>>>,
     pixels: u64,
     epoch: u64,
+    definitions: Option<HashMap<String, NodeId>>,
 }
 
 impl Images {
+    fn include_symbols(
+        &mut self,
+        document: &Document,
+        root: NodeId,
+        source: &mut String,
+    ) -> Option<()> {
+        let ids = self.definitions.get_or_insert_with(|| {
+            let mut ids = HashMap::new();
+            for (id, node) in document.walk(Document::ROOT) {
+                if node.namespace() == Some(Namespace::Svg)
+                    && let Some(name) = node.attribute("id")
+                    && !name.is_empty()
+                    && name.len() <= 512
+                {
+                    ids.entry(name.to_owned()).or_insert(id);
+                }
+            }
+            ids
+        });
+        let mut pending = vec![root];
+        let mut included = std::collections::HashSet::from([root]);
+        let mut defs = String::new();
+        while let Some(parent) = pending.pop() {
+            for (_, node) in document.walk(parent) {
+                if node.name() != Some("use") || node.namespace() != Some(Namespace::Svg) {
+                    continue;
+                }
+                let Some(target) = node
+                    .attribute("href")
+                    .or_else(|| node.attribute("xlink:href"))
+                    .and_then(|href| href.strip_prefix('#'))
+                    .and_then(|name| ids.get(name))
+                    .copied()
+                else {
+                    continue;
+                };
+                if included.len() > 32 || !included.insert(target) {
+                    continue;
+                }
+                if document.walk(root).any(|(id, _)| id == target) {
+                    continue;
+                }
+                serialize(document, target, &mut defs, None, 1)?;
+                pending.push(target);
+            }
+        }
+        if !defs.is_empty() {
+            if source.len() + defs.len() + 13 > MAX_SOURCE_BYTES {
+                return None;
+            }
+            source.truncate(source.len() - "</svg>".len());
+            write!(source, "<defs>{defs}</defs></svg>").ok()?;
+        }
+        Some(())
+    }
+
     pub(crate) fn render(
         &mut self,
         document: &Document,
@@ -94,6 +151,7 @@ impl Images {
             self.entries.clear();
             self.pixels = 0;
             self.epoch = document.svg_epoch;
+            self.definitions = None;
         }
         let width = space.width.ceil() as u32;
         let height = space.height?.ceil() as u32;
@@ -106,6 +164,11 @@ impl Images {
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}""#,
         );
         serialize(document, node, &mut source, Some(&color), 0)?;
+        // A sprite can be declared in a separate, hidden SVG on this page.
+        // Only copy local targets into the standalone rasterizer input.
+        if source.contains("<use") {
+            self.include_symbols(document, node, &mut source)?;
+        }
         // Icons repeat across a page (every list row draws the same glyph), so
         // the cache is addressed by the drawing itself rather than by node.
         let key = (fingerprint(&source), width, height, isolated);
@@ -225,6 +288,27 @@ fn escape(value: &str, out: &mut String) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use crate::{css::Viewport, layout::FragmentKind, raster::RasterMeasurer};
+
+    #[test]
+    fn inline_svg_resolves_shared_symbols() {
+        for attr in ["href", "xlink:href"] {
+            let document = crate::html::parse(&format!(
+                r##"
+                <svg style="display:none"><symbol id="house" viewBox="0 0 10 10"><path fill="currentColor" d="M0 0H10V10H0Z"/></symbol></svg>
+                <svg id="icon" width="20" height="20" style="color:#008040"><use {attr}="#house"/></svg>"##
+            ));
+            let icon = document.element_by_id("icon").unwrap();
+            let layout = crate::layout::layout(
+                &document,
+                Viewport {
+                    width: 320.,
+                    height: 100.,
+                },
+                &mut RasterMeasurer::new().unwrap(),
+            );
+            assert!(layout.fragments().any(|(_, f)| f.node == Some(icon) && matches!(&f.kind, FragmentKind::Image(p) if p.image.pixels.chunks_exact(4).any(|v| v == 0xff008040_u32.to_ne_bytes()))), "{attr}");
+        }
+    }
 
     #[test]
     fn inline_svg_uses_css_size_and_inherited_color() {

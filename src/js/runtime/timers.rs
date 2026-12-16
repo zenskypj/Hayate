@@ -916,14 +916,46 @@ impl Realm {
         if timer.due > Instant::now() {
             return false;
         }
+        if matches!(timer.handler, Handler::Frame(_)) {
+            // Snapshot handles, not callbacks. A callback can cancel a later
+            // one, or request another frame during its microtask checkpoint.
+            let now = Instant::now();
+            let mut frames: Vec<_> = self
+                .timers
+                .active
+                .iter()
+                .filter(|(_, t)| matches!(t.handler, Handler::Frame(_)) && t.due <= now)
+                .map(|(&id, t)| (t.order, id))
+                .collect();
+            frames.sort_unstable();
+            for (order, id) in frames {
+                if self
+                    .timers
+                    .active
+                    .get(&id)
+                    .is_some_and(|t| t.order == order)
+                {
+                    self.run_timer_callback(id, now);
+                }
+                // Yield to the host even if many slow callbacks are queued.
+                if now.elapsed() >= Duration::from_millis(16) {
+                    break;
+                }
+            }
+        } else {
+            self.run_timer_callback(id, Instant::now());
+        }
+        true
+    }
+
+    fn run_timer_callback(&mut self, id: i32, now: Instant) {
+        let timer = &self.timers.active[&id];
         let (handler, nesting, interval) = (timer.handler.clone(), timer.nesting, timer.repeat);
         let timer_script = timer.script;
         let delay = timer.delay;
         let handler = match handler {
             Handler::Frame(callback) => {
-                let time = timer
-                    .due
-                    .saturating_duration_since(self.timers.origin.unwrap_or(timer.due));
+                let time = now.saturating_duration_since(self.timers.origin.unwrap_or(now));
                 Handler::Function(callback, vec![Value::Number(time.as_secs_f64() * 1000.0)])
             }
             handler => handler,
@@ -1033,6 +1065,5 @@ impl Realm {
         }
         self.timers.nesting = 0;
         self.gc_release(root);
-        true
     }
 }

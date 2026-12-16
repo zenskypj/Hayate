@@ -1,7 +1,7 @@
 use std::{
-    io,
+    io::{self, Read, Write},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -15,12 +15,12 @@ use super::{
     Kind, Load, Network, Page, document_base,
     embed_policy::SourceLists,
     resource_address,
-    video_service::{self, MAX_SOURCE_BYTES},
+    video_service::{self, Input, MAX_FILE_BYTES, MAX_SOURCE_BYTES, PlaybackOptions},
     video_service::{FRAME_RATE, VideoFrame},
 };
 use crate::{
     html::{Document, NodeId, forms},
-    resources::{RasterImage, argb},
+    resources::RasterImage,
 };
 
 const FRAME_DELAY: Duration = Duration::from_micros(1_000_000 / FRAME_RATE as u64);
@@ -32,7 +32,23 @@ pub(super) struct Playback {
     active: Option<Box<Active>>,
 }
 
-type CachedSource = Arc<Mutex<Option<(Url, Arc<Vec<u8>>)>>>;
+enum Source {
+    Bytes(Vec<u8>),
+    File(tempfile::NamedTempFile),
+    Blob(Arc<[u8]>),
+    Playlist,
+}
+impl Source {
+    fn input(&self) -> Option<Input<'_>> {
+        match self {
+            Self::Bytes(data) => Some(Input::Bytes(data)),
+            Self::Blob(data) => Some(Input::Bytes(data)),
+            Self::File(file) => Some(Input::File(file)),
+            Self::Playlist => None,
+        }
+    }
+}
+type CachedSource = Arc<Mutex<Option<(Url, Arc<Source>)>>>;
 
 struct SubtitleLoader {
     receiver: Receiver<super::media_captions::Track>,
@@ -45,24 +61,93 @@ impl Drop for SubtitleLoader {
     }
 }
 
+// Page layout and JavaScript can occupy the UI thread for multiple frames.
+// Pace PCM on the decoder thread and retain only the newest image for painting.
+struct Presentation {
+    playing: bool,
+    volume: f64,
+    rate: f64,
+    latest: Option<(f64, VideoFrame)>,
+}
+
+type SharedPresentation = Arc<(Mutex<Presentation>, Condvar)>;
+
+struct PlaybackClock {
+    presentation: SharedPresentation,
+    position: f64,
+    deadline: Option<Instant>,
+    output: Option<mpsc::SyncSender<Vec<i16>>>,
+}
+
+impl PlaybackClock {
+    fn present(&mut self, mut frame: VideoFrame, stop: &AtomicBool) -> bool {
+        let (lock, wake) = &*self.presentation;
+        let mut state = lock.lock().unwrap();
+        let seconds = 1.0 / f64::from(frame.fps);
+        let pcm = std::mem::take(&mut frame.pcm);
+        let preview = self.deadline.is_none() && !state.playing;
+        let mut frame = Some(frame);
+        if preview {
+            state.latest = Some((self.position, frame.take().unwrap()));
+        }
+        let mut due = self.deadline.unwrap_or_else(Instant::now);
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return false;
+            }
+            if !state.playing {
+                state = wake.wait(state).unwrap();
+                due = Instant::now();
+                continue;
+            }
+            let remaining = due.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            state = wake.wait_timeout(state, remaining).unwrap().0;
+        }
+        let rate = state.rate;
+        let volume = state.volume;
+        if let Some(frame) = frame {
+            state.latest = Some((self.position, frame));
+        }
+        drop(state);
+        let delay = Duration::from_secs_f64(seconds / rate);
+        self.deadline = Some((due + delay).max(Instant::now() + delay / 2));
+        self.position += seconds;
+        if volume > 0.0 && !pcm.is_empty() {
+            let samples = if volume == 1.0 && rate == 1.0 {
+                pcm
+            } else {
+                mix(&pcm, volume, rate)
+            };
+            let output = self.output.get_or_insert_with(crate::audio::media_output);
+            let _ = output.try_send(samples);
+        }
+        true
+    }
+}
+
 struct Active {
     node: NodeId,
-    frames: Receiver<io::Result<VideoFrame>>,
+    failure: Receiver<io::Error>,
+    presentation: SharedPresentation,
     cancel: Arc<AtomicBool>,
     frame_index: u64,
-    start: f64,
+    position: f64,
     preview: bool,
     attached: bool,
     cues: Option<SubtitleLoader>,
     source: CachedSource,
-    output: Option<mpsc::SyncSender<Vec<i16>>>,
-    held: Option<VideoFrame>,
+
     next_frame: Option<Instant>,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
+        let _guard = self.presentation.0.lock().unwrap();
         self.cancel.store(true, Ordering::Release);
+        self.presentation.1.notify_all();
     }
 }
 
@@ -71,7 +156,7 @@ impl Page {
         self.video.expand.take()
     }
 
-    pub(crate) fn file_video_delay(&self) -> Option<Duration> {
+    pub fn file_video_delay(&self) -> Option<Duration> {
         if self.document.file_video_pending() {
             return Some(Duration::ZERO);
         }
@@ -170,7 +255,7 @@ impl Page {
         true
     }
 
-    pub(crate) fn poll_file_video(&mut self, network: &Network) -> Option<NodeId> {
+    pub fn poll_file_video(&mut self, network: &Network) -> Option<NodeId> {
         if !video_service::available() {
             return None;
         }
@@ -248,14 +333,18 @@ impl Page {
         if due > now {
             return None;
         }
-        match video
-            .held
-            .take()
-            .map(|frame| Ok(Ok(frame)))
-            .unwrap_or_else(|| video.frames.try_recv())
-        {
-            Ok(Ok(mut frame)) => {
-                let time = video.start + video.frame_index as f64 / f64::from(FRAME_RATE);
+        let mut presentation = video.presentation.0.lock().unwrap();
+        presentation.volume = if media.muted { 0.0 } else { media.volume };
+        presentation.rate = media.rate;
+        let latest = presentation.latest.take();
+        let status = if latest.is_none() {
+            video.failure.try_recv()
+        } else {
+            Err(TryRecvError::Empty)
+        };
+        drop(presentation);
+        match latest {
+            Some((time, mut frame)) => {
                 if video.frame_index == 0
                     && let Some((url, _)) = video.source.lock().unwrap().as_ref()
                 {
@@ -265,9 +354,6 @@ impl Page {
                 let image = if frame.rgba.is_empty() {
                     None
                 } else {
-                    for pixel in frame.rgba.chunks_exact_mut(4) {
-                        pixel.copy_from_slice(&argb(pixel[0], pixel[1], pixel[2], pixel[3]));
-                    }
                     Some(Arc::new(RasterImage {
                         width: frame.width,
                         height: frame.height,
@@ -278,32 +364,24 @@ impl Page {
                         animation: None,
                     }))
                 };
-                if video.preview {
-                    video.preview = false;
-                    video.held = Some(frame);
-                    video.next_frame = None;
-                } else {
-                    if !media.muted && media.volume > 0.0 && !frame.pcm.is_empty() {
-                        let samples = mix(&frame.pcm, media.volume, media.rate);
-                        let output = video.output.get_or_insert_with(crate::audio::media_output);
-                        let _ = output.try_send(samples);
-                    }
-                    video.frame_index += 1;
-                    let delay = FRAME_DELAY.div_f64(media.rate);
-                    video.next_frame = Some((due + delay).max(now + delay / 2));
-                }
+                video.frame_index += 1;
+                let seconds = 1.0 / f64::from(frame.fps);
+                video.position = time + seconds;
+                video.next_frame = (!video.preview)
+                    .then(|| now + Duration::from_secs_f64(seconds / media.rate) / 2);
+                video.preview = false;
                 self.document
                     .set_file_video_frame(node, time, duration, image);
                 Some(node)
             }
-            Err(TryRecvError::Empty) => {
+            None if matches!(status, Err(TryRecvError::Empty)) => {
                 video.next_frame = Some(now + FRAME_DELAY / 2);
                 None
             }
-            result @ (Ok(Err(_)) | Err(TryRecvError::Disconnected)) => {
+            None => {
                 let count = video.frame_index;
-                let start = video.start;
-                if count == 0 || matches!(result, Ok(Err(_))) {
+                let end = video.position;
+                if count == 0 || status.is_ok() {
                     self.video.active = None;
                     self.document.file_video_playing(node, false);
                     self.document
@@ -312,8 +390,7 @@ impl Page {
                     self.restart_file_video(network, node, true, 0.0);
                 } else {
                     self.video.active = None;
-                    self.document
-                        .finish_file_video(node, start + count as f64 / f64::from(FRAME_RATE));
+                    self.document.finish_file_video(node, end);
                 }
                 Some(node)
             }
@@ -322,6 +399,17 @@ impl Page {
 
     fn set_file_video(&mut self, network: &Network, node: NodeId, play: bool) {
         if self.document.file_video_uses_stream(node) {
+            return;
+        }
+        // A page has one decoder. A load or seek on a paused preview
+        // cannot preempt another element's playback. An explicit play
+        // still switches sources and honors any pending seek.
+        if !play
+            && self.video.active.as_ref().is_some_and(|active| {
+                active.node != node && self.document().media_state(active.node).playing
+            })
+        {
+            self.document.take_media_load(node);
             return;
         }
         let media = self.document().media_state(node);
@@ -342,6 +430,13 @@ impl Page {
                 self.document.complete_file_video_start(node, None);
             }
             video.preview = false;
+            {
+                let mut state = video.presentation.0.lock().unwrap();
+                state.playing = play;
+                state.volume = if media.muted { 0.0 } else { media.volume };
+                state.rate = media.rate;
+                video.presentation.1.notify_all();
+            }
             video.next_frame = play.then(Instant::now);
             self.document.file_video_playing(node, play);
             if !play {
@@ -355,6 +450,16 @@ impl Page {
     }
 
     fn restart_file_video(&mut self, network: &Network, node: NodeId, play: bool, start: f64) {
+        let sources = self.file_video_sources(node);
+        if sources.is_empty() {
+            if self.document.owns_file_video(node) {
+                self.video.active = None;
+                self.document.file_video_playing(node, false);
+            }
+            self.document
+                .complete_file_video_start(node, Some("No usable video source"));
+            return;
+        }
         let mut source = Arc::new(Mutex::new(None));
         let mut resumed = None;
         if let Some(mut previous) = self.video.active.take() {
@@ -369,14 +474,11 @@ impl Page {
         if !self.document().media_state(node).ready {
             self.document.file_video_event(node, "loadstart");
         }
-        let sources = self.file_video_sources(node);
-        if sources.is_empty() {
-            self.document.file_video_playing(node, false);
-            self.document
-                .complete_file_video_start(node, Some("No usable video source"));
-            return;
-        }
         let audio_only = forms::is_html(self.document().node(node), "audio");
+        let options = PlaybackOptions {
+            audio_only,
+            accelerate: !audio_only && network.preferences().video_acceleration,
+        };
         let cache = Arc::clone(&source);
         let offset = Duration::from_secs_f64(start);
         let network = network.clone();
@@ -392,7 +494,23 @@ impl Page {
                 policy.add_media_policy(value);
             }
         }
-        let (sender, frames) = mpsc::sync_channel(2);
+        let (sender, failure) = mpsc::sync_channel(1);
+        let media = self.document().media_state(node);
+        let presentation = Arc::new((
+            Mutex::new(Presentation {
+                playing: play,
+                volume: if media.muted { 0.0 } else { media.volume },
+                rate: media.rate,
+                latest: None,
+            }),
+            Condvar::new(),
+        ));
+        let mut clock = PlaybackClock {
+            presentation: Arc::clone(&presentation),
+            position: start,
+            deadline: None,
+            output: None,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let cues = resumed.unwrap_or_else(|| {
             self.document.clear_media_tracks(node);
@@ -469,46 +587,86 @@ impl Page {
                 stop: token,
             })
         });
+        // Resolve only URLs registered by this page, before leaving its JS thread.
+        let sources: Vec<_> = sources
+            .into_iter()
+            .filter_map(|url| {
+                let mut mse = None;
+                let blob = if url.scheme() == "blob" {
+                    if !policy.allows(&parent, &url) {
+                        return None;
+                    }
+                    mse = self.document.media_source(&url, node);
+                    if mse.is_some() {
+                        None
+                    } else {
+                        Some(self.document.media_blob(&url)?)
+                    }
+                } else {
+                    None
+                };
+                Some((url, blob, mse))
+            })
+            .collect();
         let stop = cancel.clone();
         if thread::Builder::new()
             .name("hayate-video-source".into())
             .spawn(move || {
                 let mut error = io::Error::other("No supported video source");
                 let cached = cache.lock().unwrap().clone();
-                let mut forward = |frame| sender.send(Ok(frame)).is_ok();
+                let mut forward = |frame| clock.present(frame, &stop);
                 if let Some((_, bytes)) = cached
-                    && !bytes.is_empty()
+                    && let Some(input) = bytes.input()
                 {
-                    if let Err(error) =
-                        video_service::stream(&bytes, audio_only, offset, &mut forward)
+                    if let Err(error) = video_service::stream(input, options, offset, &mut forward)
                     {
-                        let _ = sender.send(Err(error));
+                        let _ = sender.send(error);
                     }
                     return;
                 }
-                for url in sources {
+                for (url, blob, mse) in sources {
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let Some((base, bytes)) =
-                        fetch_media(&network, &parent, url.clone(), &policy, &stop)
-                    else {
+                    if let Some(mse) = mse {
+                        *cache.lock().unwrap() = Some((url, Arc::new(Source::Playlist)));
+                        if let Err(e) =
+                            super::media_source::play(&mse, options, offset, &stop, &mut forward)
+                        {
+                            let _ = sender.send(e);
+                        }
+                        return;
+                    }
+                    let (base, source) = if let Some(data) = blob {
+                        (url.clone(), Source::Blob(data))
+                    } else if let Some(input) =
+                        fetch_source(&network, &parent, url.clone(), &policy, &stop)
+                    {
+                        input
+                    } else {
                         continue;
                     };
-                    if bytes.starts_with(b"#EXTM3U") {
-                        *cache.lock().unwrap() = Some((url, Arc::default()));
+                    if let Source::Bytes(bytes) = &source
+                        && bytes.starts_with(b"#EXTM3U")
+                    {
+                        *cache.lock().unwrap() = Some((url, Arc::new(Source::Playlist)));
                         let mut started = false;
                         let result = super::hls::play(
                             base,
-                            bytes,
+                            bytes.clone(),
                             offset,
                             |url| fetch_media(&network, &parent, url, &policy, &stop),
                             |data, seek, duration| {
-                                video_service::stream(data, audio_only, seek, &mut |mut frame| {
-                                    started = true;
-                                    frame.duration = duration;
-                                    forward(frame)
-                                })
+                                video_service::stream(
+                                    Input::Bytes(data),
+                                    options,
+                                    seek,
+                                    &mut |mut frame| {
+                                        started = true;
+                                        frame.duration = duration;
+                                        forward(frame)
+                                    },
+                                )
                             },
                             |delay| {
                                 let until = Instant::now() + delay;
@@ -531,14 +689,17 @@ impl Page {
                         }
                         continue;
                     }
-                    let bytes = Arc::new(bytes);
+                    let bytes = Arc::new(source);
+                    let Some(input) = bytes.input() else {
+                        continue;
+                    };
                     *cache.lock().unwrap() = Some((url, Arc::clone(&bytes)));
-                    match video_service::stream(&bytes, audio_only, offset, &mut forward) {
+                    match video_service::stream(input, options, offset, &mut forward) {
                         Ok(()) => return,
                         Err(next) => error = next,
                     }
                 }
-                let _ = sender.send(Err(error));
+                let _ = sender.send(error);
             })
             .is_err()
         {
@@ -549,16 +710,16 @@ impl Page {
         self.document.file_video_playing(node, play);
         self.video.active = Some(Box::new(Active {
             node,
-            frames,
+            failure,
+            presentation,
             cancel,
             frame_index: 0,
-            start,
+            position: start,
             source,
             cues,
             attached: self.document().includes_node(Document::ROOT, node),
             preview: !play,
-            held: None,
-            output: None,
+
             next_frame: Some(Instant::now()),
         }));
     }
@@ -572,10 +733,9 @@ impl Page {
             if value.is_empty() {
                 return None;
             }
-            if value
-                .get(..5)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-            {
+            if value.get(..5).is_some_and(|prefix| {
+                prefix.eq_ignore_ascii_case("data:") || prefix.eq_ignore_ascii_case("blob:")
+            }) {
                 return (value.len() <= MAX_SOURCE_BYTES)
                     .then(|| Url::parse(value).ok())
                     .flatten();
@@ -614,6 +774,81 @@ fn mix(samples: &[i16], volume: f64, rate: f64) -> Vec<i16> {
         }
     }
     result
+}
+
+// Fetch through the same redirect, media-src and CORS checks as HLS segments.
+// Files that outgrow the memory window stay seekable for the life of the element.
+fn fetch_source(
+    network: &Network,
+    parent: &Url,
+    url: Url,
+    policy: &SourceLists,
+    cancel: &AtomicBool,
+) -> Option<(Url, Source)> {
+    if url.scheme() == "data" {
+        return fetch_media(network, parent, url, policy, cancel)
+            .map(|(u, b)| (u, Source::Bytes(b)));
+    }
+    if !policy.allows(parent, &url) {
+        return None;
+    }
+    let mut load = Load::new(network, cancel, Some(parent.clone()), false);
+    load.media_sources = Some(policy);
+    let mut opened = load
+        .open(
+            url,
+            Kind::Video,
+            parent.scheme() == "https",
+            None,
+            false,
+            None,
+        )
+        .ok()?;
+    if !(200..300).contains(&opened.status) {
+        return None;
+    }
+    let source = buffer_source(opened.body.body_mut().as_reader(), cancel, MAX_FILE_BYTES).ok()?;
+    Some((opened.url, source))
+}
+
+const MEMORY_WINDOW: usize = 8 * 1024 * 1024;
+
+fn buffer_source(mut reader: impl Read, cancel: &AtomicBool, limit: u64) -> io::Result<Source> {
+    let mut data = Vec::new();
+    let mut file: Option<tempfile::NamedTempFile> = None;
+    let mut chunk = vec![0; 128 * 1024];
+    let mut total = 0u64;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        if total > MEMORY_WINDOW as u64 && file.is_none() {
+            let mut temp = tempfile::Builder::new()
+                .prefix("hayate-media-")
+                .rand_bytes(24)
+                .tempfile()?;
+            temp.write_all(&data)?;
+            data = Vec::new();
+            file = Some(temp);
+        }
+        if let Some(temp) = &mut file {
+            temp.write_all(&chunk[..n])?;
+        } else {
+            data.extend_from_slice(&chunk[..n]);
+        }
+    }
+    Ok(match file {
+        Some(file) => Source::File(file),
+        None => Source::Bytes(data),
+    })
 }
 
 fn load_source(
@@ -659,11 +894,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn playback_advances_without_layout_and_stops_on_cancellation() {
+        let presentation = Arc::new((
+            Mutex::new(Presentation {
+                playing: true,
+                rate: 1.0,
+                volume: 0.0,
+                latest: None,
+            }),
+            Condvar::new(),
+        ));
+        let mut clock = PlaybackClock {
+            presentation: presentation.clone(),
+            position: 1.0,
+            deadline: None,
+            output: None,
+        };
+        let stop = AtomicBool::new(false);
+        let frame = |byte| VideoFrame {
+            width: 1,
+            height: 1,
+            rgba: vec![byte; 4],
+            pcm: vec![],
+            duration: 2.0,
+            fps: 60,
+        };
+        for byte in 1..=4 {
+            assert!(clock.present(frame(byte), &stop));
+        }
+        let (time, newest) = presentation.0.lock().unwrap().latest.take().unwrap();
+        assert!((time - 1.05).abs() < 1e-6);
+        assert_eq!(newest.rgba, [4; 4]);
+        stop.store(true, Ordering::Release);
+        assert!(!clock.present(frame(5), &stop));
+        assert!(presentation.0.lock().unwrap().latest.is_none());
+    }
+
+    #[test]
     fn stereo_rate_and_volume_keep_channels_separate() {
         let samples = [1000, -1000, 2000, -2000, 3000, -3000, 4000, -4000];
         assert_eq!(mix(&samples, 0.5, 2.0), [500, -500, 1500, -1500]);
         assert_eq!(&mix(&samples, 1.0, 0.5)[..4], &[1000, -1000, 1500, -1500]);
         assert_eq!(mix(&samples, 0.0, 1.0), [0; 8]);
+    }
+
+    #[test]
+    fn media_file_spills_to_disk_and_removes_partial_files() {
+        let stop = AtomicBool::new(false);
+        let length = MEMORY_WINDOW as u64 + 17;
+        let input = || io::repeat(0x55).take(length);
+        let Source::File(file) = buffer_source(input(), &stop, length).unwrap() else {
+            panic!()
+        };
+        assert_eq!(file.as_file().metadata().unwrap().len(), length);
+        let path = file.path().to_owned();
+        drop(file);
+        assert!(!path.exists());
+        assert_eq!(
+            buffer_source(input(), &stop, length - 1)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        stop.store(true, Ordering::Release);
+        assert_eq!(
+            buffer_source(input(), &stop, length).err().unwrap().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn video_object_urls_respect_revocation() {
+        let mut page = Network::default()
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts().evaluate(r#"document.body.innerHTML='<video id="v"></video>'; var u = URL.createObjectURL(new Blob(["abc"])); document.querySelector("video").src=u;"#).unwrap();
+        let node = page.document().element_by_id("v").unwrap();
+        let url = page.file_video_sources(node).pop().unwrap();
+        assert_eq!(&*page.document.media_blob(&url).unwrap(), b"abc");
+        page.scripts().evaluate("URL.revokeObjectURL(u)").unwrap();
+        assert!(page.document.media_blob(&url).is_none());
     }
 
     #[test]

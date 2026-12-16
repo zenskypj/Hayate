@@ -1,3 +1,6 @@
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+#[path = "media_source.rs"]
+mod mse;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -18,6 +21,17 @@ use super::{
 };
 use crate::browser::fetch::{Credentials, FetchContext, FetchRequest, Redirect};
 
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+impl super::dom::ScriptPage {
+    pub(crate) fn media_blob(&self, url: &Url) -> Option<Arc<[u8]>> {
+        self.realm
+            .workers
+            .urls
+            .get(url.as_str())
+            .map(|(bytes, _)| Arc::clone(bytes))
+    }
+}
+
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WORKERS: usize = 8;
 const QUEUE: usize = 32;
@@ -35,6 +49,8 @@ pub(super) enum Method {
     File,
     Worker,
     IllegalConstructor,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    MediaSource,
     CreateUrl,
     RevokeUrl,
     Post,
@@ -95,6 +111,8 @@ pub(super) struct Workers {
     pub(super) abort: Option<super::abort::Interfaces>,
     pub(super) events: Option<super::events::Events>,
     urls: HashMap<String, (Arc<[u8]>, String)>,
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    media: HashMap<String, mse::Registration>,
     blob_bytes: usize,
     blob_prototype: Option<ObjectId>,
     attached: HashMap<ObjectId, Endpoint>,
@@ -118,6 +136,10 @@ impl Workers {
         }
         if let Some(prototype) = self.blob_prototype {
             mark.object(prototype);
+        }
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        for source in self.media.values() {
+            mark.value(&source.callback);
         }
         for &id in self.attached.keys() {
             mark.object(id);
@@ -572,6 +594,8 @@ impl Realm {
                 self.charge(1 + part.len() / 8)?;
                 return self.new_blob(part.into(), mime).map(Value::Object);
             }
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            Method::MediaSource => return self.mse_native(arguments),
             Method::CreateUrl => {
                 let Value::Object(id) = arg(0) else {
                     return Err(Error::new(ErrorKind::Type, "Blob required").into());
@@ -596,6 +620,8 @@ impl Realm {
             Method::RevokeUrl => {
                 let url = self.as_string(arg(0))?.to_string_lossy();
                 self.workers.urls.remove(&url);
+                #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+                self.revoke_mse(&url);
             }
             Method::WorkerClose => self.workers.closed = true,
             Method::ImportScripts => {

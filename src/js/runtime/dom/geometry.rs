@@ -37,7 +37,11 @@ pub(super) struct Geometry {
 }
 
 impl Realm {
-    pub(super) fn remember_layout_geometry(&mut self, layout: &LayoutPage, viewport: Viewport) {
+    pub(in crate::js::runtime) fn remember_layout_geometry(
+        &mut self,
+        layout: &LayoutPage,
+        viewport: Viewport,
+    ) {
         let dom = self.dom.as_mut().unwrap();
         let mut boxes = HashMap::<NodeId, BoxGeometry>::new();
         let mut inline = HashMap::<NodeId, Rect>::new();
@@ -207,8 +211,14 @@ impl Realm {
         &mut self,
         node: NodeId,
     ) -> RuntimeResult<BoxGeometry> {
-        let viewport = self.dom.as_ref().unwrap().viewport;
+        let dom = self.dom.as_ref().unwrap();
+        let viewport = dom.viewport;
         if !self.layout_geometry_current(viewport) {
+            // Detached subtrees have no layout boxes. Follow shadow hosts
+            // before deciding whether a document layout can affect this read.
+            if dom.tree_root(node, true) != crate::html::Document::ROOT {
+                return Ok(BoxGeometry::default());
+            }
             let layout = self.measure_geometry(viewport)?;
             self.remember_layout_geometry(&layout, viewport);
         }
@@ -235,7 +245,7 @@ impl Realm {
         let cascade = measure
             .cascade
             .prepare(&dom.document, viewport, &dom.css_resources);
-        Ok(crate::layout::layout_with_cascade(
+        let layout = crate::layout::layout_with_cascade(
             &dom.document,
             &dom.css_resources,
             &dom.forms,
@@ -244,7 +254,12 @@ impl Realm {
             cascade,
             false,
             false,
-        ))
+        );
+        if cascade.has_container_queries && dom.animation_start.is_none() {
+            let key = (dom.document.revision, dom.forms.revision, viewport);
+            *dom.query_containers.get_mut() = Some((key, cascade.containers.clone()));
+        }
+        Ok(layout)
     }
 
     pub(super) fn offset_parent(&mut self, node: NodeId) -> RuntimeResult<Option<NodeId>> {

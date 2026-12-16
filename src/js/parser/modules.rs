@@ -367,8 +367,10 @@ impl Parser<'_> {
                 .get_or_insert_with(|| "default".into());
             return Ok(Stmt::Function(function));
         }
-        let (name, kind, value) = if self.eat("class") {
-            let class = self.class(false)?;
+        let (name, kind, value) = if self.word("class") {
+            let start = self.current().offset;
+            self.bump();
+            let class = self.class(false, start)?;
             (
                 class.name.clone().unwrap_or_else(|| "default".into()),
                 BindingKind::Let,

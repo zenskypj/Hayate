@@ -31,7 +31,7 @@ pub(crate) struct ContentScripts {
     pub id: Arc<str>,
     pub manifest: Arc<str>,
     pub scripts: Vec<(RunAt, Arc<str>)>,
-    pub background: Vec<Arc<str>>,
+    pub background: Vec<(Option<crate::html::NodeId>, Arc<str>)>,
     pub modules: Option<Arc<BackgroundModules>>,
     pub storage: Option<super::storage::Local>,
 }
@@ -47,7 +47,7 @@ pub(super) struct ExtensionContent {
     pub id: Arc<str>,
     pub manifest: Arc<str>,
     pub groups: Vec<StyleGroup>,
-    pub background: Vec<Arc<str>>,
+    pub background: Vec<(Option<crate::html::NodeId>, Arc<str>)>,
     pub modules: Option<Arc<BackgroundModules>>,
     pub storage: Option<super::storage::Local>,
 }
@@ -74,7 +74,7 @@ pub(super) fn background_scripts(
     package: &mut Package,
     manifest: &Value,
     remaining: &mut u64,
-) -> Vec<Arc<str>> {
+) -> Vec<(Option<crate::html::NodeId>, Arc<str>)> {
     let background = &manifest["background"];
     if background["type"].as_str() == Some("module") {
         return Vec::new();
@@ -110,14 +110,14 @@ pub(super) fn background_scripts(
                             continue;
                         };
                         *remaining = remaining.saturating_sub(source.len() as u64);
-                        scripts.push(Arc::from(source));
+                        scripts.push((Some(id), Arc::from(source)));
                     }
                 }
                 None => {
                     let source = document.text_content(id);
                     if !source.trim().is_empty() {
                         *remaining = remaining.saturating_sub(source.len() as u64);
-                        scripts.push(Arc::from(source));
+                        scripts.push((Some(id), Arc::from(source)));
                     }
                 }
             }
@@ -136,7 +136,7 @@ pub(super) fn background_scripts(
             let name = script.as_str()?.trim_start_matches('/');
             let source = package.read(name, *remaining).ok()?;
             *remaining -= source.len() as u64;
-            Some(Arc::from(source))
+            Some((None, Arc::from(source)))
         })
         .collect()
 }
@@ -185,7 +185,12 @@ pub(super) fn background_modules(
         entries.push((name, Arc::from(source)));
     }
     if entries.is_empty() {
-        return None;
+        return page_html.map(|html| {
+            Arc::new(BackgroundModules {
+                page_html: Some(html),
+                ..Default::default()
+            })
+        });
     }
     let mut files = HashMap::new();
     for name in package.js_files() {
@@ -198,6 +203,9 @@ pub(super) fn background_modules(
         *remaining = remaining.saturating_sub(source.len() as u64);
         files.insert(name, Arc::from(source));
     }
+    // Entry scripts, including inline modules with a synthetic URL, must
+    // remain addressable even when they are not separate archive members.
+    files.extend(entries.iter().cloned());
     Some(Arc::new(BackgroundModules {
         files: Arc::new(files),
         entries,

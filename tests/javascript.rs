@@ -3788,6 +3788,54 @@ fn async_generator_requests_resume_in_order_and_await_yielded_values() {
 }
 
 #[test]
+fn shift_drains_dense_queues_without_bypassing_accessors_or_holes() {
+    let mut page = ScriptPage::parse(
+        r#"<script>
+            const queue = [];
+            for (let i = 0; i < 300; ++i) queue.push(i);
+            for (let i = 0; i < 300; ++i) {
+                if (queue.shift() !== i || queue.length !== 299 - i) throw "queue";
+            }
+            const sparse = [1,,3];
+            if (sparse.shift() !== 1 || 0 in sparse || sparse[1] !== 3) throw "sparse";
+            const observed = [1, 2];
+            Object.defineProperty(observed, 1, { get() { return 7; }, configurable: true });
+            if (observed.shift() !== 1 || observed[0] !== 7) throw "accessor";
+            const locked = Object.freeze([1, 2]);
+            try { locked.shift(); throw "writable"; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+            console.log("ok");
+        </script>"#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    assert_eq!(page.take_output(), ["ok"]);
+}
+
+#[test]
+fn animation_frame_batches_share_time_and_honor_cancellation() {
+    let mut page = ScriptPage::parse(
+        r#"<script>
+        let first;
+        requestAnimationFrame(t => {
+            first = t;
+            Promise.resolve().then(() => cancelAnimationFrame(cancelled));
+            requestAnimationFrame(() => console.log("next"));
+        });
+        const cancelled = requestAnimationFrame(() => console.log("cancelled"));
+        requestAnimationFrame(t => console.log(t === first));
+    </script>"#,
+        Limits::default(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(32));
+    assert!(page.poll_timer());
+    assert_eq!(page.take_output(), ["true"]);
+    std::thread::sleep(page.next_timer_delay().unwrap());
+    assert!(page.poll_timer());
+    assert_eq!(page.take_output(), ["next"]);
+}
+
+#[test]
 fn animation_frame_callbacks_move_streamed_dom_fragments() {
     let mut page = ScriptPage::parse(
         r#"<main><!--pending--><template id=marker></template></main>
@@ -4668,6 +4716,8 @@ fn websocket_handshake_send_receive_and_close() {
         "##
     .replace("__PORT__", &port.to_string());
     let mut page = ScriptPage::parse(&source, Limits::default());
+    page.collect_garbage();
+    assert!(page.has_pending_fetch());
     let mut log = None;
     for _ in 0..400 {
         page.poll_fetch();
@@ -4685,6 +4735,7 @@ fn websocket_handshake_send_receive_and_close() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     server.join().expect("server thread");
+    assert!(!page.has_pending_fetch());
     assert!(page.errors().is_empty(), "{:?}", page.errors());
     assert_eq!(
         log.as_deref(),
@@ -5640,4 +5691,201 @@ fn form_boolean_properties_support_feature_detection_and_reflection() {
         )
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn assigning_style_forwards_to_the_same_inline_declaration() {
+    let page = ScriptPage::parse(
+        r#"<div id="target" style="color:red"></div><script>
+        "use strict";
+        const el = document.getElementById("target");
+        const original = el.style;
+        el.style = "width: 75px; height: 20px";
+        if (el.style !== original || original.width !== "75px" || original.color !== "")
+            throw "style was not replaced in place";
+        const setter = Object.getOwnPropertyDescriptor(Element.prototype, "style").set;
+        setter.call(el, "display: none");
+        if (original.display !== "none" || original.width !== "") throw "style setter";
+        el.style = "";
+        if (original.cssText !== "") throw "style not cleared";
+        </script>"#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+}
+
+#[test]
+fn geometry_and_container_styles_follow_attachment_and_sheet_replacement() {
+    let mut page = ScriptPage::parse(
+        r#"<style>main {container-type:inline-size;width:200px}
+        @container (min-width:150px) { div {width:80px} }</style><main></main>"#,
+        Limits::default(),
+    );
+    let result = page.evaluate(r#"
+        const main = document.querySelector('main'), child = document.createElement('div');
+        const widths = [child.offsetWidth];
+        main.appendChild(child);
+        widths.push(getComputedStyle(child).width, child.offsetWidth);
+        document.querySelector('style').textContent =
+            'main{container-type:inline-size;width:220px}@container (min-width:150px){div{width:90px}}';
+        widths.push(getComputedStyle(child).width, child.offsetWidth);
+        child.remove();
+        widths.push(child.getBoundingClientRect().width);
+        widths.join('|')
+    "#).unwrap();
+    assert_eq!(result, Value::String("0|80px|80|90px|90|0".into()));
+}
+
+#[test]
+fn dom_method_wrappers_observe_fragment_and_element_insertions() {
+    let mut page = ScriptPage::parse("<main></main>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const root = document.querySelector('main');
+        const part = document.createDocumentFragment();
+        const seen = [];
+        const append = Node.prototype.appendChild;
+        Node.prototype.appendChild = function(child) {
+            const items = child instanceof DocumentFragment ? Array.from(child.children) : [child];
+            const result = append.call(this, child);
+            if (this.isConnected) seen.push(...items.map(e => e.localName));
+            return result;
+        };
+        part.appendChild(document.createElement('section'));
+        root.appendChild(part);
+        root.appendChild(document.createElement('aside'));
+        const query = Element.prototype.querySelectorAll;
+        Object.defineProperty(Element.prototype, 'querySelectorAll', {
+            get() { seen.push(this.localName); return query; }, configurable: true
+        });
+        seen.push(root.querySelectorAll('*').length);
+        delete Node.prototype.appendChild;
+        seen.push(typeof root.appendChild);
+        seen.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Value::String("section|aside|main|2|undefined".into())
+    );
+}
+
+#[test]
+fn nested_containers_remeasure_after_resizing_and_removing_a_container() {
+    let mut page = ScriptPage::parse(
+        r#"<style>
+        main,section {container-type:inline-size;width:80px}
+        div {width:10px}
+        @container (min-width:100px) { section {width:140px} div {width:60px} }
+        </style><main><section><div></div></section></main>"#,
+        Limits::default(),
+    );
+    let result = page.evaluate(r#"
+        const main=document.querySelector('main'), section=main.firstElementChild, inner=section.firstElementChild;
+        const widths=[inner.offsetWidth];
+        main.style.width="150px";
+        widths.push(inner.offsetWidth, getComputedStyle(inner).width);
+        main.style.width="80px";
+        widths.push(inner.offsetWidth);
+        section.style.width="140px";
+        widths.push(inner.offsetWidth);
+        section.style.containerType="normal";
+        widths.push(inner.offsetWidth);
+        widths.join('|')
+    "#).unwrap();
+    assert_eq!(result, Value::String("10|60|60px|10|60|10".into()));
+}
+
+#[test]
+fn console_trace_reports_the_calling_function_and_continues() {
+    let mut realm = Realm::new(Limits::default());
+    let result = realm
+        .evaluate("function report() { console.trace('notice'); return 42; } report()")
+        .unwrap();
+    assert_eq!(result, Value::Number(42.0));
+    let lines = realm.take_output();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("notice\n    at report"), "{lines:?}");
+}
+
+#[test]
+fn tree_setters_deliver_custom_element_reactions_before_returning() {
+    let mut page = ScriptPage::parse("<main></main>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const root = document.querySelector("main"), log = [];
+        class Card extends HTMLElement {
+            connectedCallback() { log.push("in"); }
+            disconnectedCallback() { log.push("out"); }
+        }
+        customElements.define("x-card", Card);
+        const clear = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText").set;
+        for (const clearTree of [() => clear.call(root, ""), () => root.textContent = ""]) {
+            root.innerHTML = "<x-card></x-card>";
+            log.push(root.childElementCount);
+            clearTree();
+            log.push(root.childElementCount);
+        }
+        log.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::String("in,1,out,0,in,1,out,0".into()));
+}
+
+#[test]
+fn reparenting_during_connection_preserves_child_reaction_order() {
+    let mut page = ScriptPage::parse("<main></main>", Limits::default());
+    let result = page
+        .evaluate(
+            r#"
+        const seen = [];
+        customElements.define("x-panel", class extends HTMLElement {
+            connectedCallback() { this.appendChild(this.firstChild); }
+        });
+        customElements.define("x-label", class extends HTMLElement {
+            connectedCallback() { seen.push("in"); this.append("label"); }
+            disconnectedCallback() { seen.push("out"); this.innerText = ""; }
+        });
+        const panel = document.createElement("x-panel");
+        panel.appendChild(document.createElement("x-label"));
+        document.querySelector("main").appendChild(panel);
+        seen.join() + ":" + panel.textContent
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::String("in,out,in:label".into()));
+}
+
+#[test]
+fn viewport_intersections_follow_script_scroll_after_rendering() {
+    use hayate::{css::Viewport, raster::RasterMeasurer};
+    let viewport = Viewport {
+        width: 320.,
+        height: 200.,
+    };
+    let mut page = ScriptPage::parse_at_viewport(
+        r#"<style>body{margin:0}main{height:500px}footer{height:40px}</style>
+        <main></main><footer></footer><script>
+        const seen = [];
+        new IntersectionObserver(([entry]) => {
+            seen.push([entry.isIntersecting,entry.boundingClientRect.top].join(':'));
+        }).observe(document.querySelector('footer'));
+        </script>"#,
+        Limits::default(),
+        viewport,
+    );
+    let mut measure = RasterMeasurer::new().unwrap();
+    page.render_layout(viewport, &mut measure);
+    page.poll_timer();
+    page.evaluate("window.scrollTo(0, 340)").unwrap();
+    page.render_layout(viewport, &mut measure);
+    page.poll_timer();
+    assert_eq!(
+        page.evaluate("seen.join()").unwrap(),
+        Value::String("false:500,true:160".into())
+    );
 }

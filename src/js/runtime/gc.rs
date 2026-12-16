@@ -658,6 +658,7 @@ impl Realm {
             self.free_scopes.push(index);
         }
         self.fetch_bodies.collect(&mark.objects);
+        self.websocket_tasks.retain(|id| mark.objects[id.0]);
         self.method_homes.retain(|id, _| mark.objects[id.0]);
         self.classes.retain(|id, _| mark.objects[id.0]);
         self.private_elements.retain(&mark.objects, &mark.scopes);

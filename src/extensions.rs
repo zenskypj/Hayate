@@ -6,6 +6,7 @@ pub(crate) mod network_rules;
 pub mod permissions;
 pub mod registry;
 pub(crate) mod storage;
+mod ublock;
 pub(crate) mod xpi;
 
 use std::{

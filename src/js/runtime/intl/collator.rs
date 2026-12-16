@@ -90,7 +90,7 @@ impl Realm {
     }
 
     fn create_collator(&mut self, locales: Value, options: Value) -> RuntimeResult<Instance> {
-        let mut locale = self.collator_locale(locales)?;
+        let mut locale = self.first_requested_locale(locales)?;
         let options = if options == Value::Undefined {
             None
         } else {
@@ -210,7 +210,10 @@ impl Realm {
         })
     }
 
-    fn collator_locale(&mut self, locales: Value) -> RuntimeResult<Locale> {
+    pub(in crate::js::runtime) fn first_requested_locale(
+        &mut self,
+        locales: Value,
+    ) -> RuntimeResult<Locale> {
         let mut first = None;
         let object = match locales {
             Value::Undefined => None,
@@ -230,7 +233,7 @@ impl Realm {
                 self.charge(1)?;
                 let name = index.to_string();
                 let key = name.as_str().into();
-                if self.property_owner(object, &key)?.is_none() {
+                if !self.has_property(object, &key)? {
                     continue;
                 }
                 let entry = self.read_property(&Value::Object(object), &key)?;

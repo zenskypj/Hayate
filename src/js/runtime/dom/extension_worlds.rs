@@ -21,6 +21,7 @@ struct World {
     realm: Realm,
     pending: Vec<(RunAt, Arc<str>)>,
     initial_steps: usize,
+    loader: Option<ExtensionModuleLoader>,
 }
 
 /// Shared handle used by the loader to let background `webRequest` listeners
@@ -73,45 +74,56 @@ impl Worlds {
         };
         let mut result = Vec::new();
         for extension in extensions {
-            if !extension.background.is_empty() {
+            if !extension.background.is_empty() || extension.modules.is_some() {
+                let host = crate::extensions::extension_host(&extension.id);
+                let manifest: serde_json::Value =
+                    serde_json::from_str(&extension.manifest).unwrap_or_default();
+                let mut location =
+                    url::Url::parse(&format!("moz-extension://{host}/")).expect("extension URL");
+                location.set_path(
+                    manifest["background"]["page"]
+                        .as_str()
+                        .unwrap_or("_generated_background_page.html"),
+                );
                 let mut realm =
-                    Self::realm(&limits, user_agent, &preferences, page_url, web.as_ref());
+                    Self::realm(&limits, user_agent, &preferences, &location, web.as_ref());
+                if let Some(html) = extension
+                    .modules
+                    .as_ref()
+                    .and_then(|m| m.page_html.as_ref())
+                {
+                    realm.dom.as_mut().unwrap().document = crate::html::parse(html);
+                }
                 realm.extension_context_with_storage(
                     &extension.id,
                     &extension.manifest,
                     extension.storage.clone(),
                 );
                 realm.reset_budget();
-                for source in &extension.background {
+                for (script, source) in &extension.background {
                     if realm.steps == 0 {
                         break;
                     }
-                    if let Err(error) = realm.evaluate_with_budget(source) {
+                    realm.dom.as_mut().unwrap().current_script = *script;
+                    let result = realm.evaluate_with_budget(source);
+                    realm.dom.as_mut().unwrap().current_script = None;
+                    if let Err(error) = result {
                         realm.dom.as_mut().unwrap().errors.push(error);
                     }
                 }
-                let _ = realm.dispatch_extension_event(
-                    super::super::extensions_api::EventKind::RuntimeInstalled,
-                    Vec::new(),
-                );
-                let _ = realm.dispatch_extension_event(
-                    super::super::extensions_api::EventKind::RuntimeStartup,
-                    Vec::new(),
-                );
-                if let Some(modules) = &extension.modules {
-                    if let Some(html) = &modules.page_html {
-                        if let Some(dom) = realm.dom.as_mut() {
-                            dom.document = crate::html::parse(html);
-                            dom.ready = super::ReadyState::Complete;
-                        }
-                    }
-                    let mut loader = ExtensionModuleLoader {
+                realm.dom.as_mut().unwrap().ready = super::ReadyState::Interactive;
+                let mut loader = extension
+                    .modules
+                    .as_ref()
+                    .map(|modules| ExtensionModuleLoader {
                         files: modules.files.clone(),
-                    };
-                    let host = crate::extensions::extension_host(&extension.id);
+                        host,
+                    });
+                if let (Some(modules), Some(loader)) = (&extension.modules, &mut loader) {
                     for (path, source) in &modules.entries {
                         let url = url::Url::parse(&format!(
-                            "moz-extension://{host}/{}",
+                            "moz-extension://{}/{}",
+                            loader.host,
                             path.trim_start_matches('/')
                         ))
                         .expect("extension module URL");
@@ -120,16 +132,27 @@ impl Worlds {
                             Some(url),
                             Some(source),
                             None,
-                            &mut loader,
+                            loader,
                         ) {
                             realm.dom.as_mut().unwrap().errors.push(error);
                         }
                     }
                 }
+                realm.dom.as_mut().unwrap().ready = super::ReadyState::Complete;
+                realm.dispatch_listeners(ObjectId::GLOBAL, "load", false);
+                let _ = realm.dispatch_extension_event(
+                    super::super::extensions_api::EventKind::RuntimeInstalled,
+                    Vec::new(),
+                );
+                let _ = realm.dispatch_extension_event(
+                    super::super::extensions_api::EventKind::RuntimeStartup,
+                    Vec::new(),
+                );
                 result.push(World {
                     kind: WorldKind::Background,
                     id: extension.id.clone(),
                     realm,
+                    loader,
                     pending: Vec::new(),
                     initial_steps: steps,
                 });
@@ -146,6 +169,7 @@ impl Worlds {
                     kind: WorldKind::Content,
                     id: extension.id,
                     realm,
+                    loader: None,
                     pending: extension.scripts,
                     initial_steps: steps,
                 });
@@ -224,12 +248,23 @@ impl Worlds {
     }
 
     pub(super) fn has_pending_fetch(&self) -> bool {
-        self.0.iter().any(|world| world.realm.has_pending_fetch())
+        self.0.iter().any(|world| {
+            world.realm.has_pending_fetch()
+                || (world.loader.is_some() && world.realm.has_pending_module_imports())
+        })
     }
 
     pub(super) fn poll_fetch(&mut self, page: &mut DomState) -> bool {
         let mut changed = false;
         for world in &mut self.0 {
+            // Dynamic import() may suspend top-level await. Service one
+            // import per turn using only this extension's packaged sources.
+            if let Some(loader) = &mut world.loader
+                && world.realm.has_pending_module_imports()
+            {
+                world.realm.reset_budget();
+                changed |= world.realm.run_pending_module_import(loader);
+            }
             changed |= world.with_document(page, |realm| {
                 let (changed, errors) = realm.poll_fetch();
                 realm.dom.as_mut().unwrap().errors.extend(errors);
@@ -350,6 +385,7 @@ impl ContentScripts {
 }
 
 struct ExtensionModuleLoader {
+    host: String,
     files: Arc<std::collections::HashMap<String, Arc<str>>>,
 }
 
@@ -364,6 +400,9 @@ impl ParserResources for ExtensionModuleLoader {
         _: &ScriptPolicy,
         _: &ScriptAttributes,
     ) -> Result<(url::Url, String, ScriptDigests), String> {
+        if url.scheme() != "moz-extension" || url.host_str() != Some(self.host.as_str()) {
+            return Err("module outside extension package".into());
+        }
         let path = url.path().trim_start_matches('/');
         let source = self
             .files
@@ -376,8 +415,8 @@ impl ParserResources for ExtensionModuleLoader {
         ))
     }
 
-    fn module_allowed(&self, _: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
-        true
+    fn module_allowed(&self, url: &url::Url, _: &ScriptPolicy, _: &ScriptAttributes) -> bool {
+        url.scheme() == "moz-extension" && url.host_str() == Some(self.host.as_str())
     }
 }
 
@@ -387,6 +426,13 @@ impl World {
         page: &mut DomState,
         evaluate: impl FnOnce(&mut Realm) -> T,
     ) -> T {
+        // Background timers and network callbacks own their document. Only
+        // content scripts temporarily share the page tree.
+        if self.kind == WorldKind::Background {
+            let result = evaluate(&mut self.realm);
+            self.drain_errors(page);
+            return result;
+        }
         let state = self.realm.dom.as_mut().unwrap();
         state.ready = page.ready;
         state.viewport = page.viewport;
@@ -400,11 +446,16 @@ impl World {
         let state = self.realm.dom.as_mut().unwrap();
         mem::swap(&mut state.document, &mut page.document);
         mem::swap(&mut state.forms, &mut page.forms);
+        self.drain_errors(page);
+        result
+    }
+
+    fn drain_errors(&mut self, page: &mut DomState) {
+        let state = self.realm.dom.as_mut().unwrap();
         page.errors.extend(state.errors.drain(..).map(|mut error| {
             error.message = format!("Extension {}: {}", self.id, error.message);
             error
         }));
-        result
     }
 }
 #[cfg(test)]
@@ -420,7 +471,7 @@ mod tests {
                     r#"{"manifest_version":2,"name":"Test","version":"1","permissions":["webRequest","webRequestBlocking","*://example.test/*"]}"#,
                 ),
                 scripts: Vec::new(),
-                background: vec![Arc::from(background)],
+                background: vec![(None, Arc::from(background))],
                 modules: None,
                 storage: None,
             }],
@@ -464,11 +515,124 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_or_empty_url_patterns_never_expand_to_all_requests() {
+        let mut worlds = worlds(
+            "test",
+            r#"
+            for (const urls of [[], [browser.runtime.getURL("assets/*")], ["bad:", "*://example.test/ads/*"]]) {
+                browser.webRequest.onBeforeRequest.addListener(
+                    () => ({cancel:true}), {urls}, ["blocking"]);
+            }
+        "#,
+        );
+        let page = url::Url::parse("https://example.test/control.js").unwrap();
+        assert!(worlds.filter_request(&page, "script", "GET").is_none());
+        let ad = page.join("/ads/ad.js").unwrap();
+        assert!(matches!(
+            worlds.filter_request(&ad, "script", "GET"),
+            Some(RequestDecision::Cancel)
+        ));
+    }
+
+    #[test]
+    fn module_only_background_resumes_after_dynamic_import() {
+        use crate::extensions::content_scripts::BackgroundModules;
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let settings = Arc::new(Settings::default());
+        let main: Arc<str> =
+            Arc::from("const dep = await import('./dep.js'); globalThis.answer = dep.answer;");
+        let mut worlds = Worlds::new(
+            vec![ContentScripts {
+                id: Arc::from("module-test"),
+                manifest: Arc::from(
+                    r#"{"manifest_version":3,"background":{"service_worker":"main.js","type":"module"}}"#,
+                ),
+                scripts: vec![],
+                background: vec![],
+                modules: Some(Arc::new(BackgroundModules {
+                    page_html: None,
+                    entries: vec![("main.js".into(), main.clone())],
+                    files: Arc::new(std::collections::HashMap::from([
+                        ("main.js".into(), main),
+                        ("dep.js".into(), Arc::from("export const answer = 42;")),
+                    ])),
+                })),
+                storage: None,
+            }],
+            Limits::default(),
+            "Hayate",
+            settings.clone(),
+            &url,
+            None,
+        );
+        let mut page = Worlds::realm(&Limits::default(), "Hayate", &settings, &url, None);
+        worlds.settle(page.dom.as_mut().unwrap(), Duration::from_secs(1));
+        assert!(!worlds.has_pending_fetch());
+        assert_eq!(
+            worlds.0[0].realm.evaluate("globalThis.answer").unwrap(),
+            Value::Number(42.0)
+        );
+        let loader = worlds.0[0].loader.as_ref().unwrap();
+        assert!(!loader.module_allowed(
+            &url,
+            &ScriptPolicy::default(),
+            &ScriptAttributes::default()
+        ));
+    }
+
+    #[test]
+    fn background_page_keeps_its_document_and_classic_script_identity() {
+        use crate::extensions::content_scripts::BackgroundModules;
+        let html = "<!doctype html><script src='lib.js'></script><p id='own'></p>";
+        let doc = crate::html::parse(html);
+        let script = doc
+            .walk(Document::ROOT)
+            .find(|(_, n)| n.name() == Some("script"))
+            .unwrap()
+            .0;
+        let mut worlds = Worlds::new(
+            vec![ContentScripts {
+                id: Arc::from("test"),
+                manifest: Arc::from(
+                    r#"{"manifest_version":2,"background":{"page":"background.html"}}"#,
+                ),
+                scripts: vec![],
+                background: vec![(
+                    Some(script),
+                    Arc::from("globalThis.src = document.currentScript.src"),
+                )],
+                modules: Some(Arc::new(BackgroundModules {
+                    page_html: Some(html.into()),
+                    ..Default::default()
+                })),
+                storage: None,
+            }],
+            Limits::default(),
+            "Hayate",
+            Arc::new(Settings::default()),
+            &url::Url::parse("https://example.test/").unwrap(),
+            None,
+        );
+        let mut page = Worlds::realm(
+            &Limits::default(),
+            "Hayate",
+            &Arc::new(Settings::default()),
+            &url::Url::parse("https://example.test/").unwrap(),
+            None,
+        );
+        let result = worlds.0[0].with_document(page.dom.as_mut().unwrap(), |realm| {
+            realm.evaluate_with_budget("src.endsWith('/lib.js') && document.currentScript === null && !!document.querySelector('#own') && location.protocol === 'moz-extension:'").unwrap()
+        });
+        assert_eq!(result, Value::Boolean(true));
+    }
+
+    #[test]
     fn background_scripts_expose_mv2_apis() {
         let mut worlds = worlds(
             "test",
             r#"
             globalThis.result = [
+                typeof browser.privacy,
                 typeof browser.browserAction.setBadgeText,
                 typeof browser.tabs.query,
                 typeof browser.i18n.getMessage,
@@ -482,7 +646,7 @@ mod tests {
         let value = realm.evaluate_with_budget("result").unwrap();
         assert_eq!(
             value,
-            Value::String("function,function,function,function,function".into())
+            Value::String("undefined,function,function,function,function,function".into())
         );
     }
 }

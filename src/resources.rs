@@ -394,6 +394,7 @@ pub struct Resources {
     pub(crate) font_files: HashMap<String, Arc<crate::fonts::FontFile>>,
     pub(crate) attempted_fonts: std::collections::HashSet<String>,
     pub(crate) styles: HashMap<NodeId, StylesheetResource>,
+    pub(crate) hidden_selectors: Vec<String>,
     pub(crate) extension_styles: Vec<Arc<Stylesheet>>,
     pub(crate) isolate_stylesheets: bool,
     pub(crate) isolate_images: bool,

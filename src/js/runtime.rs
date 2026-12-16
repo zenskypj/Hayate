@@ -194,6 +194,8 @@ struct Closure {
 enum Native {
     Dom(dom::DomMethod),
     NodeFirstChild,
+    TreeProperty(&'static str, bool),
+    Hyperlink(&'static str, bool),
     DocumentReferrer,
     DocumentImages,
     DocumentAll,
@@ -638,6 +640,8 @@ pub struct Realm {
     animation_prototype: Option<ObjectId>,
     animation_counter: usize,
     websocket_prototype: Option<ObjectId>,
+    // Weak handles. Sweeping removes dead entries before slot reuse.
+    websocket_tasks: Vec<ObjectId>,
     xml_serializer_prototype: Option<ObjectId>,
     joining_arrays: HashSet<usize>,
     promises: promises::Host,
@@ -762,6 +766,7 @@ impl Realm {
             animation_prototype: None,
             animation_counter: 0,
             websocket_prototype: None,
+            websocket_tasks: Vec::new(),
             xml_serializer_prototype: None,
             joining_arrays: HashSet::new(),
             site_permissions: site_permissions::State::default(),
@@ -905,7 +910,7 @@ impl Realm {
         }
         realm.install_proxy();
         let console = realm.builtin(ObjectKind::Ordinary);
-        for name in ["log", "info", "debug", "warn", "error", "assert"] {
+        for name in ["log", "info", "debug", "warn", "error", "assert", "trace"] {
             let log = realm.builtin(ObjectKind::Native(Native::Log(name)));
             realm.objects[log.0]
                 .properties
@@ -3314,6 +3319,10 @@ impl Realm {
                 JsString::from_units(units)
             }
             ObjectKind::Boxed(value) => self.primitive_string(value.clone()),
+            ObjectKind::Function(_) if self.classes.contains_key(&id) => {
+                let (script, range) = &self.classes[&id].source;
+                script[range.clone()].into()
+            }
             ObjectKind::Function(closure) => format!(
                 "function {}() {{ [code] }}",
                 closure.function.name.as_deref().unwrap_or("")
@@ -4887,6 +4896,12 @@ impl Realm {
             Native::Image(method) => self.image_native(method, receiver, first()),
             Native::InputSizeGet => self.input_size_get(receiver),
             Native::NodeFirstChild => self.node_first_child(receiver),
+            Native::Hyperlink(name, write) => {
+                self.hyperlink_property(receiver, name, write.then(first))
+            }
+            Native::TreeProperty(name, write) => {
+                self.tree_property(receiver, name, write.then(first))
+            }
             Native::DocumentReferrer => self.document_referrer(receiver),
             Native::DocumentImages => self.document_images(receiver),
             Native::DocumentAll => self.document_all(receiver),
@@ -4963,6 +4978,20 @@ impl Realm {
                             "Assertion failed: "
                         },
                     );
+                }
+                if level == "trace" {
+                    // The diagnostic stack is only tracked while profiling or
+                    // tracing. Active JS frames are available in every realm.
+                    for id in self.frames.iter().rev().take(32) {
+                        let ObjectKind::Function(closure) = &self.objects[id.0].kind else {
+                            continue;
+                        };
+                        line.push_str(&format!(
+                            "\n    at {} @{}",
+                            closure.function.name.as_deref().unwrap_or("<anonymous>"),
+                            closure.function.offset
+                        ));
+                    }
                 }
                 self.charge(1 + line.len() / 16)?;
                 crate::console_log::event(level, &line);

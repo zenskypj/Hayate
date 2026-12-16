@@ -309,6 +309,15 @@ impl Realm {
                     shallowest = shallowest.min(level);
                     active.push((target, observation.options));
                 } else {
+                    if self.trace_enabled {
+                        eprintln!(
+                            "KAZE_RESIZE {:?} {:?} {:?} -> {:?}",
+                            target,
+                            dom.document.node(target).name(),
+                            observation.last_reported,
+                            size
+                        );
+                    }
                     skipped = true;
                 }
             }

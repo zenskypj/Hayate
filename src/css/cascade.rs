@@ -264,12 +264,17 @@ impl ShadowStyles {
 }
 
 /// Reuse compiled rule indices across synchronous layout queries. Node
-/// matches, custom properties, container sizes and computed styles never
-/// survive the layout pass. A page retains at most one set of inputs.
+/// matches, custom properties and computed styles never survive the layout
+/// pass. Previous container sizes seed the next fixed-point iteration when
+/// the viewport and stylesheets match. Layout remeasures every container.
 #[derive(Default)]
 pub(crate) struct LayoutCascade(Option<(SheetInputs, Cascade)>);
 
 impl LayoutCascade {
+    pub(crate) fn current(&self) -> &Cascade {
+        &self.0.as_ref().expect("prepared cascade").1
+    }
+
     pub(crate) fn prepare(
         &mut self,
         document: &Document,
@@ -285,7 +290,6 @@ impl LayoutCascade {
         let cascade = &mut self.0.as_mut().unwrap().1;
         cascade.style_cache.get_mut().clear();
         cascade.custom_cache.get_mut().clear();
-        cascade.containers.clear();
         cascade
     }
 }

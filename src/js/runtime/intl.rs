@@ -46,6 +46,8 @@ pub(super) enum Method {
 pub(super) enum FormatMethod {
     NumberConstructor,
     NumberFormat,
+    NumberResolvedOptions,
+    NumberFormatToParts,
     DateConstructor,
     DateFormat,
     DateResolvedOptions,
@@ -66,10 +68,22 @@ pub(super) enum DateDefaults {
 
 #[derive(Clone, Debug)]
 pub(super) enum Formatter {
-    Number { compact: bool, percent: bool },
+    Number {
+        locale: String,
+        compact: bool,
+        percent: bool,
+        grouping: bool,
+        minimum: usize,
+        maximum: Option<usize>,
+    },
     Date(Box<datetime::Options>),
-    Relative { japanese: bool, auto: bool },
-    List { conjunction: bool },
+    Relative {
+        japanese: bool,
+        auto: bool,
+    },
+    List {
+        conjunction: bool,
+    },
 }
 
 impl Realm {
@@ -157,6 +171,16 @@ impl Realm {
                 .properties
                 .insert("name".into(), Value::String("format".into()));
             self.install_builtin_method(prototype, "format", format);
+            if matches!(constructor, FormatMethod::NumberConstructor) {
+                self.intrinsics.number_format_prototype = Some(prototype);
+                for (name, arity, method) in [
+                    ("resolvedOptions", 0, FormatMethod::NumberResolvedOptions),
+                    ("formatToParts", 1, FormatMethod::NumberFormatToParts),
+                ] {
+                    let function = self.function_builtin(name, arity, Native::IntlFormat(method));
+                    self.install_builtin_method(prototype, name, function);
+                }
+            }
             if matches!(constructor, FormatMethod::DateConstructor) {
                 let parts = self.builtin(ObjectKind::Native(Native::IntlFormat(
                     FormatMethod::DateFormatToParts,
@@ -568,20 +592,52 @@ impl Realm {
             Some(self.to_object(options)?)
         };
         let formatter = match method {
-            FormatMethod::NumberConstructor => Formatter::Number {
-                compact: options.is_some_and(|id| {
-                    self.read_property(&Value::Object(id), &"notation".into())
-                        .ok()
-                        .and_then(|v| self.as_string(v).ok())
-                        .is_some_and(|v| v.to_string_lossy() == "compact")
-                }),
-                percent: options.is_some_and(|id| {
-                    self.read_property(&Value::Object(id), &"style".into())
-                        .ok()
-                        .and_then(|v| self.as_string(v).ok())
-                        .is_some_and(|v| v.to_string_lossy() == "percent")
-                }),
-            },
+            FormatMethod::NumberConstructor => {
+                let locale = self
+                    .requested_locales(args.first().unwrap_or(&Value::Undefined))?
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.web_preferences.preferred_language());
+                let mut compact = false;
+                let mut percent = false;
+                let mut grouping = true;
+                let mut minimum = 0;
+                let mut maximum = None;
+                if let Some(id) = options {
+                    let style = self.read_property(&Value::Object(id), &"style".into())?;
+                    percent = self.as_string(style)?.to_string_lossy() == "percent";
+                    let notation = self.read_property(&Value::Object(id), &"notation".into())?;
+                    compact = self.as_string(notation)?.to_string_lossy() == "compact";
+                    for key in ["minimumFractionDigits", "maximumFractionDigits"] {
+                        let v = self.read_property(&Value::Object(id), &key.into())?;
+                        if v != Value::Undefined {
+                            let digits = self.as_number(v)?;
+                            if !(0.0..=100.0).contains(&digits) || digits < minimum as f64 {
+                                return Err(Error::new(
+                                    ErrorKind::Range,
+                                    "Invalid number of fraction digits",
+                                )
+                                .into());
+                            }
+                            if key == "minimumFractionDigits" {
+                                minimum = digits as usize;
+                            } else {
+                                maximum = Some(digits as usize);
+                            }
+                        }
+                    }
+                    let group = self.read_property(&Value::Object(id), &"useGrouping".into())?;
+                    grouping = group == Value::Undefined || group.truthy();
+                }
+                Formatter::Number {
+                    locale,
+                    compact,
+                    percent,
+                    grouping,
+                    minimum,
+                    maximum,
+                }
+            }
             FormatMethod::DateConstructor => {
                 let locale = match args.first() {
                     Some(Value::String(value)) => {
@@ -650,7 +706,10 @@ impl Realm {
         };
         let object = self.object(ObjectKind::IntlFormat(formatter))?;
         let format_method = match method {
-            FormatMethod::NumberConstructor => FormatMethod::NumberFormat,
+            FormatMethod::NumberConstructor => {
+                self.objects[object.0].prototype = self.intrinsics.number_format_prototype;
+                return Ok(Value::Object(object));
+            }
             FormatMethod::DateConstructor => FormatMethod::DateFormat,
             FormatMethod::RelativeConstructor => return Ok(Value::Object(object)),
             FormatMethod::ListConstructor => FormatMethod::ListFormat,
@@ -675,7 +734,10 @@ impl Realm {
         receiver: Value,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
-        if matches!(method, FormatMethod::DateConstructor) {
+        if matches!(
+            method,
+            FormatMethod::DateConstructor | FormatMethod::NumberConstructor
+        ) {
             return self.construct_intl_format(method, args);
         }
         if matches!(method, FormatMethod::SupportedLocalesOf) {
@@ -695,13 +757,64 @@ impl Realm {
         };
         let formatter = formatter.clone();
         match (method, &formatter) {
-            (FormatMethod::NumberFormat, Formatter::Number { compact, percent }) => {
+            (
+                FormatMethod::NumberResolvedOptions,
+                Formatter::Number {
+                    locale,
+                    compact,
+                    percent,
+                    grouping,
+                    minimum,
+                    maximum,
+                },
+            ) => {
+                let result = self.object(ObjectKind::Ordinary)?;
+                for (key, value) in [
+                    ("locale", locale.as_str()),
+                    ("numberingSystem", "latn"),
+                    ("style", if *percent { "percent" } else { "decimal" }),
+                    ("notation", if *compact { "compact" } else { "standard" }),
+                ] {
+                    self.create_data_property(result, key.into(), Value::String(value.into()))?;
+                }
+                let group = if *grouping {
+                    Value::String(if *compact { "min2" } else { "auto" }.into())
+                } else {
+                    Value::Boolean(false)
+                };
+                self.create_data_property(result, "useGrouping".into(), group)?;
+                self.create_data_property(
+                    result,
+                    "minimumFractionDigits".into(),
+                    Value::Number(*minimum as f64),
+                )?;
+                let max = maximum
+                    .unwrap_or(if *percent || *compact { 0 } else { 3 })
+                    .max(*minimum);
+                self.create_data_property(
+                    result,
+                    "maximumFractionDigits".into(),
+                    Value::Number(max as f64),
+                )?;
+                Ok(Value::Object(result))
+            }
+            (
+                FormatMethod::NumberFormat | FormatMethod::NumberFormatToParts,
+                Formatter::Number {
+                    compact,
+                    percent,
+                    grouping,
+                    minimum,
+                    maximum,
+                    ..
+                },
+            ) => {
                 let mut value =
                     self.as_number(args.first().cloned().unwrap_or(Value::Undefined))?;
                 if *percent {
                     value *= 100.0;
                 }
-                let suffix = if *compact && value.abs() >= 1000.0 {
+                let suffix = if *compact && value.is_finite() && value.abs() >= 1000.0 {
                     let (d, s) = if value.abs() >= 1_000_000.0 {
                         (1_000_000.0, "M")
                     } else {
@@ -712,15 +825,59 @@ impl Realm {
                 } else {
                     ""
                 };
-                let mut output = format!("{value:.2}")
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_owned();
-                output.push_str(suffix);
-                if *percent {
-                    output.push('%');
+                let mut parts = Vec::new();
+                if value.is_sign_negative() && !value.is_nan() {
+                    parts.push(("minusSign", "-"));
                 }
-                Ok(Value::String(output.as_str().into()))
+                let default_precision = if *compact {
+                    usize::from(value.abs() < 10.0)
+                } else if *percent {
+                    0
+                } else {
+                    3
+                };
+                let precision = maximum.unwrap_or(default_precision).max(*minimum);
+                let digits = super::numbers::fixed_decimal(value.abs(), precision);
+                if value.is_nan() {
+                    parts.push(("nan", "NaN"));
+                } else if value.is_infinite() {
+                    parts.push(("infinity", "∞"));
+                } else {
+                    let (integer, fraction) = digits.split_once('.').unwrap_or((&digits, ""));
+                    let mut rest = integer;
+                    if *grouping && (!*compact || rest.len() >= 5) {
+                        while rest.len() > 3 {
+                            let (first, tail) = rest.split_at((rest.len() - 1) % 3 + 1);
+                            parts.push(("integer", first));
+                            parts.push(("group", ","));
+                            rest = tail;
+                        }
+                    }
+                    parts.push(("integer", rest));
+                    let fraction = &fraction[..fraction.trim_end_matches('0').len().max(*minimum)];
+                    if !fraction.is_empty() {
+                        parts.push(("decimal", "."));
+                        parts.push(("fraction", fraction));
+                    }
+                }
+                if !suffix.is_empty() {
+                    parts.push(("compact", suffix));
+                }
+                if *percent {
+                    parts.push(("percentSign", "%"));
+                }
+                if matches!(method, FormatMethod::NumberFormat) {
+                    let output: String = parts.into_iter().map(|(_, text)| text).collect();
+                    return Ok(Value::String(output.as_str().into()));
+                }
+                let mut values = Vec::with_capacity(parts.len());
+                for (kind, text) in parts {
+                    let part = self.object(ObjectKind::Ordinary)?;
+                    self.create_data_property(part, "type".into(), Value::String(kind.into()))?;
+                    self.create_data_property(part, "value".into(), Value::String(text.into()))?;
+                    values.push(Value::Object(part));
+                }
+                self.array_values(values.into_iter())
             }
             (FormatMethod::DateFormat, Formatter::Date(options)) => {
                 let value = match args.first() {

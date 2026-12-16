@@ -1,6 +1,6 @@
 [package]
 name = "hayate"
-version = "0.3.25"
+version = "0.3.30"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
@@ -11,6 +11,8 @@ default-run = "hayate"
 lto = "thin"
 
 [dependencies]
+aes = "=0.8.4"
+ctr = "=0.9.2"
 hayro = "=0.10.0"
 aho-corasick = "=1.1.5"
 base64 = "=0.22.1"
@@ -59,6 +61,8 @@ resvg = { version = "=0.50.0", default-features = false }
 stacker = "=0.1.25"
 icu_collator = "=2.4.0"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+icu_casemap = "=2.4.0"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 async-trait = "=0.1.92"
@@ -79,7 +83,7 @@ landlock = "=0.4.8"
 tikv-jemallocator = "=0.8.0"
 
 [target."cfg(windows)".dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell"] }
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [build-dependencies]

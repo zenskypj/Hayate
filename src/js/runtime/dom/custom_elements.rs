@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
 };
 
@@ -41,6 +41,7 @@ pub(super) struct Registry {
     waiting: HashMap<String, ObjectId>,
     elements: HashMap<NodeId, Option<Rc<Definition>>>,
     constructing: Vec<Construction>,
+    reactions: HashMap<NodeId, VecDeque<CustomElementMutation>>,
     defining: bool,
 }
 
@@ -135,6 +136,7 @@ impl Realm {
             waiting: HashMap::new(),
             elements: HashMap::new(),
             constructing: Vec::new(),
+            reactions: HashMap::new(),
             defining: false,
         }
     }
@@ -578,6 +580,10 @@ impl Realm {
             return Ok(());
         };
         let mutations = dom.document.take_custom_element_mutations();
+        // A parent callback may move a descendant while its original
+        // connection reaction is still pending. Nested operations must drain
+        // that element's older reactions before their own disconnect/connect.
+        let mut queue = Vec::with_capacity(mutations.len());
         for mutation in mutations {
             let node = match &mutation {
                 CustomElementMutation::Connected(node)
@@ -585,68 +591,96 @@ impl Realm {
                 | CustomElementMutation::Moved(node)
                 | CustomElementMutation::Attribute { node, .. } => *node,
             };
-            if let Some(definition) = self
+            queue.push(node);
+            dom.custom_elements
+                .reactions
+                .entry(node)
+                .or_default()
+                .push_back(mutation);
+        }
+        for node in queue {
+            while let Some(mutation) = self
                 .custom_registry()
-                .elements
-                .get(&node)
-                .cloned()
-                .flatten()
+                .reactions
+                .get_mut(&node)
+                .and_then(VecDeque::pop_front)
             {
-                match mutation {
-                    CustomElementMutation::Connected(_) => {
-                        self.call_custom_element_callback(
-                            node,
-                            definition.connected.clone(),
-                            Vec::new(),
-                        )?;
-                    }
-                    CustomElementMutation::Disconnected(_) => {
+                if let Err(fault) = self.invoke_custom_element_reaction(node, mutation) {
+                    self.custom_registry().reactions.clear();
+                    return Err(fault);
+                }
+            }
+            self.custom_registry().reactions.remove(&node);
+        }
+        Ok(())
+    }
+
+    fn invoke_custom_element_reaction(
+        &mut self,
+        node: NodeId,
+        mutation: CustomElementMutation,
+    ) -> RuntimeResult<()> {
+        if let Some(definition) = self
+            .custom_registry()
+            .elements
+            .get(&node)
+            .cloned()
+            .flatten()
+        {
+            match mutation {
+                CustomElementMutation::Connected(_) => {
+                    self.call_custom_element_callback(
+                        node,
+                        definition.connected.clone(),
+                        Vec::new(),
+                    )?;
+                }
+                CustomElementMutation::Disconnected(_) => {
+                    self.call_custom_element_callback(
+                        node,
+                        definition.disconnected.clone(),
+                        Vec::new(),
+                    )?;
+                }
+                CustomElementMutation::Moved(_) => {
+                    if definition.moved == Value::Undefined {
                         self.call_custom_element_callback(
                             node,
                             definition.disconnected.clone(),
                             Vec::new(),
                         )?;
-                    }
-                    CustomElementMutation::Moved(_) => {
-                        if definition.moved == Value::Undefined {
-                            self.call_custom_element_callback(
-                                node,
-                                definition.disconnected.clone(),
-                                Vec::new(),
-                            )?;
-                            self.call_custom_element_callback(
-                                node,
-                                definition.connected.clone(),
-                                Vec::new(),
-                            )?;
-                        } else {
-                            self.call_custom_element_callback(
-                                node,
-                                definition.moved.clone(),
-                                Vec::new(),
-                            )?;
-                        }
-                    }
-                    CustomElementMutation::Attribute {
-                        name,
-                        namespace,
-                        old,
-                        new,
-                        ..
-                    } => {
-                        self.custom_attribute_changed(
+                        self.call_custom_element_callback(
                             node,
-                            &definition,
-                            name,
-                            namespace.map(|ns| ns.uri().into()),
-                            old,
-                            new,
+                            definition.connected.clone(),
+                            Vec::new(),
+                        )?;
+                    } else {
+                        self.call_custom_element_callback(
+                            node,
+                            definition.moved.clone(),
+                            Vec::new(),
                         )?;
                     }
                 }
-            } else if matches!(mutation, CustomElementMutation::Connected(_)) {
-                self.upgrade_custom_element(node, false)?;
+                CustomElementMutation::Attribute {
+                    name,
+                    namespace,
+                    old,
+                    new,
+                    ..
+                } => {
+                    self.custom_attribute_changed(
+                        node,
+                        &definition,
+                        name,
+                        namespace.map(|ns| ns.uri().into()),
+                        old,
+                        new,
+                    )?;
+                }
             }
+        } else if matches!(mutation, CustomElementMutation::Connected(_)) {
+            self.upgrade_custom_element(node, false)?;
         }
         Ok(())
     }

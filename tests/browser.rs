@@ -826,6 +826,10 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 });
                 </script>"#.to_vec())
         }
+        "/binary-request" if method == "POST" && submitted == [0, 128, 255]
+            && content_type.is_empty() && custom == "binary" => {
+            ("200 OK", "text/plain", b"received".to_vec())
+        }
         "/api/redirect" if method == "POST" && submitted == b"payload"
             && cookies == "api=session" && custom == "custom"
             && origin == format!("http://{host}") => {
@@ -2150,6 +2154,43 @@ fn image_constructor_and_performance_are_available_to_documents() {
     network.refresh_assets(&mut page, &cancel);
     let node = page.document().element_by_id("constructed-image").unwrap();
     assert_eq!(page.resources().images.get(&node).unwrap().width, 4);
+}
+
+#[test]
+fn binary_post_preserves_views_headers_and_single_use_request_bodies() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts().evaluate(r#"
+        var uploadResult;
+        const bytes = new Uint8Array([1,0,128,255,2]);
+        const options = {method:'post', headers:{'X-Hayate-Test':'binary'}, body:bytes.subarray(1,4)};
+        const request = new Request('/binary-request', options);
+        const copy = new Request(request, {credentials:'omit'});
+        const direct = fetch('/binary-request',options);
+        bytes.fill(1);
+        Promise.all([direct.then(r=>{
+            const reader = r.clone().body.getReader();
+            return reader.read().then(chunk=>{
+                chunk.value[0] = 0;
+                reader.cancel();
+                return r.text();
+            });
+        }),fetch(copy, {cache:'no-store'}).then(r=>r.text()),
+            fetch(copy).then(()=>false,e=>e.name), request.bodyUsed, copy.bodyUsed,
+            copy.method, copy.headers.has('content-type')]).then(r=>uploadResult=r.join('|'));
+    "#).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        if !page.scripts().poll_fetch() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(
+        page.scripts().evaluate("uploadResult").unwrap(),
+        hayate::js::Value::String("received|received|TypeError|true|true|POST|false".into())
+    );
 }
 
 #[test]

@@ -353,6 +353,10 @@ impl Realm {
                     .ok_or_else(|| type_error("AbortSignal required"))?,
             );
         }
+        self.dependent_signal(&signals)
+    }
+
+    pub(super) fn dependent_signal(&mut self, signals: &[ObjectId]) -> RuntimeResult<ObjectId> {
         let id = self.new_signal()?;
         if let Some(reason) = signals
             .iter()
@@ -362,7 +366,7 @@ impl Realm {
             return Ok(id);
         }
         let mut sources = IndexSet::new();
-        for signal in signals {
+        for &signal in signals {
             let parents = &self.signal(signal).sources;
             self.charge(1 + parents.len())?;
             let state = self.signal(signal);

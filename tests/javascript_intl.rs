@@ -50,8 +50,8 @@ fn intl_formatters_cover_number_date_and_list_fallbacks_used_by_sites() {
         const percent = new Intl.NumberFormat('en-US', {style: 'percent'});
         const date = new Intl.DateTimeFormat('en-US');
         const list = new Intl.ListFormat('en-US', {type: 'conjunction'});
-        number.format(1234.5) === '1234.5' &&
-            compact.format(1234) === '1.23K' &&
+        number.format(1234.5) === '1,234.5' &&
+            compact.format(1234) === '1.2K' &&
             percent.format(0.25) === '25%' &&
             date.format(0) === '1/1/1970' &&
             list.format(['one', 'two', 'three']) === 'one, two, and three'
@@ -93,4 +93,56 @@ fn narrow_weekdays_preserve_multibyte_characters() {
         )
         .unwrap();
     assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn number_formatter_options_and_parts_use_the_same_number() {
+    let result = Realm::default().evaluate(r#"
+        const f = Intl.NumberFormat('ja-JP', {style: 'percent', maximumFractionDigits: 1});
+        const parts = f.formatToParts(-12.345);
+        const options = f.resolvedOptions();
+        options.style = 'decimal';
+        f instanceof Intl.NumberFormat && f.resolvedOptions().style === 'percent' &&
+        options.locale === 'ja-JP' &&
+        parts.map(p => p.type).join() === 'minusSign,integer,group,integer,decimal,fraction,percentSign' &&
+        parts.map(p => p.value).join('') === f.format(-12.345) &&
+        f.format(-12.345) === '-1,234.5%' &&
+        Intl.NumberFormat('en-US', {style: 'percent'}).format(-12.345) === '-1,235%' &&
+        Intl.NumberFormat('en-US', {minimumFractionDigits: 2}).format(2) === '2.00' &&
+        new Intl.NumberFormat('en-US', {useGrouping:false}).format(1234) === '1234' &&
+        (1234567).toLocaleString('ja-JP') === '1,234,567' &&
+        Intl.NumberFormat().formatToParts(Infinity)[0].type === 'infinity'
+    "#).unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}
+
+#[test]
+fn localized_case_conversion_validates_locales_and_preserves_lone_surrogates() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+            let errors = [];
+            for (const call of [
+                () => "x".toLocaleLowerCase(["ja", "en_US"]),
+                () => "x".toLocaleUpperCase([1]),
+                () => String.prototype.toLocaleLowerCase.call(null)
+            ]) {
+                try { call(); } catch (e) { errors.push(e.name); }
+            }
+            [
+                "Iİ".toLocaleLowerCase([, "tr", "en"]),
+                "iı".toLocaleUpperCase(new Intl.Locale("tr")),
+                "Straße".toLocaleUpperCase("de"),
+                "A\ud800B".toLocaleLowerCase("ja") === "a\ud800b",
+                String.prototype.toLocaleLowerCase.call({toString(){return "VIDEO"}},"en"),
+                String.prototype.toLocaleUpperCase.length,
+                ...errors
+            ].join("|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Value::String("ıi|İI|STRASSE|true|video|0|RangeError|TypeError|TypeError".into())
+    );
 }
