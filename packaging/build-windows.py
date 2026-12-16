@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 SYSTEM_DLLS = {
     "advapi32", "bcrypt", "bcryptprimitives", "cfgmgr32", "combase", "comctl32", "comdlg32",
-    "crypt32", "d3d9", "dcomp", "dinput8", "dnsapi", "dwrite", "dwmapi", "dxgi",
+    "crypt32", "d3d9", "d3d11", "dcomp", "dinput8", "dnsapi", "dwrite", "dwmapi", "dxgi",
     "gdi32", "gdiplus", "hid", "imm32", "iphlpapi", "kernel32", "msimg32", "msvcrt", "netapi32",
     "mf", "mfplat", "mfreadwrite", "normaliz", "ntdll", "ole32", "oleacc", "oleaut32", "opengl32", "powrprof",
     "propsys", "psapi", "rpcrt4", "secur32", "setupapi", "shell32", "shlwapi",
