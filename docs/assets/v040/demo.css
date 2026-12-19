@@ -1,0 +1,162 @@
+/* The surrounding site keeps the space palette. The window follows Hayate's dark desktop chrome. */
+#demo {grid-template-columns:minmax(260px,26%) minmax(0,1fr);width:min(94%,1190px);gap:12px}
+#demo .settings {padding:16px 19px;justify-content:space-between}
+.settings label {min-height:49px}
+.settings label:has(input:disabled),.placement:has(:disabled) {opacity:.48;cursor:default}
+.settings input:disabled {cursor:default;background:#414754}
+.settings input:disabled:before {transform:none}
+.settings svg,.demo-footer svg {width:18px;height:18px;flex:none;stroke-width:1.75}
+.placement {display:flex;gap:3px;border:1px solid #303744;padding:3px;border-radius:10px;background:#090d14;margin:0 0 10px}
+.placement button,.demo-footer button,.window button {
+  font:inherit;display:flex;align-items:center;justify-content:center;gap:.45em;
+  background:none;border:0;color:inherit;cursor:pointer;padding:0;min-width:0
+}
+.placement button {color:#aeb9cb;border-radius:7px;flex:1;font-size:13px;height:31px}
+.placement button[aria-pressed=true] {color:white;background:#2b3f63;box-shadow:0 1px 4px #0003}
+.placement button:enabled:hover,.demo-footer button:hover {color:#fff;background:#ffffff14}
+.placement button:disabled {cursor:default}
+.demo-footer {display:flex;align-items:center;justify-content:space-between;gap:12px;grid-column:1/-1;color:#b9c5d9;font-size:.83rem;padding:0 6px}
+#feedback {text-align:left;line-height:1.6}
+.demo-footer button {padding:4px 6px;flex:none;color:#c9dcff;border-radius:7px}
+.demo-footer svg {width:15px;height:15px}
+#demo .frame {align-self:stretch;display:flex;min-width:0;font:13px/1.5 system-ui,"Noto Sans CJK JP",sans-serif}
+.window {
+  --chrome:#162622;--border:#344a43;--mint:#93e7c7;--muted:#b5c9c2;
+  width:100%;min-width:0;min-height:clamp(400px,52cqw,465px);display:flex;flex-direction:column;
+  color:#e9f5ef;position:relative;background:var(--chrome);border:1px solid var(--border);
+  border-radius:14px;overflow:hidden;box-shadow:0 5px 20px #0004
+}
+.window .i {flex:none;width:17px;height:17px;stroke-width:1.8;vertical-align:middle}
+.window button {border-radius:6px;min-height:30px;white-space:nowrap}
+.window button:enabled:hover {background:#ffffff1c;color:white}
+.window button:disabled {opacity:.35;cursor:default}
+.window button:focus-visible {outline:2px solid var(--mint);outline-offset:-2px}
+.tabstrip,#pages,.browser-tab,.window-buttons,.tools,.url,#favorites,.workspace,.mag,.assist-title {display:flex;align-items:center}
+.tabstrip,.tools,#favorites {flex:none;gap:3px;padding:4px 6px}
+.tabstrip {padding-bottom:0;background:#13201e}
+#pages {position:relative;gap:4px;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#526861 transparent}
+.browser-tab {width:clamp(118px,20cqw,170px);flex-shrink:0;padding:0 4px;border-radius:8px;color:#b6c8c2}
+.browser-tab:has([aria-pressed=true]) {color:#f1fffa;background:#29443b;box-shadow:inset 0 -2px var(--mint)}
+.browser-tab:hover {background-color:#21372f}
+.browser-tab button:first-child {justify-content:start;flex:1;padding:0 5px;gap:7px;height:34px;font-size:12px}
+.browser-tab button:first-child:hover {background:none}
+.browser-tab span,#address {overflow:hidden;text-overflow:ellipsis}
+.browser-tab .i {width:14px;height:14px;color:#a2dec6}
+.browser-tab [data-close] {min-height:22px;width:22px}
+.browser-tab [data-close] .i {color:inherit;width:13px}
+#addTab,.tools>button,#savePage,#closeAssist {width:31px;flex:none;color:var(--muted)}
+.window-buttons {margin-left:auto;padding:0 4px;gap:9px}
+.window-buttons .i {background:#33453f;width:18px;height:18px;border-radius:50%;padding:3px}
+.surface {display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+.tools {padding-block:6px;border-bottom:1px solid var(--border)}
+.url {background:#20342e;border:1px solid #466157;border-radius:16px;flex:1;min-width:0;margin:0 4px;overflow:hidden}
+.url .i {width:15px;height:15px}
+#locations {flex:1;justify-content:start;padding-left:10px;gap:9px;font-size:12px}
+#savePage[aria-pressed=true] svg {fill:var(--mint);stroke:var(--mint)}
+#cycle {width:auto;padding:0 7px;font-size:12px}
+.tools button[aria-pressed=true],#cycle {background:#2b463c;color:var(--mint)}
+#more svg {stroke-width:4}
+#favorites {background:#192c26;padding:1px 10px;gap:3px;overflow:auto;scrollbar-width:thin;min-height:30px;color:#ccdad6;font-size:11px}
+#favorites button {min-height:27px;padding:0 7px}
+#favorites .i {width:13px;height:13px}
+.bare :is(#back,#forward,#savePage) {display:none}
+.window:not([data-edge=top]) {flex-direction:row}
+.window[data-edge=right] {flex-direction:row-reverse}
+.window:not([data-edge=top]) :is(.tabstrip,#pages) {flex-direction:column;align-items:stretch}
+.window:not([data-edge=top]) .tabstrip {width:clamp(126px,20cqw,168px);padding:6px}
+.window:not([data-edge=top]) .browser-tab {width:100%}
+.window:not([data-edge=top]) #pages {max-height:330px}
+.window:not([data-edge=top]) #addTab {width:auto}
+.window:not([data-edge=top]) .window-buttons {display:none}
+.workspace {flex:1;align-items:stretch;isolation:isolate;position:relative}
+.pane,#answer {position:relative;min-width:0;flex:1;overflow:auto;scrollbar-width:thin;container-type:inline-size}
+.pane {background:#fafaf7;color:#182b35}
+#secondary {border-left:3px solid #455c55}
+.mag {justify-content:space-between;padding:0 5%;height:39px;gap:7px}
+.mag b {font:700 18px Georgia,"Noto Serif CJK JP",serif;white-space:nowrap;letter-spacing:-.04em}
+.mag span,.maplabel {color:#446157;font:700 10px/1.3 system-ui;letter-spacing:.13em}
+.scenery,.route {position:relative;overflow:hidden;background:#263663;height:clamp(146px,22cqw,205px)}
+.scenery svg,.route svg {display:block;height:100%;width:100%;fill:black;stroke:none}
+.scenery svg {min-width:410px;position:absolute;left:50%;transform:translateX(-50%)}
+.scenery:after {content:"";position:absolute;top:25.5%;left:calc(50% + max(88.56px,21.6%));transform:translate(-50%,-50%);width:clamp(16px,3.6cqw,29px);aspect-ratio:1;border-radius:50%;background:white;box-shadow:0 0 24px #e0ecff}
+.checklist,.palette,.book-cover {min-height:clamp(146px,22cqw,205px)}
+.checklist {display:grid;align-content:center;gap:7px;padding:8px 5%;background:#e7efed}
+.checklist label {display:flex;align-items:center;gap:7px;border-radius:7px;padding:7px;background:#fff;cursor:pointer;font-size:12px}
+.checklist input {margin:0;accent-color:#11675b;width:16px;height:16px;flex:none}
+.checklist input:checked+span {text-decoration:line-through;color:#647775}
+.palette {display:flex;gap:2%;padding:15px 5%;background:#f0eadd}
+.palette span {flex:1;border-radius:5px;writing-mode:vertical-rl;font:600 11px monospace;padding:10px 6px;color:white}
+.palette span:nth-child(n+3) {color:#163f47}
+.book-cover {display:grid;align-content:center;justify-items:center;color:#ffebc6;background:radial-gradient(circle at 72% 18%,#eee5c2 0 7px,transparent 8px),linear-gradient(164deg,transparent 70%,#143039 70.5%),linear-gradient(#0f1e34,#39586f);font:500 clamp(15px,4cqw,27px) serif;letter-spacing:.15em}
+.book-cover small {font-size:11px;margin-bottom:9px}
+.route {background:#d7ebd4;height:clamp(180px,25cqw,222px)}
+.route svg {max-width:500px;margin:auto;overflow:visible}
+.maplabel {position:absolute;top:12px;left:14px;padding:6px 10px;background:white;border-radius:5px;box-shadow:0 1px 5px #24352922}
+.copy {padding:clamp(11px,2cqw,18px) 5% 16px}
+.copy h3 {font:700 clamp(18px,3.4cqw,27px)/1.5 "Noto Serif CJK JP",serif;letter-spacing:.01em;margin:0;color:#102b38}
+.copy p {font-size:clamp(12px,1.85cqw,14px);color:#435860;line-height:1.8;margin:.4em 0}
+.copy button {color:#116a65;font-size:12px;font-weight:650}
+.copy button:enabled:hover,.copy button:focus-visible {background:#dfefea;color:#12514d}
+#answer {text-align:left;display:flex;flex-direction:column;flex:0 0 max(35%,220px);background:linear-gradient(170deg,#1e2538 50%,#243b65);color:#e8efff;padding:10px 14px}
+.assist-title {font-weight:650;gap:7px}
+#closeAssist {margin-left:auto}
+#response {margin:16px 0;line-height:1.75}
+#response p {margin-top:10px;color:#d2ddf2}
+#summarize {background:#d9e6ff;color:#18345c;margin-top:auto;border-radius:22px;min-height:36px;font-weight:600}
+#summarize:hover {background:white;color:#162d55}
+#chooser {position:absolute;z-index:3;right:8px;top:48px;max-height:75%;overflow:auto;padding:8px;background:#1b2c27;color:#e5f3ec;border:1px solid #495951;border-radius:12px;box-shadow:0 12px 34px #0006;min-width:205px}
+#chooser b {color:var(--muted);display:block;padding:5px 8px;font-size:12px}
+#chooser button {width:100%;justify-content:start;gap:10px;padding:6px 10px}
+#chooser .i {width:15px}
+@container (max-width:690px) {
+  #groupName,.window-buttons {display:none}
+  #cycle {width:31px;padding:0}
+  .window:not([data-edge=top]) :is(#back,#forward,#home) {display:none}
+}
+@container (max-width:520px) {
+  .window {min-height:390px}
+  .window:not([data-edge=top]) .tabstrip {width:44px;padding:4px}
+  .window:not([data-edge=top]) .browser-tab :is(span,[data-close]) {display:none}
+  .window:not([data-edge=top]) .browser-tab button:first-child {justify-content:center}
+  .window .tools {gap:0;padding-inline:3px}
+  #back,#forward,#home,#savePage {display:none}
+  .url {margin:0 2px}
+  #locations {padding-left:6px;gap:4px}
+  #favorites {padding-inline:4px}
+  #favorites button {padding-inline:4px}
+  #answer {position:absolute;inset:0 0 0 auto;width:min(88%,275px);z-index:2;box-shadow:-10px 0 30px #1117;display:flex}
+  .mag span {display:none}
+}
+@container (max-width:390px) {
+  .mag {height:34px}
+  .mag b {font-size:15px}
+  .maplabel {font-size:9px;left:6px;top:6px}
+  .copy p {line-height:1.6}
+}
+@container (max-width:250px) {
+  .mag b {font-size:13px}
+  .checklist label {gap:4px;padding:5px;font-size:10px}
+  .palette span {padding:8px 2px;font-size:9px}
+  .book-cover {letter-spacing:0;font-size:13px}
+  .copy h3 {font-size:15px}
+  .copy button {white-space:normal;text-align:left}
+  .scenery svg {left:29%}
+  .scenery:after {left:calc(29% + 88.56px)}
+}
+@media (max-width:860px) {
+  #demo {grid-template-columns:minmax(0,1fr);max-width:730px}
+  #demo .settings {padding:12px 16px}
+  .settings label {min-height:42px}
+  .placement {align-self:center;margin:0}
+  .presets {margin-top:6px}
+}
+@media (max-width:580px) {
+  #demo {padding:6px;gap:7px}
+  #demo .settings {padding:10px;column-gap:10px}
+  .placement button {font-size:12px;min-height:28px;height:auto;gap:3px}
+  .placement svg {width:14px}
+  .settings label {min-height:40px}
+  .demo-footer {font-size:.73rem;gap:5px}
+  .demo-footer svg {width:13px}
+  .demo-footer button {font-size:11px;padding:3px 1px}
+}
