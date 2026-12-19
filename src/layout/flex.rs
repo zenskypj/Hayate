@@ -569,7 +569,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (style.height, style.min_height, style.max_height)
             };
             let specified = box_dimension(dimension, definite_main, frame, style.box_sizing);
-            let intrinsic = if axis.row {
+            let basis = box_dimension(style.flex_basis, definite_main, frame, style.box_sizing)
+                .or(specified);
+            let explicit_min = box_dimension(min, definite_main, frame, style.box_sizing);
+            let needs_auto_min = explicit_min.is_none() && !style.scrolls_content();
+            let intrinsic = if axis.row && (basis.is_none() || needs_auto_min) {
                 match &subject {
                     Subject::Element(child) => self.intrinsic(*child, depth + 1),
                     Subject::Text(_, value) => self.intrinsic_text(value, &style),
@@ -577,14 +581,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             } else {
                 super::Intrinsic::default()
             };
-            let basis = box_dimension(style.flex_basis, definite_main, frame, style.box_sizing)
-                .or(specified);
-            let explicit_min = box_dimension(min, definite_main, frame, style.box_sizing);
-            let auto_base = if !axis.row
-                && basis.is_some()
-                && (explicit_min.is_some() || style.scrolls_content())
-            {
-                // Neither the flex base nor the minimum needs an intrinsic height.
+            let auto_base = if basis.is_some() && (axis.row || !needs_auto_min) {
+                // With a definite base, only the column's automatic minimum
+                // can still use the intrinsic base.
                 frame
             } else if axis.row {
                 let svg_base = match &subject {
@@ -626,7 +625,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let base = basis.unwrap_or(auto_base);
             let maximum =
                 box_dimension(max, definite_main, frame, style.box_sizing).unwrap_or(f64::INFINITY);
-            let automatic_min = if !style.scrolls_content() {
+            let automatic_min = if needs_auto_min {
                 (if axis.row {
                     intrinsic.content_min + frame
                 } else {

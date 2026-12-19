@@ -1,9 +1,14 @@
-use std::{collections::HashMap, fmt::Write, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    fmt::Write,
+    sync::Arc,
+};
 
 use crate::{
     css::{Color, Viewport, svg_intrinsic_length},
     html::{Document, Namespace, Node, NodeId, NodeKind},
-    resources::RasterImage,
+    resources::{RasterImage, Resources},
 };
 
 use super::Space;
@@ -70,6 +75,112 @@ pub(super) fn intrinsic_size(
     }
 }
 
+/// A same-origin SVG document read as inert artwork, with its own ID space.
+pub(crate) struct Sprite {
+    document: Document,
+    prefix: String,
+    ids: HashMap<String, NodeId>,
+}
+
+fn svg_ids(document: &Document) -> HashMap<String, NodeId> {
+    let mut ids = HashMap::new();
+    for (id, node) in document.walk(Document::ROOT) {
+        if node.namespace() == Some(Namespace::Svg)
+            && let Some(name) = node.attribute("id")
+            && !name.is_empty()
+            && name.len() <= 512
+        {
+            ids.entry(name.to_owned()).or_insert(id);
+        }
+    }
+    ids
+}
+
+fn fragment_urls(value: &str) -> impl Iterator<Item = &str> {
+    value.split("url(").skip(1).filter_map(|part| {
+        let (target, _) = part.split_once(')')?;
+        target.trim().trim_matches(['\'', '"']).strip_prefix('#')
+    })
+}
+
+impl Sprite {
+    pub(crate) fn parse(source: &str, url: &str) -> Option<Self> {
+        let document = crate::html::parse_xhtml(source).ok()?;
+        let root = document.document_element(Document::ROOT)?;
+        if !is_root(document.node(root)) {
+            return None;
+        }
+        let ids = svg_ids(&document);
+        Some(Self {
+            document,
+            prefix: format!("hayate-svg-{:016x}-", fingerprint(url)),
+            ids,
+        })
+    }
+
+    pub(crate) fn definition(&self, name: &str) -> Option<(String, Arc<str>)> {
+        let target = *self.ids.get(name)?;
+        let mut pending = vec![target];
+        let mut included = HashSet::new();
+        let mut definitions = String::new();
+        while let Some(root) = pending.pop() {
+            if included.contains(&root) {
+                continue;
+            }
+            for (id, node) in self.document.walk(root) {
+                if !included.insert(id) {
+                    continue;
+                }
+                if included.len() > 4096 {
+                    return None;
+                }
+                if let NodeKind::Element { attributes, .. } = &node.kind {
+                    for attribute in attributes {
+                        let value = attribute.value.as_str();
+                        let link = matches!(attribute.name.as_str(), "href" | "xlink:href")
+                            .then(|| value.strip_prefix('#'))
+                            .flatten();
+                        pending.extend(link.into_iter().chain(fragment_urls(value)).filter_map(
+                            |name| {
+                                self.ids
+                                    .get(name)
+                                    .copied()
+                                    .filter(|id| !included.contains(id))
+                            },
+                        ));
+                    }
+                }
+            }
+            serialize(
+                &self.document,
+                root,
+                &mut definitions,
+                None,
+                0,
+                References::Sprite(&self.prefix),
+            )?;
+        }
+        Some((format!("{}{}", self.prefix, name), definitions.into()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum References<'a> {
+    Inline(&'a crate::browser::svg_use::SvgUses),
+    Sprite(&'a str),
+}
+
+fn append_definitions(source: &mut String, defs: &str) -> Option<()> {
+    if !defs.is_empty() {
+        if source.len() + defs.len() + 13 > MAX_SOURCE_BYTES {
+            return None;
+        }
+        source.truncate(source.len() - "</svg>".len());
+        write!(source, "<defs>{defs}</defs></svg>").ok()?;
+    }
+    Some(())
+}
+
 /// Rasterised inline SVG artwork, shared across layout passes and invalidated
 /// by the document revision.
 #[derive(Default)]
@@ -86,20 +197,9 @@ impl Images {
         document: &Document,
         root: NodeId,
         source: &mut String,
+        references: References<'_>,
     ) -> Option<()> {
-        let ids = self.definitions.get_or_insert_with(|| {
-            let mut ids = HashMap::new();
-            for (id, node) in document.walk(Document::ROOT) {
-                if node.namespace() == Some(Namespace::Svg)
-                    && let Some(name) = node.attribute("id")
-                    && !name.is_empty()
-                    && name.len() <= 512
-                {
-                    ids.entry(name.to_owned()).or_insert(id);
-                }
-            }
-            ids
-        });
+        let ids = self.definitions.get_or_insert_with(|| svg_ids(document));
         let mut pending = vec![root];
         let mut included = std::collections::HashSet::from([root]);
         let mut defs = String::new();
@@ -123,18 +223,11 @@ impl Images {
                 if document.walk(root).any(|(id, _)| id == target) {
                     continue;
                 }
-                serialize(document, target, &mut defs, None, 1)?;
+                serialize(document, target, &mut defs, None, 1, references)?;
                 pending.push(target);
             }
         }
-        if !defs.is_empty() {
-            if source.len() + defs.len() + 13 > MAX_SOURCE_BYTES {
-                return None;
-            }
-            source.truncate(source.len() - "</svg>".len());
-            write!(source, "<defs>{defs}</defs></svg>").ok()?;
-        }
-        Some(())
+        append_definitions(source, &defs)
     }
 
     pub(crate) fn render(
@@ -143,8 +236,9 @@ impl Images {
         node: NodeId,
         space: Space,
         Color(r, g, b, _): Color,
-        isolated: bool,
+        resources: &Resources,
     ) -> Option<Arc<RasterImage>> {
+        let isolated = resources.isolate_images;
         // Only changes inside an SVG subtree invalidate the artwork; ordinary
         // DOM churn (list updates, animations) keeps the cache warm.
         if document.svg_epoch != self.epoch {
@@ -163,11 +257,25 @@ impl Images {
         let mut source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}""#,
         );
-        serialize(document, node, &mut source, Some(&color), 0)?;
+        let references = References::Inline(&resources.svg_uses);
+        serialize(document, node, &mut source, Some(&color), 0, references)?;
         // A sprite can be declared in a separate, hidden SVG on this page.
         // Only copy local targets into the standalone rasterizer input.
         if source.contains("<use") {
-            self.include_symbols(document, node, &mut source)?;
+            self.include_symbols(document, node, &mut source, references)?;
+            let mut seen = HashSet::new();
+            let mut definitions = String::new();
+            for (id, entry) in document.walk(node) {
+                if let Some(reference) = resources.svg_uses.get(id, entry)
+                    && seen.insert(reference.target.as_str())
+                {
+                    if definitions.len() + reference.definitions.len() > MAX_SOURCE_BYTES {
+                        return None;
+                    }
+                    definitions.push_str(&reference.definitions);
+                }
+            }
+            append_definitions(&mut source, &definitions)?;
         }
         // Icons repeat across a page (every list row draws the same glyph), so
         // the cache is addressed by the drawing itself rather than by node.
@@ -212,6 +320,7 @@ fn serialize(
     out: &mut String,
     root_color: Option<&str>,
     depth: usize,
+    references: References<'_>,
 ) -> Option<()> {
     if depth >= 64 || out.len() > MAX_SOURCE_BYTES {
         return None;
@@ -222,7 +331,10 @@ fn serialize(
             namespace: Namespace::Svg,
             name,
             attributes,
-        } if xml_name(name) => {
+        } if xml_name(name)
+            && (!matches!(references, References::Sprite(_))
+                || !matches!(name.as_str(), "style" | "script" | "foreignObject")) =>
+        {
             if root_color.is_none() {
                 write!(out, "<{name}").ok()?;
             }
@@ -240,7 +352,22 @@ fn serialize(
                     continue;
                 }
                 write!(out, " {}=\"", attribute.name).ok()?;
-                escape(&attribute.value, out)?;
+                let value = match references {
+                    References::Inline(uses)
+                        if matches!(attribute.name.as_str(), "href" | "xlink:href") =>
+                    {
+                        uses.get(id, node)
+                            .filter(|reference| reference.href == attribute.value)
+                            .map_or(Cow::Borrowed(attribute.value.as_str()), |reference| {
+                                Cow::Owned(format!("#{}", reference.target))
+                            })
+                    }
+                    References::Sprite(prefix) => {
+                        sprite_attribute(&attribute.name, &attribute.value, prefix)
+                    }
+                    _ => Cow::Borrowed(attribute.value.as_str()),
+                };
+                escape(&value, out)?;
                 out.push('"');
             }
             if let Some(color) = root_color.filter(|_| node.attribute("color").is_none()) {
@@ -248,7 +375,7 @@ fn serialize(
             }
             out.push('>');
             for &child in &node.children {
-                serialize(document, child, out, None, depth + 1)?;
+                serialize(document, child, out, None, depth + 1, references)?;
             }
             write!(out, "</{name}>").ok()?;
         }
@@ -256,6 +383,35 @@ fn serialize(
         _ => {}
     }
     (out.len() <= MAX_SOURCE_BYTES).then_some(())
+}
+
+fn sprite_attribute<'a>(name: &str, value: &'a str, prefix: &str) -> Cow<'a, str> {
+    if name == "id" {
+        return Cow::Owned(format!("{prefix}{value}"));
+    }
+    if matches!(name, "href" | "xlink:href") {
+        return value.strip_prefix('#').map_or(Cow::Borrowed(""), |target| {
+            Cow::Owned(format!("#{prefix}{target}"))
+        });
+    }
+    if !value.contains("url(") {
+        return Cow::Borrowed(value);
+    }
+    let mut parts = value.split("url(");
+    let mut result = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some((target, tail)) = part.split_once(')') {
+            if let Some(id) = target.trim().trim_matches(['\'', '"']).strip_prefix('#') {
+                write!(result, "url(#{prefix}{id})").ok();
+            } else {
+                result.push_str("none");
+            }
+            result.push_str(tail);
+        } else {
+            result.push_str(part);
+        }
+    }
+    Cow::Owned(result)
 }
 
 fn xml_name(name: &str) -> bool {

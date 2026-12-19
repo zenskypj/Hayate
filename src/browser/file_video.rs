@@ -452,6 +452,136 @@ impl Page {
         }
     }
 
+    fn playback_policy(&self) -> SourceLists {
+        let mut policy = self.media_sources.clone();
+        for (_, entry) in self.document().walk(Document::ROOT) {
+            if forms::is_html(entry, "meta")
+                && entry
+                    .attribute("http-equiv")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("content-security-policy"))
+                && let Some(value) = entry.attribute("content")
+            {
+                policy.add_media_policy(value);
+            }
+        }
+        policy
+    }
+
+    fn load_captions(
+        &mut self,
+        network: &Network,
+        node: NodeId,
+        policy: &SourceLists,
+    ) -> Option<SubtitleLoader> {
+        self.document.clear_media_tracks(node);
+        if !self.preferences.modules.captions {
+            return None;
+        }
+        let base = document_base(self.document(), &self.url);
+        let mut tracks: Vec<_> = self
+            .document()
+            .dom_children(node)
+            .iter()
+            .map(|id| self.document().node(*id))
+            .filter(|entry| {
+                forms::is_html(entry, "track")
+                    && entry.attribute("kind").is_none_or(|k| {
+                        k.eq_ignore_ascii_case("captions") || k.eq_ignore_ascii_case("subtitles")
+                    })
+            })
+            .filter_map(|entry| {
+                let url = super::images::image_address(&base, entry.attribute("src")?.trim())?;
+                let label = ["label", "srclang"]
+                    .into_iter()
+                    .filter_map(|attr| entry.attribute(attr).map(str::trim))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                Some((
+                    entry.attribute("default").is_some(),
+                    url,
+                    label.chars().take(12).collect::<String>(),
+                ))
+            })
+            .take(16)
+            .collect();
+        tracks.sort_by_key(|(default, _, _)| !default);
+        if tracks.is_empty() || forms::is_html(self.document().node(node), "audio") {
+            return None;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let network = network.clone();
+        let policy = policy.clone();
+        let parent = self.url.clone();
+        let token = Arc::new(AtomicBool::new(false));
+        let stop = token.clone();
+        thread::Builder::new()
+            .name("hayate-subtitles".into())
+            .spawn(move || {
+                for (i, (_, url, name)) in tracks.into_iter().enumerate() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let Some(bytes) = load_source(&network, &parent, url, &policy, &stop) else {
+                        continue;
+                    };
+                    let cues = super::media_captions::parse(&bytes);
+                    if cues.is_empty() {
+                        continue;
+                    }
+                    let label = if name.is_empty() {
+                        format!("CC · {}", i + 1)
+                    } else {
+                        format!("CC · {name}")
+                    }
+                    .into();
+                    if tx
+                        .send(super::media_captions::Track { label, cues })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(SubtitleLoader {
+            receiver: rx,
+            stop: token,
+        })
+    }
+
+    pub(super) fn update_playback(&mut self, network: &Network, old: &super::Settings) -> bool {
+        let modules = self.preferences.modules;
+        if !modules.fullscreen {
+            self.video.expand = None;
+        }
+        let Some(active) = self.video.active.as_ref() else {
+            return false;
+        };
+        let node = active.node;
+        let position = active.position;
+        if !self.document.owns_file_video(node) {
+            self.video.active = None;
+            return false;
+        }
+        let audio = forms::is_html(self.document().node(node), "audio");
+        if (audio && !modules.audio) || (!audio && !modules.video) {
+            self.video.active = None;
+            self.document.release_file_video(node);
+            return true;
+        }
+        let captions = !audio && modules.captions != old.modules.captions;
+        if captions {
+            let cues = self.load_captions(network, node, &self.playback_policy());
+            self.video.active.as_mut().unwrap().cues = cues;
+        }
+        if !audio && old.video_acceleration != self.preferences.video_acceleration {
+            let play = self.document().media_state(node).playing;
+            self.restart_file_video(network, node, play, position);
+            return true;
+        }
+        captions
+    }
+
     fn restart_file_video(&mut self, network: &Network, node: NodeId, play: bool, start: f64) {
         let modules = self.preferences.modules;
         let enabled = if forms::is_html(self.document().node(node), "audio") {
@@ -492,23 +622,13 @@ impl Page {
         let audio_only = forms::is_html(self.document().node(node), "audio");
         let options = PlaybackOptions {
             audio_only,
-            accelerate: !audio_only && network.preferences().video_acceleration,
+            accelerate: !audio_only && self.preferences.video_acceleration,
         };
         let cache = Arc::clone(&source);
         let offset = Duration::from_secs_f64(start);
         let network = network.clone();
         let parent = self.url.clone();
-        let mut policy = self.media_sources.clone();
-        for (_, entry) in self.document().walk(Document::ROOT) {
-            if forms::is_html(entry, "meta")
-                && entry
-                    .attribute("http-equiv")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("content-security-policy"))
-                && let Some(value) = entry.attribute("content")
-            {
-                policy.add_media_policy(value);
-            }
-        }
+        let policy = self.playback_policy();
         let (sender, failure) = mpsc::sync_channel(1);
         let media = self.document().media_state(node);
         let presentation = Arc::new((
@@ -527,84 +647,7 @@ impl Page {
             output: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let cues = resumed.unwrap_or_else(|| {
-            self.document.clear_media_tracks(node);
-            if !modules.captions {
-                return None;
-            }
-            let base = document_base(self.document(), &self.url);
-            let mut tracks: Vec<_> = self
-                .document()
-                .dom_children(node)
-                .iter()
-                .map(|id| self.document().node(*id))
-                .filter(|entry| {
-                    forms::is_html(entry, "track")
-                        && entry.attribute("kind").is_none_or(|k| {
-                            k.eq_ignore_ascii_case("captions")
-                                || k.eq_ignore_ascii_case("subtitles")
-                        })
-                })
-                .filter_map(|entry| {
-                    let url = super::images::image_address(&base, entry.attribute("src")?.trim())?;
-                    let label = ["label", "srclang"]
-                        .into_iter()
-                        .filter_map(|attr| entry.attribute(attr).map(str::trim))
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("");
-                    Some((
-                        entry.attribute("default").is_some(),
-                        url,
-                        label.chars().take(12).collect::<String>(),
-                    ))
-                })
-                .take(16)
-                .collect();
-            tracks.sort_by_key(|(default, _, _)| !default);
-            if tracks.is_empty() || audio_only {
-                return None;
-            }
-            let (tx, rx) = mpsc::sync_channel(1);
-            let network = network.clone();
-            let policy = policy.clone();
-            let parent = parent.clone();
-            let token = Arc::new(AtomicBool::new(false));
-            let stop = token.clone();
-            thread::Builder::new()
-                .name("hayate-subtitles".into())
-                .spawn(move || {
-                    for (i, (_, url, name)) in tracks.into_iter().enumerate() {
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let Some(bytes) = load_source(&network, &parent, url, &policy, &stop)
-                        else {
-                            continue;
-                        };
-                        let cues = super::media_captions::parse(&bytes);
-                        if cues.is_empty() {
-                            continue;
-                        }
-                        let label = if name.is_empty() {
-                            format!("CC · {}", i + 1)
-                        } else {
-                            format!("CC · {name}")
-                        }
-                        .into();
-                        if tx
-                            .send(super::media_captions::Track { label, cues })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .ok()?;
-            Some(SubtitleLoader {
-                receiver: rx,
-                stop: token,
-            })
-        });
+        let cues = resumed.unwrap_or_else(|| self.load_captions(&network, node, &policy));
         // Resolve only URLs registered by this page, before leaving its JS thread.
         let sources: Vec<_> = sources
             .into_iter()
@@ -993,6 +1036,55 @@ mod tests {
         assert_eq!(&*page.document.media_blob(&url).unwrap(), b"abc");
         page.scripts().evaluate("URL.revokeObjectURL(u)").unwrap();
         assert!(page.document.media_blob(&url).is_none());
+    }
+
+    #[test]
+    fn live_disable_stops_only_the_matching_decoder_and_preserves_input() {
+        let network = Network::default();
+        let mut page = Page::internal(
+            Url::parse("https://example.org/").unwrap(),
+            "<input id='draft'><video id='v'></video>".into(),
+        );
+        page.scripts()
+            .evaluate("document.getElementById('draft').value='unsent'")
+            .unwrap();
+        let node = page.document().element_by_id("v").unwrap();
+        page.document.file_video_playing(node, true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        page.video.active = Some(Box::new(Active {
+            node,
+            failure: mpsc::channel().1,
+            presentation: Arc::new((
+                Mutex::new(Presentation {
+                    playing: true,
+                    volume: 1.0,
+                    rate: 1.0,
+                    latest: None,
+                }),
+                Condvar::new(),
+            )),
+            cancel: cancel.clone(),
+            frame_index: 0,
+            position: 1.0,
+            preview: false,
+            attached: true,
+            cues: None,
+            source: Default::default(),
+            next_frame: None,
+        }));
+        let mut settings = (*page.preferences).clone();
+        settings.modules.audio = false;
+        settings.modules.video = true;
+        page.apply_preferences(&network, &Arc::new(settings.clone()));
+        assert!(!cancel.load(Ordering::Acquire));
+        settings.modules.video = false;
+        assert!(page.apply_preferences(&network, &Arc::new(settings)));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(!page.document.owns_file_video(node));
+        assert!(page.video.active.is_none());
+        page.scripts()
+            .evaluate("if(document.getElementById('draft').value!=='unsent')throw Error('input')")
+            .unwrap();
     }
 
     #[test]

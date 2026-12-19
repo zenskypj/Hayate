@@ -76,6 +76,7 @@ pub fn parse_inline_declaration(name: &str, value: &str) -> Option<Declaration> 
 }
 
 mod computed;
+pub(crate) use computed::TextTransform;
 pub use computed::{
     Alignment, Border, BoxShadow, BoxSizing, Clear, Color, ComputedStyle, Display, FlexDirection,
     FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Length,

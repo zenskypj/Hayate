@@ -6,7 +6,7 @@ mod grid;
 mod inline;
 mod lists;
 mod ruby;
-mod svg;
+pub(crate) mod svg;
 mod table;
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
@@ -1561,13 +1561,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .svg
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            image = cache.render(
-                self.document,
-                id,
-                contents,
-                style.color,
-                self.resources.isolate_images,
-            );
+            image = cache.render(self.document, id, contents, style.color, self.resources);
         }
         if controls && image.is_none() {
             let mut blank = crate::resources::RasterImage::transparent(1, 1).unwrap();

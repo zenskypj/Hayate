@@ -1,0 +1,933 @@
+{
+  "measurements": {
+    "wiki_ms": {
+      "old": 2148.8,
+      "new": 2054.66,
+      "delta_percent": -4.38
+    },
+    "one_mib": {
+      "old": 223.52,
+      "new": 237.28,
+      "delta_percent": 6.16
+    },
+    "ten_mib": {
+      "old": 1799.68,
+      "new": 1046.61,
+      "delta_percent": -41.84
+    },
+    "gui_ms": {
+      "old": 626.777265,
+      "new": 603.193177,
+      "delta_percent": -3.76
+    },
+    "png_ms": {
+      "old": 1065.649272,
+      "new": 1065.518192,
+      "delta_percent": -0.01
+    },
+    "changes": {
+      "old": 229,
+      "new": 234,
+      "delta_percent": 2.18
+    }
+  },
+  "runs": {
+    "old": {
+      "one": [
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:47:42Z",
+          "load_average": [
+            7.64501953125,
+            13.6611328125,
+            14.08349609375
+          ],
+          "visible_ms": 2148.8,
+          "enter_ms": 2217.14,
+          "frames": 165,
+          "body_pixels": 11261,
+          "home_pixels": 256,
+          "final_gap_ms": 13.42,
+          "loaded": 1,
+          "reported_urls": [],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 229326,
+              "anonymous_pss_kib": 129748,
+              "file_pss_kib": 96106,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 89706
+            },
+            {
+              "pss_kib": 229268,
+              "anonymous_pss_kib": 129748,
+              "file_pss_kib": 96048,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 89652
+            },
+            {
+              "pss_kib": 229267,
+              "anonymous_pss_kib": 129748,
+              "file_pss_kib": 96047,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 89639
+            },
+            {
+              "pss_kib": 228881,
+              "anonymous_pss_kib": 129748,
+              "file_pss_kib": 95661,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 89617
+            },
+            {
+              "pss_kib": 228882,
+              "anonymous_pss_kib": 129748,
+              "file_pss_kib": 95662,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 89616
+            }
+          ],
+          "total_mib": 223.89
+        },
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:48:35Z",
+          "load_average": [
+            7.2529296875,
+            12.5146484375,
+            13.6640625
+          ],
+          "visible_ms": 1979.7,
+          "enter_ms": 2039.61,
+          "frames": 155,
+          "body_pixels": 11261,
+          "home_pixels": 256,
+          "final_gap_ms": 11.13,
+          "loaded": 1,
+          "reported_urls": [],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 228885,
+              "anonymous_pss_kib": 130164,
+              "file_pss_kib": 95249,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 90008
+            },
+            {
+              "pss_kib": 228934,
+              "anonymous_pss_kib": 130164,
+              "file_pss_kib": 95298,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 90019
+            },
+            {
+              "pss_kib": 228933,
+              "anonymous_pss_kib": 130164,
+              "file_pss_kib": 95297,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 90021
+            },
+            {
+              "pss_kib": 228880,
+              "anonymous_pss_kib": 130164,
+              "file_pss_kib": 95244,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 90008
+            },
+            {
+              "pss_kib": 228888,
+              "anonymous_pss_kib": 130164,
+              "file_pss_kib": 95252,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 90009
+            }
+          ],
+          "total_mib": 223.52
+        },
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:48:52Z",
+          "load_average": [
+            7.3994140625,
+            12.2919921875,
+            13.57275390625
+          ],
+          "visible_ms": 2482.58,
+          "enter_ms": 2545.11,
+          "frames": 199,
+          "body_pixels": 11261,
+          "home_pixels": 256,
+          "final_gap_ms": 11.52,
+          "loaded": 1,
+          "reported_urls": [],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 225258,
+              "anonymous_pss_kib": 126852,
+              "file_pss_kib": 94934,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87006
+            },
+            {
+              "pss_kib": 225200,
+              "anonymous_pss_kib": 126852,
+              "file_pss_kib": 94876,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 86976
+            },
+            {
+              "pss_kib": 225196,
+              "anonymous_pss_kib": 126852,
+              "file_pss_kib": 94872,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 86973
+            },
+            {
+              "pss_kib": 225194,
+              "anonymous_pss_kib": 126852,
+              "file_pss_kib": 94870,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 86971
+            },
+            {
+              "pss_kib": 225191,
+              "anonymous_pss_kib": 126852,
+              "file_pss_kib": 94867,
+              "shared_memory_pss_kib": 3472,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 86969
+            }
+          ],
+          "total_mib": 219.92
+        }
+      ],
+      "ten": {
+        "count": 10,
+        "requested": [
+          "https://ja.wikipedia.org/wiki/%E5%9C%B0%E7%90%83",
+          "https://ja.wikipedia.org/wiki/%E6%9C%88",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E9%99%BD%E7%B3%BB",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC",
+          "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E8%AA%9E",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E5%B9%B3%E6%B4%8B",
+          "https://ja.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB%E5%B1%B1",
+          "https://ja.wikipedia.org/wiki/%E3%82%A6%E3%82%A3%E3%82%AD%E3%83%9A%E3%83%87%E3%82%A3%E3%82%A2",
+          "https://ja.wikipedia.org/wiki/%E7%89%A9%E7%90%86%E5%AD%A6"
+        ],
+        "settle_s": 30,
+        "started_utc": "2026-12-19T07:45:55Z",
+        "load_average": [
+          11.18505859375,
+          16.009765625,
+          14.7744140625
+        ],
+        "loaded": 10,
+        "reported_urls": [],
+        "live_pages": 10,
+        "live_engines": 10,
+        "suspended": 0,
+        "samples": [
+          {
+            "pss_kib": 1842904,
+            "anonymous_pss_kib": 1730528,
+            "file_pss_kib": 108520,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 84891
+          },
+          {
+            "pss_kib": 1842869,
+            "anonymous_pss_kib": 1730528,
+            "file_pss_kib": 108485,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 84887
+          },
+          {
+            "pss_kib": 1842910,
+            "anonymous_pss_kib": 1730528,
+            "file_pss_kib": 108526,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 84934
+          },
+          {
+            "pss_kib": 1842871,
+            "anonymous_pss_kib": 1730528,
+            "file_pss_kib": 108487,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 84888
+          },
+          {
+            "pss_kib": 1842720,
+            "anonymous_pss_kib": 1730528,
+            "file_pss_kib": 108336,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 84843
+          }
+        ],
+        "total_mib": 1799.68
+      },
+      "display": [
+        {
+          "elapsed_ms": 645.413617,
+          "launch_ms": 1053.807074,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/three.js",
+              29.87
+            ],
+            [
+              "/one.js",
+              32.47
+            ],
+            [
+              "/two.js",
+              32.58
+            ],
+            [
+              "/four.js",
+              298.32
+            ],
+            [
+              "/favicon.ico",
+              558.25
+            ]
+          ]
+        },
+        {
+          "elapsed_ms": 575.259552,
+          "launch_ms": 915.509487,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/two.js",
+              22.06
+            ],
+            [
+              "/three.js",
+              22.21
+            ],
+            [
+              "/one.js",
+              22.37
+            ],
+            [
+              "/four.js",
+              274.1
+            ],
+            [
+              "/favicon.ico",
+              525.58
+            ]
+          ]
+        },
+        {
+          "elapsed_ms": 626.777265,
+          "launch_ms": 1065.23477,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/one.js",
+              26.81
+            ],
+            [
+              "/three.js",
+              31.93
+            ],
+            [
+              "/two.js",
+              33.06
+            ],
+            [
+              "/four.js",
+              291.12
+            ],
+            [
+              "/favicon.ico",
+              557.88
+            ]
+          ]
+        }
+      ],
+      "load": [
+        {
+          "elapsed_ms": 1065.649272,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        },
+        {
+          "elapsed_ms": 1065.286846,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        },
+        {
+          "elapsed_ms": 1115.629952,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        }
+      ],
+      "motion": [
+        {
+          "samples": 882,
+          "changes": 239,
+          "changes_per_second": 59.75
+        },
+        {
+          "samples": 650,
+          "changes": 229,
+          "changes_per_second": 57.25
+        },
+        {
+          "samples": 612,
+          "changes": 228,
+          "changes_per_second": 57.0
+        }
+      ]
+    },
+    "new": {
+      "one": [
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:48:00Z",
+          "load_average": [
+            7.171875,
+            13.1640625,
+            13.91064453125
+          ],
+          "visible_ms": 1975.43,
+          "enter_ms": 2052.52,
+          "frames": 150,
+          "body_pixels": 11583,
+          "home_pixels": 0,
+          "final_gap_ms": 15.42,
+          "loaded": 1,
+          "reported_urls": [
+            "https://ja.wikipedia.org/wiki/%E3%83%A1%E3%82%A4%E3%83%B3%E3%83%9A%E3%83%BC%E3%82%B8"
+          ],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 243557,
+              "anonymous_pss_kib": 139868,
+              "file_pss_kib": 100021,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94777
+            },
+            {
+              "pss_kib": 243547,
+              "anonymous_pss_kib": 139868,
+              "file_pss_kib": 100011,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94816
+            },
+            {
+              "pss_kib": 243478,
+              "anonymous_pss_kib": 139868,
+              "file_pss_kib": 99942,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94780
+            },
+            {
+              "pss_kib": 243475,
+              "anonymous_pss_kib": 139868,
+              "file_pss_kib": 99939,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94777
+            },
+            {
+              "pss_kib": 243483,
+              "anonymous_pss_kib": 139868,
+              "file_pss_kib": 99947,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94781
+            }
+          ],
+          "total_mib": 237.78
+        },
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:48:17Z",
+          "load_average": [
+            6.96728515625,
+            12.828125,
+            13.7880859375
+          ],
+          "visible_ms": 2355.57,
+          "enter_ms": 2404.78,
+          "frames": 180,
+          "body_pixels": 11562,
+          "home_pixels": 0,
+          "final_gap_ms": 11.16,
+          "loaded": 1,
+          "reported_urls": [
+            "https://ja.wikipedia.org/wiki/%E3%83%A1%E3%82%A4%E3%83%B3%E3%83%9A%E3%83%BC%E3%82%B8"
+          ],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 234204,
+              "anonymous_pss_kib": 133336,
+              "file_pss_kib": 97200,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87908
+            },
+            {
+              "pss_kib": 234198,
+              "anonymous_pss_kib": 133336,
+              "file_pss_kib": 97194,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87905
+            },
+            {
+              "pss_kib": 234196,
+              "anonymous_pss_kib": 133336,
+              "file_pss_kib": 97192,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87903
+            },
+            {
+              "pss_kib": 234133,
+              "anonymous_pss_kib": 133336,
+              "file_pss_kib": 97129,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87860
+            },
+            {
+              "pss_kib": 234198,
+              "anonymous_pss_kib": 133336,
+              "file_pss_kib": 97194,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 87903
+            }
+          ],
+          "total_mib": 228.71
+        },
+        {
+          "count": 1,
+          "requested": [
+            "https://ja.wikipedia.org/"
+          ],
+          "settle_s": 8,
+          "started_utc": "2026-12-19T07:49:10Z",
+          "load_average": [
+            6.93896484375,
+            11.8681640625,
+            13.4052734375
+          ],
+          "visible_ms": 2054.66,
+          "enter_ms": 2121.06,
+          "frames": 152,
+          "body_pixels": 11583,
+          "home_pixels": 0,
+          "final_gap_ms": 11.7,
+          "loaded": 1,
+          "reported_urls": [
+            "https://ja.wikipedia.org/wiki/%E3%83%A1%E3%82%A4%E3%83%B3%E3%83%9A%E3%83%BC%E3%82%B8"
+          ],
+          "live_pages": 1,
+          "live_engines": 1,
+          "suspended": 0,
+          "samples": [
+            {
+              "pss_kib": 242980,
+              "anonymous_pss_kib": 140016,
+              "file_pss_kib": 99296,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94300
+            },
+            {
+              "pss_kib": 242979,
+              "anonymous_pss_kib": 140016,
+              "file_pss_kib": 99295,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94299
+            },
+            {
+              "pss_kib": 242978,
+              "anonymous_pss_kib": 140016,
+              "file_pss_kib": 99294,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94296
+            },
+            {
+              "pss_kib": 242216,
+              "anonymous_pss_kib": 140016,
+              "file_pss_kib": 98532,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94130
+            },
+            {
+              "pss_kib": 242220,
+              "anonymous_pss_kib": 140016,
+              "file_pss_kib": 98536,
+              "shared_memory_pss_kib": 3668,
+              "swap_pss_kib": 0,
+              "processes": 4,
+              "browser_pss_kib": 94132
+            }
+          ],
+          "total_mib": 237.28
+        }
+      ],
+      "ten": {
+        "count": 10,
+        "requested": [
+          "https://ja.wikipedia.org/wiki/%E5%9C%B0%E7%90%83",
+          "https://ja.wikipedia.org/wiki/%E6%9C%88",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E9%99%BD%E7%B3%BB",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC",
+          "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E8%AA%9E",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E5%B9%B3%E6%B4%8B",
+          "https://ja.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB%E5%B1%B1",
+          "https://ja.wikipedia.org/wiki/%E3%82%A6%E3%82%A3%E3%82%AD%E3%83%9A%E3%83%87%E3%82%A3%E3%82%A2",
+          "https://ja.wikipedia.org/wiki/%E7%89%A9%E7%90%86%E5%AD%A6"
+        ],
+        "settle_s": 30,
+        "started_utc": "2026-12-19T07:45:09Z",
+        "load_average": [
+          11.27294921875,
+          16.6767578125,
+          14.91064453125
+        ],
+        "loaded": 10,
+        "reported_urls": [
+          "https://ja.wikipedia.org/wiki/%E7%89%A9%E7%90%86%E5%AD%A6",
+          "https://ja.wikipedia.org/wiki/%E6%9C%88",
+          "https://ja.wikipedia.org/wiki/%E5%9C%B0%E7%90%83",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E9%99%BD%E7%B3%BB",
+          "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC",
+          "https://ja.wikipedia.org/wiki/%E5%A4%AA%E5%B9%B3%E6%B4%8B",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC",
+          "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E8%AA%9E",
+          "https://ja.wikipedia.org/wiki/%E3%82%A6%E3%82%A3%E3%82%AD%E3%83%9A%E3%83%87%E3%82%A3%E3%82%A2",
+          "https://ja.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB%E5%B1%B1"
+        ],
+        "live_pages": 10,
+        "live_engines": 10,
+        "suspended": 0,
+        "samples": [
+          {
+            "pss_kib": 1071731,
+            "anonymous_pss_kib": 948168,
+            "file_pss_kib": 119707,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 85730
+          },
+          {
+            "pss_kib": 1071724,
+            "anonymous_pss_kib": 948160,
+            "file_pss_kib": 119708,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 85722
+          },
+          {
+            "pss_kib": 1071726,
+            "anonymous_pss_kib": 948164,
+            "file_pss_kib": 119706,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 85725
+          },
+          {
+            "pss_kib": 1071487,
+            "anonymous_pss_kib": 948188,
+            "file_pss_kib": 119443,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 85749
+          },
+          {
+            "pss_kib": 1071395,
+            "anonymous_pss_kib": 948176,
+            "file_pss_kib": 119363,
+            "shared_memory_pss_kib": 3856,
+            "swap_pss_kib": 0,
+            "processes": 13,
+            "browser_pss_kib": 85728
+          }
+        ],
+        "total_mib": 1046.61
+      },
+      "display": [
+        {
+          "elapsed_ms": 603.193177,
+          "launch_ms": 1083.168152,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/two.js",
+              49.64
+            ],
+            [
+              "/three.js",
+              49.81
+            ],
+            [
+              "/one.js",
+              54.04
+            ],
+            [
+              "/four.js",
+              304.34
+            ],
+            [
+              "/favicon.ico",
+              556.93
+            ]
+          ]
+        },
+        {
+          "elapsed_ms": 595.816727,
+          "launch_ms": 922.031147,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/three.js",
+              26.28
+            ],
+            [
+              "/two.js",
+              26.48
+            ],
+            [
+              "/one.js",
+              26.62
+            ],
+            [
+              "/four.js",
+              277.69
+            ],
+            [
+              "/favicon.ico",
+              531.4
+            ]
+          ]
+        },
+        {
+          "elapsed_ms": 623.030562,
+          "launch_ms": 1039.977841,
+          "requests": [
+            [
+              "/",
+              0.0
+            ],
+            [
+              "/three.js",
+              35.39
+            ],
+            [
+              "/two.js",
+              36.29
+            ],
+            [
+              "/one.js",
+              41.38
+            ],
+            [
+              "/four.js",
+              291.31
+            ],
+            [
+              "/favicon.ico",
+              547.63
+            ]
+          ]
+        }
+      ],
+      "load": [
+        {
+          "elapsed_ms": 1065.321379,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        },
+        {
+          "elapsed_ms": 1065.518192,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        },
+        {
+          "elapsed_ms": 1115.829793,
+          "requests": [
+            "/one.js",
+            "/two.js",
+            "/three.js",
+            "/four.js"
+          ]
+        }
+      ],
+      "motion": [
+        {
+          "samples": 886,
+          "changes": 234,
+          "changes_per_second": 58.5
+        },
+        {
+          "samples": 698,
+          "changes": 237,
+          "changes_per_second": 59.25
+        },
+        {
+          "samples": 577,
+          "changes": 232,
+          "changes_per_second": 58.0
+        }
+      ]
+    }
+  },
+  "system": "Linux x86_64, i3-12100, Xvfb 1250x850x24 96 dpi",
+  "binary_sha256": {
+    "old": "f2d7aeeaf44193f894e8574321a7951eea428abffa1553be736272bc0829c215",
+    "new": "2509c823a23e48ced4c43c65427655fccf11c85632a6fe9f9e45a119de651391"
+  },
+  "order": [
+    "old,new",
+    "new,old",
+    "old,new"
+  ],
+  "ten_order": [
+    "new",
+    "old"
+  ]
+}

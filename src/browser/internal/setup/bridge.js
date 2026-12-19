@@ -143,6 +143,7 @@ const fontList = '';
   const buffers=new Map();
   const voices=new Map();
   host.play=async id=>{
+    if (!host.settings.modules.setup_sound || typeof hayateSounds==='undefined') return;
     try {
       context ||= new AudioContext();
       if (context.state==='suspended') await context.resume();

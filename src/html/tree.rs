@@ -591,6 +591,16 @@ impl Document {
         }
     }
 
+    pub(crate) fn child_text_content(&self, node: NodeId) -> String {
+        self.dom_children(node)
+            .iter()
+            .filter_map(|&child| match &self.node(child).kind {
+                NodeKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn text_content(&self, root: NodeId) -> String {
         self.walk(root)
             .filter_map(|(_, node)| match &node.kind {

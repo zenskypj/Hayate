@@ -2,6 +2,7 @@
 mod calculations;
 mod dialogue;
 mod extract;
+pub(in crate::desktop) use extract::page_summary;
 mod language;
 mod plan;
 mod reading;
@@ -643,7 +644,10 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         Full => state.toggle_fullscreen(),
         Tabs => state.open_tab_search(),
         Find => {
-            unsafe { gtk_entry_set_text(state.find_widgets.entry, ctext(&cmd.text).as_ptr()) };
+            if !state.modules.find {
+                return Err("ページ内検索がオフです。".into());
+            }
+            unsafe { gtk_entry_set_text(state.ensure_find().entry, ctext(&cmd.text).as_ptr()) };
             state.find_changed();
             state.open_find();
         }

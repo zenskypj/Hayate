@@ -10,9 +10,10 @@ use super::{Icon, callback, connect, ctext, gtk::*, session::Action, style_class
 
 type Handler = *const c_void;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(usize)]
 enum Panel {
+    #[default]
     Main,
     Tabs,
     Bookmarks,
@@ -30,6 +31,7 @@ impl Panel {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Widgets {
     pub(super) button: *mut Widget,
     pub(super) popover: *mut Widget,
@@ -53,6 +55,17 @@ impl Widgets {
             style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
 
+            // The toolbar button also anchors shared popovers.
+            Self {
+                button,
+                ..Self::default()
+            }
+        }
+    }
+
+    pub(super) unsafe fn build(&mut self, data: *mut c_void) {
+        unsafe {
+            let button = self.button;
             let popover = gtk_popover_new(button);
             gtk_popover_set_modal(popover, 0);
             gtk_widget_set_name(popover, c"hayate-menu".as_ptr());
@@ -266,7 +279,7 @@ impl Widgets {
             }
             gtk_widget_show_all(scroll);
 
-            Self {
+            *self = Self {
                 button,
                 popover,
                 zoom_reset,
@@ -284,12 +297,27 @@ impl Widgets {
                 first: [first_main, tab_back, bookmark_back, tools_back],
                 bookmarks_bar_label,
                 bookmarks_bar_row,
-            }
+            };
+            self.connect_panel(data);
         }
     }
 
-    pub(super) fn configure(&self, m: crate::browser::settings::Modules) {
+    pub(super) fn configure(&mut self, m: crate::browser::settings::Modules) {
+        if self.popover.is_null() {
+            return;
+        }
+        if !m.menu {
+            unsafe {
+                gtk_widget_destroy(self.popover);
+            }
+            *self = Self {
+                button: self.button,
+                ..Self::default()
+            };
+            return;
+        }
         let actions = [
+            (super::extension_ui::open as Handler, m.extensions),
             (menu_new_tab as Handler, m.tabs),
             (menu_new_window as Handler, m.windows),
             (menu_private_window as Handler, m.private_window),
@@ -334,6 +362,11 @@ impl Widgets {
     pub(super) unsafe fn connect(&self, data: *mut c_void) {
         unsafe {
             connect(self.button, c"clicked", open as Handler, data);
+        }
+    }
+
+    unsafe fn connect_panel(&self, data: *mut c_void) {
+        unsafe {
             connect(self.popover, c"key-press-event", on_key as Handler, data);
             for (item, handler) in &self.entries {
                 connect(*item, c"clicked", *handler, data);
@@ -360,6 +393,16 @@ impl Widgets {
         unsafe {
             gtk_stack_set_visible_child_name(self.stack, panel.name().as_ptr());
             gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(self.scroll), 0.0);
+            // A single-page profile hides the usual first row.
+            let focus = if gtk_widget_get_visible(focus) != 0 {
+                focus
+            } else {
+                let parent = gtk_widget_get_parent(focus);
+                let Some(&(row, _)) = self.entries.iter().find(|(row, _)| {
+                    gtk_widget_get_parent(*row) == parent && gtk_widget_get_visible(*row) != 0
+                }) else { return };
+                row
+            };
             gtk_widget_grab_focus(focus);
         }
     }
@@ -390,7 +433,9 @@ impl Widgets {
     }
 
     pub(super) unsafe fn popdown(&self) {
-        unsafe { gtk_popover_popdown(self.popover) }
+        if !self.popover.is_null() {
+            unsafe { gtk_popover_popdown(self.popover) }
+        }
     }
 
     pub(super) fn close_if_open(&self) -> bool {
@@ -398,6 +443,9 @@ impl Widgets {
     }
 
     pub(super) fn has_focus(&self, window: *mut Widget) -> bool {
+        if self.popover.is_null() {
+            return false;
+        }
         unsafe {
             let focus = gtk_window_get_focus(window);
             !focus.is_null()
@@ -406,6 +454,9 @@ impl Widgets {
     }
 
     pub(super) fn handle_key(&self, key: u32) -> bool {
+        if self.popover.is_null() {
+            return false;
+        }
         if unsafe { gtk_widget_get_visible(self.popover) } == 0 {
             return false;
         }

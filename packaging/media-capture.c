@@ -114,8 +114,50 @@ done:
     return result;
 }
 
+// Primary monitor only. Keep the desktop DC in the browser-owned helper;
+// no screen-sized intermediate buffer crosses the pipe.
+static int capture_display(void) {
+    SetProcessDPIAware();
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    if (w <= 0 || h <= 0 || w > 32768 || h > 32768) return 3;
+    HDC desktop = GetDC(NULL);
+    if (!desktop) return 4;
+    HDC out = CreateCompatibleDC(desktop);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = CAPTURE_W;
+    info.bmiHeader.biHeight = -CAPTURE_H;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(desktop, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ old = out && bitmap ? SelectObject(out, bitmap) : NULL;
+    if (old && old != HGDI_ERROR && bits) {
+        int dw = CAPTURE_W, dh = CAPTURE_H;
+        if (w*dh > h*dw) dh = h*dw/w;
+        else dw = w*dh/h;
+        memset(bits, 0, CAPTURE_W*CAPTURE_H*4);
+        SetStretchBltMode(out, HALFTONE);
+        SetBrushOrgEx(out, 0, 0, NULL);
+        while (GetSystemMetrics(SM_CXSCREEN)==w && GetSystemMetrics(SM_CYSCREEN)==h) {
+            if (!StretchBlt(out, (CAPTURE_W-dw)/2, (CAPTURE_H-dh)/2, dw, dh,
+                            desktop, 0, 0, w, h, SRCCOPY | CAPTUREBLT) || !GdiFlush()) break;
+            if (!hayate_frame(bits, CAPTURE_W*CAPTURE_H*4, CAPTURE_W, CAPTURE_H,
+                              CAPTURE_W*4, frame)) break;
+            if (fwrite(frame, 1, sizeof(frame), stdout) != sizeof(frame) || fflush(stdout)) break;
+            Sleep(1000/CAPTURE_FPS);
+        }
+        SelectObject(out, old);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (out) DeleteDC(out);
+    ReleaseDC(NULL, desktop);
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3 || (strcmp(argv[1], "camera") && strcmp(argv[1], "microphone"))) return 2;
+    if (argc != 3 || (strcmp(argv[1], "camera") && strcmp(argv[1], "microphone") && strcmp(argv[1], "display"))) return 2;
     char *end; DWORD pid = strtoul(argv[2], &end, 10);
     if (!pid || *end || GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) return 2;
     HANDLE parent=OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -123,7 +165,9 @@ int main(int argc, char **argv) {
     HANDLE watcher = CreateThread(NULL, 0, watch_parent, parent, 0, NULL);
     if (!watcher) return 1;
     CloseHandle(watcher);
-    if (_setmode(_fileno(stdout), _O_BINARY) == -1 || FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 1;
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
+    if (!strcmp(argv[1], "display")) return capture_display();
+    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 1;
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) { CoUninitialize(); return 1; }
     int status = capture(!strcmp(argv[1], "camera"));
     MFShutdown(); CoUninitialize(); return status;

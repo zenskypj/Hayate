@@ -22,7 +22,7 @@ function (local, google) {
         const button = document.createElement("button");
         button.setAttribute("type", "button");
         button.textContent = name;
-        button.addEventListener("click", () => { input.value = name; edit(); });
+        button.addEventListener("click", () => { input.value = name; edit(); input.dispatchEvent(new Event("change", {bubbles:true})); });
         results.appendChild(button);
       });
     }

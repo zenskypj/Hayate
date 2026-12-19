@@ -26,7 +26,10 @@ use super::{
     style_class, text_buffer_text,
 };
 
+mod summary;
+use summary::*;
 mod local;
+pub(super) use local::page_summary;
 mod markdown;
 mod panels;
 use panels::{Panels, Picker};
@@ -90,6 +93,7 @@ struct Run {
     prompt: String,
     phase: Phase,
     article: bool,
+    translating: bool,
     inline: bool,
     translation: Option<(u64, String)>,
 }
@@ -162,7 +166,7 @@ impl Run {
 // Only callbacks registered by a mounted sidebar access it directly.
 // The window's periodic work checks get() before dispatching any AI work.
 #[derive(Default)]
-pub(super) struct Panel(Option<Box<Sidebar>>);
+pub(super) struct Panel(Option<Box<Sidebar>>, Option<*mut Widget>);
 
 impl Panel {
     pub(super) fn get(&self) -> Option<&Sidebar> {
@@ -192,15 +196,9 @@ impl State {
             if let Some(mut panel) = self.agent.0.take() {
                 panel.flush_model();
                 panel.set_enabled(false, &self.tabs);
-                if self.tabs.iter().any(|tab| tab.translated) {
-                    // Keep the original-text action until the translated page is gone.
-                    self.agent.0 = Some(panel);
-                    return;
-                }
                 self.tab_bar.cancel_sidebar_resize(panel.resize_handle);
                 unsafe {
                     gtk_widget_destroy(panel.button);
-                    gtk_widget_destroy(panel.restore_text);
                     gtk_widget_destroy(panel.root);
                 }
             }
@@ -223,7 +221,12 @@ impl State {
 
 pub(super) struct Sidebar {
     cursor: Option<Cursor>,
-    restore_text: *mut Widget,
+    local_button: *mut Widget,
+    excerpt: *mut Widget,
+    summary: Option<Summary>,
+    consent: Option<SummaryTarget>,
+    translation_enabled: bool,
+    tabs_enabled: bool,
 
     pub button: *mut Widget,
     pub root: *mut Widget,
@@ -303,7 +306,7 @@ pub(super) struct Sidebar {
     catalog: Option<Receiver<Result<Vec<String>, String>>>,
     run: Option<Run>,
     follow_answer: Option<f64>,
-    next_request: u64,
+
     history: Vec<(Access, Value)>,
 }
 
@@ -422,9 +425,6 @@ extern "C" fn prompt_changed(buffer: *mut Widget, hint: *mut c_void) {
 impl Sidebar {
     pub unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
-            let restore_text = gtk_button_new_with_label(c"原文に戻す".as_ptr());
-            gtk_widget_set_no_show_all(restore_text, 1);
-            gtk_box_pack_start(toolbar, restore_text, 0, 0, 0);
             let button = Icon::Agent.button(c"AI サイドバー");
             gtk_widget_set_no_show_all(button, 1);
             style_class(button, c"hayate-tool-button");
@@ -577,6 +577,14 @@ impl Sidebar {
             );
             let transcript = gtk_box_new(BOX_VERTICAL, 12);
             style_class(transcript, c"hayate-agent-transcript");
+            let excerpt = gtk_label_new(c"".as_ptr());
+            gtk_label_set_line_wrap(excerpt, 1);
+            gtk_label_set_line_wrap_mode(excerpt, 2);
+            gtk_label_set_xalign(excerpt, 0.);
+            gtk_label_set_selectable(excerpt, 1);
+            gtk_label_set_max_width_chars(excerpt, 28);
+            gtk_widget_set_no_show_all(excerpt, 1);
+            gtk_box_pack_start(transcript, excerpt, 0, 0, 0);
             let empty = gtk_box_new(BOX_VERTICAL, 0);
             gtk_widget_set_valign(empty, ALIGN_CENTER);
             let avatar = gtk_image_new();
@@ -705,6 +713,9 @@ impl Sidebar {
             gtk_box_pack_start(composer, access_button, 0, 0, 0);
             gtk_box_pack_start(composer, stop, 0, 0, 0);
             gtk_box_pack_start(composer, send, 0, 0, 0);
+            let local_button = gtk_button_new_with_label(c"このページを要約".as_ptr());
+            style_class(local_button, c"hayate-agent-mode");
+            gtk_box_pack_start(chat_page, local_button, 0, 0, 0);
             gtk_box_pack_start(chat_page, composer, 0, 0, 0);
             gtk_widget_show_all(container);
             gtk_widget_set_no_show_all(container, 1);
@@ -723,7 +734,12 @@ impl Sidebar {
                 .unwrap_or(0);
             provider_control.fill(Provider::ALL.iter().map(|p| p.name()), active);
             let mut sidebar = Self {
-                restore_text,
+                local_button,
+                excerpt,
+                summary: None,
+                consent: None,
+                translation_enabled: true,
+                tabs_enabled: true,
 
                 cursor: None,
                 button,
@@ -804,7 +820,7 @@ impl Sidebar {
                 catalog: None,
                 run: None,
                 follow_answer: None,
-                next_request: 0,
+
                 history: Vec::new(),
             };
             sidebar.sync_accounts();
@@ -849,7 +865,16 @@ impl Sidebar {
             }
         }
         for (widget, signal, handler) in [
-            (self.restore_text, c"clicked", restore_text as *const c_void),
+            (
+                self.local_button,
+                c"clicked",
+                shortcut_prompt as *const c_void,
+            ),
+            (
+                self.panels.local_read,
+                c"clicked",
+                local_read as *const c_void,
+            ),
             (
                 self.panels.inline,
                 c"clicked",
@@ -972,6 +997,16 @@ impl Sidebar {
         settings: &crate::browser::settings::Settings,
         tabs: &[Tab],
     ) {
+        if self.translation_enabled && !settings.modules.translation {
+            if self.run.as_ref().is_some_and(|run| run.translating) {
+                self.stop_on_tabs(tabs);
+            }
+            if self.panels.current == c"translate" || self.panels.current == c"share" {
+                self.navigate(c"chat");
+            }
+        }
+        self.tabs_enabled = settings.modules.tabs;
+        self.translation_enabled = settings.modules.translation;
         self.ctrl_enter = settings.assistant_ctrl_enter;
         unsafe {
             let hint = if self.ctrl_enter {
@@ -995,7 +1030,8 @@ impl Sidebar {
             self.set_task_mode(false);
             self.sync_buttons();
         }
-        let show = settings.assistant_character;
+        self.sync_buttons();
+        let show = settings.modules.character && settings.assistant_character;
         self.assistant_name = if show {
             settings.assistant_name.clone()
         } else {
@@ -1069,6 +1105,10 @@ impl Sidebar {
         }
         let visible = unsafe { gtk_widget_get_visible(self.root) != 0 };
         if visible {
+            self.clear_summary();
+            if self.panels.current == c"local-read" {
+                self.navigate(c"chat");
+            }
             self.session_grants.clear();
         }
         unsafe { gtk_widget_set_visible(self.root, (!visible).into()) };
@@ -1158,6 +1198,16 @@ impl Sidebar {
                 }
                 .as_ptr(),
             );
+            gtk_widget_set_visible(self.local_button, self.local.into());
+            gtk_widget_set_visible(
+                self.quick_summary,
+                (!self.local || self.tabs_enabled).into(),
+            );
+            gtk_widget_set_visible(
+                self.quick_translation,
+                (self.local || self.translation_enabled).into(),
+            );
+            gtk_widget_set_visible(self.prompt_translation, self.translation_enabled.into());
             gtk_widget_set_sensitive(self.access_button, (!busy).into());
             gtk_widget_set_sensitive(self.connection_toggle, (!busy).into());
             gtk_widget_set_sensitive(self.tools, (!busy).into());
@@ -1341,6 +1391,7 @@ impl Sidebar {
             pointed: false,
             article,
             inline,
+            translating: false,
             translation: None,
             target: active.map(TabTarget::new),
             connection,
@@ -1367,6 +1418,13 @@ impl Sidebar {
     }
 
     pub fn page_reply(&mut self, tab: u64, signal: Signal) {
+        if let Some(summary) = &mut self.summary
+            && summary.request == Some(signal.request)
+            && summary.target.tab.id == tab
+        {
+            summary.reply = Some(signal.outcome);
+            return;
+        }
         let Some(run) = self.run.as_mut() else { return };
         if run.target.as_ref().is_none_or(|target| target.id != tab) {
             return;
@@ -1412,12 +1470,7 @@ impl Sidebar {
     }
 
     pub fn poll(&mut self, tabs: &mut [Tab], active: Option<u64>) {
-        let visible = tabs.iter().any(|t| Some(t.id) == active && t.translated);
-        unsafe {
-            if (gtk_widget_get_visible(self.restore_text) != 0) != visible {
-                gtk_widget_set_visible(self.restore_text, visible.into());
-            }
-        }
+        self.validate_summary(tabs.iter().find(|t| Some(t.id) == active));
         if self.run.as_ref().is_some_and(|r| {
             r.inline
                 && !r.target.as_ref().is_some_and(|target| {
@@ -1890,8 +1943,7 @@ impl Sidebar {
                 return;
             }
         };
-        let request = self.next_request;
-        self.next_request = self.next_request.wrapping_add(1);
+        let request = request_id();
         if tab
             .commands
             .send(Command::AgentPage {
@@ -2078,6 +2130,7 @@ impl Sidebar {
     }
 
     fn stop_on_tabs(&mut self, tabs: &[Tab]) {
+        self.clear_summary();
         self.clear_cursor(tabs);
         if let Some(run) = &self.run
             && let Phase::Worker { request, .. } = run.phase
@@ -2123,6 +2176,7 @@ impl Sidebar {
     }
 
     fn clear_chat(&mut self) {
+        self.clear_summary();
         self.suggestions.reset();
         self.local_context = Default::default();
         self.session_grants.clear();
@@ -2805,7 +2859,10 @@ fn document_message(text: &str) -> Value {
 extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         if state.agent.local {
-            if widget == state.agent.quick_summary {
+            if widget == state.agent.local_button {
+                let Some(i) = state.current() else { return 0 };
+                state.agent.ask_summary(&state.tabs[i]);
+            } else if widget == state.agent.quick_summary && state.modules.tabs {
                 state.create(String::new());
             } else {
                 state.agent.append("Hayate", local::HELP);
@@ -2815,6 +2872,12 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
         let active = state.current().map(|i| &state.tabs[i]);
         let sidebar = &mut state.agent;
         let draft = text_buffer_text(unsafe { gtk_text_view_get_buffer(sidebar.prompt) });
+        if widget != sidebar.quick_summary
+            && widget != sidebar.prompt_summary
+            && !sidebar.translation_enabled
+        {
+            return 0;
+        }
         if widget == sidebar.prompt_translation || widget == sidebar.quick_translation {
             unsafe {
                 gtk_label_set_text(
@@ -2897,6 +2960,9 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
                 text.map_or(Document::Page, Document::Draft)
             }),
         );
+        if let Some(run) = &mut sidebar.run {
+            run.translating = translate;
+        }
         0
     });
 }
@@ -2906,15 +2972,18 @@ extern "C" fn restore_text(_: *mut Widget, data: *mut c_void) {
         let Some(index) = state.current() else {
             return 0;
         };
-        if state.agent.run.as_ref().is_some_and(|r| r.inline) {
+        if state
+            .agent
+            .get()
+            .is_some_and(|a| a.run.as_ref().is_some_and(|r| r.inline))
+        {
             state.agent.stop_on_tabs(&state.tabs);
         }
         let tab = &state.tabs[index];
         let Some(origin) = super::library::site_origin(&tab.committed) else {
             return 0;
         };
-        let id = state.agent.next_request;
-        state.agent.next_request = id.wrapping_add(1);
+        let id = request_id();
         if tab
             .commands
             .send(Command::AgentPage {
@@ -2930,7 +2999,9 @@ extern "C" fn restore_text(_: *mut Widget, data: *mut c_void) {
             })
             .is_ok()
         {
-            state.agent.set_status("原文に戻しました。");
+            if let Some(panel) = state.agent.get() {
+                panel.set_status("原文に戻しました。");
+            }
         }
         0
     });
@@ -2940,6 +3011,7 @@ extern "C" fn share(widget: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         let active = state.current().map(|i| &state.tabs[i]);
         let sidebar = &mut state.agent;
+        let translating = sidebar.panels.return_to == c"translate";
         let Some((target, prompt, inline)) = sidebar.panels.pending.take() else {
             return 0;
         };
@@ -2968,6 +3040,9 @@ extern "C" fn share(widget: *mut Widget, data: *mut c_void) {
                 Document::Page
             }),
         );
+        if let Some(run) = &mut sidebar.run {
+            run.translating = translating;
+        }
         0
     });
 }

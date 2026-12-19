@@ -181,8 +181,8 @@ function sync() {
       break;
     case 9:
       $('#assistant').hidden = !prefs.ai_sidebar;
-      $('#face').innerHTML = prefs.assistant_character?portrait(prefs.assistant_avatar):'';
-      $('#face').hidden = !prefs.assistant_character;
+      $('#face').innerHTML = prefs.assistant_character && (!builtin || prefs.modules.character)?portrait(prefs.assistant_avatar):'';
+      $('#face').hidden = !prefs.assistant_character || !!(builtin && !prefs.modules.character);
       $('#task').textContent = prefs.local_assist?'右のタブを2つ閉じて':'このページの要点を教えて';
       $('#task-note').textContent = prefs.local_assist?'端末内で指示を解析します。':'接続先はサイドバーで選べます。';
       break;
@@ -220,7 +220,7 @@ async function go(to,flying=false) {
   if (current===$('#setup')) {
     $('#dots').setAttribute('aria-valuenow',step);
     $('#dots').innerHTML = steps.map((_,i)=>`<i class="${i+1===step?'active':i<step?'past':''}"></i>`).join('');
-    const guide = step>1 && prefs.setup_character ? portrait(prefs.assistant_avatar) : '';
+    const guide = step>1 && prefs.setup_character && (!builtin || prefs.modules.character) ? portrait(prefs.assistant_avatar) : '';
     slide.innerHTML = `<h2 tabindex="-1"><span>${guide}${steps[step-1]}</span></h2><div class="pane"><div>${options()}</div></div>`;
     if (builtin) builtin.updateSliders();
     if (builtin && step===3) builtin.fontPicker();

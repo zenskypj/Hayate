@@ -1,10 +1,10 @@
-//! Reproducible microbenchmark for CSS selector-list candidate selection.
+//! Reproducible microbenchmark for CSS selector matching.
 //!
 //! Run the same file on the base and proposed revisions, in release mode:
 //! `cargo run --release --locked --example bench_cascade -- grouped 2000 2000 5 9`
 //! `cargo run --release --locked --example bench_cascade -- separate 2000 2000 5 9`
 //!
-//! Arguments: grouped|separate|adjacent|relative, nodes, selectors, iterations/sample, samples.
+//! Arguments: scenario, nodes, selectors, iterations/sample, samples.
 //! Parsing is excluded; one complete cascade pass over all target nodes is
 //! timed. This is not an end-to-end page-load or Chrome comparison.
 
@@ -25,13 +25,18 @@ fn number(args: &[String], index: usize, fallback: usize) -> usize {
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let scenario = args.first().map_or("grouped", String::as_str);
-    assert!(matches!(
-        scenario,
-        "grouped" | "separate" | "adjacent" | "relative"
-    ));
+    let fixed_selector = match scenario {
+        "adjacent" => Some("p + p"),
+        "relative" => Some("p:has(+ p)"),
+        "siblings" => Some("p ~ p"),
+        "relative-siblings" => Some("p:has(~ p)"),
+        "relative-child" => Some("p:has(> span)"),
+        "grouped" | "separate" => None,
+        _ => panic!("unknown scenario: {scenario}"),
+    };
     let nodes = number(&args, 1, 2000);
     let selectors = number(&args, 2, 2000);
-    let selectors = if matches!(scenario, "adjacent" | "relative") {
+    let selectors = if fixed_selector.is_some() {
         1
     } else {
         selectors
@@ -40,10 +45,9 @@ fn main() {
     let samples = number(&args, 4, 9);
     let mut source = String::from("<!doctype html><style>");
     for index in 0..selectors {
-        if scenario == "adjacent" {
-            source.push_str("p + p { color: green }");
-        } else if scenario == "relative" {
-            source.push_str("p:has(+ p) { color: green }");
+        if let Some(selector) = fixed_selector {
+            source.push_str(selector);
+            source.push_str(" { color: green }");
         } else if scenario == "grouped" {
             if index > 0 {
                 source.push(',');
@@ -58,7 +62,11 @@ fn main() {
     }
     source.push_str("</style><main>");
     for index in 0..nodes {
-        source.push_str(&format!("<p class=item{}></p>", index % selectors));
+        source.push_str(&format!("<p class=item{}>", index % selectors));
+        if scenario == "relative-child" {
+            source.push_str("<span></span>");
+        }
+        source.push_str("</p>");
     }
     source.push_str("</main>");
     let document = parse(&source);
@@ -77,7 +85,11 @@ fn main() {
         }
         assert_eq!(
             matched,
-            nodes - usize::from(matches!(scenario, "adjacent" | "relative"))
+            nodes
+                - usize::from(matches!(
+                    scenario,
+                    "adjacent" | "relative" | "siblings" | "relative-siblings"
+                ))
         );
     };
     pass(); // Warm allocator and code paths before recording samples.

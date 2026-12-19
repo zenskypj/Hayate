@@ -2,6 +2,8 @@
 
 Capture and a remote call are separate. A trusted HTTPS page can ask for local camera or microphone permission without enabling WebRTC. A camera can preview in `video.srcObject`; the microphone recording path produces WAV. A local preview or recording does not demonstrate a remote call. The address-bar permission panel shows the origin; the browser's capture indicator can stop active capture. Don't enable an input you don't intend to use.
 
+The development build adds an independent screen sharing module. It defaults to off. On local X11 it needs FFmpeg with x11grab. On Windows it uses the bundled capture helper for the primary monitor. The browser asks for the target monitor on every request. Screen sharing includes everything visible there, including notifications. Output is video only at 320 × 240 and up to 8 fps. Switching tabs or turning off sharing ends the track. The [local preview fixture](../tests/fixtures/display-capture.html) can run on a loopback HTTP server.
+
 | Mode | What you can test | Prerequisite |
 | --- | --- | --- |
 | Local capture | Preview and a short recording on a test page you control | Supported Linux or Windows capture stack, OS access and a site grant |

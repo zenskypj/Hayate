@@ -28,6 +28,7 @@ pub(super) enum Failure {
 
 pub(super) struct Capture {
     pub request: CaptureRequest,
+    pub monitor: Option<super::display::Monitor>,
     pub id: u64,
     pub ready: bool,
     pub deadline: Instant,
@@ -101,11 +102,68 @@ impl Capture {
             }
         }
         Ok(Self {
+            monitor: None,
             request,
             id,
             ready: false,
             deadline: Instant::now() + Duration::from_secs(6),
             sources,
+        })
+    }
+
+    pub(super) fn screen(id: u64, monitor: super::display::Monitor) -> Result<Self, Failure> {
+        // Use the same bounded RGB pipe and RTC video transport as camera
+        // frames. The browser holds the independent, one-shot display grant.
+        #[cfg(target_os = "linux")]
+        let source = {
+            let mut cmd = input_command();
+            let filter = format!(
+                "scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+            );
+            cmd.args([
+                "-f",
+                "x11grab",
+                "-framerate",
+                &VIDEO_RATE.to_string(),
+                "-video_size",
+                &monitor.size,
+                "-i",
+                &monitor.input,
+                "-an",
+                "-vf",
+                &filter,
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]);
+            Source::spawn(Kind::Camera, cmd, VIDEO_BYTES, 1)
+        };
+        #[cfg(windows)]
+        let source = {
+            use std::os::windows::process::CommandExt;
+            let exe = std::env::current_exe().map_err(|_| Failure::NotFound)?;
+            let mut cmd = Command::new(exe.with_file_name("hayate-media-capture.exe"));
+            cmd.arg("display")
+                .arg(std::process::id().to_string())
+                .creation_flags(0x08000000);
+            Source::spawn(Kind::Camera, cmd, VIDEO_BYTES, 1)
+        };
+        Ok(Self {
+            monitor: Some(monitor),
+            id,
+            ready: false,
+            deadline: Instant::now() + Duration::from_secs(6),
+            request: CaptureRequest {
+                video: true,
+                audio: false,
+            },
+            sources: vec![source.map_err(|_| Failure::Busy)?],
         })
     }
 

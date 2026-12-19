@@ -112,6 +112,28 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
     let port = host.rsplit_once(':').map(|(_, port)| port).unwrap_or("");
     let path = first.split_whitespace().nth(1).unwrap_or("");
     let (status, media, body) = match path {
+        "/truly-simple" => ("200 OK", "text/html; charset=utf-8", include_bytes!("fixtures/truly-simple.html").to_vec()),
+        "/svg-use" | "/svg-use-blocked" => {
+            if path.ends_with("-blocked") {
+                headers.push(("Content-Security-Policy", "img-src 'none'".into()));
+            }
+            ("200 OK", "text/html", br##"<!doctype html>
+                <svg id="icon" style="color:#008040" width="20" height="20"><use href="/sprite.svg#square"/></svg>
+                <svg id="second" width="20" height="20"><use xlink:href="/sprite.svg#painted"/></svg>
+                <svg id="redirect" width="20" height="20"><use href="/sprite-off-origin#square"/></svg>
+            "##.to_vec())
+        }
+        "/sprite.svg" => ("200 OK", "image/svg+xml", br##"<svg xmlns="http://www.w3.org/2000/svg">
+             <defs>
+               <symbol id="square" viewBox="0 0 10 10"><rect width="10" height="10" fill="currentColor"/></symbol>
+               <symbol id="painted" viewBox="0 0 10 10"><rect width="10" height="10" fill="url(#blue)"/></symbol>
+               <linearGradient id="blue"><stop stop-color="#004080"/></linearGradient>
+             </defs>
+          </svg>"##.to_vec()),
+        "/sprite-off-origin" => {
+            redirect = Some(format!("http://localhost:{port}/sprite.svg"));
+            ("302 Found", "text/plain", Vec::new())
+        }
         "/script-policy" => {
             use base64::{Engine, engine::general_purpose::STANDARD};
             use sha2::{Digest, Sha256};
@@ -151,6 +173,27 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                 </script>
             "#.to_vec())
         }
+        "/module-nonce" => {
+            headers.push(("Content-Security-Policy", "script-src 'nonce-fixture-module'".into()));
+            ("200 OK", "text/html", br#"<!doctype html>
+                <script type="importmap" nonce="fixture-module">
+                    {"imports":{"fixture:entry":"/module-nonce-entry.js"}}
+                </script>
+                <script type="module" nonce="fixture-module">
+                    window.importFromModule = () => import('fixture:entry').then(async entry => {
+                        window.moduleResult = await entry.read();
+                    }, error => { window.moduleError = String(error); });
+                </script>
+            "#.to_vec())
+        }
+        "/module-nonce-entry.js" => ("200 OK", "text/javascript", br#"
+            import {value} from './module-nonce-leaf.js';
+            export async function read() {
+                return value + (await import('./module-nonce-data.json', {with:{type:'json'}})).default.value;
+            }
+        "#.to_vec()),
+        "/module-nonce-leaf.js" => ("200 OK", "text/javascript", b"export const value = 19;".to_vec()),
+        "/module-nonce-data.json" => ("200 OK", "application/json", br#"{"value":23}"#.to_vec()),
         "/meta-script-policy" => ("200 OK", "text/html", br#"<!doctype html>
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
             <script src="/integrity-valid.js"></script>
@@ -1261,21 +1304,32 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
         .find(|(_, node)| node.attribute("class") == Some("setting-form"))
         .map(|(id, _)| id)
         .expect("the real theme choices are searchable");
-    let submission = editable_search
-        .form_submission(form, None)
-        .unwrap()
-        .unwrap();
+    // An edit must not navigate away from the search or send the whole form.
     assert!(
-        submission
+        editable_search
+            .form_submission(form, None)
+            .unwrap()
+            .is_none()
+    );
+    editable_search
+        .scripts()
+        .evaluate(
+            r#"
+        const themeChoice = document.getElementById('theme');
+        themeChoice.value='dark';
+        themeChoice.dispatchEvent(new Event('change',{bubbles:true}));
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        editable_search.document().node(form).attribute("data-save"),
+        Some("theme=dark")
+    );
+    assert!(
+        editable_search
             .url()
             .query_pairs()
             .any(|(key, value)| key == "q" && value == "ライト")
-    );
-    assert!(
-        submission
-            .url()
-            .query_pairs()
-            .any(|(key, _)| key == "theme")
     );
 
     let confirmation = network
@@ -1663,6 +1717,63 @@ fn cookies_survive_redirects_and_follow_navigation_and_script_scope() {
 }
 
 #[test]
+fn svg_use_loads_same_origin_sprites_and_updates_references() {
+    let server = Server::start();
+    let viewport = Viewport {
+        width: 320.0,
+        height: 100.0,
+    };
+    let network = Network::default().with_viewport(viewport);
+    let cancel = AtomicBool::new(false);
+    let mut measure = RasterMeasurer::new().unwrap();
+    let mut page = network.load(server.url("/svg-use"), &cancel).unwrap();
+    let icon = page.document().element_by_id("icon").unwrap();
+    let second = page.document().element_by_id("second").unwrap();
+    let redirect = page.document().element_by_id("redirect").unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let png = output.path().join("sprite.png");
+    let has_color = |layout: &hayate::layout::LayoutPage, id, color: u32| {
+        let rect = layout.box_rect(id).unwrap();
+        hayate::raster::write_png(layout, &png).unwrap();
+        let bitmap = image::open(&png).unwrap().to_rgb8();
+        let [_, r, g, b] = color.to_be_bytes();
+        bitmap
+            .get_pixel(
+                (rect.x + rect.width / 2.0) as u32,
+                (rect.y + rect.height / 2.0) as u32,
+            )
+            .0
+            == [r, g, b]
+    };
+    let layout = page.layout(viewport, &mut measure);
+    assert!(has_color(&layout, icon, 0xff008040));
+    assert!(has_color(&layout, second, 0xff004080));
+    assert!(!has_color(&layout, redirect, 0xff000000));
+
+    page.scripts()
+        .evaluate(
+            r##"document.querySelector('#icon use').setAttribute('href', '/sprite.svg#painted')"##,
+        )
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert!(has_color(
+        &page.layout(viewport, &mut measure),
+        icon,
+        0xff004080
+    ));
+
+    let blocked = network
+        .load(server.url("/svg-use-blocked"), &cancel)
+        .unwrap();
+    let icon = blocked.document().element_by_id("icon").unwrap();
+    assert!(!has_color(
+        &blocked.layout(viewport, &mut measure),
+        icon,
+        0xff008040
+    ));
+}
+
+#[test]
 fn scripts_obey_document_csp_and_external_integrity() {
     let server = Server::start();
     let network = Network::default();
@@ -1693,6 +1804,34 @@ fn scripts_obey_document_csp_and_external_integrity() {
             .evaluate("typeof verified === 'undefined' && typeof unexpectedInline === 'undefined'")
             .unwrap(),
         hayate::js::Value::Boolean(true),
+    );
+}
+
+#[test]
+fn module_imports_keep_the_originating_nonce_across_tasks() {
+    use hayate::js::Value;
+
+    let server = Server::start();
+    let network = Network::default();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/module-nonce"), &cancel).unwrap();
+    page.scripts().evaluate("importFromModule()").unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert_eq!(
+        page.scripts()
+            .evaluate("typeof moduleError === 'undefined' && moduleResult === 42")
+            .unwrap(),
+        Value::Boolean(true)
+    );
+
+    // A fetch without a referring module cannot use the cached entry's nonce.
+    page.scripts()
+        .evaluate("import('fixture:entry').catch(error => { window.rejected = error instanceof TypeError })")
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    assert_eq!(
+        page.scripts().evaluate("rejected").unwrap(),
+        Value::Boolean(true)
     );
 }
 
@@ -2823,4 +2962,43 @@ fn builtin_setup_reuses_settings_controls_and_does_not_complete_on_navigation() 
     }
     let search = doc.element_by_id("search_engine").unwrap();
     assert!(doc.text_content(search).contains("HeSearch"));
+}
+
+#[test]
+fn narrow_article_menu_filter_and_invalid_form_selection() {
+    let server = Server::start();
+    for width in [320., 768.] {
+        let viewport = Viewport {
+            width,
+            height: 640.,
+        };
+        let network = Network::default().with_viewport(viewport);
+        let mut page = network
+            .load(server.url("/truly-simple"), &AtomicBool::new(false))
+            .unwrap();
+        let mut measurer = RasterMeasurer::new().unwrap();
+        page.layout(viewport, &mut measurer);
+        page.scripts().evaluate(r#"
+            const picture = document.querySelector('img').getBoundingClientRect();
+            const copy = document.querySelector('p').getBoundingClientRect();
+            if (picture.width !== 64 || copy.left < picture.right || copy.right > innerWidth + 1)
+                throw new Error('layout '+[picture.width,picture.right,copy.left,copy.right,innerWidth]);
+            byId('toggle').click();
+            if (byId('menu').hidden) throw new Error('open');
+            byId('filter').click();
+            if (!byId('full').hidden) throw new Error('filter');
+            byId('toggle').click();
+            if (!byId('menu').hidden) throw new Error('close');
+            byId('submit').click();
+            const person = byId('person');
+            if (byId('error').hidden || document.activeElement !== person ||
+                person.selectionStart !== 0 || person.selectionEnd !== 5) throw new Error('invalid');
+            person.value = 'A🌠';
+            if (person.selectionStart !== 3 || person.selectionEnd !== 3) throw new Error('UTF-16 caret');
+            person.select();
+            if (person.selectionStart !== 0 || person.selectionEnd !== 3) throw new Error('UTF-16 range');
+            byId('submit').click();
+            if (!byId('error').hidden) throw new Error('valid');
+        "#).unwrap();
+    }
 }

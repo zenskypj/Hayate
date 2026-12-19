@@ -30,10 +30,10 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
     if !view.setup_finished {
         // Reuse the ordinary settings controls, including their submitted
         // values and range checks. Keep IDs distinct from the live editors.
-        for group in groups(&settings, view.draft_search_url.as_deref(), false, false) {
+        for group in groups(&settings, view.draft_search_url.as_deref(), &[]) {
             if matches!(
                 group.id,
-                "modules" | "data" | "extensions" | "reset" | "setup"
+                "modules" | "data" | "module_extensions" | "reset" | "setup"
             ) {
                 continue;
             }

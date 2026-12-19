@@ -29,6 +29,32 @@ fn document_title_tracks_its_html_title_element() {
 }
 
 #[test]
+fn html_element_lang_reflects_its_local_language_attribute() {
+    let mut page = ScriptPage::parse(
+        "<!doctype html><html lang=ja-JP><body><span></span>",
+        Limits::default(),
+    );
+    assert_eq!(
+        page.evaluate(
+            r#"
+            const root = document.documentElement;
+            const span = document.querySelector('span');
+            const property = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'lang');
+            const startup = root.lang === 'ja-JP' && span.lang === '' &&
+                property.get.call(root) === 'ja-JP';
+            property.set.call(span, 'en-US');
+            const reflected = span.getAttribute('lang') === 'en-US' && span.lang === 'en-US';
+            span.removeAttribute('lang');
+            root.lang = 'zh-TW';
+            startup && reflected && span.lang === '' && root.getAttribute('lang') === 'zh-TW'
+        "#
+        )
+        .unwrap(),
+        Value::Boolean(true),
+    );
+}
+
+#[test]
 fn node_equality_compares_attributes_unordered_and_children_in_order() {
     assert_eq!(
         check(
@@ -254,6 +280,49 @@ fn cdata_sections_belong_to_xml_documents_and_clone_as_text() {
             copy.ownerDocument === xml && copy.data === 'a<b' &&
             other.createCDATASection('').nodeType === 4 &&
             errors === 'NotSupportedErrorInvalidCharacterError'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn select_text_uses_utf16_and_does_not_focus_an_unrelated_control() {
+    assert_eq!(
+        check(
+            r#"
+            const input = document.createElement('input');
+            const area = document.createElement('textarea');
+            document.body.append(input, area);
+            input.type = 'checkbox';
+            area.value = '月🌙';
+            input.focus();
+            area.select();
+            input.selectionStart === null && input.selectionEnd === null &&
+            document.activeElement === input && area.selectionStart === 0 && area.selectionEnd === 3
+        "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn selection_ranges_survive_other_controls_and_keep_utf16_offsets() {
+    assert_eq!(
+        check(
+            r#"
+        const a=document.createElement('input'), b=document.createElement('textarea');
+        a.value='a😀b'; b.value='hello';
+        a.setSelectionRange(1,3,'backward'); b.select();
+        if(a.selectionDirection!=='backward'||a.selectionStart!==1||a.selectionEnd!==3)throw Error('range');
+        a.selectionEnd=2;
+        if(a.selectionEnd!==2)throw Error('surrogate');
+        a.selectionStart=99;
+        if(a.selectionStart!==4||a.selectionEnd!==4)throw Error('clamp');
+        a.selectionDirection='forward';
+        b.selectionEnd=2;
+        b.selectionStart=1;
+        a.selectionDirection==='forward' && b.selectionStart===1 && b.selectionEnd===2
     "#
         ),
         Value::Boolean(true)

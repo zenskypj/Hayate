@@ -354,7 +354,7 @@ def main():
         media = payload / "bin/hayate-media-capture.exe"
         run(args.cc, "-Os", "-static", "-Wall", "-Wextra", "-Werror",
             ROOT / "packaging/media-capture.c", "-o", media,
-            "-lmf", "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lole32", "-luuid")
+            "-lmf", "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lole32", "-luuid", "-lgdi32", "-luser32")
         if list(dependencies(media, args.msys_prefix, args.objdump, [])):
             raise ValueError("The media capture helper must use only Windows system DLLs")
         codec = payload / "bin/hayate-media-codec.exe"

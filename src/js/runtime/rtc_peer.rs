@@ -55,6 +55,7 @@ impl super::Realm {
             capture,
             kind,
             live: true,
+            ..
         } = obj.as_ref()
         else {
             return None;

@@ -541,6 +541,16 @@ unsafe extern "C" {
         interval: *mut i64,
         presentation: *mut i64,
     );
+    #[cfg(target_os = "linux")]
+    pub(super) fn gdk_display_get_name(display: *mut Widget) -> *const c_char;
+    #[cfg(target_os = "linux")]
+    pub(super) fn gdk_display_get_n_monitors(display: *mut Widget) -> c_int;
+    #[cfg(target_os = "linux")]
+    pub(super) fn gdk_display_get_monitor(display: *mut Widget, index: c_int) -> *mut Widget;
+    #[cfg(target_os = "linux")]
+    pub(super) fn gdk_monitor_get_geometry(monitor: *mut Widget, rect: *mut GdkRectangle);
+    #[cfg(target_os = "linux")]
+    pub(super) fn gdk_monitor_get_scale_factor(monitor: *mut Widget) -> c_int;
     pub(super) fn gdk_screen_get_default() -> *mut Widget;
     pub(super) fn gdk_event_get_button(event: *const GdkEvent, button: *mut c_uint) -> c_int;
     pub(super) fn gdk_event_get_click_count(event: *const GdkEvent, count: *mut c_uint) -> c_int;

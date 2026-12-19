@@ -18,6 +18,7 @@ pub(crate) use images::picture_sources;
 mod inline_frames;
 mod internal;
 mod interruptible;
+pub(crate) mod svg_use;
 pub(crate) use internal::escape_markup;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod clear_key;
@@ -273,6 +274,14 @@ fn is_settings(url: &Url) -> bool {
     url.scheme() == "hayate" && url.path() == SETTINGS_PAGE
 }
 
+fn is_module_store(url: &Url) -> bool {
+    url.scheme() == "hayate" && url.cannot_be_a_base() && url.path() == "modules"
+}
+
+fn is_preferences_page(url: &Url) -> bool {
+    is_settings(url) || is_module_store(url)
+}
+
 fn is_licenses(url: &Url) -> bool {
     url.scheme() == "hayate" && url.path() == LICENSES_PAGE
 }
@@ -283,7 +292,7 @@ fn is_extensions(url: &Url) -> bool {
 
 fn validate(url: Url) -> Result<Url, LoadError> {
     if url.as_str() == HOME
-        || is_settings(&url)
+        || is_preferences_page(&url)
         || is_licenses(&url)
         || is_extensions(&url)
         || apps::is_manager(&url)
@@ -462,16 +471,113 @@ impl Page {
             view.feedback = Some("設定の「ブラウザー機能」からいつでもセットアップを開けます。");
         }
         view.set_url(&mut url);
-        Self::internal(url, view.html(&settings))
+        let mut page = Self::internal(url, view.html(&settings));
+        page.preferences = Arc::new(settings);
+        page
     }
 
     pub(crate) fn is_setup(&self) -> bool {
         is_settings(&self.url) && self.document().element_by_id("onboarding").is_some()
     }
 
+    fn apply_preferences(&mut self, network: &Network, settings: &Arc<Settings>) -> bool {
+        let old = std::mem::replace(&mut self.preferences, settings.clone());
+        let appearance = old.theme != settings.theme
+            || old.appearance_style != settings.appearance_style
+            || old.ui_font != settings.ui_font;
+        // A store in another tab can change which module controls exist.
+        // Leave unfinished edits and validation errors intact.
+        if is_settings(&self.url)
+            && self.url.query() == Some("section=tabs")
+            && (old.modules != settings.modules || old.ai_sidebar != settings.ai_sidebar)
+            && !self.settings_changed()
+        {
+            let view = internal::SettingsView::from_url(&self.url);
+            let mut page = Self::internal(self.url.clone(), view.html(settings));
+            page.preferences = settings.clone();
+            page.set_viewport(self.viewport);
+            *self = page;
+            return true;
+        }
+        if appearance && is_preferences_page(&self.url) && !self.is_setup() {
+            self.update_settings_style(settings);
+        }
+        if self.url.as_str() == HOME
+            && !self.forms().has_unsaved_changes()
+            && self.forms().focus.is_none()
+            && (appearance
+                || old.modules.wallpaper != settings.modules.wallpaper
+                || old.modules.frequent != settings.modules.frequent
+                || old.modules.home_search != settings.modules.home_search
+                || old.search_engine != settings.search_engine)
+        {
+            let mut home = Self::home(settings.clone());
+            home.set_viewport(self.viewport);
+            *self = home;
+            return true;
+        }
+        if old.theme != settings.theme {
+            self.document.invalidate_color_scheme();
+        }
+        self.document.update_fetch_preferences(settings.clone());
+        let mut redraw =
+            old.theme != settings.theme || (appearance && is_preferences_page(&self.url));
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            redraw |= self.update_playback(network, &old);
+        }
+        if old.modules.extensions != settings.modules.extensions
+            && !self.inert_frame
+            && matches!(self.url.scheme(), "http" | "https")
+        {
+            let rules = network.extension_rules(true);
+            self.resources.extension_styles = rules.content_styles(&self.url);
+            self.resources.hidden_selectors.clear();
+            self.document
+                .replace_extensions(rules.content_scripts(&self.url), settings.clone());
+            rules.update_cosmetic_styles(&self.url, self.document.document(), &mut self.resources);
+            self.document.set_resources(&self.resources);
+            redraw = true;
+        }
+        if let Some(frames) = &mut self.frames {
+            redraw |= frames.apply_preferences(network, settings);
+        }
+        redraw |= self.inline_frames.apply_preferences(settings);
+        if redraw {
+            self.paint_resources = None;
+        }
+        redraw
+    }
+
+    pub(crate) fn autosave_settings(&mut self) {
+        if !is_preferences_page(&self.url) {
+            return;
+        }
+        let doc = self.document();
+        let Some(form) = doc.element_by_id("settings-edit") else {
+            return;
+        };
+        let Some(query) = doc.node(form).attribute("data-save") else {
+            return;
+        };
+        if self.is_setup() {
+            return;
+        }
+        let result = Settings::save_edit(query);
+        let (error, previous) = match result {
+            Ok(previous) => (None, previous),
+            Err(message) => (Some(message), None),
+        };
+        let _ = self.scripts().evaluate(&format!(
+            "window.settingsSaved({}, {})",
+            serde_json::to_string(&error).unwrap(),
+            serde_json::to_string(&previous).unwrap()
+        ));
+    }
+
     pub(crate) fn settings_changed(&self) -> bool {
         use crate::html::forms;
-        if !is_settings(&self.url) {
+        if !is_preferences_page(&self.url) {
             return false;
         }
         let doc = self.document();
@@ -480,6 +586,10 @@ impl Page {
         };
         if doc.node(form).attribute("data-unsaved").is_some() {
             return true;
+        }
+        if doc.node(form).attribute("data-auto").is_some() {
+            return doc.node(form).attribute("data-dirty").is_some()
+                || doc.node(form).attribute("data-save").is_some();
         }
         if !self.forms().has_unsaved_changes() {
             return false;
@@ -498,7 +608,7 @@ impl Page {
     }
 
     pub(crate) fn settings_discards_dialog_open(&self) -> bool {
-        is_settings(&self.url)
+        is_preferences_page(&self.url)
             && self
                 .document()
                 .element_by_id("settings-discard")
@@ -506,7 +616,12 @@ impl Page {
     }
 
     fn internal(url: Url, source: String) -> Self {
-        let mut document = ScriptPage::parse(&source, Limits::default());
+        let mut limits = Limits::default();
+        // Only trusted preference pages initialize the entire built-in catalog.
+        if is_preferences_page(&url) {
+            limits.steps *= 4;
+        }
+        let mut document = ScriptPage::parse(&source, limits);
         document.set_location(&url);
         Self {
             url,
@@ -1034,6 +1149,25 @@ impl Network {
         }
     }
 
+    pub(crate) fn with_disabled_extensions(mut self, profile: &std::path::Path) -> Self {
+        let rules = ProfileRules::new(profile);
+        rules.set_enabled(false);
+        self.extension_rules = Some(Arc::new(rules));
+        self
+    }
+
+    pub(crate) fn sync_preferences(
+        &self,
+        page: Option<&mut Page>,
+        settings: &Arc<Settings>,
+    ) -> bool {
+        if let Some(profile) = &self.extension_rules {
+            profile.set_enabled(settings.modules.extensions);
+        }
+        crate::css::set_prefers_dark(matches!(settings.theme, Theme::Dark));
+        page.is_some_and(|page| page.apply_preferences(self, settings))
+    }
+
     pub fn with_extension_profile(mut self, profile: &std::path::Path) -> Self {
         if profile.join("extensions/registry.sqlite3").is_file()
             && let Err(error) = crate::extensions::registry::Registry::open(profile)
@@ -1327,6 +1461,17 @@ impl Network {
         if url.as_str() == HOME {
             return Ok(BrowseResult::Page(Page::home(self.preferences())));
         }
+        if is_module_store(&url) || (is_settings(&url) && url.query() == Some("section=modules")) {
+            // Older bookmarks retain their detail fragment. Never interpret
+            // store URL parameters as a settings submission.
+            let mut store = Url::parse("hayate:modules").unwrap();
+            store.set_fragment(url.fragment());
+            let preferences = self.preferences();
+            let html = internal::module_store(&preferences, store.fragment());
+            let mut page = Page::internal(store, html);
+            page.preferences = preferences;
+            return Ok(BrowseResult::Page(page));
+        }
         if is_settings(&url) {
             if url.query() == Some("clear_data=1") {
                 return Ok(BrowseResult::Page(Page::internal(
@@ -1338,7 +1483,9 @@ impl Network {
             // Keep binary resources out of the internal page source.
             if page.is_setup() {
                 page.set_viewport(self.viewport);
-                page.install_setup_sounds();
+                if self.preferences().modules.setup_sound {
+                    page.install_setup_sounds();
+                }
                 page.refresh_setup_images();
             }
             return Ok(BrowseResult::Page(page));
@@ -1351,7 +1498,9 @@ impl Network {
         }
         if is_extensions(&url) {
             if !self.preferences().modules.extensions {
-                return Err(LoadError::UnsupportedMedia("設定で拡張機能を有効にしてください。".into()));
+                return Err(LoadError::UnsupportedMedia(
+                    "設定で拡張機能を有効にしてください。".into(),
+                ));
             }
             let profile = self
                 .extension_rules
@@ -1366,7 +1515,9 @@ impl Network {
         }
         if apps::is_manager(&url) {
             if !self.preferences().modules.site_apps {
-                return Err(LoadError::UnsupportedMedia("設定でサイトアプリを有効にしてください。".into()));
+                return Err(LoadError::UnsupportedMedia(
+                    "設定でサイトアプリを有効にしてください。".into(),
+                ));
             }
             return Ok(BrowseResult::Page(self.apps_page(
                 url,
@@ -1460,10 +1611,13 @@ impl Network {
                 .as_ref()
                 .filter(|(origin, _)| *origin == opened.url.origin())
                 .map(|(_, name)| name.as_str());
-            let pdf_download = opened.media.mime == "application/pdf" && !self.preferences().modules.pdf;
+            let pdf_download =
+                opened.media.mime == "application/pdf" && !self.preferences().modules.pdf;
             if attachment || hint.is_some() || !opened.media.is_displayable() || pdf_download {
                 if !self.preferences().modules.downloads {
-                    return Err(LoadError::UnsupportedMedia("設定のモジュールストアでダウンロードを有効にしてください。".into()));
+                    return Err(LoadError::UnsupportedMedia(
+                        "設定のモジュールストアでダウンロードを有効にしてください。".into(),
+                    ));
                 }
                 let name = download::filename(&opened.url, filename, hint);
                 return Ok(BrowseResult::Download(download::Download::new(
@@ -1497,6 +1651,7 @@ impl Network {
         };
         let status = Some(response.status);
         let mut resources = Resources::default();
+        resources.svg_uses.policy = embed_policy::SourceLists::images(&response.headers);
         resources.extension_styles = loading.rules.content_styles(&url);
         let mut asset_sources = HashMap::new();
         let mut pending_images = None;
@@ -1520,7 +1675,9 @@ impl Network {
         });
         let (mut document, encoding) = if response.media.mime == "application/pdf" {
             if !self.preferences().modules.pdf {
-                return Err(LoadError::UnsupportedMedia("設定で PDF ビューアを有効にしてください。".into()));
+                return Err(LoadError::UnsupportedMedia(
+                    "設定で PDF ビューアを有効にしてください。".into(),
+                ));
             }
             let document = crate::pdf::open(&response.data, &mut resources)
                 .map_err(|error| LoadError::UnsupportedMedia(format!("PDF: {error}")))?;
@@ -2176,6 +2333,7 @@ enum Kind {
     Module,
     Image,
     Mask,
+    SvgUse,
     Manifest,
     Font,
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -2211,7 +2369,7 @@ impl Kind {
             Self::Frame => RuleKind::SubFrame,
             Self::Stylesheet => RuleKind::Stylesheet,
             Self::Script | Self::Module => RuleKind::Script,
-            Self::Image | Self::Mask => RuleKind::Image,
+            Self::Image | Self::Mask | Self::SvgUse => RuleKind::Image,
             Self::Manifest => RuleKind::Unsupported,
             Self::Font => RuleKind::Font,
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -2225,7 +2383,7 @@ impl Kind {
             Self::Frame => "sub_frame",
             Self::Stylesheet => "stylesheet",
             Self::Script | Self::Module => "script",
-            Self::Image | Self::Mask => "image",
+            Self::Image | Self::Mask | Self::SvgUse => "image",
             Self::Manifest => "other",
             Self::Font => "font",
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -2240,7 +2398,7 @@ impl Kind {
             Self::Frame => "iframe",
             Self::Stylesheet => "style",
             Self::Script | Self::Module => "script",
-            Self::Image | Self::Mask => "image",
+            Self::Image | Self::Mask | Self::SvgUse => "image",
             Self::Manifest => "manifest",
             Self::Font => "font",
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -2253,6 +2411,7 @@ impl Kind {
         match self {
             Self::Document | Self::Frame => "navigate",
             Self::Module | Self::Mask | Self::Font => "cors",
+            Self::SvgUse => "same-origin",
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             Self::Video => "cors",
             _ => "no-cors",
@@ -2268,7 +2427,7 @@ impl Kind {
             Self::Script | Self::Module => "*/*",
             Self::Manifest => "application/manifest+json,application/json;q=0.9",
             Self::Font => "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1",
-            Self::Image | Self::Mask => {
+            Self::Image | Self::Mask | Self::SvgUse => {
                 "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
             }
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -2277,6 +2436,12 @@ impl Kind {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum RequestPolicy<'a> {
+    Script(&'a Url, &'a ScriptPolicy, &'a ScriptAttributes),
+    SvgUse(&'a Url, &'a embed_policy::SourceLists),
 }
 
 struct Opened {
@@ -2398,7 +2563,7 @@ impl<'a> Load<'a> {
             document.scheme() == "https",
             None,
             false,
-            Some((document, policy, attributes)),
+            Some(RequestPolicy::Script(document, policy, attributes)),
         )?;
         self.read(kind, opened)
     }
@@ -2410,7 +2575,7 @@ impl<'a> Load<'a> {
         secure: bool,
         post: Option<submission::Post>,
         allow_downloads: bool,
-        script: Option<(&Url, &ScriptPolicy, &ScriptAttributes)>,
+        policy: Option<RequestPolicy<'_>>,
     ) -> Result<Opened, LoadError> {
         let start = Instant::now();
         let target = crate::console_log::target(&url);
@@ -2422,7 +2587,7 @@ impl<'a> Load<'a> {
                 if post.is_some() { "POST" } else { "GET" }
             ),
         );
-        self.open_inner(url, kind, secure, post, allow_downloads, script)
+        self.open_inner(url, kind, secure, post, allow_downloads, policy)
             .inspect_err(|error| {
                 crate::console_log::event(
                     "request failed",
@@ -2442,7 +2607,7 @@ impl<'a> Load<'a> {
         secure: bool,
         mut post: Option<submission::Post>,
         allow_downloads: bool,
-        script: Option<(&Url, &ScriptPolicy, &ScriptAttributes)>,
+        policy: Option<RequestPolicy<'_>>,
     ) -> Result<Opened, LoadError> {
         let navigation = kind == Kind::Document;
         let mut same_site = true;
@@ -2483,10 +2648,20 @@ impl<'a> Load<'a> {
                 kind.rule_kind(),
                 method,
             )?;
-            if let Some((document, policy, attributes)) = script
-                && !policy.allows_external(document, &url, attributes)
-            {
-                return Err(LoadError::BlockedScript);
+            match policy {
+                Some(RequestPolicy::Script(document, policy, attributes))
+                    if !policy.allows_external(document, &url, attributes) =>
+                {
+                    return Err(LoadError::BlockedScript);
+                }
+                Some(RequestPolicy::SvgUse(document, policy))
+                    if !matches!(url.scheme(), "http" | "https")
+                        || url.origin() != document.origin()
+                        || !policy.allows(document, &url) =>
+                {
+                    return Err(LoadError::InvalidAddress);
+                }
+                _ => {}
             }
             if !navigation
                 && let Some(source) = self
@@ -2524,12 +2699,8 @@ impl<'a> Load<'a> {
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             let requires_cors = requires_cors || kind == Kind::Video;
             if (requires_cors
-                || script.is_some_and(|(_, _, attrs)| {
-                    attrs
-                        .integrity
-                        .as_deref()
-                        .is_some_and(|metadata| !metadata.trim().is_empty())
-                }))
+                || matches!(policy, Some(RequestPolicy::Script(_, _, attrs))
+                    if attrs.integrity.as_deref().is_some_and(|metadata| !metadata.trim().is_empty())))
                 && mask_origin.is_none()
                 && let Some(source) = &self.initiator
                 && source.origin() != url.origin()
@@ -2851,7 +3022,11 @@ impl<'a> Load<'a> {
     fn read_inner(&self, kind: Kind, mut opened: Opened) -> Result<Response, LoadError> {
         let deadline = self.deadline;
         let (opened, data) = self.io(kind, move |cancel| -> Result<_, LoadError> {
-            let limit = 64 * 1024 * 1024;
+            let limit = if kind == Kind::SvgUse {
+                svg_use::MAX_SPRITE_BYTES
+            } else {
+                64 * 1024 * 1024
+            };
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             let limit = if kind.is_media() {
                 video_service::MAX_SOURCE_BYTES
@@ -3131,6 +3306,9 @@ impl<'a> Load<'a> {
             )
         {
             batch.wait(assets, self.cancel);
+        }
+        if load_images {
+            assets.svg_uses.refresh(self, document, url, &base);
         }
         *previous = current;
     }

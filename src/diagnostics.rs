@@ -16,6 +16,7 @@ use std::{
 const MAX_RECORDS: usize = 2048;
 const MAX_NAME: usize = 160;
 const MAX_URL: usize = 2048;
+static MODULE_ENABLED: AtomicBool = AtomicBool::new(true);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static WRITER: Mutex<()> = Mutex::new(());
@@ -63,9 +64,18 @@ pub fn initialize(worker: bool, private: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }
 
+pub(crate) fn set_module_enabled(active: bool) {
+    MODULE_ENABLED.store(active, Ordering::Relaxed);
+    if !active {
+        CURRENT.with(|current| *current.borrow_mut() = Accumulator::default());
+    }
+}
+
 #[inline]
 pub fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed) && !crate::desktop::is_private()
+    ENABLED.load(Ordering::Relaxed)
+        && MODULE_ENABLED.load(Ordering::Relaxed)
+        && !crate::desktop::is_private()
 }
 
 /// Windows workers learn that their profile is private only after the inherited

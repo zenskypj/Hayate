@@ -163,6 +163,8 @@ pub(super) struct Panels {
     pub translate: *mut Widget,
     pub source: *mut Widget,
     pub origin: *mut Widget,
+    pub local_origin: *mut Widget,
+    pub local_read: *mut Widget,
     pub share: *mut Widget,
     pub share_session: *mut Widget,
     pub revoke: *mut Widget,
@@ -195,6 +197,10 @@ impl Panels {
             let inline = action(translation, c"ページ内で読む");
             gtk_widget_set_no_show_all(inline, 1);
 
+            let local = page(stack, c"local-read", c"端末内で要約");
+            let local_origin = label(local, c"", c"ai-caption");
+            label(local, c"表示中の本文を最大24,000文字読み、原文から要点を抜粋します。外部には送信しません。", c"ai-subtitle");
+            let local_read = action(local, c"今回のみ読み取る");
             let consent = page(stack, c"share", c"本文の共有");
             let details = card(consent);
             let origin = label(details, c"", c"ai-caption");
@@ -246,6 +252,8 @@ impl Panels {
                 origin,
                 share,
                 share_session,
+                local_read,
+                local_origin,
                 revoke,
                 checks,
                 all,
@@ -294,6 +302,9 @@ impl Sidebar {
             c"chat"
         };
         self.panels.current = id;
+        if id != c"local-read" {
+            self.consent = None;
+        }
         if id != c"share" {
             self.panels.pending = None;
         }
@@ -304,7 +315,8 @@ impl Sidebar {
             gtk_widget_set_visible(self.local_title, (chat && self.local).into());
             gtk_widget_set_visible(self.new_chat, chat.into());
             gtk_widget_set_visible(self.panels.back, (!chat).into());
-            if chat {
+            // Personalization also runs when the sidebar is mounted but closed.
+            if chat && gtk_widget_get_mapped(self.root) != 0 {
                 gtk_widget_grab_focus(self.prompt);
             }
         }

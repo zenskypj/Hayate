@@ -1,5 +1,9 @@
 const $=id=>document.getElementById(id)
 const paths={
+tab:'M2 5h20v15H2zM3 9h9V5',top:'M3 4h18v16H3zM3 9h18',right:'M3 4h18v16H3zM15 4v16',
+bookmark:'M6 3h12v18l-6-4-6 4Z',plus:'M5 12h14M12 5v14',minus:'M6 12h12',
+more:'M12 5h.1M12 12h.1M12 19h.1',maximize:'M6 13V6h7M18 11v7h-7',close:'M6 6l12 12M18 6 6 18',
+home:'M2 11 12 3l10 8M5 9v12h5v-7h4v7h5V9',
 download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',down:'M12 3v18m-7-7 7 7 7-7',play:'M6 3v18l14-9Z',
 side:'M3 4h18v16H3zM9 4v16',split:'M2 4h20v16H2zM12 4v16',mount:'M1 20 9 5l5 9 3-5 6 11zM7 10l2 2 2-2',
 work:'M2 7h20v14H2zM8 7V3h8v4M2 12q10 4 20 0M12 13v3',book:'M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15',
@@ -38,7 +42,7 @@ const landscape=`<defs>
 <rect width="500" height="255" fill="url(#air)"/>
 <g fill="white" transform="scale(.35 .2)">${stars}</g>
 <circle cx="358" cy="65" r="46" fill="url(#halo)"/>
-<ellipse cx="358" cy="65" rx="10" ry="10" fill="#fff"/>
+
 `+
 path('M0 123 80 82 103 99 150 73 280 139 400 68 500 125V200H0Z','#424d89')+
 path('M40 154 180 85 197 90 254 36 269 55 280 49 317 87 336 79 453 154Z','#293863')+
@@ -52,7 +56,7 @@ repeat(60,()=>path('M'+random()*500+' '+(170+random()*85)+'h'+random()*65+'l-15 
 trees(0,167,67,2,30,'#0d1830',.3)+trees(347,188,80,2,40,'#0d1830',-.35)+
 path('M0 155 147 190 0 198ZM500 145 338 192 500 195Z','#0d1830')+
 trees(0,225,26,4,88,'#060d20',1.2)+trees(388,248,31,4,85,'#060d20',-1.4)+path('M0 213 165 255H0ZM500 222 344 255H500Z','#060d20')
-const mapArt=`<svg viewBox="0 0 400 410" preserveAspectRatio="xMidYMid slice" role="img" aria-label="湖の周りを歩くルートのイメージ">
+const mapArt=`<svg viewBox="38 68 324 300" preserveAspectRatio="xMidYMid meet" role="img" aria-label="湖の周りを歩くルートのイメージ">
 <rect width="400" height="410" fill="#d7ebd4"/>
 <path fill="#b9deb9" d="M0 0h180Q100 122 10 142T0 200ZM410 120Q307 230 328 270T205 410H410Z"/>
 ${repeat(20,i=>'<path d="M-10 '+(i*24)+'q55 -64 98 -55t70 -30 130 12 122 -41" fill="none" stroke="#8fc496" opacity=".5"/>')}
@@ -63,81 +67,316 @@ ${repeat(20,i=>'<path d="M-10 '+(i*24)+'q55 -64 98 -55t70 -30 130 12 122 -41" fi
 <circle cx="99" cy="310" r="9" fill="#2564ed" stroke="white" stroke-width="4"/>
 <path fill="#285cf0" d="M296 145Q264 110 296 108Q328 110 296 145"/><circle cx="296" cy="122" r="5" fill="white"/>
 </svg><span class="maplabel">TRAIL MAP</span>`
-const spaces=[
-['trail.example / aoba','Trail Notes','TRAVEL   /   HIKING','星降る青葉湖を歩く。','夕暮れの湖畔から森を抜け、山並みを望む展望台へ。約2時間で一周できる散策コースを歩きます。','青葉湖の散策は一周約2時間。夕暮れに湖畔を出発し、森の先の展望台へ向かいます。','青葉湖の歩き方','トレイルマップ','週末の持ち物'],
-['studio.example / design','Studio Journal','DESIGN   /   FIELD NOTES','風景から、色を集める。','次の展示のテーマは自然の色。湖の青と森の緑を基調に、金曜までにポスターを2案用意します。','金曜までに展示ポスターを2案制作。湖の青と森の緑を使います。','展示の企画書','今週のタスク','デザイン資料'],
-['books.example / lake','夜の文庫','ESSAY   /   01','湖のほとりで。','日が沈むと、湖畔の灯りがひとつずつ消えていった。静かな水面に、ひときわ明るい星が浮かんだ。','日没後の湖畔を描いた随筆。灯りが消え、水面の星が際立ちます。','湖のほとりで','読書メモ','次に読む本']
+// All navigation stays inside this sample library.
+const groups = ['旅の計画', '仕事', '読書']
+const library = [
+  {group:0, name:'青葉湖の歩き方', url:'trail.example/aoba', site:'Trail Notes', tag:'TRAVEL   /   HIKING',
+   title:'星降る青葉湖を歩く。', text:'夕暮れの湖畔から森を抜け、山並みを望む展望台へ。約2時間で一周できる散策コースを歩きます。', next:1},
+  {group:0, name:'トレイルマップ', url:'trail.example/map', site:'Trail Notes', tag:'ROUTE   /   6.4 KM',
+   title:'青葉湖一周ルート', text:'ビジターセンターから湖を時計回りに歩きます。展望台までは約50分です。', next:2},
+  {group:0, name:'週末の持ち物', url:'trail.example/packing', site:'Trail Notes', tag:'TRAVEL   /   EQUIPMENT',
+   title:'夜の散策の準備。', text:'日が沈むと湖畔の風が冷たくなります。防寒着とヘッドライトを忘れずに。', next:0},
+  {group:1, name:'展示の企画書', url:'studio.example/design', site:'Studio Journal', tag:'DESIGN   /   FIELD NOTES',
+   title:'風景から、色を集める。', text:'次の展示のテーマは自然の色。湖の青と森の緑を基調に、金曜までにポスターを2案用意します。', next:4},
+  {group:1, name:'今週のタスク', url:'studio.example/tasks', site:'Studio Journal', tag:'PROJECT   /   WEEK 02',
+   title:'金曜日までに。', text:'水曜までに展示用の写真を選びます。木曜は配色を決めて、金曜の朝に試し刷りをします。', next:3},
+  {group:2, name:'湖のほとりで', url:'books.example/lake', site:'夜の文庫', tag:'ESSAY   /   01',
+   title:'湖のほとりで。', text:'日が沈むと、湖畔の灯りがひとつずつ消えていった。静かな水面に、ひときわ明るい星が浮かんだ。', next:6},
+  {group:2, name:'読書メモ', url:'books.example/notes', site:'夜の文庫', tag:'NOTES   /   01',
+   title:'灯りが消えたあと。', text:'第一章では、音のない夜の風景が描かれる。水面の星は第二章にも登場する。', next:5}
 ]
-const buttons=document.querySelectorAll('.side button')
 const switches = [...document.querySelectorAll('.settings input')]
-let current = 0
-let mode = 'single'
+const edges = [...document.querySelectorAll('.placement button')]
+const frame = document.querySelector('#preview .window')
+const newTab = (id, group) => ({group, history:[id], index:0})
+const pageId = tab => tab.history[tab.index]
+const page = tab => library[pageId(tab)]
+const say = message => { $('feedback').textContent = message }
+let tabs, active, saved, splitTab, assistOpen, summaryFor, popup
+const grouped = () => $('tabs').checked && $('workspaces').checked
+const visibleTabs = () => tabs.filter(tab => !grouped() || tab.group === active.group)
+function nextTab() {
+  const list = visibleTabs()
+  return list.length > 1 ? list[(list.indexOf(active)+1) % list.length] : null
+}
+
+function illustration(id) {
+  if (id === 1) return '<div class="route">'+mapArt+'</div>'
+  if (id === 2 || id === 4) {
+    const tasks = id === 2 ? ['防寒着','ヘッドライト','飲み物'] : ['写真を選ぶ','配色を決める','試し刷り']
+    return '<div class="checklist">'+tasks.map((task,i) =>
+      '<label><input type="checkbox" data-task="'+id+'-'+i+'"><span>'+task+'</span></label>'
+    ).join('')+'</div>'
+  }
+  if (id === 3) {
+    const colors = ['163F47','33877A','ABCDB4','F6D095','EA8565']
+    return '<div class="palette" aria-label="配色の見本">'+colors.map(color =>
+      '<span style="background:#'+color+'">#'+color+'</span>').join('')+'</div>'
+  }
+  if (id >= 5) return '<div class="book-cover"><small>水辺の随筆集</small><b>静かな夜のこと</b></div>'
+  return '<div class="scenery"><svg viewBox="0 0 500 255" preserveAspectRatio="none" aria-hidden="true">'+landscape+'</svg></div>'
+}
+
+const completed = new Set()
+$('preview').addEventListener('change', event => {
+  const key = event.target.dataset.task
+  if (!key) return
+  if (event.target.checked) completed.add(key)
+  else completed.delete(key)
+  for (const input of document.querySelectorAll('[data-task="'+key+'"]')) input.checked = completed.has(key)
+})
+
+function showPage(pane, tab) {
+  const id = pageId(tab)
+  if (pane.dataset.page === String(id)) return
+  const data = page(tab)
+  pane.dataset.page = id
+  pane.dataset.group = data.group
+  pane.innerHTML = '<div class="mag"><b>'+data.site+'</b><span>'+data.tag+'</span></div>'+
+    illustration(id)+
+    '<div class="copy"><h3>'+data.title+'</h3><p>'+data.text+'</p>'+
+    '<button data-next="'+data.next+'">'+library[data.next].name+icon('next')+'</button></div>'
+  for (const input of pane.querySelectorAll('[data-task]')) input.checked = completed.has(input.dataset.task)
+  pane.scrollTop = 0
+}
 
 function render() {
-  const count = switches.filter(input => input.checked).length
-  $('count').textContent = count + ' / ' + switches.length + ' オン'
-  $('minimal').disabled = count === 0
-  $('all').disabled = count === switches.length
-  document.querySelector('.side').hidden = !$('workspaces').checked
-  $('favorites').hidden = !$('bookmarks').checked
-  $('assist').hidden = !$('assistant').checked
-  $('split').hidden = !$('splitView').checked
-  if (mode !== 'single' && $(mode).hidden) mode = 'single'
-  const data=spaces[current]
-  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',i===current))
-  ;['address','magName','topic','title','desc','summary'].forEach((key,i)=>$(key).textContent=data[i])
-  $('art').innerHTML=mode === "single" ? landscape.replace('ry="10"', 'ry="20"') : landscape
-  $('art').setAttribute('preserveAspectRatio', mode === 'single' ? 'none' : 'xMidYMid slice')
-  $('art').style.filter=['','sepia(.65)','brightness(.55) hue-rotate(44deg)'][current]
-  $('pages').innerHTML=!$('workspaces').checked ? '' : data.slice(6).map((name,i)=>'<div class="page">'+icon(['mount','globe','book'][i])+name+'</div>').join('')
-  $('map').innerHTML=mode !== 'split' ? '' : current===0?mapArt:'<div class="copy"><b>'+data[7]+'</b><h3>'+['','金曜日まで','第一章'][current]+'</h3><p>'+['','01　写真を選ぶ<br>02　配色を決める<br>03　ポスターを2案作る','「静かな水面に、ひときわ明るい星が浮かんだ。」<br><br>灯りが消えたあとに見えるもの。'][current]+'</p></div>'
-  $('map').hidden=mode!=='split'
-  $('answer').hidden=mode!=='assist'
-  for(const m of ['split','assist'])$(m).setAttribute('aria-pressed',mode===m)
-}
-buttons.forEach((b,i)=>b.onclick=()=>{current=i;render()})
-for(const m of ['split','assist'])$(m).onclick=()=>{mode=mode===m?'single':m;render()}
-
-const skipped = {
-  workspaces: 'ワークスペースの一覧更新を停止',
-  bookmarks: 'ブックマークバーの読み込みと描画を停止',
-  assistant: 'アシストの初期化と待機処理を停止',
-  splitView: '分割表示用の画面を解放'
-}
-for (const input of switches) {
-  input.onchange = () => {
-    if (input.id === 'splitView' && input.checked) mode = 'split'
-    if (input.id === 'assistant' && input.checked) mode = 'assist'
-    render()
-    $('feedback').textContent = input.checked
-      ? input.parentElement.textContent.trim() + ' をオンにしました。'
-      : skipped[input.id] + 'します。'
+  const hasTabs = $('tabs').checked
+  for (const input of [$('workspaces'), $('splitView')]) input.disabled = !hasTabs
+  for (const button of edges) {
+    button.disabled = !hasTabs
+    button.setAttribute('aria-pressed', frame.dataset.edge === button.dataset.edge)
   }
+  const count = switches.filter(input => input.checked && !input.disabled).length
+  $('count').textContent = count+' / '+switches.length+' 有効'
+  $('all').disabled = count === switches.length
+  $('minimal').disabled = !switches.some(input => input.checked)
+  $('tabstrip').hidden = !hasTabs
+  frame.classList.toggle('single-page', !hasTabs)
+  frame.classList.toggle('bare', !count)
+  $('cycle').hidden = !grouped()
+  $('groupName').textContent = groups[active.group]
+  $('cycle').title = 'ワークスペースを切り替え（現在は「'+groups[active.group]+'」）'
+  $('split').hidden = !hasTabs || !$('splitView').checked
+  $('split').disabled = !nextTab()
+  if ($('split').hidden || $('split').disabled || !visibleTabs().includes(splitTab)) splitTab = null
+  $('split').title = splitTab ? '分割表示を解除' : nextTab() ? '次のタブと分割表示' : 'もう1つタブを追加してください'
+  $('split').setAttribute('aria-label', $('split').title)
+  $('split').setAttribute('aria-pressed', !!splitTab)
+  $('assist').hidden = !$('assistant').checked
+  if ($('assist').hidden) assistOpen = false
+  $('assist').setAttribute('aria-pressed', assistOpen)
+  const visible = visibleTabs()
+  $('pages').innerHTML = visible.map(tab => {
+    const index = tabs.indexOf(tab)
+    return '<div class="browser-tab"><button data-tab="'+index+'" aria-label="'+page(tab).name+'" title="'+page(tab).name+'" aria-pressed="'+(active === tab)+'">'+
+      icon(['mount','work','book'][page(tab).group])+'<span>'+page(tab).name+'</span></button>'+
+      (visible.length > 1 ? '<button data-close="'+index+'" aria-label="'+page(tab).name+'を閉じる">'+icon('close')+'</button>' : '')+'</div>'
+  }).join('')
+  const selected = $('pages').querySelector('[aria-pressed="true"]')
+  if (hasTabs) {
+    $('pages').scrollLeft = selected.offsetLeft - $('pages').clientWidth / 2
+    $('pages').scrollTop = selected.offsetTop - $('pages').clientHeight / 2
+  }
+  $('address').textContent = page(active).url
+  $('back').disabled = !active.index
+  $('forward').disabled = active.index === active.history.length - 1
+  const marked = saved.has(pageId(active))
+  $('savePage').setAttribute('aria-pressed', marked)
+  $('savePage').title = marked ? 'ブックマークから削除' : 'ブックマークに追加'
+  $('savePage').setAttribute('aria-label', $('savePage').title)
+  $('favorites').hidden = !$('bookmarks').checked
+  $('favorites').innerHTML = [...saved].map(id =>
+    '<button data-visit="'+id+'">'+icon('bookmark')+library[id].name+'</button>').join('') || 'アドレスバーのしおりから追加できます'
+  showPage($('primary'), active)
+  $('secondary').hidden = !splitTab
+  if (splitTab) showPage($('secondary'), splitTab)
+  $('answer').hidden = !assistOpen
+  if (assistOpen) {
+    const done = summaryFor === pageId(active)
+    $('response').innerHTML = done ? '<b>要点（原文から抜粋）</b><p>'+page(active).text.split('。').filter(Boolean).map(line=>'・'+line+'。').join('</p><p>')+'</p>'
+      : '<b>'+page(active).name+'</b><p>このページから大切な文を抜き出します。</p>'
+    $('summarize').textContent = done ? '要約をクリア' : 'このページを要約'
+  }
+}
+
+function closePopup() {
+  if (popup) $(popup).setAttribute('aria-expanded', false)
+  $('chooser').hidden = true
+  popup = null
+}
+function choose(source) {
+  const previous = popup
+  closePopup()
+  if (previous === source) return
+  popup = source
+  $(source).setAttribute('aria-expanded', true)
+  $('chooser').hidden = false
+  $('chooser').innerHTML = source === 'more'
+    ? '<button data-action="locations">ページを開く</button>'+
+      ['back','forward','home','savePage'].map(id =>
+        '<button data-action="'+id+'"'+($(id).disabled ? ' disabled' : '')+'>'+$(id).title+'</button>'
+      ).join('')+'<button data-action="restore">最初の状態に戻す</button>'
+    : '<b>'+(source === 'addTab' ? '新しいタブで開く' : 'ページを開く')+'</b>'+
+      library.map((item,id) => '<button data-choice="'+id+'">'+icon(['mount','work','book'][item.group])+item.name+'</button>').join('')
+  $('chooser').querySelector('button').focus({preventScroll:true})
+}
+function visit(id, tab = active) {
+  tab.history.splice(tab.index+1, Infinity, id)
+  tab.index++
+  summaryFor = null
+  render()
+  say(library[id].name+'を開きました。')
+}
+function resetDemo() {
+  closePopup()
+  completed.clear()
+  completed.add('2-0')
+  completed.add('4-0')
+  for (const pane of [$('primary'),$('secondary')]) delete pane.dataset.page
+  tabs = library.map((item, id) => newTab(id, item.group))
+  active = tabs[0]
+  saved = new Set([0, 1, 2])
+  switches.forEach(input => { input.checked = input.defaultChecked })
+  frame.dataset.edge = 'top'
+  splitTab = summaryFor = null
+  assistOpen = false
+  render()
+  say('タブを選ぶか、かばんのボタンでワークスペースを切り替えてみてください。')
+}
+
+$('pages').onclick = event => {
+  const button = event.target.closest('button')
+  if (!button) return
+  if (button.hasAttribute('data-close')) {
+    const tab = tabs[button.dataset.close]
+    if (active === tab) active = nextTab()
+    tabs.splice(tabs.indexOf(tab),1)
+    say(page(tab).name+'を閉じました。')
+  } else {
+    active = tabs[button.dataset.tab]
+    say(page(active).name+'を表示しています。')
+  }
+  splitTab = null
+  render()
+  $('pages').querySelector('[aria-pressed="true"]').focus({preventScroll:true})
+}
+for (const id of ['locations','more','addTab']) $(id).onclick = () => choose(id)
+$('chooser').onclick = event => {
+  const button = event.target.closest('button')
+  if (!button) return
+  event.stopPropagation()
+  const source = popup
+  closePopup()
+  $(source).focus({preventScroll:true})
+  if (button.dataset.action === 'restore') return resetDemo()
+  if (button.dataset.action === 'locations') return choose('locations')
+  if (button.dataset.action) return $(button.dataset.action).click()
+  const id = Number(button.dataset.choice)
+  if (source !== 'addTab') return visit(id)
+  const added = newTab(id, active.group)
+  tabs.splice(tabs.indexOf(active)+1, 0, added)
+  active = added
+  splitTab = null
+  render()
+  say(page(active).name+'を新しいタブで開きました。')
+}
+document.addEventListener('click', event => {
+  if (popup && !event.target.closest('#chooser,#locations,#addTab,#more')) closePopup()
+})
+document.addEventListener('keydown', event => {
+  if (popup && event.key === 'Escape') {
+    $(popup).focus({preventScroll:true})
+    closePopup()
+  }
+})
+for (const id of ['back','forward']) $(id).onclick = () => {
+  active.index += id === 'back' ? -1 : 1
+  render()
+  say(page(active).name+'を表示しています。')
+}
+$('home').onclick = () => visit(0)
+$('favorites').onclick = event => {
+  const button = event.target.closest('button')
+  if (button) visit(Number(button.dataset.visit))
+}
+$('savePage').onclick = () => {
+  const id = pageId(active)
+  if (saved.has(id)) saved.delete(id)
+  else saved.add(id)
+  render()
+  say(saved.has(id) ? 'ブックマークに追加しました。' : 'ブックマークから削除しました。')
+}
+for (const pane of [$('primary'),$('secondary')]) pane.onclick = event => {
+  const link = event.target.closest('[data-next]')
+  if (link) visit(Number(link.dataset.next), pane === $('primary') ? active : splitTab)
+}
+$('cycle').onclick = () => {
+  const group = (active.group+1) % groups.length
+  // Recreate a group from its sample if all its tabs were closed while ungrouped.
+  let next = tabs.find(tab => tab.group === group)
+  if (!next) {
+    next = newTab(library.findIndex(item => item.group === group), group)
+    tabs.push(next)
+  }
+  active = next
+  splitTab = null
+  render()
+  say('「'+groups[group]+'」のタブに切り替えました。')
+}
+$('split').onclick = () => {
+  splitTab = splitTab ? null : nextTab()
+  render()
+  say(splitTab ? '次のタブと並べて表示しています。' : '分割表示を解除しました。')
+}
+$('assist').onclick = $('closeAssist').onclick = () => {
+  assistOpen = !assistOpen
+  if (!assistOpen) $('assist').focus({preventScroll:true})
+  render()
+  say(assistOpen ? '「このページを要約」で本文の抜粋を確認できます。' : 'アシストを閉じました。')
+}
+$('summarize').onclick = () => {
+  summaryFor = summaryFor === pageId(active) ? null : pageId(active)
+  render()
+}
+for (const button of edges) button.onclick = () => {
+  frame.dataset.edge = button.dataset.edge
+  render()
+  say('タブバーを'+button.textContent+'に移しました。')
+}
+for (const input of switches) input.onchange = () => {
+  // The two child settings remain selected while their parent is off.
+  if (input.id === 'tabs' && input.checked && $('splitView').checked) splitTab = nextTab()
+  if (input.id === 'splitView') splitTab = input.checked ? nextTab() : null
+  if (input.id === 'assistant') assistOpen = input.checked
+  render()
+  say(input.id === 'tabs' && !input.checked ? 'タブバーを戻すと、ワークスペースと分割表示の選択も復元されます。' :
+      input.id === 'splitView' && input.checked && !splitTab ? '＋から同じグループにタブを追加してください。' :
+      input.parentElement.textContent.trim()+(input.checked ? 'をオンにしました。' : 'をオフにしました。'))
 }
 function preset(on) {
   switches.forEach(input => { input.checked = on })
-  mode = on ? 'split' : 'single'
+  splitTab = on ? nextTab() : null
+  assistOpen = false
   render()
-  $('feedback').textContent = on
-    ? '4つの機能を有効にしました。画面上部の Assist で要約を開けます。'
-    : '閲覧だけのシンプルな画面に。4つの機能の読み込みを省きます。'
+  say(on ? 'かばんで作業を切り替え、星のボタンでアシストを開けます。' : '単一ページで閲覧できます。タブを戻すと作業を再開できます。')
 }
 $('minimal').onclick = () => preset(false)
 $('all').onclick = () => preset(true)
+$('resetDemo').onclick = resetDemo
 document.querySelectorAll('[data-view]').forEach(link => {
   link.addEventListener('click', () => {
     const work = link.dataset.view === 'work'
-    $(work ? 'workspaces' : 'assistant').checked = true
-    current = work ? 1 : 0
-    mode = work ? 'single' : 'assist'
-    render()
-    $('feedback').textContent = work
-      ? '「旅の計画」「仕事」「読書」を選んで、作業を切り替えられます。'
-      : '記事と要約のサンプルです。Assist を押すと要約を閉じられます。'
+    resetDemo()
+    if (work) $('cycle').click()
+    else {
+      $('assist').click()
+      $('summarize').click()
+      say('記事から要点を抜き出した例です。タブを変えて別の記事も試せます。')
+    }
   })
 })
-render()
-$('feedback').textContent = 'スイッチで、使いたい機能を選んでください。'
+resetDemo()
 
 const menu = $('menu')
 function toggleMenu(open) {
@@ -153,13 +392,27 @@ document.addEventListener('keydown', event => {
   }
 })
 
-const movie = document.querySelector('#movie video')
-const chapters = document.querySelector('.film-chapters')
-chapters.hidden = false
-chapters.addEventListener('click', event => {
-  const button = event.target.closest('[data-time]')
-  if (!button) return
-  movie.currentTime = Number(button.dataset.time)
-  movie.play().catch(() => movie.focus())
-  movie.scrollIntoView({block:'center'})
-})
+const search = $('feature-search')
+const featureGroups = [...document.querySelectorAll('.catalog details')]
+let previousOpen
+search.parentElement.hidden = false
+search.addEventListener('input', filterFeatures)
+function filterFeatures() {
+  const query = search.value.trim().normalize('NFKC').toLowerCase()
+  if (query && !previousOpen) previousOpen = featureGroups.map(group => group.open)
+  let total = 0
+  featureGroups.forEach((group, index) => {
+    let count = 0
+    for (const item of group.querySelectorAll('li')) {
+      item.hidden = !item.textContent.normalize('NFKC').toLowerCase().includes(query)
+      if (!item.hidden) count++
+    }
+    group.hidden = !count
+    group.querySelector('summary span').textContent = count + ' 件'
+    if (previousOpen) group.open = query ? count > 0 : previousOpen[index]
+    total += count
+  })
+  if (!query) previousOpen = null
+  $('matches').textContent = total ? total + ' 件' : '該当なし'
+}
+filterFeatures()

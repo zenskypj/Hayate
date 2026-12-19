@@ -42,6 +42,18 @@ pub(crate) enum FrameNavigation {
 }
 
 impl Frames {
+    pub(super) fn apply_preferences(
+        &mut self,
+        network: &Network,
+        settings: &std::sync::Arc<super::Settings>,
+    ) -> bool {
+        let mut redraw = false;
+        for page in self.slots.iter_mut().filter_map(|slot| slot.page.as_mut()) {
+            redraw |= page.apply_preferences(network, settings);
+        }
+        redraw
+    }
+
     pub(super) fn load(
         network: &Network,
         document: &Document,

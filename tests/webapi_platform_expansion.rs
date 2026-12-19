@@ -319,10 +319,15 @@ fn sibling_indexes_are_invalidated_on_tree_changes() {
     box.insertBefore(span,b);
     assert(b.previousElementSibling===span && prev.nextElementSibling===span, "insert");
     assert(!b.matches("i + b") && !prev.matches("i:has(+ b)"),"changed adjacent");
+    assert(b.matches("i ~ b") && prev.matches("i:has(~ b)"), "non-adjacent sibling");
+    assert(!prev.matches("i:has(~ em)") && !b.matches("em ~ b"), "missing sibling");
+    assert(box.matches("div:has(> b)") && !box.matches("div:has(> em)"), "direct child");
     box.appendChild(span);
     assert(b.nextElementSibling===span && b.matches("i + b"),"move");
     b.remove();
     assert(b.previousElementSibling===null && prev.nextElementSibling===span, "detach");
+    assert(!b.matches("i ~ b") && !prev.matches("i:has(~ b)") &&
+        !box.matches("div:has(> b)"), "removed child and sibling");
     "#,
     );
 }
@@ -349,6 +354,30 @@ fn html_direction_tracks_text_controls_and_isolation() {
     box.firstChild.value='23 العربية';
     assert(box.firstChild.matches(':dir(rtl)'), 'live value');
     "#,
+    );
+}
+
+#[test]
+fn inner_text_collects_visible_descendants_in_document_order() {
+    check(
+        r#"
+        const box = document.createElement('div');
+        document.body.appendChild(box);
+        box.innerHTML = '<style>.concealed {display:none}</style>' +
+            '<script type="text/plain">script contents</script><noscript>fallback</noscript>' +
+            ' First  <span> part </span><span class=concealed>secret</span>' +
+            '<p style="text-transform:uppercase">next</p>' +
+            '<div style="visibility:hidden">hidden<span style="visibility:visible">shown</span></div>' +
+            '<br>last';
+        assert(box.innerText === 'First part\n\nNEXT\n\nshown\nlast', JSON.stringify(box.innerText));
+        const concealed = box.querySelector('.concealed');
+        assert(concealed.innerText === 'secret' && box.textContent.includes('script contents'),
+            'text of a hidden root and raw textContent');
+        concealed.className = '';
+        assert(box.innerText.startsWith('First part secret'), 'style mutation');
+        box.remove();
+        assert(box.innerText === box.textContent, 'detached fallback');
+        "#,
     );
 }
 

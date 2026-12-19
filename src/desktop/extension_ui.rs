@@ -87,6 +87,7 @@ extern "C" fn consent_response(dialog: *mut Widget, response: i32, data: *mut c_
     }
 }
 
+#[derive(Default)]
 pub(super) struct Widgets {
     pub(super) button: *mut Widget,
     pub(super) popover: *mut Widget,
@@ -95,6 +96,16 @@ pub(super) struct Widgets {
 }
 
 impl Widgets {
+    pub(super) fn release(&mut self) {
+        if !self.button.is_null() {
+            unsafe {
+                gtk_widget_destroy(self.popover);
+                gtk_widget_destroy(self.button);
+            }
+            *self = Self::default();
+        }
+    }
+
     pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::Extension.button(c"拡張機能");
@@ -116,7 +127,9 @@ impl Widgets {
     }
 
     pub(super) unsafe fn popdown(&self) {
-        unsafe { gtk_popover_popdown(self.popover) }
+        if !self.popover.is_null() {
+            unsafe { gtk_popover_popdown(self.popover) }
+        }
     }
 
     pub(super) fn close_if_open(&self) -> bool {
@@ -228,7 +241,7 @@ fn show(state: &mut State, data: *mut c_void, error: Option<String>) {
 
 pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        if !state.extension_widgets.close_if_open() {
+        if state.modules.extensions && !state.extension_widgets.close_if_open() {
             state.dismiss_popovers();
             show(state, data, None);
         }

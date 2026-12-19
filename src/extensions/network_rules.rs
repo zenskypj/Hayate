@@ -28,6 +28,7 @@ const MAX_RULESET_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct ProfileRules {
     path: PathBuf,
     cache: Mutex<Cache>,
+    disabled: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -46,7 +47,18 @@ impl ProfileRules {
         }
     }
 
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.disabled
+            .store(!enabled, std::sync::atomic::Ordering::Release);
+        if !enabled && let Ok(mut cache) = self.cache.lock() {
+            *cache = Cache::default();
+        }
+    }
+
     pub(crate) fn profile_directory(&self) -> Option<&Path> {
+        if self.disabled.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
         self.path.parent()?.parent()
     }
 
@@ -54,6 +66,9 @@ impl ProfileRules {
         let Ok(mut cache) = self.cache.lock() else {
             return Arc::default();
         };
+        if self.profile_directory().is_none() {
+            return Arc::default();
+        }
         if !refresh
             && cache
                 .checked
@@ -73,6 +88,7 @@ impl ProfileRules {
 
     /// Reads a packaged resource for `hayate-extension://<host>/<path>`.
     pub(crate) fn read_resource(&self, host: &str, path: &str) -> Option<(String, Vec<u8>)> {
+        self.profile_directory()?;
         let path = path.trim_start_matches('/');
         if path.is_empty() || path.split('/').any(|part| part == "..") {
             return None;
@@ -898,6 +914,11 @@ mod mv2_tests {
             )
         };
         assert_eq!(check("banner.png"), Decision::Block);
+        profile.set_enabled(false);
+        assert_eq!(check("banner.png"), Decision::Pass);
+        assert!(profile.profile_directory().is_none());
+        profile.set_enabled(true);
+        assert_eq!(check("banner.png"), Decision::Block);
         assert_eq!(check("optional.png"), Decision::Pass);
         let db = rusqlite::Connection::open(&profile.path).unwrap();
         db.execute(r#"INSERT INTO extension_storage VALUES ('firefox','uBlock0@raymondhill.net','selectedFilterLists','["extra"]')"#, []).unwrap();
@@ -995,6 +1016,19 @@ mod mv2_tests {
             !seen.iter().any(|path| path == "/blocked.png"),
             "webRequest did not block the image: {seen:?}"
         );
+        let filter = page.scripts().extension_filter();
+        let image = page.url().join("blocked.png").unwrap();
+        let mut settings = crate::browser::settings::Settings::default();
+        settings.modules.extensions = true;
+        network.sync_preferences(Some(&mut page), &Arc::new(settings.clone()));
+        assert!(filter.decide(&image, "image", "GET").is_some());
+        settings.modules.extensions = false;
+        network.sync_preferences(Some(&mut page), &Arc::new(settings.clone()));
+        assert!(filter.is_empty());
+        assert!(filter.decide(&image, "image", "GET").is_none());
+        settings.modules.extensions = true;
+        network.sync_preferences(Some(&mut page), &Arc::new(settings));
+        assert!(filter.decide(&image, "image", "GET").is_some());
     }
 }
 

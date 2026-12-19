@@ -189,6 +189,10 @@ pub(crate) struct FetchContext {
 }
 
 impl FetchContext {
+    pub(crate) fn set_preferences(&mut self, settings: Arc<super::settings::Settings>) {
+        self.network.preferences = Some(settings);
+    }
+
     pub(crate) fn preferences(&self) -> Arc<super::settings::Settings> {
         self.network.preferences()
     }

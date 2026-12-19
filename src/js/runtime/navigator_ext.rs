@@ -34,6 +34,7 @@ pub(super) enum Method {
     GeoClearWatch,
     MediaEnumerateDevices,
     MediaGetUserMedia,
+    MediaGetDisplayMedia,
     GetGamepads,
     MediaCapabilitiesDecoding,
     MediaCapabilitiesEncoding,
@@ -251,6 +252,7 @@ impl Realm {
         for (name, native) in [
             ("enumerateDevices", Method::MediaEnumerateDevices),
             ("getUserMedia", Method::MediaGetUserMedia),
+            ("getDisplayMedia", Method::MediaGetDisplayMedia),
         ] {
             let function = self.function_builtin(name, 0u8, Native::Navigator(native));
             self.set_property(media_devices, name.into(), Value::Object(function))
@@ -616,6 +618,7 @@ impl Realm {
                 self.resolve_host(promise, array)?;
                 Ok(Value::Object(promise))
             }
+            Method::MediaGetDisplayMedia => self.capture_display(argument(0)),
             Method::MediaGetUserMedia => self.capture_site(argument(0)),
             Method::MediaCapabilitiesDecoding | Method::MediaCapabilitiesEncoding => {
                 let capabilities = self.object(ObjectKind::Ordinary)?;

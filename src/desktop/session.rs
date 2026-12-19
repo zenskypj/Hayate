@@ -48,6 +48,9 @@ impl Drop for RtcFramePermit {
 pub(super) enum Command {
     RefreshPeriod(u64),
     Preload(bool),
+    Diagnostics(bool),
+    SettingsChanged,
+    DisplayRequirements(Result<(), String>),
     AgentPage {
         request: agent_page::Request,
         #[serde(skip)]
@@ -1217,6 +1220,26 @@ impl Session {
                     session.render(None, true);
                 }
             }
+            Command::DisplayRequirements(status) => {
+                let _ = crate::browser::permissions::DISPLAY_REQUIREMENTS.set(status);
+            }
+            Command::SettingsChanged => {
+                let settings = session.network.preferences();
+                let mut redraw = session
+                    .network
+                    .sync_preferences(session.page.as_mut(), &settings);
+                if session.expanded_media.is_some() {
+                    let modules = settings.modules;
+                    if !modules.fullscreen || !modules.video {
+                        session.expanded_media = None;
+                        redraw = true;
+                    }
+                }
+                if redraw && session.layout.is_some() {
+                    session.render(None, false);
+                }
+            }
+            Command::Diagnostics(enabled) => crate::diagnostics::set_module_enabled(enabled),
             Command::Preload(enabled) => {
                 session.preload_enabled = enabled;
                 session.preload = Default::default();
@@ -1712,6 +1735,13 @@ impl Session {
         let Some((profile, prepared, document)) = self.pending_install.take() else {
             return;
         };
+        let modules = self.network.preferences().modules;
+        if !modules.extensions || !modules.extension_store {
+            self.status = "拡張機能または拡張ストア連携がオフです。".into();
+            self.complete_extension_request(document, Err(self.status.clone()));
+            self.emit(None, None, false);
+            return;
+        }
         let outcome = Registry::open(&profile).and_then(|mut registry| {
             registry.confirm_install(prepared, approved, &AtomicBool::new(false))
         });
@@ -2086,6 +2116,13 @@ impl Session {
         cancel: &AtomicBool,
     ) {
         use crate::extensions::registry::Registry;
+        let modules = self.network.preferences().modules;
+        if !modules.extensions || !modules.extension_store {
+            self.status = "拡張機能または拡張ストア連携がオフです。".into();
+            self.complete_extension_request(document, Err(self.status.clone()));
+            self.emit(None, None, false);
+            return;
+        }
         self.status = "拡張機能を検証中…".into();
         self.emit(None, None, false);
         match Registry::open(&profile).and_then(|mut registry| {
@@ -2954,7 +2991,23 @@ impl Session {
                     more: self.translation.more,
                 }
             }
-            Operation::Article => Outcome::ReadOnly(agent_page::article_text(page, layout)),
+            Operation::Article => {
+                let (mut body, truncated) = agent_page::article_text(page, layout);
+                if truncated {
+                    body.push_str("\n[本文はここまで。続きは省略されています]");
+                }
+                Outcome::ReadOnly(body)
+            }
+            Operation::LocalSummary { document } => {
+                if self.document != document || super::is_private() {
+                    return Outcome::Busy;
+                }
+                let (body, truncated) = agent_page::article_text(page, layout);
+                if cancel.load(Ordering::Relaxed) {
+                    return Outcome::Busy;
+                }
+                Outcome::ReadOnly(super::agent_ui::page_summary(&body, truncated))
+            }
             Operation::Read => {
                 let (result, snapshot) =
                     agent_page::observe(page, layout, self.viewport, top, self.document);
@@ -3136,6 +3189,7 @@ impl Session {
             && let Some(page) = self.page.as_mut()
         {
             let _ = page.scripts().change_control(id);
+            page.autosave_settings();
         }
     }
 
@@ -3270,6 +3324,7 @@ impl Session {
             self.pending_jump = jump;
         }
         let Some(page) = &mut self.page else { return };
+        page.autosave_settings();
         if self.committed {
             // Include images decoded while the document was being parsed.
             page.poll_images();

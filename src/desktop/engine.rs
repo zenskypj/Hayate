@@ -1202,7 +1202,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
             {
                 storage.with_extension_profile(profile)
             } else {
-                storage
+                storage.with_disabled_extensions(profile)
             }
         }
         _ => return Err(invalid("invalid page engine arguments")),

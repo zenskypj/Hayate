@@ -20,6 +20,7 @@ const MAX_RECENT: usize = 20;
 const SAVE: c_int = 1;
 const ACCEPT: c_int = -3;
 
+#[derive(Default)]
 pub(super) struct Downloads {
     pub(super) button: *mut Widget,
     scroll: *mut Widget,
@@ -60,7 +61,17 @@ impl Downloads {
             || self.items.iter().any(|item| item.transfer.is_some())
     }
 
-    pub unsafe fn new(toolbar: *mut Widget) -> Self {
+    pub(super) fn release(&mut self) {
+        if !self.button.is_null() {
+            unsafe {
+                gtk_widget_destroy(self.panel);
+                gtk_widget_destroy(self.button);
+            }
+            *self = Self::default();
+        }
+    }
+
+    pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
             let button = Icon::Download.button(c"ダウンロード (Ctrl+J)");
             style_class(button, c"hayate-tool-button");
@@ -98,6 +109,9 @@ impl Downloads {
     }
 
     pub fn show(&self) {
+        if self.panel.is_null() {
+            return;
+        }
         unsafe {
             let window = gtk_widget_get_toplevel(self.button);
             let width = (gtk_widget_get_allocated_width(window) - super::dpi::px(48))
@@ -114,7 +128,9 @@ impl Downloads {
     }
 
     pub fn popdown(&self) {
-        unsafe { gtk_popover_popdown(self.panel) }
+        if !self.panel.is_null() {
+            unsafe { gtk_popover_popdown(self.panel) }
+        }
     }
 
     pub(super) fn close_if_open(&self) -> bool {
@@ -402,7 +418,7 @@ impl Downloads {
     }
 
     fn update_notice(&self) {
-        if self.items.is_empty() {
+        if !self.notice.is_null() && self.items.is_empty() {
             unsafe {
                 gtk_label_set_text(self.notice, c"ダウンロードはまだありません".as_ptr())
             };

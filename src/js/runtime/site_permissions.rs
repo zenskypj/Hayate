@@ -337,6 +337,40 @@ impl Realm {
         Ok(Value::Object(promise))
     }
 
+    pub(super) fn capture_display(&mut self, constraints: Value) -> RuntimeResult<Value> {
+        if !constraints.nullish() {
+            if !matches!(constraints, Value::Object(_)) {
+                return self.fail_capture("TypeError", "Invalid display constraints");
+            }
+            let video = self.read_property(&constraints, &"video".into())?;
+            if matches!(video, Value::Boolean(false)) {
+                return self.fail_capture("TypeError", "Display capture requires video");
+            }
+        }
+        if !Kind::Display.supported() {
+            return self.fail_capture("NotSupportedError", "Display capture unavailable");
+        }
+        if !self.permission_context() || self.site_permissions.blocked.contains(&Kind::Display) {
+            return self.fail_capture("NotAllowedError", "Display capture not permitted");
+        }
+        if !self
+            .site_permissions
+            .gesture
+            .take()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return self.fail_capture(
+                "InvalidStateError",
+                "Display capture requires a user action",
+            );
+        }
+        let id = self.host_promise()?;
+        if !self.queue_permission(Operation::Display, Pending::Capture(id)) {
+            self.reject_capture(id, "NotAllowedError", "Display capture denied")?;
+        }
+        Ok(Value::Object(id))
+    }
+
     pub(super) fn capture_site(&mut self, constraints: Value) -> RuntimeResult<Value> {
         use crate::browser::permissions::CaptureRequest;
         if !matches!(constraints, Value::Object(_)) {
@@ -379,7 +413,16 @@ impl Realm {
     }
 
     pub(super) fn stop_device_capture(&mut self, track: u64, kind: Kind) {
-        self.queue_permission(Operation::StopCapture { track, kind }, Pending::StopCapture);
+        // Stopping a live track must also work when camera access is blocked
+        // or all permission request slots are occupied.
+        let id = self.site_permissions.sequence();
+        self.site_permissions.requests.push(Request {
+            id,
+            operation: Operation::StopCapture { track, kind },
+        });
+        self.site_permissions
+            .pending
+            .insert(id, Pending::StopCapture);
     }
 
     fn reject_clipboard(&mut self, id: ObjectId) -> RuntimeResult<()> {
@@ -547,7 +590,18 @@ impl Realm {
             }
             Pending::Capture(id) => match outcome {
                 Outcome::Captured { track, request } => {
-                    let stream = self.new_capture_stream(track, request)?;
+                    let stream = self.new_capture_stream(track, request, false)?;
+                    self.settle(id, stream, false);
+                }
+                Outcome::Display { track } => {
+                    let stream = self.new_capture_stream(
+                        track,
+                        crate::browser::permissions::CaptureRequest {
+                            video: true,
+                            audio: false,
+                        },
+                        true,
+                    )?;
                     self.settle(id, stream, false);
                 }
                 Outcome::Denied => {
@@ -607,6 +661,55 @@ mod tests {
         page.set_location(&url::Url::parse("https://example.test/").unwrap());
         page.realm.site_permissions.enabled = true;
         page
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn display_capture_requires_a_fresh_gesture_and_never_grants_camera_or_audio() {
+        let mut page = page();
+        page.realm.site_permissions.blocked.push(Kind::Camera);
+        page.evaluate(
+            r#"
+            var failure='', track;
+            function share() {
+                navigator.mediaDevices.getDisplayMedia({audio:true}).then(stream => {
+                    if(stream.getAudioTracks().length) throw Error('unexpected audio');
+                    track=stream.getVideoTracks()[0];
+                }, e=>failure=e.name);
+            }
+            share();
+        "#,
+        )
+        .unwrap();
+        assert!(page.take_site_permission_requests().is_empty());
+        assert_eq!(
+            page.evaluate("failure==='InvalidStateError'").unwrap(),
+            Value::Boolean(true)
+        );
+        page.realm.activate_site_permissions();
+        page.evaluate("share();share()").unwrap();
+        let requests = page.take_site_permission_requests();
+        assert_eq!(requests.len(), 1);
+        assert!(matches!(requests[0].operation, Operation::Display));
+        let id = requests[0].id;
+        page.resolve_site_permission(id, Outcome::Display { track: id });
+        assert_eq!(page.evaluate("track.kind==='video' && track.label==='Screen' && track.getSettings().displaySurface==='monitor'").unwrap(),Value::Boolean(true));
+        page.evaluate("track.stop();share()").unwrap();
+        let requests = page.take_site_permission_requests();
+        assert_eq!(requests.len(), 1);
+        assert!(matches!(requests[0].operation, Operation::StopCapture{track,..} if track==id));
+        assert_eq!(
+            page.evaluate("track.readyState==='ended'").unwrap(),
+            Value::Boolean(true)
+        );
+        page.realm.activate_site_permissions();
+        page.realm.site_permissions.blocked.push(Kind::Display);
+        page.evaluate("share()").unwrap();
+        assert!(page.take_site_permission_requests().is_empty());
+        assert_eq!(
+            page.evaluate("failure==='NotAllowedError'").unwrap(),
+            Value::Boolean(true)
+        );
     }
 
     #[test]

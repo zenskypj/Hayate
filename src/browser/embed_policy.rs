@@ -72,6 +72,20 @@ pub(super) fn matches_source(source: &str, document: &Url, target: &Url) -> bool
 pub(super) struct SourceLists(Vec<String>);
 
 impl SourceLists {
+    pub(super) fn images(headers: &HeaderMap) -> Self {
+        let mut result = Self::default();
+        for policy in policies(headers) {
+            result.add_image_policy(policy);
+        }
+        result
+    }
+
+    pub(super) fn add_image_policy(&mut self, policy: &str) {
+        if let Some(value) = sources(policy, "img-src").or_else(|| sources(policy, "default-src")) {
+            self.0.push(value.to_owned());
+        }
+    }
+
     pub(super) fn frames(headers: &HeaderMap) -> Self {
         Self(
             policies(headers)

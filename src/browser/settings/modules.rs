@@ -57,6 +57,13 @@ macro_rules! catalog {
 }
 
 catalog! {
+    translation: "翻訳" = true,
+    extension_store: "拡張ストア連携" = true,
+    gestures: "マウスの戻る・進む操作" = true,
+    diagnostics: "診断ログ出力" = true,
+    setup_motion: "セットアップの演出" = true,
+    setup_sound: "セットアップの操作音" = true,
+    character: "案内キャラクター" = true,
     preload: "プリロード（同一サイトのリンク先を先行取得）" = false,
     tabs: "タブバーと複数タブ" = true,
     workspaces: "ワークスペース（グループ別表示）" = false,
@@ -101,6 +108,7 @@ catalog! {
     external_browser: "外部ブラウザで開く" = true,
     pdf: "PDF ビューア" = true,
     webrtc: "WebRTC 接続" = true,
+    screen_share: "画面共有" = false,
     camera: "カメラ" = true,
     microphone: "マイク" = true,
     notifications: "サイトの通知" = true,
@@ -136,7 +144,31 @@ pub(crate) const PRESETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+// Only the store selectors are reversible. Never copy credentials or permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleSelection {
+    modules: Modules,
+    bookmarks_bar: super::BookmarksBar,
+    prewarm_tabs: bool,
+    video_acceleration: bool,
+    ai_sidebar: bool,
+    local_assist: bool,
+    discard_after_minutes: u16,
+}
+
 impl super::Settings {
+    pub(crate) fn module_selection(&self) -> ModuleSelection {
+        ModuleSelection {
+            modules: self.modules,
+            bookmarks_bar: self.bookmarks_bar,
+            prewarm_tabs: self.prewarm_tabs,
+            video_acceleration: self.video_acceleration,
+            ai_sidebar: self.ai_sidebar,
+            local_assist: self.local_assist,
+            discard_after_minutes: self.discard_after_minutes,
+        }
+    }
+
     pub(crate) fn apply_module_preset(&mut self, id: &str) {
         self.modules = match id {
             "standard" => Modules::default(),
@@ -154,6 +186,7 @@ impl super::Settings {
                 ..Modules::minimal()
             },
             "work" => Modules {
+                screen_share: true,
                 workspaces: true,
                 split: true,
                 ..Modules::default()
@@ -179,6 +212,22 @@ mod tests {
     use crate::browser::settings::{BookmarksBar, Settings};
 
     #[test]
+    fn screen_share_is_independent_and_defaults_off_for_existing_profiles() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"modules":{"camera":false,"microphone":false,"webrtc":false}}"#,
+        )
+        .unwrap();
+        assert!(!settings.modules.screen_share);
+        assert!(settings.apply_query("module_screen_share=1"));
+        let m = settings.modules;
+        assert!(m.screen_share && !m.camera && !m.microphone && !m.webrtc);
+        settings.apply_query("preset=minimal");
+        assert!(!settings.modules.screen_share);
+        settings.apply_query("preset=work");
+        assert!(settings.modules.screen_share);
+    }
+
+    #[test]
     fn migration_and_round_trip_preserve_independent_choices() {
         let mut s: Settings =
             serde_json::from_str(r#"{"prewarm_tabs":false,"modules":{"tab_bar":false}}"#).unwrap();
@@ -191,6 +240,22 @@ mod tests {
             s,
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn previous_configuration_survives_restart_and_unrelated_edits() {
+        let mut settings = Settings::default();
+        assert!(
+            settings.apply_query("module_tabs=0&module_split=1&ai_sidebar=2&bookmarks_bar=always")
+        );
+        let custom = settings.module_selection();
+        settings.apply_query("preset=minimal");
+        let mut restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        restored.apply_query("zoom=110");
+        assert_eq!(restored.previous_modules, Some(custom));
+        restored.apply_query("reset=1");
+        assert_eq!(restored.previous_modules, None);
     }
 
     #[test]

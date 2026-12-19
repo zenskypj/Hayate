@@ -1,8 +1,8 @@
 //! Browser settings stored in the profile directory.
 
 mod modules;
-pub use modules::Modules;
 pub(crate) use modules::PRESETS;
+pub use modules::{ModuleSelection, Modules};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +37,8 @@ pub enum AppearanceStyle {
 #[serde(default)]
 pub struct Settings {
     pub modules: Modules,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_modules: Option<ModuleSelection>,
     pub single_page_links: SinglePageLinks,
     pub theme: Theme,
     pub ui_font: crate::fonts::ui::UiFont,
@@ -397,6 +399,7 @@ impl Default for Settings {
             video_acceleration: true,
             tab_limit: 64,
             modules: Modules::default(),
+            previous_modules: None,
             single_page_links: SinglePageLinks::Current,
             prewarm_tabs: true,
             discard_after_minutes: 0,
@@ -458,6 +461,52 @@ impl Settings {
 
     pub fn path() -> Option<PathBuf> {
         crate::desktop::page_profile_directory().map(|directory| directory.join("settings.json"))
+    }
+
+    pub(super) fn save_edit(query: &str) -> Result<Option<ModuleSelection>, &'static str> {
+        let mut settings = Self::load();
+        let mut custom = false;
+        let mut font = false;
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            let value = value.trim();
+            let valid = match key.as_ref() {
+                "reset" | "setup_done" | "confirmed" | "preset" => false,
+                "horizontal_tab_width" => value
+                    .parse()
+                    .is_ok_and(|n| HORIZONTAL_TAB_WIDTHS.contains(&n)),
+                "vertical_tab_width" => value
+                    .parse()
+                    .is_ok_and(|n| VERTICAL_TAB_WIDTHS.contains(&n)),
+                "language" => value.is_empty() || language(value).is_some(),
+                "time_zone" => value.is_empty() || time_zone(value).is_some(),
+                "custom_search_url" => value.is_empty() || custom_search_template(value).is_some(),
+                "search_engine" => {
+                    custom = value == "custom";
+                    true
+                }
+                "ui_font" => {
+                    font = true;
+                    true
+                }
+                _ => true,
+            };
+            if !valid {
+                return Err("入力内容を確認してください。変更は未保存です。");
+            }
+        }
+        let changed = settings.apply_query(query);
+        if custom && settings.custom_search_url.is_none() {
+            return Err("検索 URL に %s を含めてください。");
+        }
+        if font {
+            settings.ui_font.prepare()?;
+        }
+        if changed {
+            settings
+                .try_save()
+                .map_err(|_| "設定を保存できませんでした。")?;
+        }
+        Ok(settings.previous_modules)
     }
 
     pub fn apply_query(&mut self, query: &str) -> bool {
@@ -653,6 +702,11 @@ impl Settings {
         // Validate the pair after reading every field: form order must not
         // affect whether a newly configured custom provider can be selected.
         self.normalize();
+        if self.module_selection() != previous.module_selection()
+            && !url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "reset" && v == "1")
+        {
+            self.previous_modules = Some(previous.module_selection());
+        }
         *self != previous
     }
 

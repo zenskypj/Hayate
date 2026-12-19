@@ -12,6 +12,61 @@ use super::{
 use crate::js::{Error, ErrorKind, JsString, Value};
 
 const SURROGATE_BASE: u32 = 0xf0000;
+const SURROGATE_END: u32 = SURROGATE_BASE + 0x7ff;
+
+/// A standalone class of surrogate code points can use the same private-use
+/// encoding as legacy regexps. Real characters in that range can be projected
+/// onto another supplementary character, since the class cannot name them.
+fn surrogate_class(source: &str) -> Option<String> {
+    fn escape(source: &mut &str) -> Option<u16> {
+        let rest = source.strip_prefix(r"\u")?;
+        let (digits, tail) = if let Some(braced) = rest.strip_prefix('{') {
+            braced.split_once('}')?
+        } else {
+            (rest.get(..4)?, rest.get(4..)?)
+        };
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let unit = u16::from_str_radix(digits, 16).ok()?;
+        if !(0xd800..=0xdfff).contains(&unit) {
+            return None;
+        }
+        *source = tail;
+        Some(unit)
+    }
+
+    let mut source = source.strip_prefix('[')?.strip_suffix(']')?;
+    let mut translated = String::from("[");
+    if let Some(rest) = source.strip_prefix('^') {
+        source = rest;
+        translated.push('^');
+    }
+    let mut previous = None;
+    let mut nonempty = false;
+    while !source.is_empty() {
+        let start = escape(&mut source)?;
+        if previous.is_some_and(|unit| unit <= 0xdbff) && start >= 0xdc00 {
+            // Adjacent high and low escapes can represent a scalar value.
+            return None;
+        }
+        translated.push(code_unit(start));
+        previous = Some(start);
+        if let Some(end) = source.strip_prefix('-') {
+            source = end;
+            let end = escape(&mut source)?;
+            if end < start {
+                return None;
+            }
+            translated.push('-');
+            translated.push(code_unit(end));
+            previous = Some(end);
+        }
+        nonempty = true;
+    }
+    translated.push(']');
+    nonempty.then_some(translated)
+}
 
 /// Escape literal pattern text at the UTF-16/code-point boundary. In
 /// particular, lone surrogates must not go through lossy UTF-8 conversion.
@@ -140,6 +195,63 @@ pub(in crate::js) struct Pattern {
     source: String,
     flags: String,
     matching: Option<Arc<Regex>>,
+    encoding: MatchEncoding,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MatchEncoding {
+    CodeUnits,
+    Unicode,
+    SurrogateClass,
+}
+
+impl MatchEncoding {
+    fn text(self, original: &JsString) -> String {
+        match self {
+            Self::CodeUnits => original.units().iter().copied().map(code_unit).collect(),
+            Self::Unicode => original.to_string_lossy(),
+            Self::SurrogateClass => char::decode_utf16(original.units().iter().copied())
+                .map(|entry| match entry {
+                    Ok(ch) if (SURROGATE_BASE..=SURROGATE_END).contains(&u32::from(ch)) => {
+                        '\u{10000}'
+                    }
+                    Ok(ch) => ch,
+                    Err(error) => code_unit(error.unpaired_surrogate()),
+                })
+                .collect(),
+        }
+    }
+
+    fn width(self, ch: char) -> usize {
+        match self {
+            Self::CodeUnits => 1,
+            Self::SurrogateClass if (SURROGATE_BASE..=SURROGATE_END).contains(&u32::from(ch)) => 1,
+            _ => ch.len_utf16(),
+        }
+    }
+
+    fn units(self, text: &str) -> usize {
+        if text.is_ascii() {
+            return text.len();
+        }
+        match self {
+            Self::CodeUnits => text.chars().count(),
+            Self::Unicode => text.encode_utf16().count(),
+            Self::SurrogateClass => text.chars().map(|ch| self.width(ch)).sum(),
+        }
+    }
+}
+
+fn compile_pattern(pattern: &str, flags: &str) -> Result<Arc<Regex>, Error> {
+    RegexBuilder::new(pattern)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
+        .dot_matches_new_line(flags.contains('s'))
+        .delegate_size_limit(8 * 1024 * 1024)
+        .backtrack_limit(1_000_000)
+        .build()
+        .map(Arc::new)
+        .map_err(|error| Error::new(ErrorKind::Syntax, error.to_string()))
 }
 
 impl Pattern {
@@ -167,13 +279,21 @@ impl Pattern {
             .chars()
             .filter(|&ch| flags.contains(ch))
             .collect();
+        let unicode_sets = flags.contains('v');
+        let unicode = unicode_sets || flags.contains('u');
+        if unicode && let Some(translated) = surrogate_class(&source) {
+            return Ok(Self {
+                matching: Some(compile_pattern(&translated, &flags)?),
+                source,
+                flags,
+                encoding: MatchEncoding::SurrogateClass,
+            });
+        }
         let mut translated = String::with_capacity(source.len());
         let mut chars = source.chars().peekable();
         let mut in_class = false;
         let mut class_start = 0;
         let mut string_sets = false;
-        let unicode_sets = flags.contains('v');
-        let unicode = unicode_sets || flags.contains('u');
         let captures = if !unicode && source.contains('\\') {
             capture_count(&source)
         } else {
@@ -371,21 +491,17 @@ impl Pattern {
         let matching = if string_sets {
             None
         } else {
-            Some(Arc::new(
-                RegexBuilder::new(&translated)
-                    .case_insensitive(flags.contains('i'))
-                    .multi_line(flags.contains('m'))
-                    .dot_matches_new_line(flags.contains('s'))
-                    .delegate_size_limit(8 * 1024 * 1024)
-                    .backtrack_limit(1_000_000)
-                    .build()
-                    .map_err(|error| Error::new(ErrorKind::Syntax, error.to_string()))?,
-            ))
+            Some(compile_pattern(&translated, &flags)?)
         };
         Ok(Self {
             source,
             flags,
             matching,
+            encoding: if unicode {
+                MatchEncoding::Unicode
+            } else {
+                MatchEncoding::CodeUnits
+            },
         })
     }
 
@@ -600,27 +716,27 @@ impl Realm {
             .into());
         };
         let original = self.as_string(input)?;
-        let unicode = pattern.flags.contains(['u', 'v']);
+        let encoding = pattern.encoding;
         if matches!(method, Method::Split) {
             let limit = self.split_limit(args.get(1).cloned().unwrap_or(Value::Undefined))?;
-            return self.split_regexp(matching, original, unicode, limit);
+            return self.split_regexp(matching, original, encoding, limit);
         }
         if matches!(method, Method::Replace) {
             let replacement =
                 self.prepare_replacement(args.get(1).cloned().unwrap_or(Value::Undefined))?;
-            return self.replace_regexp(id, matching, original, replacement, &pattern.flags);
+            return self.replace_regexp(
+                id,
+                matching,
+                original,
+                replacement,
+                &pattern.flags,
+                encoding,
+            );
         }
-        let text = matching_text(&original, unicode);
-        let unit_position = |byte| {
-            let prefix: &str = &text[..byte];
-            if unicode {
-                prefix.encode_utf16().count()
-            } else {
-                prefix.chars().count()
-            }
-        };
+        let text = encoding.text(&original);
+        let unit_position = |byte| encoding.units(&text[..byte]);
         let capture_value = |m: Match<'_>| {
-            let units = if unicode {
+            let units = if !matches!(encoding, MatchEncoding::CodeUnits) {
                 let units = unit_position(m.start())..unit_position(m.end());
                 original.units()[units].to_vec()
             } else {
@@ -647,7 +763,7 @@ impl Realm {
         } else {
             0
         };
-        let captures = match byte_offset(&text, start, unicode) {
+        let captures = match byte_offset(&text, start, encoding) {
             Some(at) => matching
                 .captures_from_pos(&text, at)
                 .map_err(matching_error)?
@@ -810,14 +926,14 @@ impl Realm {
         &mut self,
         matching: Arc<Regex>,
         original: JsString,
-        unicode: bool,
+        encoding: MatchEncoding,
         limit: usize,
     ) -> RuntimeResult<Value> {
         if limit == 0 {
             return self.array_values(std::iter::empty());
         }
         self.charge(1 + original.units().len())?;
-        let text = matching_text(&original, unicode);
+        let text = encoding.text(&original);
         if text.is_empty() {
             return if matching.is_match("").map_err(matching_error)? {
                 self.array_values(std::iter::empty())
@@ -829,16 +945,6 @@ impl Realm {
         // captures we only need a forward cursor, even for non-ASCII strings.
         if matching.captures_len() == 1 {
             let mut parts = Vec::new();
-            let ascii = text.is_ascii();
-            let count = |slice: &str| {
-                if ascii {
-                    slice.len()
-                } else if unicode {
-                    slice.encode_utf16().count()
-                } else {
-                    slice.chars().count()
-                }
-            };
             let mut start = 0;
             let mut unit_start = 0;
             for separator in matching.find_iter(&text) {
@@ -847,7 +953,7 @@ impl Realm {
                 if separator.end() == start || separator.start() == text.len() {
                     continue;
                 }
-                let unit_end = unit_start + count(&text[start..separator.start()]);
+                let unit_end = unit_start + encoding.units(&text[start..separator.start()]);
                 parts.push(Value::String(JsString::from_slice(
                     &original.units()[unit_start..unit_end],
                 )));
@@ -855,14 +961,14 @@ impl Realm {
                     return self.array_values(parts.into_iter());
                 }
                 start = separator.end();
-                unit_start = unit_end + count(separator.as_str());
+                unit_start = unit_end + encoding.units(separator.as_str());
             }
             parts.push(Value::String(JsString::from_slice(
                 &original.units()[unit_start..],
             )));
             return self.array_values(parts.into_iter());
         }
-        let offsets = offsets_in_units(&text, unicode);
+        let offsets = offsets_in_units(&text, encoding);
         let part = |start, end| {
             Value::String(JsString::from_units(
                 original.units()[unit_position(&offsets, start)..unit_position(&offsets, end)]
@@ -908,13 +1014,13 @@ impl Realm {
         original: JsString,
         replacement: Value,
         flags: &str,
+        encoding: MatchEncoding,
     ) -> RuntimeResult<Value> {
         let global = flags.contains('g');
         let sticky = flags.contains('y');
-        let unicode = flags.contains(['u', 'v']);
         self.charge(1 + original.units().len())?;
-        let text = matching_text(&original, unicode);
-        let offsets = offsets_in_units(&text, unicode);
+        let text = encoding.text(&original);
+        let offsets = offsets_in_units(&text, encoding);
         let input = Value::Object(id);
         let mut position = 0;
         if global {
@@ -923,7 +1029,7 @@ impl Realm {
             let start = self.read_property(&input, &"lastIndex".into())?;
             position = self.as_number(start)?.max(0.0) as usize;
         }
-        let mut next = byte_offset(&text, position, unicode);
+        let mut next = byte_offset(&text, position, encoding);
         let mut results = Vec::new();
         while let Some(at) = next {
             self.charge(1 + (text.len() - at) / 128)?;
@@ -982,13 +1088,13 @@ fn matching_error(error: fancy_regex::Error) -> Error {
     Error::new(kind, error.to_string())
 }
 
-fn offsets_in_units(text: &str, unicode: bool) -> Vec<(usize, usize)> {
+fn offsets_in_units(text: &str, encoding: MatchEncoding) -> Vec<(usize, usize)> {
     let mut units = 0;
     let mut offsets = text
         .char_indices()
         .map(|(byte, ch)| {
             let entry = (byte, units);
-            units += if unicode { ch.len_utf16() } else { 1 };
+            units += encoding.width(ch);
             entry
         })
         .collect::<Vec<_>>();
@@ -1003,14 +1109,6 @@ fn unit_position(offsets: &[(usize, usize)], byte: usize) -> usize {
     offsets[entry].1
 }
 
-fn matching_text(original: &JsString, unicode: bool) -> String {
-    if unicode {
-        original.to_string_lossy()
-    } else {
-        original.units().iter().copied().map(code_unit).collect()
-    }
-}
-
 fn code_unit(unit: u16) -> char {
     // Map surrogate code units outside the BMP. In legacy mode all real
     // supplementary characters are split into two units, so they cannot collide.
@@ -1018,13 +1116,13 @@ fn code_unit(unit: u16) -> char {
         .unwrap_or_else(|| char::from_u32(SURROGATE_BASE + u32::from(unit - 0xd800)).unwrap())
 }
 
-fn byte_offset(text: &str, units: usize, unicode: bool) -> Option<usize> {
+fn byte_offset(text: &str, units: usize, encoding: MatchEncoding) -> Option<usize> {
     let mut position = 0;
     for (offset, ch) in text.char_indices() {
         if position == units {
             return Some(offset);
         }
-        position += if unicode { ch.len_utf16() } else { 1 };
+        position += encoding.width(ch);
         if position > units {
             return None;
         }

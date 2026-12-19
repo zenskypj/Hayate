@@ -62,6 +62,15 @@ pub(crate) fn input_type(value: Option<&str>) -> &'static str {
         .unwrap_or("text")
 }
 
+pub(crate) fn supports_selection(node: &Node) -> bool {
+    is_html(node, "textarea")
+        || (is_html(node, "input")
+            && matches!(
+                input_type(node.attribute("type")),
+                "text" | "search" | "url" | "tel" | "password"
+            ))
+}
+
 pub(crate) fn input(node: &Node) -> Option<Input> {
     if is_html(node, "textarea") {
         return Some(Input::Textarea);
@@ -224,37 +233,41 @@ pub(crate) fn is_submitter(doc: &Document, id: NodeId) -> bool {
 }
 
 pub(crate) fn select_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
-    let mut options = Vec::new();
-    let mut pending = doc
-        .node(select)
-        .children
-        .iter()
-        .rev()
-        .map(|&id| (id, false))
-        .collect::<Vec<_>>();
-    while let Some((id, grouped)) = pending.pop() {
-        let node = doc.node(id);
-        if is_html(node, "option") {
-            options.push(id);
-            continue;
+    option_iter(doc, select).collect()
+}
+
+// Keep only ancestors on the stack. Flat selects need no traversal allocation.
+fn option_iter(doc: &Document, select: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let mut stack = Vec::new();
+    let mut children = doc.node(select).children.iter();
+    let mut grouped = false;
+    std::iter::from_fn(move || {
+        loop {
+            let Some(&id) = children.next() else {
+                (children, grouped) = stack.pop()?;
+                continue;
+            };
+            let node = doc.node(id);
+            if is_html(node, "option") {
+                return Some(id);
+            }
+            if node.children.is_empty() {
+                continue;
+            }
+            let group = is_html(node, "optgroup");
+            if matches!(node.kind, super::NodeKind::Fragment)
+                || ["select", "hr", "datalist", "selectedcontent"]
+                    .iter()
+                    .any(|name| is_html(node, name))
+                || group && grouped
+            {
+                continue;
+            }
+            stack.push((children.clone(), grouped));
+            children = node.children.iter();
+            grouped |= group;
         }
-        let optgroup = is_html(node, "optgroup");
-        if matches!(node.kind, super::NodeKind::Fragment)
-            || ["select", "hr", "datalist", "selectedcontent"]
-                .iter()
-                .any(|name| is_html(node, name))
-            || optgroup && grouped
-        {
-            continue;
-        }
-        pending.extend(
-            node.children
-                .iter()
-                .rev()
-                .map(|&child| (child, grouped || optgroup)),
-        );
-    }
-    options
+    })
 }
 
 pub(crate) fn option_disabled(doc: &Document, option: NodeId, select: NodeId) -> bool {
@@ -372,6 +385,8 @@ pub(crate) fn option_label(doc: &Document, option: NodeId) -> String {
 pub(crate) struct FormState {
     // Character offsets, independent of the platform widget toolkit.
     pub(crate) caret: Option<(NodeId, usize, usize)>,
+    // Preserve JS offsets even when a UTF-16 boundary splits a surrogate pair.
+    pub(crate) text_ranges: HashMap<NodeId, (usize, usize, &'static str)>,
     pub(crate) text_alignments: HashMap<NodeId, crate::layout::TextAlignment>,
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,
@@ -449,6 +464,39 @@ impl FormState {
         }
     }
 
+    pub(crate) fn first_selected(&self, doc: &Document, select: NodeId) -> Option<(usize, NodeId)> {
+        let mut options = option_iter(doc, select).enumerate();
+        if let Some(selected) = self.selections.get(&select) {
+            if selected.is_empty() {
+                return None;
+            }
+            if selected.len() > 16 {
+                let ids: HashSet<_> = selected.iter().copied().collect();
+                return options.find(|(_, id)| ids.contains(id));
+            }
+            return options.find(|(_, id)| selected.contains(id));
+        }
+        let node = doc.node(select);
+        if node.attribute("multiple").is_some() {
+            return options.find(|&(_, id)| doc.option_selected(id));
+        }
+        let mut fallback = None;
+        let mut selected = None;
+        let single = select_display_size(node) == 1;
+        for pair in options {
+            if doc.option_selected(pair.1) {
+                selected = Some(pair);
+            } else if single
+                && selected.is_none()
+                && fallback.is_none()
+                && !option_disabled(doc, pair.1, select)
+            {
+                fallback = Some(pair);
+            }
+        }
+        selected.or(fallback)
+    }
+
     pub(crate) fn selection(
         &self,
         doc: &Document,
@@ -456,6 +504,14 @@ impl FormState {
         options: &[NodeId],
     ) -> Vec<NodeId> {
         if let Some(selected) = self.selections.get(&select) {
+            if selected.len() > 16 {
+                let ids: HashSet<_> = selected.iter().copied().collect();
+                return options
+                    .iter()
+                    .copied()
+                    .filter(|id| ids.contains(id))
+                    .collect();
+            }
             options
                 .iter()
                 .copied()
@@ -490,7 +546,7 @@ impl FormState {
             return Cow::Borrowed(value);
         }
         match input(node) {
-            Some(Input::Textarea) => Cow::Owned(doc.text_content(id)),
+            Some(Input::Textarea) => Cow::Owned(doc.child_text_content(id)),
             Some(Input::Checkbox | Input::Radio) => {
                 Cow::Borrowed(node.attribute("value").unwrap_or("on"))
             }

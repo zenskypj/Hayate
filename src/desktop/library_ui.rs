@@ -24,7 +24,7 @@ const CATEGORY: c_int = 2;
 pub(super) struct LibraryWidgets {
     modules: crate::browser::settings::Modules,
     suggestions: bool,
-    build_bar: bool,
+    bar_compact: bool,
     star: *mut Widget,
     displayed_star: Cell<Option<bool>>,
     menu: *mut Widget,
@@ -105,20 +105,6 @@ impl LibraryWidgets {
             gtk_widget_set_margin_end(star, 4);
             gtk_overlay_add_overlay(omnibox, star);
 
-            let bookmarks_bar = gtk_box_new(BOX_HORIZONTAL, 4);
-            gtk_widget_set_name(bookmarks_bar, c"hayate-bookmarks-bar".as_ptr());
-            gtk_widget_set_no_show_all(bookmarks_bar, 1);
-            let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
-            gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
-            let bookmark_strip = gtk_box_new(BOX_HORIZONTAL, 4);
-            gtk_container_add(scroll, bookmark_strip);
-            gtk_box_pack_start(bookmarks_bar, scroll, 1, 1, 0);
-            let menu = Icon::Bookmarks.button(c"ブックマークと履歴 (Ctrl+Shift+O)");
-            style_class(menu, c"hayate-tool-button");
-            gtk_box_pack_start(bookmarks_bar, menu, 0, 0, 0);
-            gtk_widget_show_all(scroll);
-            gtk_widget_show_all(menu);
-
             let popover = gtk_popover_new(anchor);
             gtk_popover_set_modal(popover, 0);
             const POS_BOTTOM: c_int = 3;
@@ -165,14 +151,14 @@ impl LibraryWidgets {
             Self {
                 modules: Default::default(),
                 suggestions: true,
-                build_bar: true,
+                bar_compact: false,
                 star,
                 displayed_star: Cell::new(None),
-                menu,
+                menu: ptr::null_mut(),
                 default_anchor: anchor,
                 popover,
-                bookmarks_bar,
-                bookmark_strip,
+                bookmarks_bar: ptr::null_mut(),
+                bookmark_strip: ptr::null_mut(),
                 bookmark_buttons: Vec::new(),
                 bookmark_label_width: 24,
                 entry,
@@ -194,11 +180,17 @@ impl LibraryWidgets {
         }
     }
 
-    pub(super) fn configure(&mut self, modules: crate::browser::settings::Modules, bar: bool) {
+    pub(super) fn configure(
+        &mut self,
+        modules: crate::browser::settings::Modules,
+        bar: bool,
+        layout: *mut Widget,
+        toolbar: *mut Widget,
+        data: *mut c_void,
+    ) {
         self.modules = modules;
         self.set_search_engine(self.engine);
         self.suggestions = modules.suggestions;
-        self.build_bar = modules.bookmarks && bar;
         unsafe {
             gtk_widget_set_visible(self.star, modules.bookmarks.into());
         }
@@ -208,22 +200,59 @@ impl LibraryWidgets {
                 gtk_list_store_clear(self.model);
             }
         }
-        if !self.build_bar {
+        if modules.bookmarks && bar {
+            if self.bookmarks_bar.is_null() {
+                self.create_bar(layout, toolbar, data);
+            }
+        } else if !self.bookmarks_bar.is_null() {
             self.set_bar_visible(false);
-            self.refresh_bar(&[], std::ptr::null_mut());
+            unsafe {
+                gtk_widget_destroy(self.bookmarks_bar);
+            }
+            self.bookmarks_bar = ptr::null_mut();
+            self.menu = ptr::null_mut();
+            self.bookmark_strip = ptr::null_mut();
+            self.bookmark_buttons = Vec::new();
         }
     }
 
-    pub(super) fn bar(&self) -> *mut Widget {
-        self.bookmarks_bar
+    fn create_bar(&mut self, layout: *mut Widget, toolbar: *mut Widget, data: *mut c_void) {
+        unsafe {
+            let bookmarks_bar = gtk_box_new(BOX_HORIZONTAL, 4);
+            gtk_widget_set_name(bookmarks_bar, c"hayate-bookmarks-bar".as_ptr());
+            gtk_widget_set_no_show_all(bookmarks_bar, 1);
+            let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
+            gtk_scrolled_window_set_policy(scroll, POLICY_AUTOMATIC, POLICY_NEVER);
+            let bookmark_strip = gtk_box_new(BOX_HORIZONTAL, 4);
+            gtk_container_add(scroll, bookmark_strip);
+            gtk_box_pack_start(bookmarks_bar, scroll, 1, 1, 0);
+            let menu = Icon::Bookmarks.button(c"ブックマークと履歴 (Ctrl+Shift+O)");
+            style_class(menu, c"hayate-tool-button");
+            gtk_box_pack_start(bookmarks_bar, menu, 0, 0, 0);
+            gtk_widget_show_all(scroll);
+            gtk_widget_show_all(menu);
+
+            gtk_box_pack_start(layout, bookmarks_bar, 0, 0, 0);
+            gtk_box_reorder_child(
+                layout,
+                bookmarks_bar,
+                (gtk_widget_get_parent(toolbar) == layout).into(),
+            );
+            super::drag_ui::connect_bar(bookmarks_bar, data);
+            connect(menu, c"clicked", show_library as *const c_void, data);
+            self.bookmarks_bar = bookmarks_bar;
+            self.menu = menu;
+            self.bookmark_strip = bookmark_strip;
+        }
+        self.set_bar_appearance(self.bar_compact, self.bookmark_label_width as u16);
     }
 
     pub(super) fn bar_visible(&self) -> bool {
-        unsafe { gtk_widget_get_visible(self.bookmarks_bar) != 0 }
+        !self.bookmarks_bar.is_null() && unsafe { gtk_widget_get_visible(self.bookmarks_bar) != 0 }
     }
 
     pub(super) fn set_bar_visible(&self, visible: bool) {
-        if self.bar_visible() == visible {
+        if self.bookmarks_bar.is_null() || self.bar_visible() == visible {
             return;
         }
         unsafe {
@@ -239,6 +268,10 @@ impl LibraryWidgets {
 
     pub(super) fn set_bar_appearance(&mut self, compact: bool, width: u16) {
         self.bookmark_label_width = c_int::from(width);
+        self.bar_compact = compact;
+        if self.bookmarks_bar.is_null() {
+            return;
+        }
         unsafe {
             let context = gtk_widget_get_style_context(self.bookmarks_bar);
             if compact {
@@ -292,14 +325,12 @@ impl LibraryWidgets {
 
     pub(super) unsafe fn connect(&self, data: *mut c_void) {
         unsafe {
-            super::drag_ui::connect_bar(self.bookmarks_bar, data);
             connect(
                 self.entry,
                 c"changed",
                 address_changed as *const c_void,
                 data,
             );
-            connect(self.menu, c"clicked", show_library as *const c_void, data);
             connect(
                 self.star,
                 c"clicked",
@@ -325,7 +356,7 @@ impl LibraryWidgets {
 
     pub(super) fn refresh(&mut self, library: &Library, bookmarks: &[Page], data: *mut c_void) {
         self.bookmark_urls = bookmarks.iter().map(|page| page.url.clone()).collect();
-        if self.build_bar {
+        if !self.bookmarks_bar.is_null() {
             self.refresh_bar(bookmarks, data);
         }
         if !self.suggestions {

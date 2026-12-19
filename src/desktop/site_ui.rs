@@ -18,6 +18,18 @@ use super::{
 
 #[cfg(any(target_os = "linux", windows))]
 mod capture;
+#[cfg(any(target_os = "linux", windows))]
+mod display;
+
+pub(super) fn display_requirements(window: *mut Widget) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", windows))]
+    return display::available(window).map(|_| ()).map_err(str::to_owned);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = window;
+        Err("この OS は未対応です。".into())
+    }
+}
 #[cfg(target_os = "linux")]
 mod location;
 
@@ -181,6 +193,8 @@ impl TemporaryGrants {
 const RESPONSE_ALLOW_ONCE: i32 = 1;
 
 struct Prompt {
+    #[cfg(any(target_os = "linux", windows))]
+    monitors: Vec<display::Monitor>,
     target: Target,
     request: Request,
     dialog: *mut Widget,
@@ -194,6 +208,9 @@ pub(super) struct Widgets {
     capture_button: *mut Widget,
     #[cfg(any(target_os = "linux", windows))]
     capture: Option<(Target, capture::Capture)>,
+    display_button: *mut Widget,
+    #[cfg(any(target_os = "linux", windows))]
+    display: Option<(Target, capture::Capture)>,
     prompt: Option<Prompt>,
     notice: *mut Widget,
     notice_title: *mut Widget,
@@ -207,6 +224,7 @@ fn label(kind: Kind) -> &'static std::ffi::CStr {
     match kind {
         Kind::Notifications => c"通知",
         Kind::Location => c"位置情報",
+        Kind::Display => c"画面共有",
         Kind::Camera => c"カメラ",
         Kind::Microphone => c"マイク",
         Kind::ClipboardRead => c"クリップボードの読み取り",
@@ -220,6 +238,7 @@ impl Widgets {
         anchor: *mut Widget,
         profile: Option<&Path>,
         capture_button: *mut Widget,
+        display_button: *mut Widget,
     ) -> Self {
         unsafe {
             let title = gtk_label_new(c"サイトの権限".as_ptr());
@@ -275,6 +294,9 @@ impl Widgets {
                 capture_button,
                 #[cfg(any(target_os = "linux", windows))]
                 capture: None,
+                display_button,
+                #[cfg(any(target_os = "linux", windows))]
+                display: None,
                 prompt: None,
                 notice,
                 notice_title,
@@ -294,6 +316,12 @@ impl Widgets {
 
     pub(super) unsafe fn connect(&self, data: *mut c_void) {
         unsafe {
+            connect(
+                self.display_button,
+                c"clicked",
+                stop_display as *const c_void,
+                data,
+            );
             connect(
                 self.capture_button,
                 c"clicked",
@@ -366,6 +394,14 @@ impl Widgets {
     }
 
     pub(super) fn can_move_tab(&self, tab: u64) -> bool {
+        #[cfg(any(target_os = "linux", windows))]
+        if self
+            .display
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.tab == tab)
+        {
+            return false;
+        }
         self.prompt
             .as_ref()
             .is_none_or(|prompt| prompt.target.tab != tab)
@@ -409,6 +445,8 @@ impl Widgets {
         self.location.take();
         #[cfg(any(target_os = "linux", windows))]
         self.capture.take();
+        #[cfg(any(target_os = "linux", windows))]
+        self.display.take();
     }
 }
 
@@ -459,10 +497,18 @@ extern "C" fn changed(combo: *mut Widget, data: *mut c_void) {
     });
 }
 
+extern "C" fn stop_display(_: *mut Widget, data: *mut c_void) {
+    callback(data, |_state| {
+        #[cfg(any(target_os = "linux", windows))]
+        _state.end_capture(true);
+        0
+    });
+}
+
 extern "C" fn stop_capture(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         #[cfg(any(target_os = "linux", windows))]
-        state.end_device_capture();
+        state.end_capture(false);
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = state;
         0
@@ -475,6 +521,11 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
             unsafe { gtk_widget_destroy(dialog) };
             if !state.current_permission_tab(&prompt.target) {
                 state.permission_reply(&prompt.target, prompt.request.id, Outcome::Denied);
+                return 0;
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            if matches!(prompt.request.operation, Operation::Display) {
+                state.approve_display(prompt, response);
                 return 0;
             }
             let once = response == RESPONSE_ALLOW_ONCE;
@@ -518,6 +569,7 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
 impl State {
     fn permission_module_enabled(&self, kind: Kind) -> bool {
         match kind {
+            Kind::Display => self.modules.screen_share,
             Kind::Camera => self.modules.camera,
             Kind::Microphone => self.modules.microphone,
             Kind::Notifications => self.modules.notifications,
@@ -574,12 +626,26 @@ impl State {
         }
         #[cfg(any(target_os = "linux", windows))]
         match request.operation {
+            Operation::Display => {
+                self.request_display(target, request);
+                return;
+            }
             Operation::Capture(capture) => {
                 self.start_device_capture(target, request, capture, may_prompt);
                 return;
             }
             Operation::StopCapture { track, kind } => {
-                if let Some((owner, capture)) = self.site_permissions.capture.as_mut()
+                if kind == Kind::Camera
+                    && self
+                        .site_permissions
+                        .display
+                        .as_ref()
+                        .is_some_and(|(owner, capture)| {
+                            owner.same_document(&target) && capture.id == track
+                        })
+                {
+                    self.end_capture(true);
+                } else if let Some((owner, capture)) = self.site_permissions.capture.as_mut()
                     && owner.same_document(&target)
                     && capture.id == track
                 {
@@ -739,6 +805,8 @@ impl State {
             shell.default(-6);
             shell.on_response(respond, self.callbacks);
             self.site_permissions.prompt = Some(Prompt {
+                #[cfg(any(target_os = "linux", windows))]
+                monitors: Vec::new(),
                 target,
                 request,
                 dialog,
@@ -758,7 +826,10 @@ impl State {
             });
         }
         #[cfg(any(target_os = "linux", windows))]
-        self.poll_device_capture();
+        {
+            self.poll_capture(false);
+            self.poll_capture(true);
+        }
         if self
             .site_permissions
             .notice_expiry
@@ -876,6 +947,19 @@ mod tests {
 #[cfg(any(target_os = "linux", windows))]
 impl State {
     pub(super) fn sync_capture_modules(&mut self) {
+        if !self.modules.screen_share {
+            self.end_capture(true);
+            if self
+                .site_permissions
+                .prompt
+                .as_ref()
+                .is_some_and(|p| matches!(p.request.operation, Operation::Display))
+                && let Some(p) = self.site_permissions.prompt.take()
+            {
+                unsafe { gtk_widget_destroy(p.dialog) };
+                self.permission_reply(&p.target, p.request.id, Outcome::Denied);
+            }
+        }
         if self
             .site_permissions
             .capture
@@ -886,7 +970,7 @@ impl State {
                     .any(|kind| !self.permission_module_enabled(kind))
             })
         {
-            self.end_device_capture();
+            self.end_capture(false);
         }
     }
 
@@ -959,6 +1043,20 @@ impl State {
         track: u64,
         kind: Kind,
     ) -> Option<u64> {
+        if kind == Kind::Camera
+            && self.modules.screen_share
+            && let Some((owner, display)) = &self.site_permissions.display
+            && display.id == track
+            && display.ready
+            && owner.tab == tab
+            && owner.document == document
+            && self
+                .current()
+                .and_then(|i| Target::for_tab(&self.tabs[i]))
+                .is_some_and(|t| t.version == version && t.same_document(owner))
+        {
+            return Some(owner.version);
+        }
         self.site_permissions
             .capture
             .as_ref()
@@ -996,17 +1094,37 @@ impl State {
     pub(super) fn end_rtc_capture_for_tab(&mut self, tab: u64) {
         if self
             .site_permissions
+            .display
+            .as_ref()
+            .is_some_and(|(owner, _)| owner.tab == tab)
+        {
+            self.end_capture(true);
+        }
+        if self
+            .site_permissions
             .capture
             .as_ref()
             .is_some_and(|(owner, _)| owner.tab == tab)
         {
-            self.end_device_capture();
+            self.end_capture(false);
         }
     }
 
-    fn end_device_capture(&mut self) {
-        self.site_permissions.hide_capture_indicator();
-        if let Some((owner, capture)) = self.site_permissions.capture.take() {
+    fn capture_slot(&mut self, display: bool) -> &mut Option<(Target, capture::Capture)> {
+        if display {
+            &mut self.site_permissions.display
+        } else {
+            &mut self.site_permissions.capture
+        }
+    }
+
+    fn end_capture(&mut self, display: bool) {
+        if display {
+            unsafe { gtk_widget_set_visible(self.site_permissions.display_button, 0) }
+        } else {
+            self.site_permissions.hide_capture_indicator();
+        }
+        if let Some((owner, capture)) = self.capture_slot(display).take() {
             if let Some(host) = self.rtc_capture_host(&owner) {
                 for kind in capture.live() {
                     host.end_capture(owner.tab, owner.version, owner.document, capture.id, kind);
@@ -1027,34 +1145,46 @@ impl State {
         }
     }
 
-    fn poll_device_capture(&mut self) {
-        let Some((owner, capture)) = self.site_permissions.capture.as_ref() else {
+    fn poll_capture(&mut self, display: bool) {
+        let Some((owner, capture)) = (if display {
+            &self.site_permissions.display
+        } else {
+            &self.site_permissions.capture
+        }) else {
             return;
         };
         let valid = self
             .current()
             .and_then(|index| Target::for_tab(&self.tabs[index]))
             .is_some_and(|target| target.same_document(owner))
-            && capture
-                .live()
-                .all(|kind| self.site_permissions.decision(owner, kind) == Decision::Allow);
+            && if display {
+                self.modules.screen_share
+            } else {
+                capture
+                    .live()
+                    .all(|kind| self.site_permissions.decision(owner, kind) == Decision::Allow)
+            };
         if !valid {
-            self.end_device_capture();
+            self.end_capture(display);
             return;
         }
-        let (owner, mut capture) = self.site_permissions.capture.take().unwrap();
+        let (owner, mut capture) = self.capture_slot(display).take().unwrap();
         if !capture.ready {
             match capture.poll_start() {
                 Ok(false) => {
-                    self.site_permissions.capture = Some((owner, capture));
+                    *self.capture_slot(display) = Some((owner, capture));
                     return;
                 }
                 Ok(true) => self.capture_reply(
                     &owner,
                     capture.id,
-                    Outcome::Captured {
-                        track: capture.id,
-                        request: capture.request,
+                    if display {
+                        Outcome::Display { track: capture.id }
+                    } else {
+                        Outcome::Captured {
+                            track: capture.id,
+                            request: capture.request,
+                        }
                     },
                 ),
                 Err(error) => {
@@ -1064,12 +1194,23 @@ impl State {
                         capture::Failure::Denied => Outcome::Denied,
                         capture::Failure::Busy => Outcome::DeviceBusy,
                     };
+                    if display {
+                        self.end_capture(true);
+                    }
                     self.capture_reply(&owner, capture.id, outcome);
                     return;
                 }
             }
         }
         let (samples, ended) = capture.poll();
+        if !samples.is_empty()
+            && let Some(monitor) = &capture.monitor
+            && !display::available(self.window).is_ok_and(|list| list.contains(monitor))
+        {
+            self.site_permissions.display = Some((owner, capture));
+            self.end_capture(true);
+            return;
+        }
         if let Some(host) = self.rtc_capture_host(&owner) {
             for kind in &ended {
                 host.end_capture(owner.tab, owner.version, owner.document, capture.id, *kind);
@@ -1097,6 +1238,14 @@ impl State {
                 });
             }
         }
+        if display {
+            if capture.live().next().is_some() {
+                self.site_permissions.display = Some((owner, capture));
+            } else {
+                self.end_capture(true);
+            }
+            return;
+        }
         let label = match (
             capture.live().any(|kind| kind == Kind::Camera),
             capture.live().any(|kind| kind == Kind::Microphone),
@@ -1113,6 +1262,6 @@ impl State {
             gtk_button_set_label(self.site_permissions.capture_button, label.as_ptr());
             gtk_widget_set_visible(self.site_permissions.capture_button, 1);
         }
-        self.site_permissions.capture = Some((owner, capture));
+        *self.capture_slot(display) = Some((owner, capture));
     }
 }

@@ -143,10 +143,12 @@ impl From<ModuleResponse> for PrefetchedModule {
 struct ModuleGraph {
     loaded: Vec<ModuleId>,
     prefetched: HashMap<Url, Result<PrefetchedModule, String>>,
+    nonce: Option<Arc<str>>,
 }
 
-fn dependency_attributes() -> ScriptAttributes {
+fn dependency_attributes(nonce: Option<Arc<str>>) -> ScriptAttributes {
     ScriptAttributes {
+        nonce,
         runtime_created: true,
         ..Default::default()
     }
@@ -216,6 +218,12 @@ struct PendingImport {
     kind: Option<DataKind>,
     url: Url,
     promise: ObjectId,
+    nonce: Option<Arc<str>>,
+}
+
+struct ModuleOrigin {
+    url: Url,
+    nonce: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -225,7 +233,7 @@ pub(super) struct Modules {
     aliases: HashMap<ScopeId, HashMap<String, Binding>>,
     getters: Vec<Binding>,
     maps: HashMap<String, Option<Url>>,
-    scopes: HashMap<ScopeId, Url>,
+    scopes: HashMap<ScopeId, ModuleOrigin>,
     meta: HashMap<ScopeId, ObjectId>,
     sources: HashMap<Url, ObjectId>,
     data: HashMap<(Url, DataKind), ModuleId>,
@@ -311,7 +319,7 @@ impl Realm {
         if let Some(&meta) = self.modules.meta.get(&scope) {
             return Ok(Value::Object(meta));
         }
-        let url = Value::String(self.modules.scopes[&scope].as_str().into());
+        let url = Value::String(self.modules.scopes[&scope].url.as_str().into());
         let meta = self.object(ObjectKind::Ordinary)?;
         self.objects[meta.0].prototype = None;
         self.create_data_property(meta, "url".into(), url)?;
@@ -338,9 +346,10 @@ impl Realm {
     fn source_module(
         &mut self,
         url: Url,
+        nonce: Option<Arc<str>>,
         loader: &mut impl ParserResources,
     ) -> RuntimeResult<Value> {
-        let attributes = dependency_attributes();
+        let attributes = dependency_attributes(nonce);
         if !loader.module_allowed(&url, &self.script_policy, &attributes) {
             return Err(Error::new(ErrorKind::Type, "module source blocked by policy").into());
         }
@@ -376,9 +385,10 @@ impl Realm {
         &mut self,
         url: Url,
         kind: DataKind,
+        nonce: Option<Arc<str>>,
         loader: &mut impl ParserResources,
     ) -> RuntimeResult<ModuleId> {
-        let attributes = dependency_attributes();
+        let attributes = dependency_attributes(nonce);
         if !loader.module_allowed(&url, &self.script_policy, &attributes) {
             return Err(Error::new(ErrorKind::Type, "module blocked by policy").into());
         }
@@ -498,12 +508,16 @@ impl Realm {
         let request = (|| {
             let specifier = self.as_string(specifier)?.to_string_lossy();
             let kind = self.import_options(options)?;
-            let base = if let Some(scope) = self.module_scope(scope) {
-                self.modules.scopes[&scope].clone()
+            let (base, nonce) = if let Some(scope) = self.module_scope(scope) {
+                let origin = &self.modules.scopes[&scope];
+                (origin.url.clone(), origin.nonce.clone())
             } else if let Some(url) = &self.modules.script_url {
-                url.clone()
+                (url.clone(), None)
             } else if let Some(dom) = &self.dom {
-                crate::browser::document_base(&dom.document, &dom.location)
+                (
+                    crate::browser::document_base(&dom.document, &dom.location),
+                    None,
+                )
             } else {
                 return Err(Error::new(
                     ErrorKind::Type,
@@ -512,7 +526,7 @@ impl Realm {
                 .into());
             };
             resolve_specifier(&self.modules.maps, &base, &specifier)
-                .map(|url| (url, kind))
+                .map(|url| (url, kind, nonce))
                 .ok_or_else(|| {
                     Error::new(
                         ErrorKind::Type,
@@ -522,11 +536,12 @@ impl Realm {
                 })
         })();
         match request {
-            Ok((url, kind)) => self.modules.pending.push_back(PendingImport {
+            Ok((url, kind, nonce)) => self.modules.pending.push_back(PendingImport {
                 kind,
                 phase,
                 url,
                 promise,
+                nonce,
             }),
             Err(fault) => self.settle_host_promise(promise, Err(fault))?,
         }
@@ -558,10 +573,11 @@ impl Realm {
             phase,
             url,
             promise,
+            nonce,
         } = self.modules.pending.pop_front()?;
         let request = (|| {
             let module = if let Some(kind) = kind {
-                let module = self.data_module(url, kind, loader)?;
+                let module = self.data_module(url, kind, nonce, loader)?;
                 if phase == ImportPhase::Source {
                     return Err(Error::new(
                         ErrorKind::Syntax,
@@ -571,9 +587,10 @@ impl Realm {
                 }
                 module
             } else if phase == ImportPhase::Source {
-                return self.source_module(url, loader).map(Ok);
+                return self.source_module(url, nonce, loader).map(Ok);
             } else {
-                self.link_module_graph(url.clone(), Some(url), None, None, loader)?
+                let attributes = dependency_attributes(nonce);
+                self.link_module_graph(url.clone(), Some(url), None, Some(&attributes), loader)?
             };
             let deferred = phase == ImportPhase::Deferred;
             let dependencies = self.modules.evaluation_targets(module, deferred);
@@ -770,7 +787,10 @@ impl Realm {
         attributes: Option<&ScriptAttributes>,
         loader: &mut impl ParserResources,
     ) -> RuntimeResult<ModuleId> {
-        let mut graph = ModuleGraph::default();
+        let mut graph = ModuleGraph {
+            nonce: attributes.and_then(|attributes| attributes.nonce.clone()),
+            ..Default::default()
+        };
         let entry = if let Some(url) = url {
             self.load_script_module(url, loader, &mut graph, 0, attributes)
         } else {
@@ -814,7 +834,7 @@ impl Realm {
         attributes: Option<&ScriptAttributes>,
     ) -> RuntimeResult<ModuleId> {
         let prefetched = graph.prefetched.remove(&url);
-        let defaults = dependency_attributes();
+        let defaults = dependency_attributes(graph.nonce.clone());
         let attributes = attributes.unwrap_or(&defaults);
         if !loader.module_allowed(&url, &self.script_policy, attributes) {
             return Err(
@@ -928,7 +948,13 @@ impl Realm {
         let scope = self.scope(self.intrinsics.scope, Some(Value::Undefined))?;
         self.scopes[scope].captured = true;
         self.scopes[scope].variable_scope = scope;
-        self.modules.scopes.insert(scope, base.clone());
+        self.modules.scopes.insert(
+            scope,
+            ModuleOrigin {
+                url: base.clone(),
+                nonce: graph.nonce.clone(),
+            },
+        );
         for request in &module.imports {
             for (_, name) in &request.bindings {
                 self.bind(scope, name, BindingKind::Const, Some(Value::Undefined))?;
@@ -972,7 +998,7 @@ impl Realm {
                         .ok_or_else(|| {
                             Error::new(ErrorKind::Type, "cannot resolve module source")
                         })?;
-                    self.source_module(url, loader)?;
+                    self.source_module(url, graph.nonce.clone(), loader)?;
                     continue;
                 }
                 if depth + 1 < MAX_MODULE_DEPTH {
@@ -988,7 +1014,7 @@ impl Realm {
                             .ok_or_else(|| {
                                 Error::new(ErrorKind::Type, "cannot resolve module source")
                             })?;
-                    let source = self.source_module(url, loader)?;
+                    let source = self.source_module(url, graph.nonce.clone(), loader)?;
                     for (_, local) in request.bindings {
                         if let Value::Object(object) = source {
                             source_bindings.insert(local.clone(), Binding::Source(object));
@@ -1081,7 +1107,7 @@ impl Realm {
         {
             return;
         }
-        let attributes = dependency_attributes();
+        let attributes = dependency_attributes(graph.nonce.clone());
         let resolve = |request: &ModuleRequest| {
             if !request.attributes.is_empty() || request.phase == ImportPhase::Source {
                 return None;
@@ -1159,7 +1185,7 @@ impl Realm {
         let kind = DataKind::parse(&request.attributes)
             .map_err(|_| Error::new(ErrorKind::Syntax, "unsupported static module attribute"))?;
         let id = match kind {
-            Some(kind) => self.data_module(url, kind, loader)?,
+            Some(kind) => self.data_module(url, kind, graph.nonce.clone(), loader)?,
             None => self.load_script_module(url, loader, graph, depth + 1, None)?,
         };
         let edge = (id, request.phase == ImportPhase::Deferred);

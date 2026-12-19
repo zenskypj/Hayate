@@ -277,6 +277,17 @@ fn clipped_scene(
 }
 
 impl InlineFrames {
+    pub(super) fn apply_preferences(&mut self, settings: &std::sync::Arc<super::Settings>) -> bool {
+        let mut redraw = false;
+        for slot in self.slots.values_mut() {
+            slot.network.preferences = Some(settings.clone());
+            if let Some(page) = &slot.page {
+                redraw |= page.borrow_mut().apply_preferences(&slot.network, settings);
+            }
+        }
+        redraw
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }

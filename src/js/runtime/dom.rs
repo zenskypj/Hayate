@@ -36,6 +36,7 @@ pub(super) mod parser;
 pub(super) mod path2d;
 mod position;
 mod ranges;
+mod rendered_text;
 pub(super) mod resize_observer;
 mod scroll;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
@@ -143,6 +144,8 @@ pub(super) enum DomMethod {
     Blur,
     CheckValidity,
     ReportValidity,
+    SelectText,
+    SetSelectionRange,
     SetCustomValidity,
     Submit,
     RequestSubmit,
@@ -252,6 +255,8 @@ impl DomMethod {
             Self::Blur => "blur",
             Self::CheckValidity => "checkValidity",
             Self::ReportValidity => "reportValidity",
+            Self::SelectText => "select",
+            Self::SetSelectionRange => "setSelectionRange",
             Self::SetCustomValidity => "setCustomValidity",
             Self::Submit => "submit",
             Self::RequestSubmit => "requestSubmit",
@@ -412,6 +417,7 @@ impl DomMethod {
                     .iter()
                     .any(|name| forms::is_html(node, name))
             }
+            Self::SelectText | Self::SetSelectionRange => forms::input(node).is_some(),
             Self::SetCustomValidity => ["input", "select", "textarea", "button"]
                 .iter()
                 .any(|name| forms::is_html(node, name)),
@@ -1010,7 +1016,7 @@ enum DeferredPageScript {
 
 enum ModuleInput {
     External(String, ScriptAttributes),
-    Inline(String),
+    Inline(String, ScriptAttributes),
 }
 
 fn apply_meta_script_policies(
@@ -1050,6 +1056,52 @@ pub(super) enum LocationMethod {
     ToString,
 }
 
+fn selection_direction(value: &str) -> &'static str {
+    match value {
+        "forward" => "forward",
+        "backward" => "backward",
+        _ => "none",
+    }
+}
+
+impl DomState {
+    fn text_range(&self, node: NodeId) -> (usize, usize, &'static str) {
+        if let Some(range) = self.forms.text_ranges.get(&node) {
+            return *range;
+        }
+        let len = self
+            .forms
+            .value(&self.document, node)
+            .encode_utf16()
+            .count();
+        (len, len, "none")
+    }
+
+    fn set_text_range(&mut self, node: NodeId, start: usize, end: usize, direction: &'static str) {
+        let value = self.forms.value(&self.document, node);
+        let end = end.min(value.encode_utf16().count());
+        let start = start.min(end);
+        let offset = |units| {
+            let mut n = 0;
+            value
+                .chars()
+                .take_while(|c| {
+                    n += c.len_utf16();
+                    n <= units
+                })
+                .count()
+        };
+        let (a, b) = (offset(start), offset(end));
+        self.forms.caret = Some(if direction == "backward" {
+            (node, b, a)
+        } else {
+            (node, a, b)
+        });
+        self.forms.text_ranges.insert(node, (start, end, direction));
+        self.forms.revision = self.forms.revision.wrapping_add(1);
+    }
+}
+
 impl ScriptPage {
     pub(crate) fn set_location(&mut self, url: &url::Url) {
         self.realm.set_document_location(url);
@@ -1065,6 +1117,42 @@ impl ScriptPage {
             .dom
             .as_ref()
             .is_some_and(|dom| dom.navigation.is_some() || dom.pending_form_submission.is_some())
+    }
+
+    pub(crate) fn replace_extensions(
+        &mut self,
+        scripts: Vec<ContentScripts>,
+        settings: Arc<crate::browser::settings::Settings>,
+    ) {
+        let mut worlds = self.extensions.borrow_mut();
+        *worlds = Worlds::default();
+        if scripts.is_empty() {
+            return;
+        }
+        let url = self.location().clone();
+        let Some(web) = self.realm.worker_context(&url) else {
+            return;
+        };
+        *worlds = Worlds::new(
+            scripts,
+            self.realm.limits,
+            crate::browser::USER_AGENT,
+            settings,
+            &url,
+            Some(web),
+        );
+        let dom = self.realm.dom.as_mut().unwrap();
+        worlds.settle(dom, std::time::Duration::from_secs(3));
+        for phase in [
+            RunAt::DocumentStart,
+            RunAt::DocumentEnd,
+            RunAt::DocumentIdle,
+        ] {
+            worlds.run_at(dom, phase);
+        }
+        if matches!(dom.ready, ReadyState::Complete) {
+            worlds.load(dom);
+        }
     }
 
     pub(crate) fn extension_filter(&self) -> ExtensionRequestFilter {
@@ -1131,6 +1219,16 @@ impl ScriptPage {
             }
         }
         self.realm.define_global(name, table);
+    }
+
+    pub(crate) fn invalidate_color_scheme(&mut self) {
+        // Media rules are resolved when compiling a cascade. The stylesheet
+        // text, viewport and DOM revision can all stay identical on a switch.
+        let dom = self.realm.dom.as_mut().unwrap();
+        **dom.paint_sheets.get_mut() = Default::default();
+        dom.style_snapshot.get_mut().take();
+        dom.query_containers.get_mut().take();
+        dom.geometry = None;
     }
 
     pub(crate) fn set_resources(&mut self, resources: &Resources) {
@@ -1241,7 +1339,11 @@ impl ScriptPage {
         }
         realm.dom.as_mut().unwrap().cookies = cookies;
         realm.dom.as_mut().unwrap().viewport = viewport;
-        let extension_web = web.as_ref().map(|(fetch, _)| fetch.fork());
+        let scripts = loader.content_scripts();
+        let extension_web = web
+            .as_ref()
+            .filter(|_| !scripts.is_empty())
+            .map(|(fetch, _)| fetch.fork());
         if let Some((fetch, storage)) = web {
             realm.install_fetch(fetch);
             realm
@@ -1254,7 +1356,7 @@ impl ScriptPage {
         realm.script_policy = loader.script_policy();
         let page_url = realm.dom.as_ref().unwrap().location.clone();
         let extensions = Rc::new(RefCell::new(Worlds::new(
-            loader.content_scripts(),
+            scripts,
             limits,
             user_agent,
             preferences,
@@ -1311,7 +1413,7 @@ impl ScriptPage {
                     let base = loader.module_base(document);
                     let input = match src {
                         Some(url) => ModuleInput::External(url.to_owned(), attributes),
-                        None => ModuleInput::Inline(inline?),
+                        None => ModuleInput::Inline(inline?, attributes),
                     };
                     deferred.push((script, DeferredPageScript::Module { base, input }));
                     return None;
@@ -2090,7 +2192,22 @@ impl ScriptPage {
     }
 
     pub(crate) fn set_caret(&mut self, id: NodeId, anchor: usize, end: usize) {
-        let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+        let dom = self.realm.dom.as_mut().unwrap();
+        let value = dom.forms.value(&dom.document, id);
+        let units = |n| value.chars().take(n).map(char::len_utf16).sum::<usize>();
+        let start = units(anchor.min(end));
+        let finish = if anchor == end {
+            start
+        } else {
+            units(anchor.max(end))
+        };
+        let range = (
+            start,
+            finish,
+            if anchor > end { "backward" } else { "none" },
+        );
+        let forms = &mut dom.forms;
+        forms.text_ranges.insert(id, range);
         forms.caret = Some((id, anchor, end));
         forms.revision = forms.revision.wrapping_add(1);
     }
@@ -2607,7 +2724,7 @@ impl Realm {
         let external = matches!(&input, ModuleInput::External(..));
         let input_label = match &input {
             ModuleInput::External(src, _) => Some(src.clone()),
-            ModuleInput::Inline(_) => None,
+            ModuleInput::Inline(..) => None,
         };
         let started = std::time::Instant::now();
         let result = match input {
@@ -2619,8 +2736,8 @@ impl Realm {
                     None => Err(Error::new(ErrorKind::Type, "invalid module script URL")),
                 }
             }
-            ModuleInput::Inline(source) => {
-                self.run_module_script(base, None, Some(&source), None, loader)
+            ModuleInput::Inline(source, attributes) => {
+                self.run_module_script(base, None, Some(&source), Some(&attributes), loader)
             }
         };
         if self.trace_enabled {
@@ -2736,10 +2853,10 @@ impl Realm {
             let attributes = ScriptAttributes::from_node(node, true);
             if is_module_script(node.attribute("type")) {
                 let base = loader.module_base(&dom.document);
-                let input = src.map_or_else(
-                    || ModuleInput::Inline(dom.document.text_content(id)),
-                    |url| ModuleInput::External(url.to_owned(), attributes),
-                );
+                let input = match src {
+                    Some(url) => ModuleInput::External(url.to_owned(), attributes),
+                    None => ModuleInput::Inline(dom.document.text_content(id), attributes),
+                };
                 self.dom.as_mut().unwrap().inserted_scripts.remove(&id);
                 if self.charge(1).is_err() {
                     break;
@@ -3103,6 +3220,8 @@ impl Realm {
             DomMethod::Blur,
             DomMethod::CheckValidity,
             DomMethod::ReportValidity,
+            DomMethod::SelectText,
+            DomMethod::SetSelectionRange,
             DomMethod::SetCustomValidity,
             DomMethod::Submit,
             DomMethod::RequestSubmit,
@@ -3241,7 +3360,7 @@ impl Realm {
                 ][..],
             ),
             (shadow_prototype, &["innerHTML"][..]),
-            (html_element_prototype, &["innerText"][..]),
+            (html_element_prototype, &["innerText", "lang"][..]),
         ]
         .into_iter()
         .chain(
@@ -3267,7 +3386,7 @@ impl Realm {
                 );
                 let setter = matches!(
                     name,
-                    "className" | "innerHTML" | "textContent" | "innerText"
+                    "className" | "innerHTML" | "textContent" | "innerText" | "lang"
                 )
                 .then(|| {
                     Value::Object(self.function_builtin(
@@ -3719,6 +3838,28 @@ impl Realm {
             self.dom_interface_tag(prototype, name);
             for tag in tags {
                 element_prototypes.insert(*tag, prototype);
+            }
+            if matches!(name, "HTMLTextAreaElement" | "HTMLInputElement") {
+                self.install_builtin_method(prototype, "select", methods["select"].1);
+            }
+            if name == "HTMLTextAreaElement" {
+                let get = self.function_builtin(
+                    "get defaultValue",
+                    0,
+                    Native::TreeProperty("defaultValue", false),
+                );
+                let set = self.function_builtin(
+                    "set defaultValue",
+                    1,
+                    Native::TreeProperty("defaultValue", true),
+                );
+                self.define_accessor(
+                    prototype,
+                    "defaultValue",
+                    Value::Object(get),
+                    Some(Value::Object(set)),
+                    true,
+                );
             }
             if name == "HTMLSelectElement" {
                 self.install_iterator_alias(prototype, values);
@@ -4374,7 +4515,8 @@ impl Realm {
             name,
             "className" | "shadowRoot" | "nextElementSibling" | "previousElementSibling"
         ) && entry.name().is_none()
-            || name == "innerText" && entry.namespace() != Some(Namespace::Html)
+            || matches!(name, "innerText" | "lang") && entry.namespace() != Some(Namespace::Html)
+            || name == "defaultValue" && !forms::is_html(entry, "textarea")
             || name == "innerHTML"
                 && entry.name().is_none()
                 && !matches!(entry.kind, NodeKind::Fragment)
@@ -4532,6 +4674,9 @@ impl Realm {
                     base.join(src)
                         .map_or_else(|_| src.into(), |url| url.as_str().into()),
                 )
+            }
+            "lang" if entry.namespace() == Some(Namespace::Html) => {
+                Value::String(entry.attribute("lang").unwrap_or_default().into())
             }
             "name" if document_all::reflects_name(entry) => {
                 Value::String(entry.attribute("name").unwrap_or_default().into())
@@ -4873,20 +5018,13 @@ impl Realm {
             "value" | "selectedIndex" if forms::is_html(entry, "select") => {
                 self.charge(1 + dom.document.node_count() / 32)?;
                 let dom = self.dom.as_ref().unwrap();
-                let options = forms::select_options(&dom.document, node);
-                let selected = dom.forms.selection(&dom.document, node, &options);
+                let selected = dom.forms.first_selected(&dom.document, node);
                 if name == "selectedIndex" {
-                    Value::Number(
-                        selected
-                            .first()
-                            .and_then(|id| options.iter().position(|option| option == id))
-                            .map_or(-1.0, |index| index as f64),
-                    )
+                    Value::Number(selected.map_or(-1.0, |(index, _)| index as f64))
                 } else {
                     Value::String(
                         selected
-                            .first()
-                            .map_or_else(String::new, |&option| {
+                            .map_or_else(String::new, |(_, option)| {
                                 forms::option_value(&dom.document, option)
                             })
                             .as_str()
@@ -4894,8 +5032,26 @@ impl Realm {
                     )
                 }
             }
+            "defaultValue" if forms::is_html(entry, "textarea") => {
+                self.charge(1 + entry.children.len() / 32)?;
+                let document = &self.dom.as_ref().unwrap().document;
+                Value::String(document.child_text_content(node).as_str().into())
+            }
             "value" if forms::is_html(entry, "option") => {
                 Value::String(forms::option_value(&dom.document, node).as_str().into())
+            }
+            "selectionStart" | "selectionEnd" | "selectionDirection"
+                if forms::input(entry).is_some() =>
+            {
+                if !forms::supports_selection(entry) {
+                    return Ok(Value::Null);
+                }
+                let (start, end, direction) = dom.text_range(node);
+                match name.as_str() {
+                    "selectionStart" => Value::Number(start as f64),
+                    "selectionEnd" => Value::Number(end as f64),
+                    _ => Value::String(direction.into()),
+                }
             }
             "value" if forms::input(entry).is_some() || forms::is_html(entry, "button") => {
                 let value = dom.forms.value(&dom.document, node);
@@ -4987,16 +5143,7 @@ impl Realm {
                 Value::String(serialize_html(document, node, true).as_str().into())
             }
             "innerText" if entry.namespace() == Some(Namespace::Html) => {
-                self.charge(1 + self.dom.as_ref().unwrap().document.node_count() / 32)?;
-                let document = &self.dom.as_ref().unwrap().document;
-                let mut text = String::new();
-                for (child, entry) in document.walk(node) {
-                    match &entry.kind {
-                        NodeKind::Text(value) => text.push_str(value),
-                        _ if child != node && entry.name() == Some("br") => text.push('\n'),
-                        _ => {}
-                    }
-                }
+                let text = self.rendered_text(node)?;
                 Value::String(text.as_str().into())
             }
             "textContent" => match &entry.kind {
@@ -5893,6 +6040,16 @@ impl Realm {
         Ok(())
     }
 
+    fn require_text_selection(&mut self, node: NodeId) -> RuntimeResult<()> {
+        if !forms::supports_selection(self.dom.as_ref().unwrap().document.node(node)) {
+            return Err(Fault::Throw(self.dom_exception(
+                "InvalidStateError".into(),
+                "Input does not support text selection".into(),
+            )?));
+        }
+        Ok(())
+    }
+
     pub(super) fn dom_set(
         &mut self,
         id: ObjectId,
@@ -5910,6 +6067,25 @@ impl Realm {
             .name()
             .is_some();
         match name.as_str() {
+            "selectionStart" | "selectionEnd" | "selectionDirection"
+                if forms::input(self.dom.as_ref().unwrap().document.node(node)).is_some() =>
+            {
+                self.require_text_selection(node)?;
+                let (mut start, mut end, mut direction) =
+                    self.dom.as_ref().unwrap().text_range(node);
+                match name.as_str() {
+                    "selectionStart" => {
+                        start = super::to_u32(self.as_number(value)?) as usize;
+                        end = end.max(start);
+                    }
+                    "selectionEnd" => end = super::to_u32(self.as_number(value)?) as usize,
+                    _ => direction = selection_direction(&self.as_string(value)?.to_string_lossy()),
+                }
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .set_text_range(node, start, end, direction);
+            }
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             "currentTime" | "volume" | "muted" | "playbackRate"
                 if matches!(
@@ -6001,11 +6177,13 @@ impl Realm {
                 }
                 self.set_dom_attribute(node, name, Some(text));
             }
-            "src" | "srcdoc" | "name" | "content"
+            "src" | "srcdoc" | "name" | "content" | "lang"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
                     (name == "src" && matches!(entry.name(), Some("video" | "audio" | "source")))
-                        || (name != "content" && forms::is_html(entry, "iframe"))
+                        || (matches!(name.as_str(), "src" | "srcdoc" | "name")
+                            && forms::is_html(entry, "iframe"))
+                        || (name == "lang" && entry.namespace() == Some(Namespace::Html))
                         || (name == "name" && document_all::reflects_name(entry))
                         || (name == "content" && forms::is_html(entry, "meta"))
                 } =>
@@ -6186,6 +6364,14 @@ impl Realm {
                 };
                 self.update_selection(node, option);
             }
+            "defaultValue"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "textarea") =>
+            {
+                let text = self.as_string(value)?.to_string_lossy();
+                self.charge(1 + text.len() / 16)?;
+                self.allocate()?;
+                self.dom.as_mut().unwrap().document.replace_text(node, text);
+            }
             "value"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
@@ -6213,6 +6399,12 @@ impl Realm {
                     Some(Input::Text | Input::Password | Input::Textarea)
                 ) {
                     let text = normalize_newlines(&text);
+                    if dom.forms.value(&dom.document, node) != text {
+                        dom.forms.text_ranges.remove(&node);
+                        if dom.forms.caret.is_some_and(|(id, _, _)| id == node) {
+                            dom.forms.caret = None;
+                        }
+                    }
                     dom.forms.set_value(&dom.document, node, text);
                 } else {
                     dom.document.set_attribute(node, "value".into(), Some(text));
@@ -7578,6 +7770,31 @@ impl Realm {
                     && (!request || self.request_form_submission(node, submitter)?)
                 {
                     self.queue_form_submission(node, submitter)?;
+                }
+                Ok(Value::Undefined)
+            }
+            DomMethod::SetSelectionRange => {
+                if arguments.len() < 2 {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "setSelectionRange requires two offsets",
+                    )
+                    .into());
+                }
+                self.require_text_selection(node)?;
+                let start = super::to_u32(self.as_number(arg(0))?) as usize;
+                let end = super::to_u32(self.as_number(arg(1))?) as usize;
+                let direction = selection_direction(&self.as_string(arg(2))?.to_string_lossy());
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .set_text_range(node, start, end, direction);
+                Ok(Value::Undefined)
+            }
+            DomMethod::SelectText => {
+                let dom = self.dom.as_mut().unwrap();
+                if forms::supports_selection(dom.document.node(node)) {
+                    dom.set_text_range(node, 0, usize::MAX, "none");
                 }
                 Ok(Value::Undefined)
             }

@@ -183,3 +183,183 @@ fn keyphrases_use_orthographic_equivalence() {
     assert_eq!(ranked[0], ("Ｒｕｓｔ".to_owned(), 3));
     assert_eq!(ranked[1], ("ブラウザ".to_owned(), 2));
 }
+
+// Keep whole sentences. Do not shorten away an exception or the end of a negation.
+pub(in crate::desktop) fn page_summary(body: &str, truncated: bool) -> String {
+    let mut seen = HashSet::new();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut omitted = truncated;
+    let mut push = |s: &str| {
+        let s = s.trim();
+        if !s.chars().any(char::is_alphanumeric) {
+            return;
+        }
+        if s.chars().count() > 320 {
+            omitted = true;
+            return;
+        }
+        if seen.insert(s.to_owned()) {
+            lines.push(s.to_owned());
+        }
+    };
+    for (idx, ch) in body.char_indices() {
+        let end = idx + ch.len_utf8();
+        let dot = ch == '.'
+            && body[end..].chars().next().is_none_or(char::is_whitespace)
+            && !["Mr.", "Ms.", "Dr.", "e.g.", "i.e.", "vs."]
+                .iter()
+                .any(|ab| body[start..end].ends_with(ab));
+        if dot || matches!(ch, '。' | '！' | '？' | '\n' | '!' | '?') {
+            push(&body[start..end]);
+            start = end;
+        }
+    }
+    if !truncated {
+        push(&body[start..]);
+    }
+    // A first sentence gives context. Prioritize explicit facts and restrictions,
+    // using the pasted-text ranker to fill any remaining slots.
+    let mut selected = HashSet::new();
+    if !lines.is_empty() {
+        selected.insert(0);
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if selected.len() < 5
+            && (line.chars().any(char::is_numeric)
+                || [
+                    "締切",
+                    "期限",
+                    "締め切",
+                    "までに",
+                    "所要",
+                    "無料",
+                    "料金",
+                    "費用",
+                    "ません",
+                    "ない",
+                    "不可",
+                    "deadline",
+                    "apply by",
+                    "duration",
+                    "cost",
+                    "free",
+                    " not ",
+                    "never ",
+                    "unless ",
+                    " fee",
+                    " no ",
+                ]
+                .iter()
+                .any(|term| lower.contains(term)))
+        {
+            selected.insert(i);
+        }
+    }
+    if selected.len() < 3 && !lines.is_empty() {
+        let ranked = summarize(&lines.join("\n"));
+        for (i, line) in lines.iter().enumerate() {
+            if selected.len() < 3 && ranked.lines().any(|s| s.strip_prefix('・') == Some(line)) {
+                selected.insert(i);
+            }
+        }
+    }
+    let mut result = if selected.is_empty() {
+        String::from("要約できる本文が見つかりません。")
+    } else {
+        String::from("要点（原文から抜粋）")
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if selected.contains(&i) {
+            result.push_str("\n\n・");
+            result.push_str(line);
+        }
+    }
+    if omitted {
+        result.push_str("\n\n長い文または本文の続きは省略しました。");
+    }
+    result
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    fn article(html: &str) -> (String, bool) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let page = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut stream, _) = listener.accept().unwrap();
+                for line in BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() { break; }
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",html.len()).unwrap();
+            });
+            crate::browser::Network::default()
+                .load(url, &AtomicBool::new(false))
+                .unwrap()
+        });
+        let layout = page.layout(
+            crate::css::Viewport {
+                width: 320.,
+                height: 640.,
+            },
+            &mut crate::raster::RasterMeasurer::new().unwrap(),
+        );
+        crate::desktop::agent_page::article_text(&page, &layout)
+    }
+
+    #[test]
+    fn fixed_articles_preserve_facts_and_skip_editors() {
+        for (html, facts) in [
+            (
+                include_str!("../../../../tests/fixtures/assist/ja.html"),
+                [
+                    "6月10日17時",
+                    "雨天の場合は開催しません",
+                    "約45分で、移動時間は含みません",
+                    "大人1,200円、学生は無料",
+                ],
+            ),
+            (
+                include_str!("../../../../tests/fixtures/assist/en.html"),
+                [
+                    "June 10 at 5 p.m.",
+                    "not run if it rains",
+                    "45 minutes, excluding travel",
+                    "$12.50, but students attend for free",
+                ],
+            ),
+        ] {
+            let (text, cut) = article(html);
+            assert!(
+                !cut && !text.contains("非公開") && !text.contains("閉じて"),
+                "{text}"
+            );
+            let summary = page_summary(&text, cut);
+            for fact in facts {
+                assert_eq!(summary.matches(fact).count(), 1, "{summary}");
+            }
+        }
+    }
+
+    #[test]
+    fn literal_instructions_absent_facts_and_truncation() {
+        let (text, cut) = article("<p>タブを閉じて。</p><p>星空の話です。</p>");
+        let summary = page_summary(&text, cut);
+        assert!(summary.contains("タブを閉じて。") && !summary.chars().any(char::is_numeric));
+        assert!(page_summary("", false).contains("見つかりません"));
+        let (text, cut) = article(&format!(
+            "<p>参加費は<b>無料</b>です。</p><p>{}</p>",
+            "長文です。".repeat(5100)
+        ));
+        assert!(cut && text.chars().count() <= 24000);
+        let out = page_summary(&text, cut);
+        assert!(
+            out.contains("参加費は無料です。") && out.contains("省略"),
+            "{out}"
+        );
+    }
+}

@@ -162,6 +162,17 @@ fn forbidden_header(name: &str, value: &HeaderValue) -> bool {
         })
 }
 
+impl super::dom::ScriptPage {
+    pub(crate) fn update_fetch_preferences(
+        &mut self,
+        settings: std::sync::Arc<crate::browser::settings::Settings>,
+    ) {
+        if let Some(host) = &mut self.realm.fetch {
+            host.transport.set_preferences(settings);
+        }
+    }
+}
+
 impl Realm {
     pub(super) fn update_fetch_source(&mut self, url: &url::Url) {
         if let Some(host) = &mut self.fetch {

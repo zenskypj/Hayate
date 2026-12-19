@@ -1,10 +1,12 @@
-# Windows camera and microphone capture
+# Windows camera, microphone and display capture
 
 For the user-facing capture and calling guide, see [Media and WebRTC](webrtc.md) / [日本語](../docs-ja/webrtc.md). The local capture path below does not, on its own, establish a remote call.
 
 The installer includes a Media Foundation helper beside the browser EXE. No
 FFmpeg installation is required. On Windows N, install the official Media
 Feature Pack if the operating-system libraries are absent.
+
+The development build also uses the helper for display sharing. The browser asks for consent to share the primary monitor on each request. The helper scales the primary display to 320 × 240 with GDI, sends RGB frames at up to 8 fps and captures no system audio. The display module and stop control are independent of the camera and microphone.
 
 The browser obtains permission for the requesting document before starting a
 helper for each requested input. It selects the first enumerated device of that

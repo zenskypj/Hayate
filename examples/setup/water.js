@@ -38,8 +38,14 @@ function reduce(value) {
   }
 }
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-reduce(reduced.matches);
-reduced.onchange = e=>reduce(e.matches);
+const motionDisabled = builtin && !builtin.settings.modules.setup_motion;
+motion.disabled = !!motionDisabled;
+if (builtin && !builtin.settings.modules.setup_sound) {
+  audio.disabled = true;
+  audio.setAttribute('aria-pressed','false');
+}
+reduce(motionDisabled || reduced.matches);
+reduced.onchange = e=>reduce(motionDisabled || e.matches);
 motion.onclick = ()=>reduce(!root.classList.contains('still'));
 function playSound(id) {
   if (audio.getAttribute('aria-pressed') !== 'true') return;

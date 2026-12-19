@@ -10,13 +10,14 @@ use url::Url;
 mod setup;
 #[path = "store.rs"]
 mod store;
+pub(in crate::browser) use store::module_store;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     #[default]
     Appearance,
     Modules,
-    Tabs,
+    ModuleSettings,
     Privacy,
     Language,
     Search,
@@ -27,7 +28,7 @@ impl Section {
     const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Modules,
-        Self::Tabs,
+        Self::ModuleSettings,
         Self::Privacy,
         Self::Language,
         Self::Search,
@@ -45,13 +46,14 @@ impl Section {
             Self::Modules => (
                 "modules",
                 "モジュールストア",
-                "使いたい機能を選んで保存。すべて Hayate に同梱されています。すべての変更を反映するには再起動してください。",
+                "同梱機能を選んで使えます。",
                 include_str!("../../assets/material-symbols/extension.svg"),
             ),
-            Self::Tabs => (
+            // Keep the former tab preferences URL for existing bookmarks.
+            Self::ModuleSettings => (
                 "tabs",
-                "タブとブックマーク",
-                "タブやブックマークの表示場所と、バックグラウンドでの動作を設定します。",
+                "モジュール設定",
+                "オンにした機能ごとに、表示や動作を調整できます。",
                 include_str!("../../assets/material-symbols/tab.svg"),
             ),
             Self::Privacy => (
@@ -75,7 +77,7 @@ impl Section {
             Self::Browser => (
                 "browser",
                 "ブラウザー機能",
-                "AI サイドバー、拡張機能、保存した設定を管理します。",
+                "リンクの開き方、セットアップ、設定の初期化を管理します。",
                 include_str!("../../assets/material-symbols/extension.svg"),
             ),
         }
@@ -90,7 +92,6 @@ pub(in crate::browser) struct SettingsView {
     section: Section,
     search: String,
     confirm_reset: bool,
-    module_detail: Option<String>,
     pub(in crate::browser) setup: bool,
     pub(in crate::browser) setup_finished: bool,
     pub(in crate::browser) feedback: Option<&'static str>,
@@ -102,14 +103,6 @@ impl SettingsView {
     pub(in crate::browser) fn from_url(url: &Url) -> Self {
         let mut view = Self {
             section: Section::default(),
-            // Internal scripts run during parsing, before Page installs location.
-            module_detail: url
-                .fragment()
-                .and_then(|fragment| fragment.strip_prefix("about-"))
-                .filter(|id| {
-                    id.len() <= 64 && id.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
-                })
-                .map(str::to_owned),
             search: String::new(),
             confirm_reset: false,
             setup: false,
@@ -123,7 +116,7 @@ impl SettingsView {
                 "section" => {
                     if let Some(section) = Section::ALL
                         .into_iter()
-                        .find(|section| section.key() == value)
+                        .find(|section| *section != Section::Modules && section.key() == value)
                     {
                         view.section = section;
                     }
@@ -140,7 +133,6 @@ impl SettingsView {
     pub(in crate::browser) fn for_privacy() -> Self {
         Self {
             section: Section::Privacy,
-            module_detail: None,
             search: String::new(),
             confirm_reset: false,
             setup: false,
@@ -183,6 +175,17 @@ impl SettingsView {
         let searching = !self.search.is_empty();
         for section in Section::ALL {
             let (key, label, _, icon) = section.details();
+            if section == Section::Modules {
+                let _ = write!(
+                    nav,
+                    r#"<a class="store-link" href="hayate:modules">{}<span>{label}</span>{}</a>"#,
+                    decorative_symbol(icon),
+                    decorative_symbol(include_str!(
+                        "../../assets/material-symbols/chevron_right.svg"
+                    ))
+                );
+                continue;
+            }
             let selected = if section == self.section && !searching {
                 r#" aria-current="page""#
             } else {
@@ -203,21 +206,19 @@ impl SettingsView {
         } else {
             (label, description.to_owned())
         };
-        let showcase = !searching && self.section == Section::Modules;
-        let groups = groups(
-            self.draft.as_ref().unwrap_or(settings),
-            self.draft_search_url.as_deref(),
-            searching,
-            showcase,
-        );
         let terms = self
             .search
             .split_whitespace()
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
+        let current = self.draft.as_ref().unwrap_or(settings);
+        let groups = groups(current, self.draft_search_url.as_deref(), &terms);
         let mut cards = String::new();
         let mut editable = false;
         for group in groups.iter().filter(|group| {
+            if group.section == Section::ModuleSettings && !group.enabled(current) {
+                return false;
+            }
             if !searching {
                 return group.section == self.section;
             }
@@ -233,12 +234,17 @@ impl SettingsView {
             terms.iter().all(|term| haystack.contains(term))
         }) {
             editable |= group.body.contains("<select ") || group.body.contains("<input ");
-            if showcase {
-                cards.push_str(&group.body);
-                continue;
-            }
+
             let mut marker = String::new();
-            if searching {
+            if group.section == Section::Modules {
+                marker = r#"<a class="category-link" href="hayate:modules">モジュールストアを開く　›</a>"#.into();
+            } else if group.section == Section::ModuleSettings && !searching {
+                let _ = write!(
+                    marker,
+                    r#"<a class="category-link" href="hayate:modules#about-{}">ストアで見る　›</a>"#,
+                    group.id
+                );
+            } else if searching {
                 let _ = write!(
                     marker,
                     r#"<a class="category-link" href="hayate:settings?section={}">{}</a>"#,
@@ -255,6 +261,37 @@ impl SettingsView {
                 description = group.description,
                 body = group.body,
             );
+        }
+        if !searching && self.section == Section::ModuleSettings {
+            let mut other = String::new();
+            for (name, label, on) in current.modules.entries() {
+                if !on || groups.iter().any(|group| group.id == name) {
+                    continue;
+                }
+                let label = label.split('（').next().unwrap_or(label);
+                let href = match name {
+                    "module_search" | "module_home_search" => {
+                        "hayate:settings?section=search".to_owned()
+                    }
+                    "module_zoom" => {
+                        "hayate:settings?section=appearance#setting-group-zoom".to_owned()
+                    }
+                    _ => format!("hayate:modules#about-{name}"),
+                };
+                let _ = write!(
+                    other,
+                    r#"<a class="module-result" href="{href}">{label}　›</a>"#
+                );
+            }
+            if !other.is_empty() {
+                let _ = write!(
+                    cards,
+                    r#"<section class="setting-card"><h3>その他の有効なモジュール</h3><p class="description">機能を選ぶと、設定またはストアの詳細を開きます。</p><div class="active-modules">{other}</div></section>"#
+                );
+            }
+            if cards.is_empty() {
+                cards.push_str(r#"<section class="setting-card"><h3>設定できるモジュールがありません</h3><p class="description">ストアで使いたい機能をオンにしてください。</p><a class="action" href="hayate:modules">モジュールストアを開く</a></section>"#);
+            }
         }
         if cards.is_empty() {
             cards.push_str(r#"<section class="setting-card"><h3>一致する設定がありません</h3><p class="description">別の言葉で検索するか、カテゴリから設定を選んでください。</p><a class="action" href="hayate:settings">外観を表示</a></section>"#);
@@ -274,39 +311,20 @@ impl SettingsView {
 <a class="action reset" href="hayate:settings?section=browser&amp;reset=1&amp;confirmed=1">設定を初期化する</a>
 </section>"#.into();
         } else if editable {
-            discard_prompt = format!(
-                r#"<dialog id="settings-discard" aria-labelledby="settings-discard-title">
-<h2 id="settings-discard-title">変更を破棄しますか？</h2>
-<p>この画面で変更した設定はまだ保存されていません。</p>
-<div class="reset-actions"><button type="button" id="settings-stay">編集を続ける</button>
-<a class="action" id="settings-leave" href="hayate:settings">破棄して移動</a></div>
-</dialog><script>{}</script>"#,
-                include_str!("settings-navigation.js")
-            );
+            discard_prompt = settings_navigation();
             cards = format!(
                 r#"<form id="settings-edit" class="setting-form" action="hayate:settings" method="get"{draft_marker}>
 <input type="hidden" name="section" value="{}">
 <input type="hidden" name="q" value="{query}">
 <input type="hidden" name="save" value="1">
-{cards}<div class="form-actions"><button type="submit">変更を保存</button>{}</div></form>"#,
+<p id="save-status" class="feedback" role="alert" hidden></p>
+{cards}<div class="form-actions">{}</div></form>"#,
                 self.section.key(),
                 std::mem::take(&mut feedback)
             );
         }
         let icon = decorative_symbol(include_str!("../../assets/material-symbols/search.svg"));
         let stylesheet = include_str!("settings.css");
-        let store_css = if showcase {
-            let _ = write!(
-                discard_prompt,
-                "<script>({})({},{})</script>",
-                include_str!("store.js"),
-                serde_json::to_string(&store::sets()).unwrap(),
-                serde_json::to_string(&self.module_detail).unwrap()
-            );
-            include_str!("store.css")
-        } else {
-            ""
-        };
         let ui_font = settings.ui_font.css(false);
         if cards.contains("id=\"ui_font\"") {
             let local = serde_json::to_string(crate::fonts::installed_names()).unwrap();
@@ -324,7 +342,6 @@ impl SettingsView {
 <style>
 html {{ --ui-font:{ui_font}; {colors} }}
 {stylesheet}
-{store_css}
 </style></head><body class="{body_class}">
 <header class="settings-header">
   <div class="header-inner">
@@ -348,6 +365,31 @@ html {{ --ui-font:{ui_font}; {colors} }}
 </div>{discard_prompt}</body></html>"#
         )
     }
+}
+
+impl crate::browser::Page {
+    pub(in crate::browser) fn update_settings_style(&mut self, settings: &Settings) {
+        let style = format!(
+            "--ui-font:{}; {}",
+            settings.ui_font.css(false),
+            appearance_colors(settings.theme, settings.appearance_style)
+        );
+        let _ = self.scripts().evaluate(&format!(
+            "document.documentElement.setAttribute('style',{}); document.body.classList.toggle('night',{});",
+            serde_json::to_string(&style).unwrap(), settings.theme == Theme::Dark));
+    }
+}
+
+fn settings_navigation() -> String {
+    format!(
+        r#"<dialog id="settings-discard" aria-labelledby="settings-discard-title">
+<h2 id="settings-discard-title">変更を破棄しますか？</h2>
+<p>この画面で変更した設定はまだ保存されていません。</p>
+<div class="reset-actions"><button type="button" id="settings-stay">編集を続ける</button>
+<a class="action" id="settings-leave" href="hayate:settings">破棄して移動</a></div>
+</dialog><script>{}</script>"#,
+        include_str!("settings-navigation.js")
+    )
 }
 
 fn appearance_colors(theme: Theme, style: AppearanceStyle) -> String {
@@ -398,6 +440,20 @@ struct Group {
     body: String,
 }
 
+impl Group {
+    // Filter only in the preferences view. Setup needs every control so that
+    // switching presets can enable a module partway through the wizard.
+    fn enabled(&self, settings: &Settings) -> bool {
+        match self.id {
+            "ai_sidebar" => settings.ai_sidebar,
+            id => settings
+                .modules
+                .entries()
+                .any(|(name, _, on)| name == id && on),
+        }
+    }
+}
+
 fn choices(
     options: impl IntoIterator<Item = (impl std::fmt::Display, impl std::fmt::Display, bool)>,
 ) -> String {
@@ -440,12 +496,71 @@ fn input(name: &str, label: &str, value: &str, placeholder: &str, limit: u16) ->
     )
 }
 
-fn groups(
-    settings: &Settings,
-    draft_search_url: Option<&str>,
-    searching: bool,
-    showcase: bool,
-) -> Vec<Group> {
+use crate::browser::settings::SinglePageLinks;
+fn links_field(settings: &Settings) -> String {
+    select(
+        "single_page_links",
+        "単一ページでのリンク先",
+        &choices([
+            (
+                "current",
+                "現在のページで開く",
+                settings.single_page_links == SinglePageLinks::Current,
+            ),
+            (
+                "window",
+                "別ウィンドウで開く",
+                settings.single_page_links == SinglePageLinks::Window,
+            ),
+            (
+                "block",
+                "開かない",
+                settings.single_page_links == SinglePageLinks::Block,
+            ),
+        ]),
+    )
+}
+
+fn discard_field(settings: &Settings) -> String {
+    select(
+        "discard_after_minutes",
+        "背景タブを休止するまで",
+        &choices(
+            [
+                (0, "無効"),
+                (5, "5 分"),
+                (15, "15 分"),
+                (30, "30 分"),
+                (60, "60 分"),
+            ]
+            .map(|(minutes, label)| (minutes, label, settings.discard_after_minutes == minutes)),
+        ),
+    )
+}
+
+fn prewarm_field(settings: &Settings) -> String {
+    select(
+        "prewarm_tabs",
+        "新規タブ用プロセスの事前起動",
+        &choices([
+            ("0", "無効", !settings.prewarm_tabs),
+            ("1", "有効", settings.prewarm_tabs),
+        ]),
+    )
+}
+
+fn acceleration_field(settings: &Settings) -> String {
+    select(
+        "video_acceleration",
+        "動画のハードウェアアクセラレーション",
+        &choices([
+            ("1", "有効", settings.video_acceleration),
+            ("0", "無効", !settings.video_acceleration),
+        ]),
+    )
+}
+
+fn groups(settings: &Settings, draft_search_url: Option<&str>, terms: &[String]) -> Vec<Group> {
     use Section::*;
     let source = settings.ui_font.key();
     let font = select(
@@ -508,28 +623,7 @@ fn groups(
                 .map(|step| (step, format!("{step}%"), step == settings.zoom)),
         ),
     );
-    use crate::browser::settings::SinglePageLinks;
-    let links = select(
-        "single_page_links",
-        "単一ページでのリンク先",
-        &choices([
-            (
-                "current",
-                "現在のページで開く",
-                settings.single_page_links == SinglePageLinks::Current,
-            ),
-            (
-                "window",
-                "別ウィンドウで開く",
-                settings.single_page_links == SinglePageLinks::Window,
-            ),
-            (
-                "block",
-                "開かない",
-                settings.single_page_links == SinglePageLinks::Block,
-            ),
-        ]),
-    );
+    let links = links_field(settings);
     let tabs = select(
         "tab_bar_position",
         "タブバーの位置",
@@ -577,41 +671,14 @@ fn groups(
             ("36", "長め", settings.bookmark_label_width == 36),
         ]),
     );
-    let discard = select(
-        "discard_after_minutes",
-        "背景タブを休止するまで",
-        &choices(
-            [
-                (0, "無効"),
-                (5, "5 分"),
-                (15, "15 分"),
-                (30, "30 分"),
-                (60, "60 分"),
-            ]
-            .map(|(minutes, label)| (minutes, label, settings.discard_after_minutes == minutes)),
-        ),
-    );
+    let discard = discard_field(settings);
     let limit = select(
         "tab_limit",
         "タブ数の上限",
         &choices([12, 32, 64, 128, 256].map(|limit| (limit, limit, settings.tab_limit == limit))),
     );
-    let prewarm = select(
-        "prewarm_tabs",
-        "新規タブ用プロセスの事前起動",
-        &choices([
-            ("0", "無効", !settings.prewarm_tabs),
-            ("1", "有効", settings.prewarm_tabs),
-        ]),
-    );
-    let acceleration = select(
-        "video_acceleration",
-        "動画のハードウェアアクセラレーション",
-        &choices([
-            ("1", "有効", settings.video_acceleration),
-            ("0", "無効", !settings.video_acceleration),
-        ]),
-    );
+    let prewarm = prewarm_field(settings);
+    let acceleration = acceleration_field(settings);
     let https = select(
         "https_only",
         "暗号化された接続を使う（HTTPS）",
@@ -722,7 +789,7 @@ fn groups(
             ),
         ]),
     );
-    let ai = format!("{ai}{send_key}{character}");
+    let ai = format!("{ai}{send_key}");
     let guide_mode = select(
         "setup_character",
         "セットアップ",
@@ -749,85 +816,36 @@ fn groups(
     );
 
     let mut module_fields = String::new();
-    if searching || showcase {
-        let mut entries = settings.modules.entries().collect::<Vec<_>>();
-        entries.sort_by_key(|e| match e.0 {
-            "module_tabs" => 0,
-            "module_workspaces" => 1,
-            "module_preload" => 2,
-            _ => 3,
-        });
-        for (name, label, enabled) in entries {
-            let label = if showcase {
-                label.split('（').next().unwrap_or(label)
-            } else {
-                label
-            };
-            let field = select(
-                name,
-                label,
-                &choices([("1", "オン", enabled), ("0", "オフ", !enabled)]),
-            );
-            if showcase {
-                module_fields.push_str(&store::card(name, &field));
-            } else {
-                module_fields.push_str(&field);
+    if !terms.is_empty() {
+        for (name, label, _) in settings.modules.entries() {
+            let text = label.to_lowercase();
+            if !terms.iter().all(|term| text.contains(term)) {
+                continue;
             }
+            let _ = write!(
+                module_fields,
+                r#"<a class="module-result" href="hayate:modules#about-{name}">{label}</a> "#
+            );
         }
-    }
-    let bar = select(
-        "bookmarks_bar",
-        "ブックマークバー",
-        &choices(
-            BookmarksBar::OPTIONS
-                .map(|(mode, key, label)| (key, label, mode == settings.bookmarks_bar)),
-        ),
-    );
-    let assist_mode = select(
-        "ai_sidebar",
-        "アシスタント",
-        &choices([
-            ("0", "オフ", !settings.ai_sidebar),
-            ("2", "端末内", settings.ai_sidebar && settings.local_assist),
-            (
-                "1",
-                "AI 接続",
-                settings.ai_sidebar && !settings.local_assist,
-            ),
-        ]),
-    );
-    if showcase {
-        for (name, field) in [
-            ("bookmarks_bar", &bar),
-            ("prewarm_tabs", &prewarm),
-            ("discard_after_minutes", &discard),
-            ("video_acceleration", &acceleration),
-            ("ai_sidebar", &assist_mode),
-        ] {
-            module_fields.push_str(&store::card(name, field));
-        }
-        module_fields = store::page(module_fields, &links);
     }
     vec![
-        Group { section: Modules, id: "modules", title: "Truly Simple.", description: "タブバーをオフにすると単一ページになります。", keywords: "モジュール 最小 標準", body: module_fields },
+        Group { section: Modules, id: "modules", title: "モジュール", description: "機能ごとの詳細とシステム要件を確認できます。", keywords: "モジュール 最小 標準", body: module_fields },
         Group { section: Appearance, id: "theme", title: "カラーテーマ", description: "ツールバー、タブ、設定ページの配色を切り替えます。", keywords: "ライト ダーク 従来 旧テーマ classic 明るい 暗い コントラスト theme dark light", body: format!("{theme}{style}") },
         Group { section: Appearance, id: "ui-font", title: "ブラウザーの文字", description: "タブ、メニュー、設定画面などに使うフォントです。ウェブサイトの書体は変更しません。", keywords: "フォント ゴシック 書体 日本語 OS Google Fonts", body: format!(r#"{font}<div id="font-picker">{family}<div id="font-options"></div><p class="note" id="font-note"></p></div><p class="font-preview" id="font-preview">表示サンプル　あいうえお 漢字 Aa 123</p>"#) },
         Group { section: Appearance, id: "address", title: "アドレスバーの表示", description: "通常時の URL 欄に表示する範囲を選びます。入力時は URL 全体が表示されます。", keywords: "URL ホスト名 アドレスバー フル表示", body: address },
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
-        Group { section: Tabs, id: "new-links", title: "新規タブを指定したリンク", description: "タブがオンなら新規タブで開きます。オフのときだけ次の設定を使います。別ウィンドウを選ぶ場合は「追加ウィンドウ」もオンにしてください。", keywords: "target _blank href", body: links },
-        Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
-        Group { section: Tabs, id: "tab-width", title: "タブの幅", description: "横置きと縦置きの幅を個別に設定できます。横置きのタブは、空きが少ないときに縮みます。", keywords: "横幅 縦タブ サイズ tab width", body: format!("{horizontal_width}{vertical_width}") },
-        Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("{bookmark_bar}{bookmark_density}{bookmark_width}") },
-        Group { section: Tabs, id: "memory", title: "タブの休止と上限", description: "タブの休止でメモリを節約します。入力中、音声再生中、通信中、フォーム送信で開いたタブは休止しません。", keywords: "メモリ 背景タブを休止するまで タブ数の上限 新規タブ 事前起動 discard memory prewarm", body: format!("{discard}{limit}{prewarm}") },
+        Group { section: Browser, id: "new-links", title: "新規タブを指定したリンク", description: "タブがオンなら新規タブで開きます。オフのときだけ次の設定を使います。別ウィンドウを選ぶ場合は「追加ウィンドウ」もオンにしてください。", keywords: "target _blank href", body: links },
+        Group { section: ModuleSettings, id: "module_tabs", title: "タブバーと複数タブ", description: "上に横並び、左または右に縦並びで表示します。横置きと縦置きの幅は別々に調整できます。", keywords: "タブの幅 横幅 縦タブ サイズ vertical tab width メモリ 休止 事前起動 discard memory prewarm", body: format!("{tabs}{horizontal_width}{vertical_width}{limit}{discard}{prewarm}") },
+        Group { section: ModuleSettings, id: "module_bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("{bookmark_bar}{bookmark_density}{bookmark_width}") },
         Group { section: Privacy, id: "secure", title: "安全な接続と埋め込み", description: "通信を暗号化する設定と、外部 SNS の投稿をページに表示する設定です。", keywords: "https http ssl 暗号化 外部SNS social embeds がいぶ", body: format!("{https}{embeds}") },
         Group { section: Privacy, id: "data", title: "閲覧データ", description: "履歴、Cookie、キャッシュなどから消去する項目を選びます。", keywords: "削除 消去 履歴 Cookie キャッシュ データ ストレージ clear", body: r#"<a class="action" href="hayate:settings?clear_data=1">閲覧データを消去…</a>"#.into() },
         Group { section: Language, id: "locale", title: "言語と端末情報", description: "空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", keywords: "タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", body: format!("{language}{zone}{platform}") },
         Group { section: Search, id: "engine", title: "既定の検索エンジン", description: "ブラウザーの検索に使うサービスを選びます。", keywords: "DuckDuckGo Google Bing HeSearch POST GET カスタム 検索 URL search engine", body: format!(r#"{engine}{method}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。例は入力欄に表示しています。空欄で保存すると DuckDuckGo に戻ります。</p>"#) },
-        Group { section: Browser, id: "playback", title: "動画再生", description: "対応する GPU で動画をデコードします。利用できない場合は CPU で再生します。変更後は動画のページを再読み込みしてください。", keywords: "ハードウェアアクセラレーション GPU 動画 再生支援 VA-API DXVA video hardware acceleration", body: acceleration },
+        Group { section: ModuleSettings, id: "module_video", title: "動画再生", description: "対応する GPU で動画をデコードします。利用できない場合は CPU で再生します。再生中の動画は現在の位置から再開します。", keywords: "ハードウェアアクセラレーション GPU 動画 再生支援 VA-API DXVA video hardware acceleration", body: acceleration },
         Group { section: Browser, id: "setup", title: "セットアップ", description: "保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", keywords: "初回 ウィザード onboarding setup", body: format!(r#"{guide_mode}<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#) },
-        Group { section: Browser, id: "ai", title: "アシスタント", description: "簡易アシストは端末内で指示を解析。AI 接続は不要です。", keywords: "AI chatgpt sidebar サイドパネル ローカル アバター キャラ オフライン", body: ai },
-        Group { section: Browser, id: "persona",title:"キャラクター",description:"",keywords:"キャラ アバター 名前",body:format!("{avatar}{nickname}") },
-        Group { section: Browser, id: "extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
+        Group { section: ModuleSettings, id: "ai_sidebar", title: "アシスタント", description: "簡易アシストは端末内で指示を解析。AI 接続は不要です。", keywords: "AI chatgpt sidebar サイドパネル ローカル アバター キャラ オフライン", body: ai },
+        Group { section: ModuleSettings, id: "module_character",title:"案内キャラクター",description:"キャラクターの見た目や名前、サイドバーでの表示を選びます。",keywords:"キャラ アバター 名前",body:format!("{character}{avatar}{nickname}") },
+        Group { section: ModuleSettings, id: "module_extensions", title: "拡張機能", description: "インストール済みの拡張機能を管理します。", keywords: "アドオン プラグイン extensions addons", body: r#"<a class="action" href="hayate:extensions">拡張機能を管理</a>"#.into() },
         Group { section: Browser, id: "reset", title: "設定の初期化", description: "このブラウザーの設定を既定値に戻します。", keywords: "リセット 初期化 既定値 設定 復元 reset", body: r#"<a class="action" href="hayate:settings?section=browser&amp;confirm_reset=1">設定を初期化…</a>"#.into() },
     ]
 }
@@ -838,6 +856,101 @@ mod tests {
 
     use super::*;
     use crate::{browser::Network, js::Value};
+
+    #[test]
+    fn module_preferences_follow_enabled_features() {
+        let view = SettingsView::from_url(&Url::parse("hayate:settings?section=tabs").unwrap());
+        let mut settings = Settings::default();
+        settings.apply_module_preset("minimal");
+        let empty = view.html(&settings);
+        assert!(empty.contains("設定できるモジュールがありません"));
+        assert!(!empty.contains("id=\"tab_bar_position\""));
+        settings.modules.tabs = true;
+        settings.tab_bar_position = TabBarPosition::Left;
+        let html = view.html(&settings);
+        assert!(html.contains("<h2>モジュール設定</h2>"));
+        assert!(html.contains("value=\"left\" selected"));
+        assert!(html.contains("hayate:modules#about-module_tabs"));
+        assert!(!html.contains("id=\"video_acceleration\""));
+        settings.modules.video = true;
+        assert!(view.html(&settings).contains("id=\"video_acceleration\""));
+    }
+
+    #[test]
+    fn auto_save_preserves_other_fields_and_restores_sets() {
+        const CHILD: &str = "HAYATE_TEST_AUTO_SAVE";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = tempfile::tempdir().unwrap();
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","browser::internal::settings::tests::auto_save_preserves_other_fields_and_restores_sets"])
+                .env(CHILD,"1").env_remove("KAZE_PRIVATE").env_remove("KAZE_PROFILE")
+                .env("XDG_DATA_HOME",profile.path()).env("LOCALAPPDATA",profile.path())
+                .status().unwrap().success());
+            return;
+        }
+        let network = Network::default().with_interactive_loading();
+        let mut page = network
+            .load(
+                Url::parse("hayate:settings?section=modules").unwrap(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let mut settings = Settings::load();
+        settings.zoom = 125;
+        settings.try_save().unwrap();
+        let original = settings.module_selection();
+        let choose = |page: &mut crate::browser::Page, id: &str, value: &str| {
+            let select = page.document().element_by_id(id).unwrap();
+            let option = crate::html::forms::select_options(page.document(), select)
+                .into_iter()
+                .find(|node| page.document().node(*node).attribute("value") == Some(value))
+                .unwrap();
+            page.scripts().choose_option(select, option).unwrap();
+            assert!(page.settings_changed());
+            page.autosave_settings();
+            assert!(!page.settings_changed(), "{:?}", page.scripts().errors());
+        };
+        let mut prefs = network
+            .load(
+                Url::parse("hayate:settings?section=tabs").unwrap(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        choose(&mut prefs, "tab_bar_position", "left");
+        assert_eq!(Settings::load().tab_bar_position, TabBarPosition::Left);
+        choose(&mut page, "sets", "minimal");
+        assert!(!Settings::load().modules.video);
+        network.sync_preferences(Some(&mut prefs), &std::sync::Arc::new(Settings::load()));
+        assert!(prefs.document().element_by_id("tab_bar_position").is_none());
+        choose(&mut page, "sets", "previous");
+        assert_eq!(Settings::load().module_selection(), original);
+        network.sync_preferences(Some(&mut prefs), &std::sync::Arc::new(Settings::load()));
+        assert!(prefs.document().element_by_id("tab_bar_position").is_some());
+        assert_eq!(Settings::load().tab_bar_position, TabBarPosition::Left);
+        choose(
+            &mut page,
+            "module_video",
+            if settings.modules.video { "0" } else { "1" },
+        );
+        assert_ne!(Settings::load().modules.video, settings.modules.video);
+        assert_eq!(Settings::load().zoom, 125);
+        assert!(Settings::save_edit("horizontal_tab_width=2").is_err());
+        assert!(Settings::save_edit("reset=1").is_err());
+
+        // Keep the process-wide media preference isolated in this child.
+        let mut site = crate::browser::Page::internal(
+            Url::parse("https://example.org/").unwrap(),
+            "<style>html {background:white} @media (prefers-color-scheme: dark) { html {background:black} }</style><body>Test</body>".into(),
+        );
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let mut background = |theme| {
+            settings.theme = theme;
+            network.sync_preferences(Some(&mut site), &std::sync::Arc::new(settings.clone()));
+            site.layout(crate::css::Viewport::default(), &mut measure)
+                .background
+        };
+        assert_ne!(background(Theme::Light), background(Theme::Dark));
+    }
 
     #[test]
     fn setup_previews_each_step_then_saves_on_completion() {
@@ -1036,12 +1149,11 @@ mod tests {
 
 #[test]
 fn module_store_is_reachable_without_optional_modules() {
-    let url = Url::parse("hayate:settings?section=modules").unwrap();
-    let view = SettingsView::from_url(&url);
     let mut settings = Settings::default();
     settings.apply_query("preset=minimal");
-    let html = view.html(&settings);
+    let html = module_store(&settings, None);
     assert!(html.contains("モジュールストア") && html.contains("value=\"standard\""));
+    assert!(html.contains("value=\"previous\""));
     for (field, _, _) in settings.modules.entries() {
         assert_eq!(html.matches(&format!("name=\"{field}\"")).count(), 1);
     }

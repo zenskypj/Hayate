@@ -4,7 +4,7 @@ use super::settings::{AppearanceStyle, Settings, Theme};
 
 mod settings;
 use crate::extensions::registry::{Entry, Registry};
-pub(super) use settings::SettingsView;
+pub(super) use settings::{SettingsView, module_store};
 use std::{fmt::Write, path::Path};
 use url::Url;
 

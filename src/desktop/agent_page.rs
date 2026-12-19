@@ -31,6 +31,9 @@ pub(super) enum Operation {
     },
     Capture,
     Article,
+    LocalSummary {
+        document: u64,
+    },
     Translate,
     ApplyTranslation {
         token: u64,
@@ -312,7 +315,7 @@ pub(super) fn outline(page: &Page, layout: &LayoutPage, top: f64) -> String {
 }
 
 // Use rendered text across the document, without scrolling or exposing form values.
-pub(super) fn article_text(page: &Page, layout: &LayoutPage) -> String {
+pub(super) fn article_text(page: &Page, layout: &LayoutPage) -> (String, bool) {
     let doc = page.document();
     let mut text = String::new();
     let mut remaining: usize = 24_000;
@@ -342,8 +345,30 @@ pub(super) fn article_text(page: &Page, layout: &LayoutPage) -> String {
         {
             continue;
         }
+        // Inline emphasis and links can split a single fact across text nodes.
+        let block = forms::ancestors(doc, id).find(|&id| {
+            matches!(
+                doc.node(id).name(),
+                Some(
+                    "p" | "div"
+                        | "article"
+                        | "section"
+                        | "li"
+                        | "td"
+                        | "th"
+                        | "blockquote"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "body"
+                )
+            )
+        });
         if !text.is_empty() && remaining > 0 {
-            if previous != Some(id) {
+            if previous != block {
                 text.push('\n');
                 remaining -= 1;
             } else if paint.search_space_before {
@@ -351,18 +376,17 @@ pub(super) fn article_text(page: &Page, layout: &LayoutPage) -> String {
                 remaining -= 1;
             }
         }
-        previous = Some(id);
+        previous = block;
         let part = bounded(&paint.text, remaining + 1);
         let len = part.chars().count();
         if len > remaining {
             text.push_str(&bounded(&part, remaining));
-            text.push_str("\n[本文はここまで。続きは省略されています]");
-            break;
+            return (text, true);
         }
         remaining -= len;
         text.push_str(&part);
     }
-    text
+    (text, false)
 }
 
 pub(super) fn observe(

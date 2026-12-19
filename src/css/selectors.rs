@@ -789,16 +789,31 @@ impl Selector {
         }
         if rightmost == 1 {
             let matches = |id| {
-                document.node(id).name().is_some()
-                    && self.compounds[0]
-                        .iter()
-                        .all(|simple| simple.matches(document, id, forms))
+                self.compounds[0]
+                    .iter()
+                    .all(|simple| simple.matches(document, id, forms))
             };
-            match self.combinators[0] {
-                Combinator::Descendant => return ancestors(document, node).any(matches),
-                Combinator::Child => return document.node(node).parent.is_some_and(matches),
-                _ => {}
-            }
+            let matches_element = |id| document.node(id).name().is_some() && matches(id);
+            // With only one compound left, walk candidates directly and stop
+            // at the first match without building the backtracking worklist.
+            return match self.combinators[0] {
+                Combinator::Descendant => ancestors(document, node).any(matches_element),
+                Combinator::Child => document.node(node).parent.is_some_and(matches_element),
+                combinator @ (Combinator::NextSibling | Combinator::LaterSibling) => {
+                    let mut siblings = document
+                        .sibling_slices(node)
+                        .0
+                        .iter()
+                        .rev()
+                        .copied()
+                        .filter(|&id| document.node(id).name().is_some());
+                    if matches!(combinator, Combinator::NextSibling) {
+                        siblings.next().is_some_and(matches)
+                    } else {
+                        siblings.any(matches)
+                    }
+                }
+            };
         }
         let mut pending = vec![(self.compounds.len() - 1, node)];
         let mut seen = HashSet::new();
@@ -854,6 +869,38 @@ impl Selector {
         leading: Combinator,
         forms: Option<&FormState>,
     ) -> bool {
+        if self.compounds.len() == 1 {
+            let matches = |id| {
+                self.compounds[0]
+                    .iter()
+                    .all(|simple| simple.matches(document, id, forms))
+            };
+            match leading {
+                Combinator::Child => {
+                    return document
+                        .node(anchor)
+                        .children
+                        .iter()
+                        .copied()
+                        .any(|id| document.node(id).name().is_some() && matches(id));
+                }
+                Combinator::NextSibling | Combinator::LaterSibling => {
+                    let mut siblings = document
+                        .sibling_slices(anchor)
+                        .1
+                        .iter()
+                        .copied()
+                        .filter(|&id| document.node(id).name().is_some());
+                    return if matches!(leading, Combinator::NextSibling) {
+                        siblings.next().is_some_and(matches)
+                    } else {
+                        siblings.rev().any(matches)
+                    };
+                }
+                Combinator::Descendant => {}
+            }
+        }
+
         fn related(
             document: &Document,
             node: NodeId,

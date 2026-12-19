@@ -49,6 +49,7 @@ pub(super) enum Object {
         capture: u64,
         kind: Kind,
         live: bool,
+        display: bool,
     },
     Recorder {
         audio: ObjectId,
@@ -207,6 +208,20 @@ impl ScriptPage {
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn media_control(&mut self, node: NodeId, name: &str, value: f64) {
         self.run_permission_job(|realm| realm.change_media(node, name, value));
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn release_file_video(&mut self, node: NodeId) {
+        self.file_video_playing(node, false);
+        self.abort_file_video(node);
+        self.clear_media_tracks(node);
+        if self.realm.media_capture.file_owner == Some(node) {
+            self.realm.media_capture.file_owner = None;
+            let doc = &mut self.realm.dom.as_mut().unwrap().document;
+            doc.canvas_images.remove(&node);
+            doc.media_mut(node).ready = false;
+            doc.revision = doc.revision.wrapping_add(1);
+        }
     }
 
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -388,6 +403,7 @@ impl Realm {
         &mut self,
         capture: u64,
         request: CaptureRequest,
+        display: bool,
     ) -> RuntimeResult<Value> {
         let mut tracks = Vec::new();
         for kind in request.kinds() {
@@ -395,10 +411,12 @@ impl Realm {
                 capture,
                 kind,
                 live: true,
+                display,
             })))?;
             self.objects[id.0].prototype = self.media_capture.track;
             self.media_capture.captures.insert((capture, kind), id);
             let (kind_name, local_label) = match kind {
+                Kind::Camera if display => ("video", "Screen"),
                 Kind::Camera => ("video", "Camera"),
                 _ => ("audio", "Microphone"),
             };
@@ -474,6 +492,7 @@ impl Realm {
                 audio: kind == Kind::Microphone,
                 video: kind == Kind::Camera,
             },
+            false,
         )?;
         let track = self.media_capture.captures[&(owner, kind)];
         Ok(Some((Value::Object(track), stream)))
@@ -705,7 +724,8 @@ impl Realm {
                 self.end_capture_track(id, true)?;
                 Ok(Value::Undefined)
             }
-            (Method::TrackSettings, Object::Track { kind, .. }) => {
+            (Method::TrackSettings, Object::Track { kind, display, .. }) => {
+                let display = *display;
                 let values = if *kind == Kind::Camera {
                     [
                         ("width", VIDEO_WIDTH),
@@ -722,6 +742,13 @@ impl Realm {
                     .as_slice()
                 };
                 let settings = self.object(ObjectKind::Ordinary)?;
+                if display {
+                    self.set_property(
+                        settings,
+                        "displaySurface".into(),
+                        Value::String("monitor".into()),
+                    )?;
+                }
                 for (name, value) in values {
                     self.set_property(settings, (*name).into(), Value::Number(f64::from(*value)))?;
                 }
@@ -983,6 +1010,7 @@ impl Realm {
             capture,
             kind,
             live,
+            display,
         } = object.as_mut()
         else {
             return Ok(());
@@ -991,6 +1019,14 @@ impl Realm {
             return Ok(());
         }
         let (capture, kind) = (*capture, *kind);
+        if *display && let Some(stream) = self.media_capture.streams.get(&capture) {
+            let doc = &mut self.dom.as_mut().unwrap().document;
+            for (&node, source) in &self.media_capture.preview {
+                if source == stream && doc.canvas_images.remove(&node).is_some() {
+                    doc.revision = doc.revision.wrapping_add(1);
+                }
+            }
+        }
         self.media_capture.captures.remove(&(capture, kind));
         if !self
             .media_capture

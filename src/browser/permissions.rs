@@ -1,5 +1,8 @@
 //! Origin-scoped permission decisions and the page-to-browser request protocol.
 
+pub(crate) static DISPLAY_REQUIREMENTS: std::sync::OnceLock<std::result::Result<(), String>> =
+    std::sync::OnceLock::new();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Kind {
     Notifications,
@@ -8,9 +11,11 @@ pub(crate) enum Kind {
     Microphone,
     ClipboardRead,
     ClipboardWrite,
+    Display,
 }
 
 impl Kind {
+    // Display grants are one-shot and never appear in the stored permissions.
     pub(crate) const ALL: [Self; 6] = [
         Self::Notifications,
         Self::Location,
@@ -24,6 +29,7 @@ impl Kind {
         match self {
             Self::Notifications => "notifications",
             Self::Location => "geolocation",
+            Self::Display => "display-capture",
             Self::Camera => "camera",
             Self::Microphone => "microphone",
             Self::ClipboardRead => "clipboard-read",
@@ -33,7 +39,9 @@ impl Kind {
 
     pub(crate) fn supported(self) -> bool {
         match self {
-            Self::Camera | Self::Microphone => cfg!(any(target_os = "linux", windows)),
+            Self::Display | Self::Camera | Self::Microphone => {
+                cfg!(any(target_os = "linux", windows))
+            }
             Self::Location => cfg!(target_os = "linux"),
             _ => true,
         }
@@ -87,6 +95,7 @@ pub(crate) enum Operation {
     ClipboardRead,
     ClipboardWrite(String),
     Capture(CaptureRequest),
+    Display,
     StopCapture { track: u64, kind: Kind },
 }
 
@@ -98,6 +107,7 @@ impl Operation {
             Self::Locate { .. } => Kind::Location,
             Self::ClipboardRead => Kind::ClipboardRead,
             Self::ClipboardWrite(_) => Kind::ClipboardWrite,
+            Self::Display => Kind::Display,
             Self::Capture(request) => {
                 if request.video {
                     Kind::Camera
@@ -162,6 +172,7 @@ pub(crate) enum Result {
     Unavailable,
     Timeout,
     Captured { track: u64, request: CaptureRequest },
+    Display { track: u64 },
     DeviceNotFound,
     DeviceBusy,
 }
@@ -169,12 +180,12 @@ pub(crate) enum Result {
 /// Determine which top-document operations the response disallows.
 pub(crate) fn blocked_by_policy(headers: &ureq::http::HeaderMap, url: &url::Url) -> Vec<Kind> {
     let Some(origin) = secure_origin(url) else {
-        return Kind::ALL.to_vec();
+        return Kind::ALL.into_iter().chain([Kind::Display]).collect();
     };
     let mut blocked = Vec::new();
     for value in headers.get_all("permissions-policy") {
         let Ok(value) = value.to_str() else {
-            return Kind::ALL.to_vec();
+            return Kind::ALL.into_iter().chain([Kind::Display]).collect();
         };
         for directive in value.split(',') {
             let Some((name, allow)) = directive.split_once('=') else {
@@ -182,7 +193,8 @@ pub(crate) fn blocked_by_policy(headers: &ureq::http::HeaderMap, url: &url::Url)
             };
             let Some(kind) = Kind::ALL
                 .into_iter()
-                .find(|kind| kind.name() == name.trim())
+                .chain([Kind::Display])
+                .find(|kind| kind.name().eq_ignore_ascii_case(name.trim()))
             else {
                 continue;
             };
@@ -206,4 +218,16 @@ pub(crate) fn blocked_by_policy(headers: &ureq::http::HeaderMap, url: &url::Url)
         }
     }
     blocked
+}
+
+#[test]
+fn display_policy_is_separate_from_camera_and_saved_decisions() {
+    let url = url::Url::parse("https://example.org").unwrap();
+    let mut headers = ureq::http::HeaderMap::new();
+    headers.insert(
+        "permissions-policy",
+        "camera=(self), display-capture=()".parse().unwrap(),
+    );
+    assert_eq!(blocked_by_policy(&headers, &url), vec![Kind::Display]);
+    assert!(!Kind::ALL.contains(&Kind::Display));
 }

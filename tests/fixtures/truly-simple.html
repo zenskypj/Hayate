@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>観察会の予約</title>
+<style>
+body{margin:0} article{display:flex;gap:8px} img{width:64px;height:64px}
+p{min-width:0;margin:0} [hidden]{display:none}
+</style>
+<article><img alt="星空" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="><p>星空観察会の予約受付を開始しました。日程を選んでお申し込みください。</p></article>
+<button id="toggle" aria-expanded="false">日程</button>
+<section id="menu" hidden><button id="filter">空席のみ</button><div id="full">満席</div><div>受付中</div></section>
+<label>参加者<input id="person" value="guest"></label>
+<button id="submit">確認</button><span role="alert" id="error" hidden>氏名を入力してください</span>
+<script>
+const byId = id => document.getElementById(id);
+byId('toggle').onclick = () => {
+  byId('menu').hidden = !byId('menu').hidden;
+  byId('toggle').setAttribute('aria-expanded', String(!byId('menu').hidden));
+};
+byId('filter').onclick = () => { byId('full').hidden = true; };
+byId('submit').onclick = () => {
+  const person = byId('person');
+  byId('error').hidden = person.value !== 'guest';
+  if (!byId('error').hidden) { person.focus(); person.select(); }
+};
+</script>

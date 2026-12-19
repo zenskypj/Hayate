@@ -402,6 +402,7 @@ pub struct Resources {
     pub images: HashMap<NodeId, Arc<RasterImage>>,
     pub(crate) failed_images: HashMap<NodeId, Instant>,
     pub(crate) backgrounds: HashMap<NodeId, Arc<RasterImage>>,
+    pub(crate) svg_uses: crate::browser::svg_use::SvgUses,
     /// Rasterised inline SVG, kept across layout passes.
     pub(crate) svg: std::sync::Arc<std::sync::Mutex<crate::layout::SvgImages>>,
 }

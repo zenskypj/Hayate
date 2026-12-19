@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -22,7 +24,7 @@ struct Rule {
 
 #[derive(Clone, Default)]
 pub(crate) struct ScriptAttributes {
-    pub nonce: Option<String>,
+    pub nonce: Option<Arc<str>>,
     pub integrity: Option<String>,
     pub runtime_created: bool,
 }
@@ -30,7 +32,7 @@ pub(crate) struct ScriptAttributes {
 impl ScriptAttributes {
     pub fn from_node(node: &crate::html::Node, runtime_created: bool) -> Self {
         Self {
-            nonce: node.attribute("nonce").map(str::to_owned),
+            nonce: node.attribute("nonce").map(Arc::from),
             integrity: node.attribute("integrity").map(str::to_owned),
             runtime_created,
         }

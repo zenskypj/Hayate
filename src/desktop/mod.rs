@@ -1129,7 +1129,7 @@ struct State {
     next_drag_layout: Instant,
     frame_period: u64,
     last_frame_poll: Option<Instant>,
-    find_widgets: find_ui::Widgets,
+    find_widgets: Option<find_ui::Widgets>,
     find_open: bool,
     find_query: String,
     downloads: download_ui::Downloads,
@@ -1840,6 +1840,21 @@ impl State {
             self.open_settings();
             return;
         }
+        if self.menu_widgets.popover.is_null() {
+            unsafe {
+                self.menu_widgets.build(self.callbacks);
+            }
+            self.menu_widgets.configure(self.modules);
+            if let Some(index) = self.current() {
+                let zoom = self.tabs[index].zoom;
+                unsafe {
+                    gtk_button_set_label(
+                        self.menu_widgets.zoom_reset,
+                        ctext(&format!("{zoom}%")).as_ptr(),
+                    );
+                }
+            }
+        }
         if !self.menu_widgets.close_if_open() {
             self.dismiss_popovers();
             self.menu_widgets
@@ -1968,7 +1983,11 @@ impl State {
         match &action {
             Action::Back | Action::Forward if !self.modules.navigation => return,
             Action::Reload | Action::ReloadUncached if !self.modules.reload => return,
-            Action::InstallExtension(..) if !self.modules.extensions => return,
+            Action::InstallExtension(..)
+                if !self.modules.extensions || !self.modules.extension_store =>
+            {
+                return;
+            }
             _ => {}
         }
         let Some(index) = self.current() else { return };
@@ -2114,14 +2133,14 @@ impl State {
                 g_object_unref(header.cast());
                 gtk_notebook_set_current_page(destination.notebook, 0);
             }
-            if let Some(query) = find {
+            if let Some(query) = find
+                && destination.modules.find
+            {
+                let entry = destination.ensure_find().entry;
                 destination.find_open = true;
                 destination.find_query = query;
                 unsafe {
-                    gtk_entry_set_text(
-                        destination.find_widgets.entry,
-                        ctext(&destination.find_query).as_ptr(),
-                    );
+                    gtk_entry_set_text(entry, ctext(&destination.find_query).as_ptr());
                 }
                 destination.shown_tab = Some(destination.next_tab);
             }
@@ -2208,6 +2227,12 @@ impl State {
             .prewarm_tabs
             .then(|| Instant::now() + Duration::from_millis(250));
         let (commands, views) = engine.open(zoom)?;
+        let _ = commands.send(Command::DisplayRequirements(site_ui::display_requirements(
+            self.window,
+        )));
+        let _ = commands.send(Command::Diagnostics(
+            self.modules.diagnostics && !is_private(),
+        ));
         if self.modules.preload && !is_private() {
             let _ = commands.send(Command::Preload(true));
         }
@@ -2319,15 +2344,27 @@ impl State {
         }
     }
 
+    fn ensure_find(&mut self) -> &find_ui::Widgets {
+        self.find_widgets.get_or_insert_with(|| unsafe {
+            let widgets = find_ui::Widgets::new();
+            gtk_box_pack_start(self.layout, widgets.bar, 0, 0, 0);
+            gtk_box_reorder_child(self.layout, self.content, -1);
+            widgets.connect(self.callbacks);
+            gtk_widget_show_all(widgets.bar);
+            widgets
+        })
+    }
+
     fn open_find(&mut self) {
-        if !(self.modules.find) {
+        if !self.modules.find {
             return;
         }
         self.find_open = true;
+        let widgets = self.ensure_find();
         unsafe {
-            gtk_widget_set_visible(self.find_widgets.bar, 1);
-            gtk_widget_grab_focus(self.find_widgets.entry);
-            gtk_editable_select_region(self.find_widgets.entry, 0, -1);
+            gtk_widget_set_visible(widgets.bar, 1);
+            gtk_widget_grab_focus(widgets.entry);
+            gtk_editable_select_region(widgets.entry, 0, -1);
         }
         self.step_find(find::Direction::Current);
     }
@@ -2341,15 +2378,21 @@ impl State {
                 .send(Command::Find(String::new(), find::Direction::Current));
             unsafe { gtk_widget_queue_draw(tab.canvas) };
         }
-        self.find_widgets.update(None);
+        let Some(widgets) = &mut self.find_widgets else {
+            return;
+        };
+        widgets.update(None);
         unsafe {
-            gtk_widget_set_visible(self.find_widgets.bar, 0);
+            gtk_widget_set_visible(widgets.bar, 0);
             gtk_widget_grab_focus(self.address);
         }
     }
 
     fn find_changed(&mut self) {
-        self.find_query = unsafe { read_c_string(gtk_entry_get_text(self.find_widgets.entry)) };
+        let Some(widgets) = &self.find_widgets else {
+            return;
+        };
+        self.find_query = unsafe { read_c_string(gtk_entry_get_text(widgets.entry)) };
         self.step_find(find::Direction::Current);
     }
 
@@ -2440,6 +2483,9 @@ impl State {
     }
 
     fn fit_downloads_button(&self) {
+        if self.downloads.button.is_null() {
+            return;
+        }
         let width = unsafe { gtk_widget_get_allocated_width(self.window) };
         let threshold = if self.show_tabs() { 540 } else { 850 };
         let visible = (self.modules.downloads
@@ -2644,6 +2690,13 @@ impl State {
                         break;
                     }
                 };
+                // Check the store on the next UI tick after an internal settings edit.
+                // Other windows continue using the low-frequency profile watcher.
+                if !view.settings_changed
+                    && (view.url.starts_with("hayate:settings") || view.url.starts_with("hayate:modules"))
+                {
+                    self.next_settings_check = Instant::now();
+                }
                 if let Some(ready) = view.discard_ready.take() {
                     let request = tab.discard_pending.take().filter(|request| {
                         request.version == view.version && view.version == tab.version
@@ -3095,19 +3148,20 @@ impl State {
             let tab = &self.tabs[i];
             tab.input.flush(tab);
         }
-        if let Some(panel) = self.agent.get() {
-            if panel.enabled_for_poll() {
-                self.agent.poll(&mut self.tabs, active);
-                self.poll_agent_browser();
-            } else if !self.tabs.iter().any(|tab| tab.translated) {
-                self.sync_sidebar(&Settings::load());
-            } else {
-                self.agent.poll(&mut self.tabs, active);
-            }
+        if self
+            .agent
+            .get()
+            .is_some_and(|panel| panel.enabled_for_poll())
+        {
+            self.agent.poll(&mut self.tabs, active);
+            self.poll_agent_browser();
         }
         if self.modules.downloads || self.downloads.active() {
             self.downloads
                 .poll(self.window, &self.library, self.callbacks);
+            if !self.modules.downloads && !self.downloads.active() {
+                self.downloads.release();
+            }
         }
         self.fit_downloads_button();
         self.fit_tab_titles();
@@ -3186,6 +3240,7 @@ impl State {
             }
         }
         let Some(index) = self.current() else { return };
+        self.sync_original_button(index);
         let tab = &self.tabs[index];
         self.library_widgets
             .set_bar_visible(self.modules.bookmarks && self.bookmarks_bar.visible(tab.home));
@@ -3204,8 +3259,10 @@ impl State {
             }
             self.step_find(find::Direction::Current);
         }
-        self.find_widgets
-            .update((self.find_open && tab.find.query == self.find_query).then_some(&tab.find));
+        if let Some(widgets) = &mut self.find_widgets {
+            widgets
+                .update((self.find_open && tab.find.query == self.find_query).then_some(&tab.find));
+        }
         let page = self.current_library_page();
         if self.modules.bookmarks {
             self.library_widgets.update_star(page.as_ref());
@@ -3257,7 +3314,7 @@ impl State {
                 }
                 self.shown_tab = Some(tab.id);
             }
-            if self.shown_zoom != tab.zoom {
+            if !self.menu_widgets.zoom_reset.is_null() && self.shown_zoom != tab.zoom {
                 gtk_button_set_label(
                     self.menu_widgets.zoom_reset,
                     ctext(&format!("{}%", tab.zoom)).as_ptr(),
@@ -3451,9 +3508,20 @@ impl State {
         }
         self.settings_stamp = stamp;
         let mut settings = Settings::load();
+        self.choose_single_page(&mut settings);
         if self.modules.extensions != settings.modules.extensions {
             self.spare_engine.take();
             self.next_spare = self.prewarm_tabs.then(Instant::now);
+        }
+        for tab in &self.tabs {
+            let _ = tab.commands.send(Command::SettingsChanged);
+        }
+        if self.modules.diagnostics != settings.modules.diagnostics {
+            for tab in &self.tabs {
+                let _ = tab.commands.send(Command::Diagnostics(
+                    settings.modules.diagnostics && !is_private(),
+                ));
+            }
         }
         if self.modules.preload != settings.modules.preload {
             for tab in &self.tabs {
@@ -3469,6 +3537,7 @@ impl State {
             self.close_library_manager();
         }
         self.modules = settings.modules;
+        crate::diagnostics::set_module_enabled(self.modules.diagnostics);
         self.single_page_links = settings.single_page_links;
         settings.prewarm_tabs &= self.modules.tabs;
         for tab in &mut self.tabs {
@@ -3515,6 +3584,9 @@ impl State {
     }
 
     fn mouse_history(&mut self, event: *const GdkEvent) -> c_int {
+        if !self.modules.gestures || !self.modules.navigation {
+            return 0;
+        }
         let mut button = 0;
         if unsafe { gdk_event_get_button(event, &mut button) } == 0 {
             return 0;
@@ -3621,7 +3693,7 @@ unsafe fn read_c_string(ptr: *const std::ffi::c_char) -> String {
 
 fn close_visible_panel(panel: *mut Widget) -> bool {
     unsafe {
-        if gtk_widget_get_visible(panel) == 0 {
+        if panel.is_null() || gtk_widget_get_visible(panel) == 0 {
             return false;
         }
         gtk_widget_set_visible(panel, 0);
@@ -3836,7 +3908,9 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
             let compact = !state.modules.extensions
                 || (state.modules.menu && width < if state.show_tabs() { 620 } else { 900 });
             let extensions = &state.extension_widgets;
-            if (gtk_widget_get_visible(extensions.button) != 0) == compact {
+            if !extensions.button.is_null()
+                && (gtk_widget_get_visible(extensions.button) != 0) == compact
+            {
                 extensions.popdown();
                 gtk_widget_set_visible(extensions.button, (!compact).into());
                 gtk_popover_set_relative_to(
@@ -4499,7 +4573,10 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0xff0d | 0xff8d, false, false)
                 if shift
                     && state.find_open
-                    && unsafe { gtk_widget_has_focus(state.find_widgets.entry) } != 0 =>
+                    && state
+                        .find_widgets
+                        .as_ref()
+                        .is_some_and(|w| unsafe { gtk_widget_has_focus(w.entry) != 0 }) =>
             {
                 state.step_find(find::Direction::Previous);
             }
@@ -4976,6 +5053,7 @@ unsafe fn make_window(
     size: (c_int, c_int),
 ) -> OpenWindow {
     let mut settings = Settings::load();
+    crate::diagnostics::set_module_enabled(settings.modules.diagnostics);
     settings.prewarm_tabs &= settings.modules.tabs;
     let settings_path = Settings::path();
     unsafe {
@@ -5035,11 +5113,17 @@ unsafe fn make_window(
         style_class(capture_button, c"hayate-tool-button");
         style_class(capture_button, c"hayate-capture-active");
         gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
+        let display_button=gtk_button_new_with_label(c"画面共有を停止".as_ptr());
+        style_class(display_button,c"hayate-tool-button");
+        style_class(display_button,c"hayate-capture-active");
+        gtk_widget_set_no_show_all(display_button,1);
+        gtk_box_pack_start(toolbar,display_button,0,0,0);
         let site_permissions = site_ui::Widgets::new(
             site_box,
             connection_button,
             profile_directory().as_deref(),
             capture_button,
+            display_button,
         );
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
         let site_data_heading = gtk_label_new(c"サイトデータ".as_ptr());
@@ -5055,11 +5139,10 @@ unsafe fn make_window(
         let address_slot = gtk_box_new(BOX_HORIZONTAL, 0);
         gtk_box_pack_start(address_slot, omnibox, 1, 1, 0);
         gtk_box_pack_start(toolbar, address_slot, 1, 1, 0);
-        let find_widgets = find_ui::Widgets::new();
         let tools = gtk_box_new(BOX_HORIZONTAL, 2);
         gtk_box_pack_start(toolbar, tools, 0, 0, 0);
-        let extension_widgets = extension_ui::Widgets::new(tools);
-        let downloads = download_ui::Downloads::new(tools);
+        let extension_widgets = Default::default();
+        let downloads = Default::default();
         let password_button = Icon::Lock.button(c"パスワードマネージャー");
         style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(tools, password_button, 0, 0, 0);
@@ -5090,8 +5173,6 @@ unsafe fn make_window(
             gtk_window_set_titlebar(window, titlebar);
         }
         gtk_box_pack_start(layout, toolbar, 0, 0, 0);
-        gtk_box_pack_start(layout, library_widgets.bar(), 0, 0, 0);
-        gtk_box_pack_start(layout, find_widgets.bar, 0, 0, 0);
         gtk_box_pack_start(content, surface, 1, 1, 0);
         tab_bar.set_position(settings.tab_bar_position);
         gtk_box_pack_start(layout, content, 1, 1, 0);
@@ -5177,7 +5258,7 @@ unsafe fn make_window(
             next_drag_layout: Instant::now(),
             frame_period: 16_667,
             last_frame_poll: None,
-            find_widgets,
+            find_widgets: None,
             find_open: false,
             find_query: String::new(),
             downloads,
@@ -5190,12 +5271,9 @@ unsafe fn make_window(
             let mut state = state.borrow_mut();
             state.callbacks = data;
             state.library_widgets.connect(data);
-            state.extension_widgets.connect(data);
             state.menu_widgets.connect(data);
             state.sync_sidebar(&settings);
 
-            state.find_widgets.connect(data);
-            state.downloads.connect(data);
             let state = &mut *state;
 
             state
@@ -5273,15 +5351,15 @@ unsafe fn make_window(
 }
 
 unsafe fn show_window(state: &RefCell<State>) {
-    let (window, find_bar, find_open) = {
-        let state = state.borrow();
-        (state.window, state.find_widgets.bar, state.find_open)
-    };
+    let window = state.borrow().window;
     unsafe {
         gtk_widget_show_all(window);
         state.borrow_mut().sync_modules();
         state.borrow().site_permissions.hide_capture_indicator();
-        gtk_widget_set_visible(find_bar, find_open.into());
+        let state = state.borrow();
+        if let Some(widgets) = &state.find_widgets {
+            gtk_widget_set_visible(widgets.bar, state.find_open.into());
+        }
     }
 }
 

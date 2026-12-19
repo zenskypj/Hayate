@@ -804,6 +804,30 @@ fn legacy_regular_expression_classes_match_javascript_syntax() {
 }
 
 #[test]
+fn unicode_surrogate_classes_preserve_utf16_match_positions() {
+    let value = Realm::default()
+        .evaluate(
+            r#"
+            const pattern = /[\uD800-\uDFFF]/gu;
+            const scalars = '🚀\u{F0000}\u{F07FF}';
+            const input = scalars + '\uD800x\uDFFF';
+            const first = pattern.exec(input);
+            const second = pattern.exec(input);
+            first.index === 6 && first[0] === '\uD800' &&
+            second.index === 8 && second[0] === '\uDFFF' && pattern.lastIndex === 9 &&
+            !/[\uD800-\uDFFF]/u.test(scalars) &&
+            /[^\uD800-\uDFFF]/u.test('\u{F0000}') &&
+            !/[^\uD800-\uDFFF]/u.test('\uD800') &&
+            /[\u{D800}-\u{DBFF}]/v.test('\uD800') &&
+            input.replace(pattern, '?') === scalars + '?x?' &&
+            input.split(pattern).join('|') === scalars + '|x|'
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, Value::Boolean(true));
+}
+
+#[test]
 fn nth_selectors_are_shared_by_dom_and_the_cascade() {
     let mut page = ScriptPage::parse(
         r#"<!doctype html><style>
@@ -4929,15 +4953,25 @@ fn dom_document_construction_and_related_apis_are_available() {
 
 #[test]
 fn form_control_values_normalize_newlines() {
-    let mut page = ScriptPage::parse("<textarea id=t></textarea>", Limits::default());
+    let mut page = ScriptPage::parse("<textarea id=t>initial</textarea>", Limits::default());
     let result = page
         .evaluate(
             r#"
         const textarea = document.getElementById("t");
+        const {get, set} = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "defaultValue");
+        if (get.call(textarea).replace(/\r\n?/g, "\n") !== "initial") throw "parsed default";
+        const nested = document.createElement("span");
+        nested.textContent = "not a direct text child";
+        textarea.append(nested);
+        if (textarea.defaultValue !== "initial" || textarea.value !== "initial") throw "child text";
+        set.call(textarea, "clean\r\nedit");
+        if (textarea.value !== "clean\nedit" || textarea.textContent !== "clean\r\nedit" ||
+            textarea.firstChild !== textarea.lastChild) throw "clean control";
         textarea.value = "a\r\nb\rc";
         if (textarea.value !== "a\nb\nc") throw "textarea value";
         textarea.defaultValue = "x\r\ny";
-        if (textarea.defaultValue !== "x\r\ny") throw "defaultValue";
+        if (textarea.defaultValue !== "x\r\ny" || textarea.textContent !== "x\r\ny" ||
+            textarea.value !== "a\nb\nc") throw "dirty control";
         textarea.value = "unset";
         if (textarea.defaultValue !== "x\r\ny") throw "value does not change defaultValue";
         true;
