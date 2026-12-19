@@ -385,3 +385,29 @@ a.countdown:hover { border-color:#ff8477 }
   .chains::before,.chains::after { height:18px }
   .seal .countdown { padding:.8rem }
 }
+
+/* Release measurements */
+#performance { padding-bottom:2rem }
+.metrics {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.2rem;
+  margin:2rem auto 1.35rem; text-align:left;
+}
+.metrics li {
+  padding:clamp(1.4rem,3.2vw,2.7rem); border-radius:20px; border:1px solid var(--rule);
+  background:radial-gradient(ellipse at 100% 0,#20345588,transparent 75%),#0d111a;
+}
+.metrics li+li { background:radial-gradient(ellipse at 100% 0,#18494488,transparent 75%),#0d1319 }
+.metrics h3 { margin:0; font-size:1.05rem }
+.metrics strong {
+  display:block; color:#b3d2ff; font-size:clamp(2.7rem,5vw,4.5rem);
+  line-height:1.2; margin:.8rem 0; letter-spacing:-.05em; font-weight:600;
+}
+.metrics li+li strong { color:#99efda }
+.metrics strong span { font-size:.48em; letter-spacing:0; margin-left:.18em }
+.metrics p { font-size:.96rem }
+#performance details { color:var(--muted); font-size:.88rem; max-width:48rem; margin:auto }
+#performance summary { cursor:pointer; color:var(--blue); padding:.55rem }
+#performance details p { text-align:left; margin-top:.6rem }
+@media(max-width:720px) {
+  .metrics { grid-template-columns:minmax(0,1fr); gap:.85rem }
+}

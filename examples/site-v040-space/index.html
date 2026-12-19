@@ -20,7 +20,7 @@
     <a class="brand" href="#"><img src="../../docs/assets/hayate-icon.png" alt="" width="40" height="40">Hayate Browser</a>
     <button type="button" id="menu" aria-controls="links" aria-expanded="false">メニュー ☰</button>
     <nav id="links" aria-label="サイト内リンク">
-      <a href="#simple">軽さのしくみ</a>
+      <a href="#performance">速さと軽さ</a>
       <a href="#today">機能一覧</a>
       <a href="#history">歩み</a>
       <a href="#guide">ガイド</a>
@@ -98,6 +98,30 @@
   </div>
 </div>
 <main>
+  <section class="wrap" id="performance" aria-labelledby="performance-title">
+    <p class="eyebrow">PERFORMANCE &nbsp; / &nbsp; v0.4.0</p>
+    <h2 id="performance-title">速さと軽さ</h2>
+    <ul class="metrics">
+      <li>
+        <h3>起動からページ表示まで</h3>
+        <strong>0.95<span>秒</span></strong>
+        <p>Hayate を起動し、4本のスクリプトを含むテストページが表示されるまでの時間です。</p>
+        <p>ローカル環境で3回測定した中央値です。</p>
+      </li>
+      <li>
+        <h3>10タブのメモリ使用量</h3>
+        <strong>40.9<span>％減</span></strong>
+        <p>日本語版 Wikipedia の記事を10件開いたときの、v0.3.0 との比較です。</p>
+        <p>タブの自動休止をオフにして各版1回測定しました。</p>
+      </li>
+    </ul>
+    <details>
+      <summary>測定環境と方法</summary>
+      <p>2026年12月19日、Linux x86-64、Core i3-12100、仮想画面 1250 × 850 で測定。各版の deb に含まれる本体とフォントを使い、新しいプロファイルで初回設定を完了した状態から開始しました。</p>
+      <p>表示時間は、プロセスの起動からスクリプトが順に実行されて画面の色が変わるまでを計測しました。ローカルサーバーは各スクリプトの応答を250ミリ秒ずつ遅らせています。</p>
+      <p>メモリは10タブで記事のタイトルを確認して30秒後から、本体と子プロセスの合計（PSS ＋ SwapPss）を1秒間隔で5回記録し、中央値を比較しました。結果は端末やページの内容、タブ数によって変わります。</p>
+    </details>
+  </section>
   <section class="wrap" id="simple">
     <p class="eyebrow">TRULY SIMPLE.</p>
     <h2>必要な機能を、<span>必要なときに。</span></h2>
