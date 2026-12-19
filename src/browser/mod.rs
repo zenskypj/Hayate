@@ -464,8 +464,15 @@ impl Page {
             && view.setup
             && view.draft.is_none()
             && settings.setup_complete;
+        if view.setup_finished && !url.query_pairs().any(|(k, v)| k == "save" && v == "1") {
+            view.feedback = Some("設定の「ブラウザー機能」からいつでもセットアップを開けます。");
+        }
         view.set_url(&mut url);
         Self::internal(url, view.html(&settings))
+    }
+
+    pub(crate) fn is_setup(&self) -> bool {
+        is_settings(&self.url) && self.document().element_by_id("onboarding").is_some()
     }
 
     pub(crate) fn settings_changed(&self) -> bool {
@@ -1334,11 +1341,9 @@ impl Network {
                 )));
             }
             let mut page = Page::settings(url, initiator.as_ref().is_some_and(is_settings));
-            // Internal documents skip the normal HTML asset pass. The setup
-            // portraits must be available even before the first input event.
-            if page.document().element_by_id("companions").is_some()
-                || page.document().element_by_id("setup-finished").is_some()
-            {
+            // The wizard embeds its artwork locally, including hidden flight layers.
+            if page.is_setup() {
+                page.set_viewport(self.viewport);
                 self.refresh_assets(&mut page, cancel);
             }
             return Ok(BrowseResult::Page(page));

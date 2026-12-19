@@ -1653,7 +1653,10 @@ impl Realm {
                 Interface::KeyboardEvent
             } else if matches!(name, "input" | "beforeinput") {
                 Interface::InputEvent
-            } else if matches!(name, "pointerdown" | "pointerup") {
+            } else if matches!(
+                name,
+                "pointerdown" | "pointerup" | "pointermove" | "pointerleave"
+            ) {
                 Interface::PointerEvent
             } else if matches!(name, "click" | "auxclick" | "mousedown" | "mouseup") {
                 Interface::MouseEvent
@@ -1673,6 +1676,7 @@ impl Realm {
                     | "keypress"
                     | "keyup"
                     | "pointerdown"
+                    | "pointermove"
                     | "pointerup"
                     | "mousedown"
                     | "mouseup"

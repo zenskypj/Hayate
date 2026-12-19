@@ -6,6 +6,9 @@ use crate::browser::settings::{
 use std::fmt::Write;
 use url::Url;
 
+#[path = "setup.rs"]
+mod setup;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     #[default]
@@ -152,12 +155,10 @@ impl SettingsView {
     }
 
     pub(in crate::browser) fn html(&self, settings: &Settings) -> String {
+        if self.setup {
+            return setup::html(self, settings);
+        }
         let colors = appearance_colors(settings.theme, settings.appearance_style);
-        let preview = if self.setup && !self.setup_finished {
-            setup_appearance_css()
-        } else {
-            String::new()
-        };
         let mut nav = String::new();
         let searching = !self.search.is_empty();
         for section in Section::ALL {
@@ -175,18 +176,7 @@ impl SettingsView {
         }
         let query = escape_markup(&self.search);
         let (_, label, description, _) = self.section.details();
-        let (heading, summary) = if self.setup_finished {
-            (
-                "セットアップ完了",
-                "設定からいつでもセットアップを開き直せます。".into(),
-            )
-        } else if self.setup {
-            (
-                "自分好みのブラウザにしよう",
-                "項目を変えるとプレビューが更新されます。完了するとブラウザーに適用されます。"
-                    .into(),
-            )
-        } else if self.confirm_reset {
+        let (heading, summary) = if self.confirm_reset {
             ("設定を初期化しますか？", "このプロファイルの配色、検索エンジン、タブなどの設定を既定値に戻します。ブックマークや閲覧履歴は保持します。".into())
         } else if searching {
             ("設定の検索結果", format!("「{query}」に一致する設定"))
@@ -205,9 +195,6 @@ impl SettingsView {
         let mut cards = String::new();
         let mut editable = false;
         for group in groups.iter().filter(|group| {
-            if self.setup {
-                return setup_step(group.id).is_some();
-            }
             if !searching {
                 return group.section == self.section;
             }
@@ -232,25 +219,9 @@ impl SettingsView {
                     group.section.details().1
                 );
             }
-            if self.setup && group.id == "ai" {
-                let _ = write!(
-                    cards,
-                    r#"<section data-setup-step="8" id="ai-intro"><p class="eyebrow">H A Y A T E　 A I</p>
-                <h3 id="assist-title">アシスタント</h3>
-                <div class="ai-example" id="assist-example">このページの要点を教えて　　↑</div>
-                {}<p class="note" id="assist-note"></p></section>"#,
-                    group.body
-                );
-                continue;
-            }
-            let step = if self.setup {
-                format!(r#" data-setup-step="{}""#, setup_step(group.id).unwrap())
-            } else {
-                String::new()
-            };
             let _ = write!(
                 cards,
-                r#"<section class="setting-card"{step} aria-labelledby="setting-group-{id}">{marker}
+                r#"<section class="setting-card" aria-labelledby="setting-group-{id}">{marker}
 <h3 id="setting-group-{id}">{title}</h3><p class="description">{description}</p>{body}</section>"#,
                 id = group.id,
                 title = group.title,
@@ -270,9 +241,7 @@ impl SettingsView {
             ""
         };
         let mut discard_prompt = String::new();
-        if self.setup_finished {
-            cards = r#"<div class="form-actions"><a class="action" href="hayate:home">始める</a><a class="action" href="hayate:settings">設定を開く</a></div>"#.into();
-        } else if self.confirm_reset {
+        if self.confirm_reset {
             cards = r#"<section class="setting-card reset-actions">
 <a class="action" href="hayate:settings?section=browser">キャンセル</a>
 <a class="action reset" href="hayate:settings?section=browser&amp;reset=1&amp;confirmed=1">設定を初期化する</a>
@@ -287,32 +256,12 @@ impl SettingsView {
 </dialog><script>{}</script>"#,
                 include_str!("settings-navigation.js")
             );
-            let guide = if self.setup {
-                setup_guide(settings)
-            } else {
-                String::new()
-            };
-            let setup_fields = if self.setup {
-                r#"<input type="hidden" name="setup" value="1"><input type="hidden" name="setup_done" value="1"><p id="setup-progress" role="status"></p>"#
-            } else {
-                ""
-            };
-            if self.setup {
-                cards = format!(
-                    r#"<div id="answer"><strong id="my-turn" aria-live="polite"></strong>{cards}</div>"#
-                );
-            }
-            let actions = if self.setup {
-                r#"<button type="button" id="setup-back" style="display:none">戻る</button><button type="button" id="setup-next" style="display:none">次へ</button><button type="submit" id="setup-save">設定を保存</button><a class="action" href="hayate:settings?setup=1&amp;setup_done=1">変更せずに終了</a>"#
-            } else {
-                r#"<button type="submit">変更を保存</button>"#
-            };
             cards = format!(
                 r#"<form id="settings-edit" class="setting-form" action="hayate:settings" method="get"{draft_marker}>
 <input type="hidden" name="section" value="{}">
 <input type="hidden" name="q" value="{query}">
 <input type="hidden" name="save" value="1">
-{setup_fields}{guide}{cards}<div class="form-actions">{actions}{}</div></form>"#,
+{cards}<div class="form-actions"><button type="submit">変更を保存</button>{}</div></form>"#,
                 self.section.key(),
                 std::mem::take(&mut feedback)
             );
@@ -326,38 +275,7 @@ impl SettingsView {
             let script = include_str!("font-picker.js");
             let _ = write!(cards, "<script>({script})({local},{google})</script>");
         }
-        if self.setup && !self.setup_finished {
-            let steps = include_str!("setup-navigation.js");
-            let search_urls = serde_json::to_string(
-                &SearchEngine::OPTIONS
-                    .iter()
-                    .map(|&(engine, name, _)| {
-                        let settings = Settings {
-                            search_engine: engine,
-                            ..Settings::default()
-                        };
-                        (name, settings.search_url("Hayate ブラウザー").to_string())
-                    })
-                    .collect::<std::collections::BTreeMap<_, _>>(),
-            )
-            .unwrap();
-            let preview = include_str!("setup-preview.html");
-            cards = format!(
-                r#"<div class="setup-content" id="journey" data-stage="0">{preview}{cards}</div><script>({steps})({search_urls})</script>"#
-            );
-        }
-        if self.setup_finished && !settings.setup_character {
-            cards = format!(r#"<div class="welcome"><h2>セットアップ完了</h2>{cards}</div>"#);
-        } else if self.setup_finished {
-            let face = guide_image(settings.assistant_avatar, 128);
-            let name = escape_markup(&settings.assistant_name);
-            cards = format!(
-                r#"<div id="setup-finished" class="welcome">{face}<h2>準備完了！</h2><p>{name}です。よろしくね！</p>{cards}</div>"#
-            );
-        }
-        let setup_class = if self.setup || self.setup_finished {
-            "setup"
-        } else if settings.theme == Theme::Dark {
+        let body_class = if settings.theme == Theme::Dark {
             "preferences night"
         } else {
             "preferences"
@@ -366,9 +284,8 @@ impl SettingsView {
             r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>設定</title>
 <style>
 html {{ --ui-font:{ui_font}; {colors} }}
-{preview}
 {stylesheet}
-</style></head><body class="{setup_class}">
+</style></head><body class="{body_class}">
 <header class="settings-header">
   <div class="header-inner">
     <h1>設定</h1>
@@ -430,71 +347,6 @@ fn appearance_colors(theme: Theme, style: AppearanceStyle) -> String {
          --field:{field}; --accent:{accent}; --on-accent:{on_accent}; --link:{link}; \
          --selected:{selected}; --hover:{hover};"
     )
-}
-
-fn setup_appearance_css() -> String {
-    let mut css = String::new();
-    for (theme_key, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
-        for (style_key, style) in [
-            ("modern", AppearanceStyle::Modern),
-            ("classic", AppearanceStyle::Classic),
-        ] {
-            let colors = appearance_colors(theme, style);
-            let _ = writeln!(
-                css,
-                r#"html[data-setup-appearance="{theme_key}-{style_key}"] {{ {colors} }}"#
-            );
-        }
-    }
-    css
-}
-
-fn guide_image(index: u8, size: u16) -> String {
-    use base64::Engine;
-    let data = base64::engine::general_purpose::STANDARD.encode(Settings::avatar(index));
-    format!(r#"<img src="data:image/png;base64,{data}" width="{size}" height="{size}" alt="">"#)
-}
-
-fn setup_guide(settings: &Settings) -> String {
-    let mut choices = String::new();
-    for (index, species) in ["シマエナガ", "キツネ", "アザラシ"].into_iter().enumerate()
-    {
-        let image = guide_image(index as u8, 112);
-        let _ = write!(
-            choices,
-            r#"<button type="button" class="companion" data-avatar="{index}" aria-pressed="{}">{image}<span>{species}</span></button>"#,
-            index == settings.assistant_avatar as usize
-        );
-    }
-    let name = escape_markup(&settings.assistant_name);
-    let avatar = settings.assistant_avatar;
-    let guide = if settings.setup_character { "1" } else { "0" };
-    format!(
-        r#"<section id="meet" data-setup-step="0">
-    <p class="eyebrow">H A Y A T E　 /　 W E L C O M E</p>
-    <h2>Hayate へようこそ</h2>
-    <input id="setup_character" type="hidden" name="setup_character" value="{guide}">
-    <div id="guide-switch"><button type="button" id="guided">キャラと一緒に</button><button type="button" id="plain">シンプル</button></div>
-    <div id="guide-options"><p>誰と始める？</p>
-    <div id="companions">{choices}</div>
-    <input type="hidden" id="assistant_avatar" name="assistant_avatar" value="{avatar}">
-    <div class="field" id="naming"><label for="assistant_name">案内役の名前</label><input id="assistant_name" name="assistant_name" value="{name}" maxlength="16" placeholder="ソラ"></div></div>
-    </section><div id="guide-speech"><span id="guide-face"></span><div id="speech"><strong id="guide-name"></strong><h2 id="question"></h2></div></div>"#
-    )
-}
-
-fn setup_step(group: &str) -> Option<usize> {
-    match group {
-        "theme" => Some(1),
-        "ui-font" => Some(2),
-        "zoom" => Some(3),
-        "tab-position" | "tab-width" => Some(4),
-        "address" => Some(5),
-        "bookmarks" => Some(6),
-        "engine" => Some(7),
-        "ai" => Some(8),
-        _ => None,
-    }
 }
 
 struct Group {
@@ -882,114 +734,108 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let url = Url::parse("hayate:settings?setup=1").unwrap();
         let mut page = network.load(url, &cancel).unwrap();
-        assert_eq!(
-            page.resources().images.len(),
-            3,
-            "all portraits before input"
+        assert!(
+            page.scripts().errors().is_empty(),
+            "{:?}",
+            page.scripts().errors()
         );
         assert!(!page.has_pending_images());
-        let result = page
-            .scripts()
-            .evaluate(
-                r#"
-                const theme = document.getElementById("theme");
-                const style = document.getElementById("appearance_style");
-                const colors = () => getComputedStyle(document.documentElement).backgroundColor;
-                const choose = (control, value) => {
-                    control.value = value;
-                    control.dispatchEvent(new Event("change", {bubbles: true}));
-                    return colors();
-                };
-                const colorsSeen = [colors(), choose(theme, "dark"), choose(style, "classic"),
-                    choose(theme, "light"), choose(theme, "dark")];
-                const byId = id => document.getElementById(id);
-                const type = (id, value) => {
-                    const input = byId(id);
-                    input.value = value;
-                    input.dispatchEvent(new Event("input", {bubbles: true}));
-                };
-                byId("plain").click();
-                if (byId("setup_character").value !== "0" || byId("assistant_character").value !== "0") throw new Error("plain setup");
-                byId("guided").click();
-                byId("companions").querySelectorAll("button")[1].click();
-                type("assistant_name","ユキ");
-                byId("setup-next").click();
-                choose(byId("zoom"), "125");
-                choose(byId("ui_font"), "biz");
-                const mini = byId("setup-preview-window");
-                const bookmarks = byId("preview-bookmarks");
-                const appearanceSeen = mini.style.fontFamily.includes("BIZ UDPGothic")
-                    && byId("preview-page").style.fontSize === "20px";
-                for(let i=0;i<3;i++) byId("setup-next").click();
-                choose(byId("tab_bar_position"), "right");
-                type("horizontal_tab_width", "250");
-                type("vertical_tab_width", "300");
-                choose(byId("show_full_url"), "1");
-                choose(byId("bookmark_bar_compact"), "1");
-                choose(byId("bookmark_label_width"), "36");
-                choose(byId("bookmarks_bar"), "home");
-                const regularPage = bookmarks.style.display === "none"
-                    && byId("preview-address").textContent === "https://example.org/guide/start";
-                byId("preview-home").click();
-                const newTab = bookmarks.style.display === "flex"
-                    && bookmarks.getAttribute("data-compact") === "1"
-                    && bookmarks.style.getPropertyValue("--preview-bookmark-width") === "108px";
-                const tabLayout = mini.getAttribute("data-position") === "right"
-                    && mini.style.getPropertyValue("--preview-horizontal-width") === "95px"
-                    && mini.style.getPropertyValue("--preview-vertical-width") === "90px";
-                for(let i=0;i<3;i++) byId("setup-next").click();
-                choose(byId("search_engine"), "hesearch");
-                choose(byId("hesearch_method"), "post");
-                const post = byId("preview-search-method").textContent.startsWith("POST")
-                    && byId("preview-search-url").textContent === "https://makingsquare.com/";
-                choose(byId("search_engine"), "custom");
-                type("custom_search_url", "https://example.org/%s");
-                const invalid = byId("preview-search-url").textContent.includes("%s");
-                type("custom_search_url", "https://example.org/search?q=%s");
-                const custom = byId("preview-search-url").textContent.startsWith("https://example.org/search?q=Hayate%20");
-                byId("setup-next").click();
-                byId("ai-intro").querySelectorAll(".reply-options button")[2].click();
-                if (byId("ai_sidebar").value !== "2") throw new Error("local assist");
-                byId("ai-intro").querySelectorAll(".reply-options button")[1].click();
-                if (byId("ai_sidebar").value !== "1" || !byId("my-turn").textContent.includes("AI")) throw new Error("AI choice did not update");
-                colorsSeen.concat(colors(), appearanceSeen, regularPage, newTab, tabLayout, post, invalid, custom).join("|");
-            "#,
-            )
-            .unwrap();
-        assert_eq!(
-            result,
-            Value::String(
-                concat!(
-                    "rgb(241, 246, 243)|rgb(20, 30, 27)|rgb(32, 33, 36)|",
-                    "rgb(245, 247, 250)|rgb(32, 33, 36)|rgb(32, 33, 36)|true|true|true|true|true|true|true"
-                )
-                .into()
-            )
+        assert!(!page.settings_changed());
+        // Drive the real controls. Split at the asynchronous font check.
+        let result = page.scripts().evaluate(r#"
+            root.classList.add('still');
+            const pick=(k,v)=>$('[data-key="'+k+'"][data-value="'+v+'"]').click();
+            const type=(id,value)=>{
+             const node=$(id);
+             node.value=value;
+             node.dispatchEvent(new Event('input',{bubbles:true}));
+            };
+            const onward=n=>{ if(step!==n)throw new Error('expected '+n+', got '+step); $('#next').click(); };
+            $('#start').click();
+            $('#alone').click();
+            if (step!==2 || $('h2 img') || prefs.setup_character) throw new Error('plain');
+            $('#back').click();
+            pick('assistant_avatar',1);
+            type('#name','ユキ');
+            onward(1);
+            pick('theme','dark');
+            pick('appearance_style','classic');
+            onward(2);
+            pick('font','biz');
+            if(!$('#sample').style.fontFamily.includes('BIZ UDPGothic'))throw new Error('font');
+            $('#next').click();
+        "#).unwrap();
+        assert_eq!(result, Value::Undefined);
+        assert!(page.settings_changed());
+        let result = page.scripts().evaluate(r#"
+            pick('zoom',125);
+            onward(4);
+            pick('tab_bar_position','right');
+            type('[data-number=horizontal_tab_width]','250');
+            type('[data-number=vertical_tab_width]','300');
+            if($('#window').style.getPropertyValue('--tab-width')!=='105px')throw new Error('tab width');
+            onward(5);
+            pick('show_full_url',true);
+            if($('#address').textContent!=='https://example.org/guide/start')throw new Error('URL');
+            onward(6);
+            pick('bookmarks_bar','always');
+            pick('bookmark_bar_compact',true);
+            pick('bookmark_label_width',36);
+            if($('#marks').hidden || !$('#marks').classList.contains('compact'))throw new Error('bookmarks');
+            onward(7);
+            type('#choice-search_engine','hesearch');
+            pick('hesearch_post',true);
+            if(!$('#request').textContent.startsWith('POST'))throw new Error('POST');
+            type('#choice-search_engine','custom');
+            type('#template','https://example.org/%s');
+            onward(8);
+            if(step!==8 || $('#feedback').hidden) throw new Error('invalid custom search');
+            type('#template','https://example.org/search?q=%s');
+            onward(8);
+            pick('ai','local');
+            pick('assistant_ctrl_enter',true);
+            type('[data-number=assistant_width]','411');
+            onward(9);
+            pick('tab_limit',128);
+            onward(10);
+            pick('https_only',true);
+            onward(11);
+            type('#language','ja-jp');
+            type('#time_zone','Asia/Tokyo');
+            onward(12);
+            if(step!==13 || $('#review').children.length!==12)throw new Error('review '+step+' '+$('#feedback').textContent);
+            $('#save').click();
+            step
+        "#).unwrap();
+        assert_eq!(result, Value::Number(13.0));
+        assert!(
+            page.scripts().errors().is_empty(),
+            "{:?}",
+            page.scripts().errors()
         );
         let settings = Settings::load();
         assert_eq!(settings.theme, Theme::Light);
         assert_eq!(settings.appearance_style, AppearanceStyle::Modern);
         assert!(!settings.setup_complete);
 
-        let form = page.document().element_by_id("settings-edit").unwrap();
-        let submitter = page.document().element_by_id("setup-save").unwrap();
         let submission = page
-            .form_submission(form, Some(submitter))
+            .take_scripted_form_submission(&settings)
             .unwrap()
             .unwrap();
         let finished = network.submit(submission, &cancel).unwrap();
-        assert_eq!(finished.resources().images.len(), 1);
-        assert!(
-            finished
-                .document()
-                .text_content(crate::html::Document::ROOT)
-                .contains("セットアップ完了")
-        );
+        let done = finished.document().element_by_id("done").unwrap();
+        assert!(finished.document().node(done).attribute("hidden").is_none());
+        assert_eq!(finished.url().query(), Some("setup=1"));
         let settings = Settings::load();
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.appearance_style, AppearanceStyle::Classic);
         assert!(settings.setup_complete);
-        assert!(settings.ai_sidebar);
+        assert!(settings.ai_sidebar && settings.local_assist && settings.assistant_ctrl_enter);
+        assert_eq!(settings.assistant_width, 411);
+        assert!(settings.https_only && settings.show_full_url && settings.bookmark_bar_compact);
+        assert_eq!(settings.tab_limit, 128);
+        assert_eq!(settings.language.as_deref(), Some("ja-JP"));
+        assert_eq!(settings.time_zone.as_deref(), Some("Asia/Tokyo"));
         assert_eq!(settings.assistant_avatar, 1);
         assert_eq!(settings.assistant_name, "ユキ");
         assert_eq!(settings.zoom, 125);
@@ -1001,5 +847,30 @@ mod tests {
             settings.custom_search_url.as_deref(),
             Some("https://example.org/search?q=%s")
         );
+
+        // Reopening the wizard starts from the saved profile. Skipping must
+        // discard edits, including ones made before returning to the welcome.
+        let mut reopened = network.load(finished.url().clone(), &cancel).unwrap();
+        assert_eq!(
+            reopened
+                .scripts()
+                .evaluate(
+                    "prefs.theme==='dark' && prefs.assistant_width===411 && !$('#welcome').hidden"
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        reopened
+            .scripts()
+            .evaluate("prefs.theme='light';builtin.track()")
+            .unwrap();
+        let skip = reopened.document().element_by_id("skip").unwrap();
+        let target = reopened.link(skip).unwrap();
+        let skipped = network
+            .navigate_from(target, reopened.url(), &cancel)
+            .unwrap();
+        assert_eq!(Settings::load().theme, Theme::Dark);
+        let done = skipped.document().element_by_id("done").unwrap();
+        assert!(skipped.document().node(done).attribute("hidden").is_none());
     }
 }

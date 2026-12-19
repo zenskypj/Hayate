@@ -1,0 +1,57 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>{title}</title>
+<style>{style}
+{layout}</style></head><body>
+<div class="sky" aria-hidden="true">
+  <img class="day" src="data:image/jpeg;base64,{light}" alt="">
+  <img class="night" src="data:image/jpeg;base64,{dark}" alt="">
+  <img class="day portrait" src="data:image/jpeg;base64,{day_portrait}" alt="">
+  <img class="night portrait" src="data:image/jpeg;base64,{night_portrait}" alt="">
+  <div class="scenery"></div>
+</div>
+<div class="tools">
+  <button id="audio" aria-pressed="false" aria-label="効果音" title="効果音"><span class="off">♩</span><span class="on">♫</span></button>
+  <button id="motion" aria-pressed="false" aria-label="動きを抑える" title="動きを抑える"><span class="off">Ⅱ</span><span class="on">▶</span></button>
+</div>
+<main id="onboarding">
+  <section id="welcome">
+    <button class="mark" aria-label="Hayate ロゴを回す"><img class="bird" src="data:image/png;base64,{logo}" alt=""></button>
+    <h1 tabindex="-1"><span>Hayate</span> へようこそ</h1>
+    <p>使い方に合わせて、ブラウザを設定しましょう。</p>
+    <button class="primary" id="start">はじめる　→</button>
+    <div class="later">
+      <a id="skip" class="quiet" href="hayate:settings?setup=1&amp;setup_done=1" aria-describedby="settings-path">あとで</a>
+      <p id="settings-path"><strong>設定 › ブラウザー機能 › セットアップ</strong> からいつでも開けます。</p>
+    </div>
+  </section>
+  <section id="setup" hidden>
+    <div id="dots" role="progressbar" aria-label="セットアップ" aria-valuemin="1" aria-valuemax="13"></div>
+    <div id="slide"></div>
+    <p id="feedback" role="alert" hidden></p>
+    <div class="actions">
+      <button id="back" aria-label="戻る" title="戻る">←</button>
+      <button id="next" class="primary"><span id="setup-next">次へ</span> →</button>
+      <button id="save" class="primary" hidden>設定を保存</button>
+    </div>
+  </section>
+  <section id="done" hidden>
+    <img class="bird" src="data:image/png;base64,{logo}" alt="">
+    <h1 tabindex="-1">準備ができました</h1>
+    <p id="saved-state">{status}</p>
+    <a class="primary" href="hayate:home">ブラウザーを開く</a>
+    <a class="quiet" href="hayate:settings?section=browser">設定を開く</a>
+  </section>
+</main>
+<form id="settings-edit" hidden method="get" action="hayate:settings">
+  <input type="hidden" name="save" value="1">
+  <input type="hidden" name="setup" value="1">
+  <input type="hidden" name="setup_done" value="1">
+  {fields}
+  <button type="submit" id="setup-save">設定を保存</button>
+</form>
+<div hidden>{assets}</div>
+<canvas id="water" aria-hidden="true"></canvas>
+<div id="cursor" hidden aria-hidden="true"><svg viewBox="0 0 34 38"><path fill="#298aff" stroke="white" stroke-width="2" d="M3 4Q2 1 5 2.5L29 19Q32 21 28 22L17 23 10 33Q8 35 7.5 32Z"/></svg></div>
+<script>globalThis.hayateSetup = {config};
+{bridge}</script>
+<script>{prefs}</script><script>{wizard}</script><script>{bird}</script><script>{water}</script>
+<script>builtin.open();</script></body></html>

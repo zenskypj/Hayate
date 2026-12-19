@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hayate へようこそ</title>
+<link rel="icon" href="../../packaging/hayate-icon.png">
+<link rel="stylesheet" href="setup.css">
+<body>
+  <svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+    <defs>
+      <!-- Clip just inside the antialiased navy edge of the original artwork. -->
+      <clipPath id="cutout">
+        <polygon points="40,56 136,112.7 172.2,74.7 218.7,90.2 191.6,111.8 160.6,155.6 92.9,200.8 104.6,159.3 45.7,173 90.7,126"/>
+      </clipPath>
+      <image id="original" href="../../packaging/hayate-icon.png" width="256" height="256" clip-path="url(#cutout)"/>
+      <clipPath id="far-wing"><polygon points="36,51 137,112 89.8,126.5"/></clipPath>
+      <clipPath id="body"><polygon points="40,178 89,125.6 136,111.6 172,70 224,86 225,119 162,156 104,160"/></clipPath>
+      <clipPath id="near-wing"><polygon points="136,111.5 162,156.5 90,204 104,159.6"/></clipPath>
+    </defs>
+  </svg>
+  <div class="sky" aria-hidden="true">
+    <div class="scenery">
+      <div class="orb north"></div><div class="orb south"></div>
+      <div class="orb dawn"></div><div class="orb west"></div>
+      <div class="orb pearl"></div><div class="orb dew"></div>
+    </div>
+  </div>
+  <div class="tools">
+    <button id="audio" aria-pressed="false" aria-label="効果音" title="効果音">
+      <svg viewBox="0 0 24 24"><path d="M11 4.5 5.8 9H2.7v6h3.1L11 19.5z"/>
+        <path class="off" d="m16 10 5 5m0-5-5 5"/><path class="on" d="M15 8q4 4 0 8m3-11q7 7 0 14"/></svg>
+    </button>
+    <button id="motion" aria-pressed="false" aria-label="動きを抑える" title="動きを抑える">
+      <svg viewBox="0 0 24 24"><path class="off" d="M8 5v14m8-14v14" stroke-width="2.8"/><path class="on" d="M6.5 4.4 19 12 6.5 19.6z"/></svg>
+    </button>
+  </div>
+  <main>
+    <section id="welcome">
+      <button class="mark" aria-label="Hayate ロゴを回す。ドラッグまたは矢印キーで操作">
+        <svg class="bird" viewBox="30 46 199 165" aria-hidden="true">
+          <use href="#original"/>
+          <g class="folds">
+            <use href="#original" clip-path="url(#far-wing)"/>
+            <use href="#original" clip-path="url(#body)"/>
+            <use href="#original" clip-path="url(#near-wing)"/>
+          </g>
+        </svg>
+      </button>
+      <h1 tabindex="-1"><span>Hayate</span> へようこそ</h1>
+      <p>使い方に合わせて、ブラウザを設定しましょう。</p>
+      <button class="primary" id="start">はじめる<svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+      <div class="later">
+        <button id="skip" class="quiet" aria-describedby="settings-path">あとで</button>
+        <p id="settings-path"><strong>設定 › ブラウザー機能 › セットアップ</strong> からいつでも開けます。</p>
+      </div>
+    </section>
+    <section id="setup" hidden>
+      <div id="dots" role="progressbar" aria-label="セットアップ" aria-valuemin="1" aria-valuemax="13"></div>
+      <div id="slide"></div>
+      <p id="feedback" role="alert" hidden></p>
+      <div class="actions">
+        <button id="back" aria-label="戻る" title="戻る"><svg viewBox="0 0 24 24"><path d="M21 12H4m7-7-7 7 7 7"/></svg></button>
+        <button id="next" class="primary"><span>次へ</span><svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+        <button id="save" class="primary" hidden>設定を保存</button>
+      </div>
+    </section>
+    <section id="done" hidden>
+      <svg class="bird" viewBox="30 46 199 165" aria-hidden="true"><use href="#original"/></svg>
+      <h1 tabindex="-1">準備ができました</h1>
+      <p id="saved-state" role="status"></p>
+      <button id="export" class="primary" hidden>設定を書き出す</button>
+      <button class="quiet" id="restart">最初に戻る</button>
+    </section>
+  </main>
+  <canvas id="water" aria-hidden="true"></canvas>
+  <div id="cursor" hidden aria-hidden="true">
+    <svg viewBox="0 0 34 38">
+      <defs><linearGradient id="ice" x2=".55" y2="1"><stop stop-color="#5feaff"/><stop offset=".52" stop-color="#2388ff"/><stop offset="1" stop-color="#6756ef"/></linearGradient></defs>
+      <path fill="url(#ice)" stroke="white" stroke-width="2" d="M3 4Q2 1 5 2.5L29 19Q32 21 28 22L17 23 10 33Q8 35 7.5 32Z"/>
+      <path fill="white" fill-opacity=".38" stroke="none" d="M5 5 17 22 27 20Z"/>
+    </svg>
+  </div>
+  <script src="font-list.js"></script>
+  <script src="preferences.js"></script>
+  <script src="setup.js"></script>
+  <script src="bird.js"></script>
+  <script src="water.js"></script>
+</body>
+</html>

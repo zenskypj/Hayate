@@ -1927,6 +1927,38 @@ impl ScriptPage {
     }
 
     pub(crate) fn pointer_click(&mut self, id: NodeId, input: PointerClick) -> Result<bool, Error> {
+        self.finish_pointer_click(id, input, false)
+    }
+
+    pub(crate) fn pointer_event(&mut self, id: NodeId, name: &str, [x, y]: [f64; 2], held: bool) {
+        self.realm.reset_budget();
+        let Ok(target) = self.realm.dom_wrapper(id) else {
+            return;
+        };
+        let extra = [
+            (
+                "button",
+                Value::Number(if name == "pointermove" { -1.0 } else { 0.0 }),
+            ),
+            ("buttons", Value::Number(if held { 1.0 } else { 0.0 })),
+            ("clientX", Value::Number(x)),
+            ("clientY", Value::Number(y)),
+            ("pointerId", Value::Number(1.0)),
+            ("pointerType", Value::String("mouse".into())),
+            ("isPrimary", Value::Boolean(true)),
+        ];
+        self.realm
+            .dispatch_event_with(target, name, true, None, &extra);
+        let errors = self.realm.microtask_checkpoint();
+        self.realm.dom.as_mut().unwrap().errors.extend(errors);
+    }
+
+    pub(crate) fn finish_pointer_click(
+        &mut self,
+        id: NodeId,
+        input: PointerClick,
+        already_pressed: bool,
+    ) -> Result<bool, Error> {
         self.realm.reset_budget();
         let target = self
             .realm
@@ -1967,8 +1999,9 @@ impl ScriptPage {
         if !input.middle {
             self.realm.activate_audio();
             self.realm.activate_site_permissions();
-            let mouse_down =
-                self.realm
+            let mouse_down = already_pressed
+                || self
+                    .realm
                     .dispatch_event_with(target, "pointerdown", true, None, &extra);
             if mouse_down {
                 self.realm
@@ -4657,6 +4690,14 @@ impl Realm {
                     .unwrap_or("");
                 Value::String(direction.into())
             }
+            "hidden" if entry.namespace() == Some(Namespace::Html) => {
+                match entry.attribute("hidden") {
+                    Some(value) if value.eq_ignore_ascii_case("until-found") => {
+                        Value::String("until-found".into())
+                    }
+                    value => Value::Boolean(value.is_some()),
+                }
+            }
             "dataset" if element => {
                 if let Some(&cached) = self.dom.as_ref().unwrap().datasets.get(&node) {
                     return Ok(Value::Object(cached));
@@ -5883,6 +5924,20 @@ impl Realm {
                     },
                     value.truthy().then(String::new),
                 );
+            }
+            "hidden"
+                if self.dom.as_ref().unwrap().document.node(node).namespace()
+                    == Some(Namespace::Html) =>
+            {
+                let attribute = match &value {
+                    Value::String(text)
+                        if text.to_string_lossy().eq_ignore_ascii_case("until-found") =>
+                    {
+                        Some("until-found".to_owned())
+                    }
+                    _ => value.truthy().then(String::new),
+                };
+                self.set_dom_attribute(node, name, attribute);
             }
             "scrollTop" | "scrollLeft" if element => {
                 let number = self.as_number(value)?;

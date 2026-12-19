@@ -526,6 +526,11 @@ impl Settings {
                         self.platform = *platform;
                     }
                 }
+                "assistant_width" => {
+                    if let Ok(width @ 290..=520) = value.parse() {
+                        self.assistant_width = width;
+                    }
+                }
                 "assistant_name" => self.assistant_name = value.into_owned(),
                 "assistant_avatar" => {
                     if let Ok(avatar @ 0..=2) = value.parse() {

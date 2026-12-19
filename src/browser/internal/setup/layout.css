@@ -1,0 +1,63 @@
+.sky {z-index:0;top:0;left:0;width:100vw;height:100vh;background:none;pointer-events:none}
+.sky::before,.sky::after,.mark::before {display:none}
+.sky img {position:absolute;left:0;top:0;width:100vw;height:100vh}
+.sky .night,.dark .sky .day {display:none}
+.dark .sky .night {display:block}
+main,main:has(#setup:not([hidden])) {position:relative;z-index:1;display:flex;align-items:center;justify-content:center;height:100vh;min-height:0;padding:0}
+#setup {display:flex;flex-direction:column;align-items:center;width:min(96vw,660px);height:87vh;gap:1.5vh}
+#slide {display:flex;flex-direction:column;align-items:center;width:100%;height:calc(84vh - 80px);gap:1.5vh}
+#setup h2 {height:10vh;flex-shrink:0}
+#slide .pane {width:100%;height:calc(72vh - 80px);margin:0}
+#slide .pane>div {width:100%}
+#setup[inert],.launching {pointer-events:none}
+.actions {height:60px}
+#start {width:231px}
+#skip,#done a {text-decoration:none;margin-left:auto;margin-right:auto}
+#done .primary {display:flex;width:240px;margin-top:24px}
+#skip,#done .quiet {width:160px}
+#feedback {position:absolute;bottom:15vh;left:10vw;width:80vw;background:var(--panel);padding:6px}
+.mark .bird {width:100%;height:auto;animation:none}
+.flight {top:0;left:0;width:100vw;height:100vh}
+.flight .bird {top:0;left:0;display:block}
+.folds {width:100%;height:100%}
+.folds img {position:absolute;top:0;left:0;width:100%;height:100%;transform-origin:53% 40%}
+.scenery {left:0;top:0;width:100vw;height:100vh}
+.wind {left:0;top:0;width:100%;height:100%}
+#setup-font-options {display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+#setup-font-options button {font-size:13px}
+@media(max-width:740px) {
+  #setup {height:calc(100vh - 85px);margin-top:48px}
+  #slide {height:calc(96vh - 162px)}
+  #slide .pane {height:calc(85vh - 162px)}
+}
+.sky img.portrait,.dark .sky img.portrait {display:none}
+@media(max-width:600px) {
+  .sky img.day,.dark .sky img.night {display:none}
+  .sky img.day.portrait,.dark .sky img.night.portrait {display:block}
+  .dark .sky img.day.portrait {display:none}
+}
+#setup h2 img {top:-.08em}
+#skip,#done a {display:flex;justify-content:center;align-items:center}
+#skip:hover + #settings-path,#skip:focus + #settings-path {opacity:1}
+datalist {display:none}
+#setup[inert] * {pointer-events:none}
+@media(min-width:741px) and (max-height:760px) {
+  #slide .row {margin-top:6px}
+  #slide .view-switch {margin:4px auto 8px}
+  #slide .pane>div {padding:8px 0}
+  #window .viewport {min-height:88px}
+  #window #page {min-height:78px}
+  #review button {padding:6px 12px}
+}
+.rail {position:relative;height:30px;cursor:pointer}
+.rail::before,.rail i {content:"";position:absolute;top:13px;left:0;width:100%;height:4px;border-radius:2px;background:#91a6d055}
+.rail i,.rail b {background:#357ff4}
+.rail b {position:absolute;top:6px;width:18px;height:18px;margin-left:-9px;border:2px solid white;border-radius:50%;box-shadow:0 2px 5px #2750b038}
+@media(min-width:741px) and (max-height:670px) {
+  #window #page {min-height:45px}
+  #window #page .bird {display:none}
+  #window .viewport {min-height:78px}
+  #slide .row button {padding:6px 14px}
+  #slide .row .choices {padding:3px}
+  #review button {padding:4px 10px}
+}

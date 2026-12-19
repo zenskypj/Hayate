@@ -1478,6 +1478,7 @@ enum Navigation {
 
 #[derive(Clone, Copy)]
 enum SelectionStart {
+    Pointer,
     Point((f64, f64)),
     Position(find::TextPosition),
 }
@@ -2107,6 +2108,34 @@ impl Session {
         self.emit(None, None, false);
     }
 
+    // Setup uses continuous input for the paper bird, the cursor and sliders.
+    // Other documents retain the existing click and text selection paths.
+    fn setup_pointer(&mut self, name: &str, point: (f64, f64), held: bool) -> bool {
+        let Some(page) = self.page.as_mut().filter(|page| page.is_setup()) else {
+            return false;
+        };
+        let doc = page.document();
+        let Some(mut id) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.node_at(point.0, point.1))
+            .or_else(|| doc.element_by_id("onboarding"))
+        else {
+            return false;
+        };
+        while doc.node(id).name().is_none() {
+            let Some(parent) = doc.node(id).parent else {
+                return false;
+            };
+            id = parent;
+        }
+        let position = [point.0, point.1 - self.viewport_offset];
+        page.scripts().pointer_event(id, name, position, held);
+        self.script_redraw
+            .get_or_insert(self.next_layout.unwrap_or_else(Instant::now));
+        true
+    }
+
     fn begin_selection(&mut self, point: (f64, f64)) {
         self.update_selection(find::TextSelection::default());
         if self.editing.is_some() {
@@ -2114,6 +2143,10 @@ impl Session {
             if let Some(page) = &mut self.page {
                 let _ = page.scripts().focus_element(None);
             }
+        }
+        if self.setup_pointer("pointerdown", point, true) {
+            self.selection_start = Some(SelectionStart::Pointer);
+            return;
         }
         // A plain click never needs the full text selection index.
         self.selection_start = Some(SelectionStart::Point(point));
@@ -2213,6 +2246,13 @@ impl Session {
             return;
         }
         let start = match start {
+            SelectionStart::Pointer => {
+                if released {
+                    self.setup_pointer("pointerup", point, false);
+                    self.selection_start = None;
+                }
+                return;
+            }
             SelectionStart::Position(start) => start,
             SelectionStart::Point(origin) => {
                 let Some(start) = find::TextPosition::hit(layout, origin, true) else {
@@ -2441,7 +2481,12 @@ impl Session {
                 .find(|&id| forms::focusable(doc, id));
             let _ = page.scripts().focus_element(focused);
         }
-        let default = match page.scripts().pointer_click(target, input) {
+        let pressed =
+            !input.middle && matches!(self.selection_start, Some(SelectionStart::Pointer));
+        if pressed {
+            self.selection_start = None;
+        }
+        let default = match page.scripts().finish_pointer_click(target, input, pressed) {
             Ok(allowed) => allowed,
             Err(error) => {
                 self.status = error.to_string();
@@ -2677,6 +2722,11 @@ impl Session {
             }
             return;
         }
+        let held = matches!(self.selection_start, Some(SelectionStart::Pointer));
+        match point {
+            Some(pos) => self.setup_pointer("pointermove", pos, held),
+            None => self.setup_pointer("pointerleave", (-1.0, -1.0), held),
+        };
         let (link, cursor) = point
             .zip(self.page.as_ref().zip(self.layout.as_deref()))
             .map_or((None, None), |(point, (page, layout))| {
@@ -4269,6 +4319,77 @@ mod history_tests {
             .evaluate("document.body.setAttribute('contenteditable','true')")
             .unwrap();
         assert!(!session.can_discard());
+    }
+
+    #[test]
+    fn setup_pointer_drags_the_logo_and_width_slider() {
+        crate::fonts::initialize();
+        let network = Network::default();
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, network.clone(), 100);
+        let url = Url::parse("hayate:settings?setup=1").unwrap();
+        session.page = Some(
+            network
+                .with_viewport(session.viewport)
+                .load(url, &AtomicBool::new(false))
+                .unwrap(),
+        );
+        session.render(None, true);
+        let eval = |session: &mut Session, expr: &str| {
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate(expr)
+                .unwrap()
+        };
+        let center = |session: &mut Session, selector: &str| {
+            let point = |session: &mut Session, axis: &str, size: &str| {
+                let expr = format!(
+                    "(()=>{{const r=$('{selector}').getBoundingClientRect();return r.{axis}+r.{size}/2}})()"
+                );
+                let Value::Number(x) = eval(session, &expr) else {
+                    panic!()
+                };
+                x
+            };
+            (
+                point(session, "left", "width"),
+                point(session, "top", "height"),
+            )
+        };
+        let origin = center(&mut session, ".mark");
+        let end = (origin.0 + 125., origin.1 + 40.);
+        session.begin_selection(origin);
+        session.hover(Some(end));
+        assert_eq!(
+            eval(
+                &mut session,
+                "!cursor.hidden && $('.mark .bird').style.transform.includes('rotate')"
+            ),
+            Value::Boolean(true)
+        );
+        session.extend_selection(end, true);
+        assert_eq!(
+            eval(
+                &mut session,
+                "press===null && !$('.mark').classList.contains('dragging')"
+            ),
+            Value::Boolean(true)
+        );
+        eval(&mut session, "root.classList.add('still');go(5)");
+        session.render(None, true);
+        let middle = center(&mut session, "#horizontal_tab_width");
+        session.begin_selection(middle);
+        session.hover(Some((middle.0 + 500., middle.1)));
+        session.extend_selection(middle, true);
+        assert_eq!(
+            eval(&mut session, "prefs.horizontal_tab_width"),
+            Value::Number(420.0)
+        );
+        let scripts = session.page.as_mut().unwrap().scripts();
+        assert!(scripts.errors().is_empty(), "{:?}", scripts.errors());
     }
 
     #[test]
