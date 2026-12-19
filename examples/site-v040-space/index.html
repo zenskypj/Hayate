@@ -32,7 +32,7 @@
     </nav>
   </header>
   <div class="premiere" id="main">
-    <div class="kicker">HAYATE BROWSER &nbsp; 0.4.0 <span class="before-open">&nbsp; / &nbsp; PREVIEW</span></div>
+    <div class="kicker">HAYATE BROWSER &nbsp; v0.4.0</div>
     <h1>Truly <span>Simple.</span></h1>
     <p class="tagline">使う機能を、自分で選ぶ。</p>
     <p class="concept">設定からモジュールストアを開き、使う機能を選べます。<br>最小構成なら、ひとつのページと一段のツールバー。</p>
@@ -104,14 +104,14 @@
     <p>「設定」から「モジュールストア」を開き、5種類のセットから選んで個別に調整できます。変更はその場で自動保存されます。オフラインでも変更できます。</p>
     <ol>
       <li><i data-i="side"></i><h3>機能ごとに分ける</h3><p>タブの管理も、ブックマークの表示も、AI アシストも独立した部品に。必要なものを一つずつ選べます。</p></li>
-      <li><i data-i="refresh"></i><h3>起動時に読み込まない</h3><p>ページ内検索やメニューの中身は、初めて開くときに作ります。起動時間やメモリへの効果は検証中です。</p></li>
+      <li><i data-i="refresh"></i><h3>使うときに読み込む</h3><p>ページ内検索やメニューは、初めて開いたときに読み込みます。</p></li>
       <li><i data-i="spark"></i><h3>使わない間は休ませる</h3><p>分割表示やリンクの先読みは任意です。変更前の組み合わせは「直前の保存構成に戻す」で呼び出せます。</p></li>
     </ol>
     <a class="textlink" href="#demo">機能の組み合わせを試す ↑</a>
   </section>
   <section class="wrap" id="news">
     <p class="eyebrow">ALSO IN 0.4.0</p>
-    <h2>ほかにも、<span>新しくなること。</span></h2>
+    <h2>v0.4.0 の<span>主な変更点</span></h2>
     <ul class="pillars">
       <li>
         <svg viewBox="0 0 100 80" aria-hidden="true">
@@ -147,7 +147,7 @@
         </svg>
         <div class="category">03 &nbsp; WEB COMPATIBILITY</div>
         <h3>Web 互換性の向上</h3>
-        <p>ページのレイアウトからメニューの開閉、フォーム入力まで。普段の操作を通して独自エンジンを改善します。</p>
+        <p>狭い画面でのページ表示や、メニューの開閉、フォームへの入力に関わる処理を改善しました。</p>
         <a href="#engine">改善のポイントを見る ↓</a>
       </li>
     </ul>
@@ -156,13 +156,13 @@
     <div>
       <p class="eyebrow">WEB COMPATIBILITY</p>
       <h2>いつものサイトを、<br>もっと使いやすく。</h2>
-      <p>Hayate は HTML の解析から JavaScript の実行、画面の描画まで、Rust で独自に開発しています。v0.4.0 では、次の3つの場面を重点的に改善する予定です。</p>
+      <p>Hayate は、HTML の解析から JavaScript の実行、画面の描画までを Rust 製の独自エンジンで処理します。v0.4.0 では、次の3つの場面で動作を確認しました。</p>
       <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/platform.md">Web 仕様の対応範囲 ↗</a>
     </div>
     <ul>
-      <li><i data-i="side"></i><div><strong>レイアウトの表示</strong><p>幅の狭い画面でも、画像と文章が重ならずに読めるか。</p></div></li>
-      <li><i data-i="refresh"></i><div><strong>JavaScript による画面の更新</strong><p>メニューを開いたり、検索結果を絞り込んだりできるか。</p></div></li>
-      <li><i data-i="book"></i><div><strong>フォームの操作</strong><p>入力欄の移動や選択、送信前のエラー表示が正しく動くか。</p></div></li>
+      <li><i data-i="side"></i><div><strong>レイアウトの表示</strong><p>幅320pxと768pxのテストページで、画像と文章の配置を確認しました。</p></div></li>
+      <li><i data-i="refresh"></i><div><strong>JavaScript による画面の更新</strong><p>メニューの開閉や、入力したキーワードによる一覧の絞り込みに対応しています。</p></div></li>
+      <li><i data-i="book"></i><div><strong>フォームの操作</strong><p>入力欄の移動や文字の範囲選択、入力エラーの表示と修正後の再チェックに対応しています。</p></div></li>
     </ul>
   </section>
   <section class="wrap" id="today">
@@ -310,7 +310,7 @@
         <div><h3>描き直す範囲を小さく</h3><p>カーソルの軌跡やクリックの波紋を必要な範囲だけ描き直し、セットアップ中の動きを滑らかにしました。</p></div>
       </li>
       <li>
-        <div><a href="#demo">v0.4.0 ↑</a><small class="before-open">開発中</small></div>
+        <div><a href="#demo">v0.4.0 ↑</a><small class="before-open">22時公開</small></div>
         <div><h3>使う機能を、自分で選ぶ</h3><p>設定から独立したモジュールストアで、依存関係や動作条件を確認できます。タブバーの向きなどは、有効にした機能ごとに設定できます。</p></div>
       </li>
     </ol>
