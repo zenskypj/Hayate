@@ -400,7 +400,9 @@ impl Widgets {
                 let parent = gtk_widget_get_parent(focus);
                 let Some(&(row, _)) = self.entries.iter().find(|(row, _)| {
                     gtk_widget_get_parent(*row) == parent && gtk_widget_get_visible(*row) != 0
-                }) else { return };
+                }) else {
+                    return;
+                };
                 row
             };
             gtk_widget_grab_focus(focus);

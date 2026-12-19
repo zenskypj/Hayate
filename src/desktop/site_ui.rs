@@ -23,7 +23,9 @@ mod display;
 
 pub(super) fn display_requirements(window: *mut Widget) -> Result<(), String> {
     #[cfg(any(target_os = "linux", windows))]
-    return display::available(window).map(|_| ()).map_err(str::to_owned);
+    return display::available(window)
+        .map(|_| ())
+        .map_err(str::to_owned);
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = window;

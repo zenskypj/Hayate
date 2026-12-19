@@ -2693,7 +2693,8 @@ impl State {
                 // Check the store on the next UI tick after an internal settings edit.
                 // Other windows continue using the low-frequency profile watcher.
                 if !view.settings_changed
-                    && (view.url.starts_with("hayate:settings") || view.url.starts_with("hayate:modules"))
+                    && (view.url.starts_with("hayate:settings")
+                        || view.url.starts_with("hayate:modules"))
                 {
                     self.next_settings_check = Instant::now();
                 }
@@ -5113,11 +5114,11 @@ unsafe fn make_window(
         style_class(capture_button, c"hayate-tool-button");
         style_class(capture_button, c"hayate-capture-active");
         gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
-        let display_button=gtk_button_new_with_label(c"画面共有を停止".as_ptr());
-        style_class(display_button,c"hayate-tool-button");
-        style_class(display_button,c"hayate-capture-active");
-        gtk_widget_set_no_show_all(display_button,1);
-        gtk_box_pack_start(toolbar,display_button,0,0,0);
+        let display_button = gtk_button_new_with_label(c"画面共有を停止".as_ptr());
+        style_class(display_button, c"hayate-tool-button");
+        style_class(display_button, c"hayate-capture-active");
+        gtk_widget_set_no_show_all(display_button, 1);
+        gtk_box_pack_start(toolbar, display_button, 0, 0, 0);
         let site_permissions = site_ui::Widgets::new(
             site_box,
             connection_button,
