@@ -75,70 +75,7 @@ fn decorative_symbol(svg: &str) -> String {
     )
 }
 
-pub(super) fn home_html(settings: &Settings) -> String {
-    let ui_font = settings.ui_font.css(false);
-    let theme = settings.theme;
-    let palette = appearance_palette(settings);
-    let Palette {
-        text,
-        muted,
-        background,
-        pill,
-        border,
-        hover,
-        accent,
-        ..
-    } = palette;
-    let on_accent = if theme == Theme::Dark {
-        background
-    } else {
-        "#ffffff"
-    };
-    let search = decorative_symbol(include_str!("../assets/material-symbols/search.svg"));
-    let website = decorative_symbol(include_str!("../assets/material-symbols/language.svg"));
-    let wiki = decorative_symbol(include_str!("../assets/material-symbols/menu_book.svg"));
-    let settings = decorative_symbol(include_str!("../assets/material-symbols/settings.svg"));
-    format!(
-        r#"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>新しいタブ</title>
-<style>
-html {{ background:{background}; color:{text}; font-family:{ui_font} }}
-body {{ min-height:100vh; margin:0; display:flex; flex-direction:column; align-items:center;
-        justify-content:center; gap:26px; padding:48px 24px; box-sizing:border-box }}
-.logo {{ margin:0; font-size:72px; font-weight:700; letter-spacing:-.04em; white-space:nowrap }}
-.logo em {{ font-style:normal; color:{accent} }}
-.tagline {{ margin:-18px 0 0; max-width:100%; font-size:17px; color:{muted}; text-align:center }}
-.tagline span {{ white-space:nowrap }}
-form {{ width:640px; max-width:100%; display:flex; align-items:center; gap:6px; box-sizing:border-box;
-        background:{pill}; border:1px solid transparent; border-radius:999px; padding:4px 6px 4px 18px }}
-form:focus-within {{ background:{background}; border-color:{border} }}
-input, button {{ font-family:inherit }}
-input {{ flex:1; min-width:0; border:0; background:transparent; color:{text}; font-size:18px;
-         padding:11px 6px; outline:none }}
-button {{ flex-shrink:0; width:46px; height:44px; border:0; border-radius:999px; background:{accent}; color:{on_accent};
-          display:flex; align-items:center; justify-content:center; padding:0 }}
-.shortcuts {{ width:100%; max-width:640px; display:flex; gap:14px; flex-wrap:wrap; justify-content:center }}
-.shortcuts a {{ display:flex; flex-direction:column; align-items:center; gap:8px; width:92px;
-                padding:14px 8px; border-radius:12px; color:inherit; text-decoration:none }}
-.shortcuts a:hover {{ background:{hover} }}
-.badge {{ width:44px; height:44px; border-radius:50%; background:{pill}; display:flex;
-          align-items:center; justify-content:center }}
-svg {{ display:block }}
-.shortcuts b {{ font-size:14px; font-weight:500; color:{muted}; white-space:nowrap }}
-</style></head><body>
-<h1 class="logo">Hayate<em>.</em></h1>
-<p class="tagline"><span>軽量で高速な</span> <span>Web ブラウザ</span></p>
-<form action="hayate:home" method="get">
-<input name="q" placeholder="検索または URL を入力" autofocus>
-<button type="submit" aria-label="検索" title="検索">{search}</button>
-</form>
-<div class="shortcuts">
-<a href="https://example.org/"><span class="badge">{website}</span><b>Example</b></a>
-<a href="https://ja.wikipedia.org/"><span class="badge">{wiki}</span><b>Wikipedia</b></a>
-<a href="hayate:settings"><span class="badge">{settings}</span><b>設定</b></a>
-</div>
-</body></html>"#
-    )
-}
+pub(super) mod home;
 
 pub(super) fn licenses_html(settings: &Settings) -> String {
     let Palette {

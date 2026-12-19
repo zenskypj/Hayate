@@ -135,6 +135,7 @@ struct Tab {
     pending_destination: bool,
     traversing: bool,
     home: bool,
+    show_home_sites: bool,
     site: Option<String>,
     status: String,
     version: u64,
@@ -625,6 +626,7 @@ impl Tab {
             }
         }
         self.home = view.home;
+        self.show_home_sites = view.home && view.show_home_sites;
         self.connection_security = view.connection_security;
         if self.permission_document != view.document_id {
             self.press = None;
@@ -1058,7 +1060,7 @@ struct State {
     page_overlay: *mut Widget,
     content: *mut Widget,
     connection_button: *mut Widget,
-    shown_connection: ConnectionSecurity,
+    shown_connection: (ConnectionSecurity, bool),
     site_popover: *mut Widget,
     site_title: *mut Widget,
     site_detail: *mut Widget,
@@ -1577,6 +1579,7 @@ impl State {
                 },
                 pending_destination: false,
                 traversing: false,
+                show_home_sites: false,
                 home: pending_restore && committed.is_empty(),
                 committed,
                 site,
@@ -2190,24 +2193,28 @@ impl State {
             let value = unsafe { CStr::from_ptr(text) }
                 .to_string_lossy()
                 .into_owned();
-            let input = value.trim();
-            let (command, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-            if matches!(command, "@bookmarks" | "@history" | "@tabs") {
-                self.shown_address = None;
-                self.update_chrome();
+            self.go_value(value);
+        }
+    }
+
+    fn go_value(&mut self, value: String) {
+        let input = value.trim();
+        let (command, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        if matches!(command, "@bookmarks" | "@history" | "@tabs") {
+            self.shown_address = None;
+            self.update_chrome();
+        }
+        match command {
+            "@bookmarks" | "@history" => {
+                self.dismiss_popovers();
+                self.show_library(command == "@history", query.trim());
             }
-            match command {
-                "@bookmarks" | "@history" => {
-                    self.dismiss_popovers();
-                    self.show_library(command == "@history", query.trim());
+            "@tabs" => self.search_tabs(query.trim()),
+            _ => {
+                if let Some(index) = self.current() {
+                    unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
                 }
-                "@tabs" => self.search_tabs(query.trim()),
-                _ => {
-                    if let Some(index) = self.current() {
-                        unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
-                    }
-                    self.navigate(Action::Address(value, None));
-                }
+                self.navigate(Action::Address(value, None));
             }
         }
     }
@@ -2629,6 +2636,17 @@ impl State {
                 let requests = std::mem::take(&mut view.site_permission_requests);
                 let permission_commit =
                     view.committed || view.document_id != tab.permission_document;
+                if accepted
+                    && view.home
+                    && view.show_home_sites
+                    && !is_private()
+                    && (!tab.show_home_sites || view.document_id != tab.permission_document)
+                {
+                    let sites = self.library.frequent_sites().unwrap_or_default();
+                    let _ = tab
+                        .commands
+                        .send(Command::HomeSites(view.document_id, sites));
+                }
                 tab.accept(view, tab.callback_target.pointer(), search);
                 if accepted && let Some(target) = site_ui::Target::for_tab(tab) {
                     if permission_commit {
@@ -2962,7 +2980,12 @@ impl State {
         unsafe {
             gtk_entry_set_text(self.address, ctext(&display).as_ptr());
             emphasize_address_domain(self.address, &display, editing);
-            gtk_widget_set_tooltip_text(self.address, ctext(&address.1).as_ptr());
+            let tooltip = if address.1.is_empty() {
+                "アドレスバーで検索 (Ctrl+L)"
+            } else {
+                &address.1
+            };
+            gtk_widget_set_tooltip_text(self.address, ctext(tooltip).as_ptr());
         }
         self.shown_address = Some(address);
     }
@@ -3002,11 +3025,15 @@ impl State {
         let page = self.current_library_page();
         self.library_widgets.update_star(page.as_ref());
         unsafe {
-            if self.shown_connection != tab.connection_security {
+            if self.shown_connection != (tab.connection_security, tab.home) {
                 let (icon, description, _) = connection_indicator(tab.connection_security);
                 let tooltip = ctext(&format!("サイト情報 · {}", description.to_string_lossy()));
-                icon.set_button(self.connection_button, &tooltip);
-                self.shown_connection = tab.connection_security;
+                if tab.home {
+                    Icon::Search.set_button(self.connection_button, c"アドレスバーで検索 (Ctrl+L)");
+                } else {
+                    icon.set_button(self.connection_button, &tooltip);
+                }
+                self.shown_connection = (tab.connection_security, tab.home);
             }
             gtk_window_set_title(
                 self.window,
@@ -3224,6 +3251,8 @@ impl State {
         }
         self.settings_stamp = stamp;
         let settings = Settings::load();
+        self.library_widgets
+            .set_search_engine(settings.search_engine);
         self.horizontal_tab_width = settings.horizontal_tab_width;
         self.vertical_tab_width = settings.vertical_tab_width;
         self.tab_bar.set_column_width(settings.vertical_tab_width);
@@ -3438,7 +3467,11 @@ unsafe fn set_rgba_image(image: *mut Widget, rgba: &[u8], width: c_int, height: 
 
 extern "C" fn show_site_panel(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        state.show_site_panel();
+        if state.current().is_some_and(|i| state.tabs[i].home) {
+            state.focus_address();
+        } else {
+            state.show_site_panel();
+        }
         0
     });
 }
@@ -4697,7 +4730,7 @@ unsafe fn make_window(
         let omnibox = gtk_overlay_new();
         let entry = gtk_entry_new();
         gtk_widget_set_name(entry, c"hayate-address".as_ptr());
-        gtk_entry_set_placeholder_text(entry, c"URL または検索語を入力".as_ptr());
+
         gtk_entry_set_progress_pulse_step(entry, 0.08);
         gtk_entry_set_width_chars(entry, 12);
         let navigation = gtk_box_new(BOX_HORIZONTAL, 2);
@@ -4813,7 +4846,7 @@ unsafe fn make_window(
             page_overlay: surface,
             content,
             connection_button,
-            shown_connection,
+            shown_connection: (shown_connection, false),
             site_popover,
             site_title,
             site_detail,
@@ -4892,6 +4925,9 @@ unsafe fn make_window(
             state
                 .library_widgets
                 .set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
+            state
+                .library_widgets
+                .set_search_engine(settings.search_engine);
             state.library_refresh();
         }
         for (widget, signal, handler) in [

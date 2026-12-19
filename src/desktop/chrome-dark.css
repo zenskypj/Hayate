@@ -28,7 +28,7 @@
   border-color: #859f94;
   caret-color: #f1f7f4;
 }
-#hayate-address:focus { border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
+#hayate-address:focus { background: #23332d; border-color: #9de4ce; box-shadow: inset 0 0 0 1px #9de4ce; }
 #hayate-address selection { color: #13231e; background-color: #9de4ce; }
 #hayate-address progress { background-color: #9de4ce; border-color: #9de4ce; }
 #hayate-address-bookmark.saved { color: #9de4ce; }

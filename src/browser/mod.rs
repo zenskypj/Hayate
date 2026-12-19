@@ -387,12 +387,6 @@ impl Page {
         self.document.has_site_permission_requests()
     }
 
-    fn home(preferences: Arc<Settings>) -> Self {
-        let mut page = Self::internal(home_url(), internal::home_html(&preferences));
-        page.preferences = preferences;
-        page
-    }
-
     fn settings(mut url: Url, trusted: bool) -> Self {
         let mut view = internal::SettingsView::from_url(&url);
         let mut settings = Settings::load();
@@ -1341,10 +1335,11 @@ impl Network {
                 )));
             }
             let mut page = Page::settings(url, initiator.as_ref().is_some_and(is_settings));
-            // The wizard embeds its artwork locally, including hidden flight layers.
+            // Keep binary resources out of the internal page source.
             if page.is_setup() {
                 page.set_viewport(self.viewport);
-                self.refresh_assets(&mut page, cancel);
+                page.install_setup_sounds();
+                page.refresh_setup_images();
             }
             return Ok(BrowseResult::Page(page));
         }
@@ -1716,6 +1711,14 @@ impl Network {
     }
 
     pub fn refresh_assets(&self, page: &mut Page, cancel: &AtomicBool) {
+        // Home has only bundled resources. A network refresh would evict its local wallpaper.
+        if page.url.as_str() == HOME {
+            return;
+        }
+        if page.is_setup() {
+            page.refresh_setup_images();
+            return;
+        }
         let mut network = self.with_viewport(page.viewport);
         network.preferences = Some(page.preferences.clone());
         let mut loading = Load::new(&network, cancel, Some(page.url.clone()), false);
@@ -2129,7 +2132,7 @@ impl ParserResources for PageResources<'_, '_> {
 enum AssetSource {
     Stylesheet(Url),
     InlineStyle { base: Url, text: Arc<str> },
-    Image(Vec<Url>, referrer::Policy, ImageLoading),
+    Image(Arc<[Url]>, referrer::Policy, ImageLoading),
     Background(Url, referrer::Policy),
 }
 
@@ -2959,10 +2962,14 @@ impl<'a> Load<'a> {
                             && (node.name() == Some("img")
                                 || node.attribute("poster").is_some()) =>
                     {
-                        let urls = images::sources(document, id, &base, self.network.viewport)
-                            .into_iter()
-                            .filter(|url| self.request_allowed(url, "image", "GET"))
-                            .collect::<Vec<_>>();
+                        let urls = images::sources(
+                            document,
+                            id,
+                            &base,
+                            self.network.viewport,
+                            previous.get(&id),
+                            |url| self.request_allowed(url, "image", "GET"),
+                        );
                         if urls.is_empty() {
                             assets.failed_images.insert(id, std::time::Instant::now());
                             return None;
@@ -3015,7 +3022,7 @@ impl<'a> Load<'a> {
             if !icons.is_empty() {
                 pending.push((
                     Document::ROOT,
-                    AssetSource::Image(icons, referrer::Policy::None, ImageLoading::Eager),
+                    AssetSource::Image(icons.into(), referrer::Policy::None, ImageLoading::Eager),
                 ));
             }
         }
@@ -3079,17 +3086,17 @@ impl<'a> Load<'a> {
             if self.cancel.load(Ordering::Relaxed) || self.deadline <= Instant::now() {
                 break;
             }
-            match source.clone() {
+            match source {
                 AssetSource::Stylesheet(address) if !assets.styles.contains_key(id) => {
                     let sheet = sheets
                         .entry(address.clone())
-                        .or_insert_with(|| self.load_stylesheet(address, encoding, secure));
+                        .or_insert_with(|| self.load_stylesheet(address.clone(), encoding, secure));
                     if let Some(sheet) = sheet {
                         assets.styles.insert(*id, sheet.clone());
                     }
                 }
                 AssetSource::InlineStyle { base, text } if !assets.styles.contains_key(id) => {
-                    if let Some(sheet) = self.inline_stylesheet(&text, &base, encoding, secure) {
+                    if let Some(sheet) = self.inline_stylesheet(text, base, encoding, secure) {
                         assets.styles.insert(*id, sheet);
                     }
                 }
@@ -3121,7 +3128,7 @@ impl<'a> Load<'a> {
         assets: &mut Resources,
         secure: bool,
     ) -> Option<images::PendingImages> {
-        let mut known = HashMap::new();
+        let mut existing_images = Vec::new();
         let destinations = pending
             .into_iter()
             .filter_map(|(id, source)| {
@@ -3131,9 +3138,11 @@ impl<'a> Load<'a> {
                 }
                 let (source, background) = match source {
                     AssetSource::Image(urls, policy, mode) if *mode != ImageLoading::Deferred => {
-                        ((urls.clone(), *policy), false)
+                        ((urls.as_ref(), *policy), false)
                     }
-                    AssetSource::Background(url, policy) => ((vec![url.clone()], *policy), true),
+                    AssetSource::Background(url, policy) => {
+                        ((std::slice::from_ref(url), *policy), true)
+                    }
                     _ => return None,
                 };
                 let existing = if background {
@@ -3142,13 +3151,18 @@ impl<'a> Load<'a> {
                     assets.images.get(&id)
                 };
                 if let Some(image) = existing {
-                    known.insert(source, Arc::clone(image));
+                    existing_images.push((source, Arc::clone(image)));
                     None
                 } else {
                     Some((source, id, background))
                 }
             })
             .collect::<Vec<_>>();
+        // Skip hashing already loaded URLs when there is nothing to fetch.
+        if destinations.is_empty() {
+            return None;
+        }
+        let known = existing_images.into_iter().collect::<HashMap<_, _>>();
         let mut jobs = Vec::new();
         let mut by_urls = HashMap::new();
         for (source, id, background) in destinations {
@@ -3161,9 +3175,9 @@ impl<'a> Load<'a> {
                 assets.insert(id, Arc::clone(image));
                 continue;
             }
-            let index = *by_urls.entry(source.clone()).or_insert_with(|| {
+            let index = *by_urls.entry(source).or_insert_with(|| {
                 let index = jobs.len();
-                jobs.push((source, Vec::new()));
+                jobs.push(((source.0.to_vec(), source.1), Vec::new()));
                 index
             });
             jobs[index].1.push((id, background));

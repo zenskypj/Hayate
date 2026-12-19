@@ -1118,6 +1118,21 @@ impl ScriptPage {
         Self::parse_with_loader(source, limits, None, None, viewport, ())
     }
 
+    /// Expose bundled bytes to an internal document without HTML/base64 round trips.
+    pub(crate) fn install_buffers(&mut self, name: &str, files: &[(&str, &[u8])]) {
+        let Ok(table) = self.realm.object(ObjectKind::Ordinary) else {
+            return;
+        };
+        for &(key, bytes) in files {
+            if let Ok(buffer) = self.realm.array_buffer(bytes.to_vec()) {
+                self.realm.objects[table.0]
+                    .properties
+                    .insert(key.into(), Value::Object(buffer));
+            }
+        }
+        self.realm.define_global(name, table);
+    }
+
     pub(crate) fn set_resources(&mut self, resources: &Resources) {
         let dom = self.realm.dom.as_mut().unwrap();
         dom.css_resources = resources.clone();

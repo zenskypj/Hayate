@@ -741,6 +741,23 @@ mod tests {
         );
         assert!(!page.has_pending_images());
         assert!(!page.settings_changed());
+        let logos: Vec<_> = page
+            .document()
+            .walk(crate::html::Document::ROOT)
+            .filter(|(_, node)| node.attribute("data-art") == Some("logo"))
+            .map(|(id, _)| &page.resources().images[&id])
+            .collect();
+        assert!(logos.len() >= 2);
+        assert!(std::sync::Arc::ptr_eq(logos[0], logos[1]));
+        page.scripts()
+            .evaluate(
+                r#"
+            for (const id of ['touch','touch-b','touch-c','flight','glow']) {
+                if (!(hayateSounds[id].byteLength > 44)) throw new Error('missing audio '+id);
+            }
+        "#,
+            )
+            .unwrap();
         // Drive the real controls. Split at the asynchronous font check.
         let result = page.scripts().evaluate(r#"
             root.classList.add('still');
@@ -766,6 +783,13 @@ mod tests {
             $('#next').click();
         "#).unwrap();
         assert_eq!(result, Value::Undefined);
+        network.refresh_assets(&mut page, &cancel);
+        assert!(
+            page.document()
+                .walk(crate::html::Document::ROOT)
+                .any(|(id, node)| node.attribute("data-art") == Some("avatar-1")
+                    && page.resources().images.contains_key(&id))
+        );
         assert!(page.settings_changed());
         let result = page.scripts().evaluate(r#"
             pick('zoom',125);

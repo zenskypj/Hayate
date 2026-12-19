@@ -249,6 +249,33 @@ impl Library {
         Ok(())
     }
 
+    /// Combine visits to different pages without disclosing page paths or titles.
+    pub(super) fn frequent_sites(&self) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT url, visit_count, position FROM history")?;
+        let mut rows = statement.query([])?;
+        let mut totals = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            let Some(origin) = site_origin(row.get_ref(0)?.as_str().unwrap_or_default()) else {
+                continue;
+            };
+            let (count, recent) = totals.entry(origin).or_insert((0_i64, 0_i64));
+            *count = count.saturating_add(row.get(1)?);
+            *recent = (*recent).max(row.get(2)?);
+        }
+        let mut sites: Vec<_> = totals
+            .into_iter()
+            .filter(|(_, (count, _))| *count >= 2)
+            .collect();
+        sites.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        Ok(sites
+            .into_iter()
+            .take(6)
+            .map(|(origin, _)| origin)
+            .collect())
+    }
+
     pub(super) fn remove_history(&self, url: &str) -> rusqlite::Result<()> {
         self.0.execute("DELETE FROM history WHERE url=?1", [url])?;
         Ok(())
@@ -535,6 +562,30 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frequent_sites_group_by_origin_and_follow_history_deletion() {
+        let mut library = Library::open(None).unwrap();
+        for path in [
+            "first.test/a",
+            "first.test/b?x=secret",
+            "other.test/a",
+            "other.test/a",
+            "once.test/",
+        ] {
+            library
+                .visit(&Page::new(&format!("https://{path}"), "Private title").unwrap())
+                .unwrap();
+        }
+        assert_eq!(
+            library.frequent_sites().unwrap(),
+            ["https://other.test", "https://first.test"]
+        );
+        library.remove_history("https://first.test/a").unwrap();
+        assert_eq!(library.frequent_sites().unwrap(), ["https://other.test"]);
+        library.clear_history().unwrap();
+        assert!(library.frequent_sites().unwrap().is_empty());
+    }
 
     #[test]
     fn ai_search_keeps_collections_separate_and_does_not_match_hidden_url_data() {

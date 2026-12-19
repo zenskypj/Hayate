@@ -64,16 +64,16 @@
   min-height: 38px;
 }
 #hayate-address {
-  background: #fcfdfa;
+  background: #eef5f2;
   color: #172e2b;
-  border: 1px solid #c5d7d0;
-  border-radius: 11px;
+  border: 1px solid #cbddd6;
+  border-radius: 21px;
   min-height: 36px;
   padding: 1px 44px 1px 42px;
   box-shadow: none;
   font-size: 17px;
 }
-#hayate-address:focus { border-color: #17796d; box-shadow: inset 0 0 0 1px #17796d; }
+#hayate-address:focus { background: #ffffff; border-color: #17796d; box-shadow: inset 0 0 0 1px #17796d; }
 #hayate-address progress { background-color: #17796d; border-color: #17796d; }
 #hayate-connection { min-width: 25px; min-height: 24px; padding: 1px 4px; }
 #hayate-address-bookmark { min-width: 24px; min-height: 24px; padding: 1px 4px; }

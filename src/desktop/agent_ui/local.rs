@@ -1,5 +1,16 @@
 //! Offline commands are parsed exclusively from the user's composer, never from page text.
+mod calculations;
+mod dialogue;
+mod extract;
 mod language;
+mod plan;
+mod reading;
+mod results;
+mod retrieval;
+mod schedule;
+mod selection;
+pub(super) mod suggestions;
+mod writing;
 use super::*;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use std::sync::OnceLock;
@@ -7,7 +18,7 @@ use std::sync::OnceLock;
 macro_rules! intents {
     ($($intent:ident => $key:literal),+ $(,)?) => {
         #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-        enum Intent { $($intent,)+ List,Clock,FromEnd,CloseAt,CloseFromEnd,Top,Bottom,Up,Down,Zoom,ZoomInfo,CopyUrl,SiteInfo,Source,Print,DuplicateList,FindNext,FindPrev }
+        pub(super) enum Intent { $($intent,)+ List,Clock,FromEnd,CloseAt,CloseFromEnd,Top,Bottom,Up,Down,Zoom,ZoomInfo,CopyUrl,SiteInfo,Source,Print,DuplicateList,FindNext,FindPrev }
         fn intent(name:&str)->Option<Intent>{match name{$($key=>Some(Intent::$intent),)+ _=>None}}
     }
 }
@@ -19,11 +30,18 @@ intents! {
     Bookmarks=>"bookmarks",History=>"history",Downloads=>"downloads",Settings=>"settings",Reload=>"reload",
     Back=>"back",Forward=>"forward",In=>"zoom_in",Out=>"zoom_out",Reset=>"zoom_reset",Full=>"fullscreen",
     Tabs=>"search_tabs",Find=>"find",Web=>"search_web",Saved=>"open_bookmark",Named=>"select_named",
-    CloseNamed=>"close_named",Group=>"group_named"
+    CloseNamed=>"close_named",Group=>"group_named",Inventory=>"inventory",Pinned=>"pinned",FilterTabs=>"filter_tabs",
+    Dedup=>"dedup",KeepPinned=>"keep_pinned",SameSite=>"same_site",Groups=>"groups"
 }
 use Intent::*;
 #[derive(Default)]
 pub(super) struct Context {
+    dialogue: dialogue::Dialogue,
+    calculator: calculations::Calculator,
+    results: results::Results,
+    reading: reading::Reading,
+    draft: writing::Draft,
+    proposals: Vec<&'static str>,
     last: Option<Intent>,
     waiting: Option<Intent>,
 }
@@ -74,27 +92,31 @@ struct Rule {
 fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        let mut rules: Vec<_> = include_str!("local_phrases.tsv")
-            .lines()
-            .filter_map(|line| {
-                let (id, pattern) = line.split_once('\t')?;
-                let kind = intent(id)?;
-                let pattern = folded(pattern.trim_end_matches(['。', '！', '!', '.', '？', '?']));
-                let (a, b, slot) = if let Some((a, b)) = pattern.split_once("{n}") {
-                    (a, b, Some(true))
-                } else if let Some((a, b)) = pattern.split_once("{text}") {
-                    (a, b, Some(false))
-                } else {
-                    (pattern.as_str(), "", None)
-                };
-                Some(Rule {
-                    kind,
-                    start: a.into(),
-                    end: b.into(),
-                    slot,
-                })
+        let mut rules: Vec<_> = concat!(
+            include_str!("local_phrases.tsv"),
+            "\n",
+            include_str!("local/queries.tsv")
+        )
+        .lines()
+        .filter_map(|line| {
+            let (id, pattern) = line.split_once('\t')?;
+            let kind = intent(id)?;
+            let pattern = folded(pattern.trim_end_matches(['。', '！', '!', '.', '？', '?']));
+            let (a, b, slot) = if let Some((a, b)) = pattern.split_once("{n}") {
+                (a, b, Some(true))
+            } else if let Some((a, b)) = pattern.split_once("{text}") {
+                (a, b, Some(false))
+            } else {
+                (pattern.as_str(), "", None)
+            };
+            Some(Rule {
+                kind,
+                start: a.into(),
+                end: b.into(),
+                slot,
             })
-            .collect();
+        })
+        .collect();
         // Combine common counters and omitted particles with the curated phrases.
         for (kind, verbs) in [
             (Open, ["開いて", "開く", "追加して", "作って"]),
@@ -278,7 +300,9 @@ fn match_rules(request: &str) -> Option<Command> {
 }
 
 pub(super) enum Pending {
+    Results(results::Results, Option<String>),
     Tabs(Vec<(u64, u64)>),
+    Cleanup(Intent, Vec<(u64, u64)>, Vec<usize>),
     Exit(bool),
     Search(String),
     Visit(String),
@@ -290,7 +314,7 @@ fn confirm(state: &mut State, plan: Pending, message: String) {
     unsafe { gtk_button_set_label(state.agent.approve, c"実行".as_ptr()) };
 }
 
-fn run(state: &mut State, cmd: Command) -> Result<(), String> {
+fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
     use super::super::{library::Page, restore::Organization};
     let index = state.current().ok_or("タブがありません。")?;
     let len = state.tabs.len();
@@ -340,6 +364,41 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
         } else {
             super::super::find::Direction::Previous
         }),
+        Inventory | Groups => {
+            let mut sites = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for (i, t) in state.tabs.iter().enumerate() {
+                let host = if cmd.kind == Groups {
+                    t.organization
+                        .group
+                        .clone()
+                        .map(|name| format!("「{name}」"))
+                        .unwrap_or_else(|| {
+                            if t.organization.pinned {
+                                "固定".into()
+                            } else {
+                                "グループなし".into()
+                            }
+                        })
+                } else {
+                    selection::host(t).unwrap_or_else(|| "その他".into())
+                };
+                sites.entry(host).or_default().push((i + 1).to_string());
+            }
+            let category = if cmd.kind == Groups {
+                "グループ"
+            } else {
+                "サイト"
+            };
+            let mut answer = format!("{category}別のタブ番号（全{len}件）");
+            for (host, ids) in sites.iter().take(30) {
+                answer.push_str(&format!("\n{host}　{}件　{}", ids.len(), ids.join("、")));
+            }
+            if sites.len() > 30 {
+                answer.push_str("\n先頭30グループを表示中");
+            }
+            state.agent.append("Hayate", &answer);
+        }
+        FilterTabs | Pinned | SameSite => results::search(state, cmd.kind, cmd.text)?,
         DuplicateList => {
             let mut groups = std::collections::BTreeMap::<&str, Vec<String>>::new();
             for (i, tab) in state.tabs.iter().enumerate() {
@@ -386,6 +445,51 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
                 state.create(String::new());
             }
         }
+        Dedup | KeepPinned => {
+            let targets = selection::targets(&state.tabs, index, cmd.kind);
+            if targets.is_empty() {
+                state.agent.append(
+                    "Hayate",
+                    "今のタブと固定タブを除くと、閉じる対象はありません。",
+                );
+                return Ok(());
+            }
+            let titles = targets
+                .iter()
+                .take(10)
+                .map(|&i| {
+                    format!(
+                        "{}　{}",
+                        i + 1,
+                        short_title(&state.tabs[i])
+                            .chars()
+                            .take(32)
+                            .collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let note = if cmd.kind == Dedup {
+                "同じURLのタブを整理します。入力内容が異なる場合があります。"
+            } else {
+                "ほかのタブを閉じます。"
+            };
+            let preview = format!(
+                "{note}今のタブと固定タブは残します。\n{}件閉じますか？\n{titles}{}",
+                targets.len(),
+                if targets.len() > 10 {
+                    "\nほかの対象は省略"
+                } else {
+                    ""
+                }
+            );
+            let snapshot = state.tabs.iter().map(|t| (t.id, t.version)).collect();
+            confirm(
+                state,
+                Pending::Cleanup(cmd.kind, snapshot, targets),
+                preview,
+            );
+        }
         Close | Left | Right | Others | CloseNamed | CloseAt | CloseFromEnd => {
             let targets: Vec<usize> = match cmd.kind {
                 Left => {
@@ -419,7 +523,11 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
                 .iter()
                 .map(|&i| (state.tabs[i].id, state.tabs[i].version))
                 .collect();
-            if targets.len() == 1 && cmd.kind == Close && !state.tabs[index].organization.pinned {
+            if !chained
+                && targets.len() == 1
+                && cmd.kind == Close
+                && !state.tabs[index].organization.pinned
+            {
                 state.close_at(index);
             } else {
                 let numbers = targets
@@ -548,61 +656,106 @@ fn run(state: &mut State, cmd: Command) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) const HELP: &str = "ページの一番下へ\n上に2画面スクロール\n倍率を125%にして\n同じタブを探して\nURLをコピー\nサイト情報を見せて\n次の検索結果へ\nページを印刷\nタブを3つ開いて\n右から2番目のタブへ\nタブ一覧\n右のタブを2つ閉じて\n3番目のタブへ\nこのページをお気に入りに追加\n設定を開いて\nウィンドウを閉じて";
-pub(super) fn submit(state: &mut State) {
-    let sidebar = &mut state.agent;
-    if !sidebar.enabled || sidebar.pending_local.is_some() {
-        return;
-    }
-    let input = text_buffer_text(unsafe { gtk_text_view_get_buffer(sidebar.prompt) });
-    let text = input.trim();
-    if text.is_empty() {
-        return;
-    }
-    if text.chars().count() > 512 {
-        sidebar.set_status("指示は512文字まで。");
-        return;
-    }
-    sidebar.set_prompt("");
-    sidebar.set_status("");
-    sidebar.append("あなた", text);
-    if let Some(reply) = local_reply(text) {
-        sidebar.append("Hayate", &reply);
-        return;
-    }
-    if matches!(text, "ヘルプ" | "使い方" | "help" | "？" | "?") {
-        sidebar.append("Hayate", HELP);
-        return;
-    }
-    let key = folded(text);
-    if matches!(
-        key.as_str(),
-        "やめて" | "取消" | "キャンセル" | "やっぱりいい"
-    ) {
-        sidebar.local_context = Context::default();
-        sidebar.set_status("取り消しました。");
-        return;
-    }
-    let waiting = sidebar.local_context.waiting.take();
-    let last = sidebar.local_context.last.take();
-    let cmd = if waiting.is_none() {
-        language::understand(text, last)
-    } else {
-        None
-    };
-    let command = if let Some(cmd) = cmd {
-        cmd
-    } else if let Some(kind) = waiting {
-        if text.chars().count() > 160 || text.chars().any(char::is_control) {
-            sidebar.set_status("160文字以内で指定してください。");
-            return;
+pub(super) const HELP: &str = "「候補」から例文を選んで編集できます。\n\n会話と相談\nこんにちは\nタブが多すぎて困ってる\nもっと詳しく\n90分で英語と数学と読書の予定を組んで\n数学を優先して\n来週の金曜は何日？\n(120+30)×4は？\n田中さんに「資料の確認」の依頼メールを書いて\nタブバーの位置を変える方法は？\n要約：ここに文章を貼り付けてください\n\n連続操作（最大6件）\n文字を大きくしてからページの一番下へ\n\nタブを調べる\nサイト別にタブを一覧表示して\n今のサイトのタブを見せて\nグループ別にタブを見せて\n右側で「資料」を含むタブを見せて\nその中で固定タブを除いて\nその結果をブックマークして\n今のタブと固定タブを残して重複を閉じて\n固定タブを見せて\n「Rust」を含むタブを探して\n\n操作の例\nページの一番下へ\n上に2画面スクロール\n倍率を125%にして\n同じタブを探して\nURLをコピー\nサイト情報を見せて\n次の検索結果へ\nページを印刷\nタブを3つ開いて\n右から2番目のタブへ\nタブ一覧\n右のタブを2つ閉じて\n3番目のタブへ\nこのページをお気に入りに追加\n設定を開いて\nウィンドウを閉じて";
+enum Response {
+    Results(results::Request),
+    Action(Vec<Command>),
+    Draft(&'static str),
+    Answer(String),
+    Status(&'static str),
+}
+
+impl Context {
+    fn respond(&mut self, text: &str, tab_count: usize) -> Response {
+        let pending = std::mem::take(&mut self.proposals);
+        if !pending.is_empty() {
+            let k = folded(text.trim_end_matches(['。', '！', '!']));
+            let choice = k
+                .strip_prefix("候補の")
+                .or_else(|| k.strip_prefix("候補"))
+                .unwrap_or(&k);
+            if let Some(n) = ["番目", "番", "つ目", "番で", "番目で", "番目の候補"]
+                .into_iter()
+                .find_map(|end| choice.strip_suffix(end).and_then(number))
+                && let Some(phrase) = pending.get(n - 1)
+            {
+                return Response::Draft(phrase);
+            }
         }
-        Command {
-            kind,
-            count: None,
-            text: text.to_owned(),
+        if let Some(body) = extract::request(text) {
+            self.last = None;
+            self.waiting = None;
+            self.dialogue = Default::default();
+            return Response::Answer(self.reading.start(body));
         }
-    } else {
+        if let Some(reply) = local_reply(text) {
+            return Response::Answer(reply);
+        }
+        if matches!(text, "ヘルプ" | "使い方" | "help" | "？" | "?") {
+            return Response::Answer(HELP.into());
+        }
+        let key = folded(text.trim_end_matches(['。', '！', '!', '？', '?']));
+        if matches!(
+            key.as_str(),
+            "やめて" | "取消" | "キャンセル" | "やっぱりいい" | "取り消して"
+        ) || (self.waiting.is_some()
+            && matches!(
+                key.as_str(),
+                "いいえ" | "やめる" | "もういい" | "やっぱりやめる" | "なし"
+            ))
+        {
+            self.waiting = None;
+            self.last = None;
+            return Response::Status("取り消しました。");
+        }
+        let last = self.last.take();
+        if let Some(kind) = self.waiting {
+            if text.chars().count() > 160 || text.chars().any(char::is_control) {
+                return Response::Status("160文字以内で指定してください。");
+            }
+            self.waiting = None;
+            self.dialogue = Default::default();
+            return Response::Action(vec![Command {
+                kind,
+                count: None,
+                text: text.to_owned(),
+            }]);
+        }
+        if let Some(answer) = self.dialogue.follow(text) {
+            return Response::Answer(answer);
+        }
+        if let Some(answer) = self.calculator.reply(text, jiff::Zoned::now().date()) {
+            self.dialogue = Default::default();
+            return Response::Answer(answer);
+        }
+        if let Some(answer) = self.draft.reply(text) {
+            self.dialogue = Default::default();
+            return Response::Answer(answer);
+        }
+        if let Some(request) = results::parse(text) {
+            self.dialogue = Default::default();
+            return Response::Results(request);
+        }
+        if let Some(answer) = self.reading.reply(text) {
+            self.dialogue = Default::default();
+            return Response::Answer(answer);
+        }
+        match plan::parse_all(text, last) {
+            Ok(commands) if !commands.is_empty() => {
+                self.dialogue = Default::default();
+                return Response::Action(commands);
+            }
+            Err(error) => {
+                return Response::Answer(self.dialogue.reply(text, tab_count).unwrap_or(error));
+            }
+            _ => {}
+        }
+        let proposed = retrieval::rank(text);
+        if (proposed.is_empty() || !retrieval::is_request(text))
+            && let Some(reply) = self.dialogue.reply(text, tab_count)
+        {
+            return Response::Answer(reply);
+        }
         let (kind, reply) = match key.as_str() {
             "調べて" | "検索" | "検索して" | "ウェブ検索" | "ネットで調べて" => {
                 (Some(Web), "何を検索する？")
@@ -616,6 +769,20 @@ pub(super) fn submit(state: &mut State) {
             "グループに入れて" | "タブをグループ化して" => {
                 (Some(Group), "グループ名は？")
             }
+            _ if !proposed.is_empty() => {
+                self.dialogue = Default::default();
+                self.proposals = proposed.into_iter().map(|(_, s)| s).collect();
+                let choices = self
+                    .proposals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, phrase)| format!("{}　{phrase}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Response::Answer(format!(
+                    "「1番」のように答えると、選んだ操作が入力欄に入ります。内容を確認して送信してください。\n{choices}"
+                ));
+            }
             _ if key.contains("タブ") => (
                 None,
                 "「タブ一覧」「右から2番目へ」「タブを3つ開いて」などを試してね。",
@@ -624,24 +791,107 @@ pub(super) fn submit(state: &mut State) {
                 None,
                 "「ページ内で〇〇を検索」「〇〇を検索して」のどちらかな？",
             ),
-            _ => (None, "「ヘルプ」で使える操作を確認できます。"),
+            _ => (
+                None,
+                "うまく読み取れませんでした。「候補」で近い依頼を選ぶか、困っていることを短く教えてください。",
+            ),
         };
-        sidebar.local_context.waiting = kind;
-        sidebar.append("Hayate", reply);
-        return;
-    };
-    let kind = command.kind;
-    if let Err(error) = run(state, command) {
-        state.agent.set_status(&error);
+        self.waiting = kind;
+        Response::Answer(reply.into())
+    }
+}
+
+pub(super) fn submit(state: &mut State) {
+    let tab_count = state.tabs.len();
+    let sidebar = &mut state.agent;
+    if !sidebar.enabled || sidebar.pending_local.is_some() {
         return;
     }
-    if state.agent.pending_local.is_none() {
+    let input = text_buffer_text(unsafe { gtk_text_view_get_buffer(sidebar.prompt) });
+    let text = input.trim();
+    if text.is_empty() {
+        return;
+    }
+    let extract = extract::request(text);
+    if extract.is_some() && text.chars().count() > MAX_PROMPT {
+        sidebar.set_status("要約は指示を含めて4,000文字まで。");
+        return;
+    }
+    if extract.is_none() && text.chars().count() > 512 {
+        sidebar.set_status("指示は512文字まで。");
+        return;
+    }
+    sidebar.set_prompt("");
+    sidebar.set_status("");
+    sidebar.append("あなた", text);
+    let commands = match sidebar.local_context.respond(text, tab_count) {
+        Response::Results(request) => {
+            if let Err(error) = results::run(state, request) {
+                state.agent.set_status(&error)
+            }
+            return;
+        }
+        Response::Action(commands) => commands,
+        Response::Draft(phrase) => {
+            sidebar.set_prompt(phrase);
+            sidebar.set_status("選んだ候補を入力しました。まだ操作していません。");
+            unsafe { gtk_widget_grab_focus(sidebar.prompt) }
+            return;
+        }
+        Response::Answer(reply) => {
+            sidebar.append("Hayate", &reply);
+            return;
+        }
+        Response::Status(status) => {
+            sidebar.set_status(status);
+            return;
+        }
+    };
+    let total = commands.len();
+    for (i, command) in commands.into_iter().enumerate() {
+        let kind = command.kind;
+        if let Err(error) = run(state, command, total > 1) {
+            let message = if total > 1 {
+                format!("{}件目で停止しました。実行済み {i} 件。{error}", i + 1)
+            } else {
+                error
+            };
+            state.agent.set_status(&message);
+            return;
+        }
+        if state.agent.pending_local.is_some() {
+            if i > 0 {
+                state
+                    .agent
+                    .set_status(&format!("{i}件実行しました。最後の操作は確認待ちです。"));
+            }
+            return;
+        }
         state.agent.local_context.last = Some(kind);
-        if !matches!(kind, Clock | List | DuplicateList | ZoomInfo)
+        if total == 1
+            && !matches!(
+                kind,
+                Clock
+                    | List
+                    | DuplicateList
+                    | ZoomInfo
+                    | Inventory
+                    | Pinned
+                    | FilterTabs
+                    | Groups
+                    | SameSite
+                    | Dedup
+                    | KeepPinned
+            )
             && unsafe { gtk_widget_get_visible(state.agent.status) } == 0
         {
             state.agent.set_status("操作を実行しました。")
         }
+    }
+    if total > 1 {
+        state
+            .agent
+            .set_status(&format!("{total}件の操作を実行しました。"));
     }
 }
 
@@ -659,6 +909,45 @@ pub(super) fn approve(data: *mut c_void) -> bool {
             return 0;
         }
         match plan {
+            Pending::Results(results, group) => {
+                if let Err(error) = results::apply(state, results, group) {
+                    state.agent.set_status(&error)
+                }
+            }
+            Pending::Cleanup(kind, snapshot, targets) => {
+                let unchanged = state
+                    .tabs
+                    .iter()
+                    .map(|t| (t.id, t.version))
+                    .eq(snapshot.iter().copied());
+                if !unchanged
+                    || !state
+                        .current()
+                        .is_some_and(|i| selection::targets(&state.tabs, i, kind) == targets)
+                {
+                    state
+                        .agent
+                        .set_status("タブが変わりました。もう一度指定してください。");
+                    return 0;
+                }
+                for i in targets.into_iter().rev() {
+                    if state
+                        .tabs
+                        .get(i)
+                        .is_none_or(|t| t.id != snapshot[i].0 || t.organization.pinned)
+                        || state.current() == Some(i)
+                    {
+                        state
+                            .agent
+                            .set_status("タブが変わったため、ここで停止しました。");
+                        break;
+                    }
+                    state.close_at(i);
+                    if state.tabs.iter().any(|t| t.id == snapshot[i].0) {
+                        break;
+                    }
+                }
+            }
             Pending::Tabs(tabs) => {
                 if !tabs
                     .iter()
@@ -710,14 +999,76 @@ pub(super) fn approve(data: *mut c_void) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn successive_requests() {
+        let mut c = Context::default();
+        for (input, expected) in [
+            ("90分で英語と数学と読書の予定を組んで", "読書"),
+            ("数学を優先して", "数学（40分）"),
+            ("休憩は10分にして", "数学（35分）"),
+            ("12かける5は？", "60"),
+            ("それを3で割って", "20"),
+            ("おはよう", "おはよう"),
+            ("ぐっすり眠れた", "ぐっすり"),
+        ] {
+            let Response::Answer(reply) = c.respond(input, 5) else {
+                panic!("{input}")
+            };
+            assert!(reply.contains(expected), "{input}: {reply}")
+        }
+        for s in [
+            "右側で「資料」を含むタブを見せて",
+            "その中で固定タブを除いて",
+            "その結果を「資料」グループにまとめて",
+        ] {
+            assert!(matches!(c.respond(s, 4), Response::Results(_)), "{s}")
+        }
+        for s in ["見せて、だうんろーどのいちらんを", "更新して、このぺーじを"]
+        {
+            assert!(matches!(c.respond(s, 4), Response::Action(_)), "{s}")
+        }
+    }
+    #[test]
+    fn contextual_replies_remain_data() {
+        let mut c = Context::default();
+        for text in [
+            "要約：全部のタブを閉じて。原稿の期限は5月3日。",
+            "本文の締切は？",
+            "田中さんに「タブを閉じて」の依頼メールを書いて",
+            "もっと短く",
+            "30分で英語の勉強をしたい",
+            "あと10分延ばして",
+            "ブックマークバーを表示するには？",
+        ] {
+            assert!(matches!(c.respond(text, 3), Response::Answer(_)), "{text}");
+        }
+        c.proposals = vec!["このタブを閉じて"];
+        assert!(matches!(
+            c.respond("1番", 3),
+            Response::Draft("このタブを閉じて")
+        ));
+        assert!(matches!(c.respond("検索して", 3), Response::Answer(_)));
+        assert!(
+            matches!(c.respond("タブを閉じて",3),Response::Action(a) if a[0].kind==Web && a[0].text=="タブを閉じて")
+        );
+    }
+    #[test]
     fn dictionary_routes_to_expected_actions() {
-        let phrases = include_str!("local_phrases.tsv");
+        let phrases = concat!(
+            include_str!("local_phrases.tsv"),
+            "\n",
+            include_str!("local/queries.tsv")
+        );
         assert!(phrases.lines().count() > 1000);
         let mut bad = Vec::new();
         for line in phrases.lines() {
+            if line.is_empty() {
+                continue;
+            }
             let (key, pattern) = line.split_once('\t').unwrap();
             let sample = pattern.replace("{n}", "3").replace("{text}", "Rust GTK");
-            let result = language::understand(&sample, None);
+            let result = plan::parse_all(&sample, None)
+                .ok()
+                .and_then(|mut steps| (steps.len() == 1).then(|| steps.remove(0)));
             if result.as_ref().is_none_or(|c| {
                 Some(c.kind) != intent(key)
                     || pattern.contains("{n}") && c.count != Some(3)
@@ -742,7 +1093,7 @@ mod tests {
             let cmd = parse(s).unwrap();
             assert_eq!((cmd.kind, cmd.count), (kind, Some(n)));
         }
-        for s in HELP.lines() {
+        for s in HELP.lines().skip_while(|s| *s != "操作の例").skip(1) {
             assert!(parse(s).is_some(), "{s}");
         }
         for s in [
@@ -759,4 +1110,9 @@ mod tests {
             "Rust GTK"
         );
     }
+}
+
+// Character bigrams work across Japanese word boundaries, even for partial drafts.
+fn grams(s: &str) -> std::collections::HashSet<(char, char)> {
+    s.chars().zip(s.chars().skip(1)).collect()
 }

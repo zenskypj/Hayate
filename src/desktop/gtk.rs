@@ -180,6 +180,17 @@ unsafe extern "C" {
     pub(super) fn gtk_entry_progress_pulse(entry: *mut Widget);
     pub(super) fn gtk_entry_set_progress_fraction(entry: *mut Widget, fraction: c_double);
     pub(super) fn gtk_entry_set_progress_pulse_step(entry: *mut Widget, fraction: c_double);
+    pub(super) fn gtk_cell_layout_clear(layout: *mut Widget);
+    pub(super) fn gtk_cell_renderer_text_new() -> *mut Widget;
+    pub(super) fn gtk_cell_layout_pack_start(layout: *mut Widget, cell: *mut Widget, expand: c_int);
+    pub(super) fn gtk_cell_layout_add_attribute(
+        layout: *mut Widget,
+        cell: *mut Widget,
+        attribute: *const c_char,
+        column: c_int,
+    );
+    #[cfg(test)]
+    pub(super) fn gtk_tree_model_get_iter_first(model: *mut Widget, iter: *mut TreeIter) -> c_int;
     pub(super) fn gtk_entry_completion_new() -> *mut Widget;
     pub(super) fn gtk_entry_set_completion(entry: *mut Widget, completion: *mut Widget);
     pub(super) fn gtk_entry_completion_set_model(completion: *mut Widget, model: *mut Widget);

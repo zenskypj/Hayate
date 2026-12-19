@@ -1,8 +1,8 @@
 //! The setup UI and the Chrome design preview share the same wizard. Only
 //! this page can submit changes, through the normal trusted settings route.
 use super::{Settings, SettingsView, escape_markup, groups};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use std::fmt::Write;
+use crate::{browser::Page, html::Document, resources::RasterImage};
+use std::{collections::HashMap, sync::Arc};
 
 const CSS: &str = include_str!("../../../examples/setup/setup.css");
 const PREFERENCES: &str = include_str!("../../../examples/setup/preferences.js");
@@ -45,45 +45,11 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
         }
         fields.push_str(r#"<input type="hidden" name="setup_character"><input type="hidden" name="assistant_width">"#);
     }
-    let mut assets = String::new();
-    for (id, bytes) in [
-        ("flight", include_bytes!("setup/flight.wav").as_slice()),
-        ("glow", include_bytes!("setup/glow.wav")),
-        ("touch", include_bytes!("setup/touch.wav")),
-        ("touch-b", include_bytes!("setup/touch-b.wav")),
-        ("touch-c", include_bytes!("setup/touch-c.wav")),
-    ] {
-        let _ = write!(
-            assets,
-            r#"<span id="sound-{id}" data-pcm="{}"></span>"#,
-            STANDARD.encode(bytes)
-        );
-    }
-    for (id, bytes) in [
-        ("far", include_bytes!("setup/far.png").as_slice()),
-        ("body", include_bytes!("setup/body.png")),
-        ("near", include_bytes!("setup/near.png")),
-        ("avatar-0", Settings::avatar(0)),
-        ("avatar-1", Settings::avatar(1)),
-        ("avatar-2", Settings::avatar(2)),
-    ] {
-        let _ = write!(
-            assets,
-            r#"<img id="art-{id}" src="data:image/png;base64,{}" alt="">"#,
-            STANDARD.encode(bytes)
-        );
-    }
     format!(
         include_str!("setup/page.html"),
         style = CSS,
         layout = include_str!("setup/layout.css"),
-        light = STANDARD.encode(include_bytes!("setup/light.jpg")),
-        day_portrait = STANDARD.encode(include_bytes!("setup/light-portrait.jpg")),
-        night_portrait = STANDARD.encode(include_bytes!("setup/dark-portrait.jpg")),
-        dark = STANDARD.encode(include_bytes!("setup/dark.jpg")),
-        logo = STANDARD.encode(include_bytes!("setup/logo.png")),
         fields = fields,
-        assets = assets,
         config = config,
         bridge = include_str!("setup/bridge.js"),
         prefs = PREFERENCES,
@@ -97,4 +63,84 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
         },
         status = escape_markup(view.feedback.unwrap_or("")),
     )
+}
+
+impl Page {
+    pub(in crate::browser) fn install_setup_sounds(&mut self) {
+        self.document.install_buffers(
+            "hayateSounds",
+            &[
+                ("flight", include_bytes!("setup/flight.wav")),
+                ("glow", include_bytes!("setup/glow.wav")),
+                ("touch", include_bytes!("setup/touch.wav")),
+                ("touch-b", include_bytes!("setup/touch-b.wav")),
+                ("touch-c", include_bytes!("setup/touch-c.wav")),
+            ],
+        );
+    }
+
+    // Setup has only bundled images. Associate them with the current DOM nodes
+    // without copying image bytes into HTML or resolving URLs during animation.
+    pub(in crate::browser) fn refresh_setup_images(&mut self) {
+        let doc = self.document.document();
+        let images = &mut self.resources.images;
+        // Decode the large backgrounds concurrently on first open. Leave the
+        // fourth to this thread and fall back to inline decoding if needed.
+        let mut backgrounds = HashMap::new();
+        if images.is_empty() {
+            for key in ["dark", "day_portrait", "night_portrait"] {
+                if let Ok(worker) = std::thread::Builder::new().spawn(move || artwork(key)) {
+                    backgrounds.insert(key, worker);
+                }
+            }
+        }
+        let mut next = HashMap::new();
+        let mut changed = false;
+        for (node, element) in doc.walk(Document::ROOT) {
+            if element.name() != Some("img") {
+                continue;
+            }
+            let Some(key) = element.attribute("data-art") else {
+                continue;
+            };
+            if let Some(image) = images.get(&node) {
+                next.insert(node, Arc::clone(image));
+                continue;
+            }
+            let reused = images.iter().chain(next.iter()).find_map(|(id, image)| {
+                (doc.node(*id).attribute("data-art") == Some(key)).then(|| Arc::clone(image))
+            });
+            if let Some(image) = reused.or_else(|| {
+                backgrounds
+                    .remove(key)
+                    .and_then(|worker| worker.join().ok().flatten())
+                    .or_else(|| artwork(key))
+                    .map(Arc::new)
+            }) {
+                changed = true;
+                next.insert(node, image);
+            }
+        }
+        if changed || images.len() != next.len() {
+            *images = next;
+            self.document.set_resources(&self.resources);
+        }
+    }
+}
+
+fn artwork(key: &str) -> Option<RasterImage> {
+    RasterImage::decode(match key {
+        "light" => include_bytes!("setup/light.jpg"),
+        "day_portrait" => include_bytes!("setup/light-portrait.jpg"),
+        "dark" => include_bytes!("setup/dark.jpg"),
+        "night_portrait" => include_bytes!("setup/dark-portrait.jpg"),
+        "logo" => include_bytes!("setup/logo.png"),
+        "far" => include_bytes!("setup/far.png"),
+        "body" => include_bytes!("setup/body.png"),
+        "near" => include_bytes!("setup/near.png"),
+        "avatar-0" => Settings::avatar(0),
+        "avatar-1" => Settings::avatar(1),
+        "avatar-2" => Settings::avatar(2),
+        _ => return None,
+    })
 }

@@ -225,6 +225,7 @@ pub(super) enum Command {
         version: u64,
     },
     Find(String, find::Direction),
+    HomeSites(u64, Vec<String>),
     DismissSettingsDialog(u64),
 }
 
@@ -290,6 +291,7 @@ pub(super) struct View {
     pub visit: bool,
     pub committed: bool,
     pub home: bool,
+    pub show_home_sites: bool,
     pub find: Option<find::Update>,
     #[serde(skip)]
     pub download: Option<Download>,
@@ -1438,6 +1440,16 @@ impl Session {
                 }
             }
             Command::Find(query, direction) => session.find_text(query, direction),
+            Command::HomeSites(document, sites) => {
+                if document == session.document
+                    && session
+                        .page
+                        .as_mut()
+                        .is_some_and(|page| page.update_home_sites(&sites))
+                {
+                    session.render(None, true);
+                }
+            }
             Command::DismissSettingsDialog(version) => {
                 if version == session.version
                     && let Some(page) = session
@@ -3173,6 +3185,16 @@ impl Session {
     ) {
         let page = self.page.as_mut().unwrap();
         let settings = self.network.preferences();
+        if let Some(result) = page.customize_home(form, submitter) {
+            match result {
+                Ok(()) => self.navigate(Action::Reload, scroll, cancel),
+                Err(message) => {
+                    self.status = message.into();
+                    self.render(None, true);
+                }
+            }
+            return;
+        }
         match page.form_submission_with_search(form, submitter, &settings) {
             Ok(Some(submission)) => {
                 let retain_scroll = submission.url().scheme() == "hayate"
@@ -3534,6 +3556,7 @@ impl Session {
             cursor: self.cursor.clone(),
             visit: std::mem::take(&mut self.visit),
             committed: std::mem::take(&mut self.committed),
+            show_home_sites: self.page.as_ref().is_some_and(Page::shows_home_sites),
             home: self
                 .page
                 .as_ref()

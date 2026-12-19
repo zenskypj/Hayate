@@ -2,6 +2,16 @@
 
 [日本語](../../docs-ja/guide/browse-tabs.md) · [User guide](README.md)
 
+## Customize a new tab
+
+Press **Ctrl+T** and choose **Customize** (カスタマイズ) at the top right. The automatic wallpaper follows your theme. Preview the [light coast](../assets/home-day.png) and [dark lake with example shortcuts](../assets/home-night.png).
+
+- Choose a solid color, gradient or illustration under **Wallpaper** (壁紙), then **Save** (保存). To enter a color such as `#c2e6da`, select 好きな色 first.
+- Selecting a PNG, JPEG or WebP file up to 8 MB overrides the preset when you save. Hayate stores a resized copy in your profile. Saving a different wallpaper removes that copy.
+- Sites with at least two visits qualify for up to six shortcuts, ranked by visits. Each opens the site’s root page. Clear よく開くサイトを表示 and save to hide shortcuts while keeping your history. Private windows omit shortcuts.
+
+Press **Ctrl+L** and type `@` to choose history, bookmarks or open tabs. For example, type `@history Kyoto` and press **Enter** to filter history for “Kyoto”.
+
 ## Search the web or go straight to a page
 
 1. Click the address bar. If you know the address, enter the full URL starting with `https://` and press **Enter**. If you only know the topic, type words instead. Those words are sent to the search provider you selected.

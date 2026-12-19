@@ -176,6 +176,7 @@ pub(super) struct Sidebar {
     local: bool,
     ctrl_enter: bool,
     local_context: local::Context,
+    suggestions: local::suggestions::Suggestions,
     pending_local: Option<local::Pending>,
     local_title: *mut Widget,
     mark: *mut Widget,
@@ -637,6 +638,7 @@ impl Sidebar {
             style_class(send, c"hayate-agent-send");
             style_class(access_button, c"hayate-agent-access");
             gtk_box_pack_start(composer, tools, 0, 0, 0);
+            let suggestions = local::suggestions::Suggestions::new(composer);
             gtk_box_pack_start(composer, input, 1, 1, 0);
             gtk_box_pack_start(composer, access_button, 0, 0, 0);
             gtk_box_pack_start(composer, stop, 0, 0, 0);
@@ -675,6 +677,7 @@ impl Sidebar {
                 local: false,
                 ctrl_enter: false,
                 local_context: Default::default(),
+                suggestions,
                 pending_local: None,
                 local_title,
                 mark,
@@ -754,6 +757,7 @@ impl Sidebar {
     }
 
     pub unsafe fn connect(&self, data: *mut c_void) {
+        unsafe { self.suggestions.connect(data) };
         for picker in self.pickers() {
             unsafe {
                 connect(
@@ -1141,7 +1145,7 @@ impl Sidebar {
                 }
             }
             let lines = if self.local {
-                [c"ブラウザを", c"操作しよう"]
+                [c"こんにちは", c"何を手伝おうか？"]
             } else if task {
                 [c"何を", c"手伝おうか？"]
             } else {
@@ -1153,7 +1157,7 @@ impl Sidebar {
             gtk_label_set_text(
                 self.placeholder,
                 if self.local {
-                    c"ブラウザに指示"
+                    c"操作や相談を入力"
                 } else if task {
                     c"タスクを依頼"
                 } else {
@@ -2053,6 +2057,7 @@ impl Sidebar {
     }
 
     fn clear_chat(&mut self) {
+        self.suggestions.reset();
         self.local_context = Default::default();
         self.session_grants.clear();
         self.history.clear();

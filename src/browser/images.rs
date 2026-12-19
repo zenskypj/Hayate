@@ -413,15 +413,49 @@ pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
     resource_address(base, source)
 }
 
-pub(super) fn sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
+pub(super) fn sources(
+    document: &Document,
+    id: NodeId,
+    base: &Url,
+    viewport: Viewport,
+    previous: Option<&AssetSource>,
+    mut allowed: impl FnMut(&Url) -> bool,
+) -> Arc<[Url]> {
     let image = document.node(id);
-    if image.name() == Some("video") {
-        return image
-            .attribute("poster")
-            .and_then(|src| image_address(base, src))
-            .into_iter()
-            .collect();
+    let poster = image.name() == Some("video");
+    if !poster
+        && (image.attribute("srcset").is_some()
+            || image
+                .parent
+                .is_some_and(|p| document.node(p).name() == Some("picture")))
+    {
+        let mut urls = responsive_sources(document, id, base, viewport);
+        urls.retain(|url| allowed(url));
+        return urls.into();
     }
+    let raw = image
+        .attribute(if poster { "poster" } else { "src" })
+        .unwrap_or("")
+        .trim();
+    // Only exact absolute URLs can survive a base URL change. Large data URLs
+    // in particular should not be parsed and copied on every animation frame.
+    if let Some(AssetSource::Image(urls, ..)) = previous
+        && urls.len() == 1
+        && urls[0].as_str() == raw
+    {
+        return if allowed(&urls[0]) {
+            Arc::clone(urls)
+        } else {
+            Arc::default()
+        };
+    }
+    image_address(base, raw)
+        .filter(|url| allowed(url))
+        .map_or_else(Arc::default, |url| Arc::from([url]))
+}
+
+fn responsive_sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
+    let image = document.node(id);
     let mut result = Vec::new();
     if let Some(source) = picture_sources(document, id, viewport)
         .map(|source| candidates(source, base, viewport))
@@ -641,6 +675,31 @@ mod tests {
     }
 
     #[test]
+    fn simple_images_reuse_absolute_urls_but_recheck_policy_and_resolve_relative_urls() {
+        let doc = crate::html::parse(
+            r#"<img id="a" src="data:image/png,abc"><img id="b" src="test.png">"#,
+        );
+        let a = doc.element_by_id("a").unwrap();
+        let b = doc.element_by_id("b").unwrap();
+        let base = Url::parse("https://example.test/").unwrap();
+        let size = Viewport {
+            width: 640.0,
+            height: 480.0,
+        };
+        let urls = sources(&doc, a, &base, size, None, |_| true);
+        let initial = AssetSource::Image(Arc::clone(&urls), Policy::None, ImageLoading::Eager);
+        let reused = sources(&doc, a, &base, size, Some(&initial), |_| true);
+        assert!(Arc::ptr_eq(&urls, &reused));
+        assert!(sources(&doc, a, &base, size, Some(&initial), |_| false).is_empty());
+        let changed = sources(&doc, b, &base, size, Some(&initial), |_| true);
+        assert_eq!(changed[0].path(), "/test.png");
+        let previous = AssetSource::Image(changed, Policy::None, ImageLoading::Eager);
+        let new_base = base.join("other/").unwrap();
+        let resolved = sources(&doc, b, &new_base, size, Some(&previous), |_| true);
+        assert_eq!(resolved[0].path(), "/other/test.png");
+    }
+
+    #[test]
     fn media_and_sizes_select_a_picture_source_with_fallbacks() {
         let doc = crate::html::parse(
             r#"<picture>
@@ -652,7 +711,7 @@ mod tests {
         let image = doc.element_by_id("photo").unwrap();
         let base = Url::parse("https://example.test/").unwrap();
         let selected = |width| {
-            sources(
+            responsive_sources(
                 &doc,
                 image,
                 &base,

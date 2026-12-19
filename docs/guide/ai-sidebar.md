@@ -32,3 +32,25 @@ Press **Enter** to send or **Shift+Enter** for a new line. To send with **Ctrl+E
 Leave the composer empty, choose **翻訳…**, select a language and choose **ページ内で読む**. Review the site and provider before sharing. The browser sends up to 24,000 characters per request for page translation, prioritizing visible paragraphs. It skips form fields, code, embedded frames and text marked against translation. **サイドバーで翻訳** keeps translations in the sidebar.
 
 Stopping leaves completed translations in place. Repeat **ページ内で読む** to send remaining or newly loaded text. Use **原文に戻す** on the toolbar to restore the original display before switching languages. Changes affect layout in the tab. Page scripts still see the original text. Invalid replies and text that changed during translation are skipped.
+
+## Prompt suggestions and offline assistance
+
+Select **候補** beside the composer to generate suggestions on your device from the draft or previous request. **次の候補** shows more. Choosing a suggestion replaces the draft. Review and edit it before sending.
+
+Choose **簡易アシスト（端末内）** in Settings to use the Japanese phrase and topic library without connecting a model. Try **タブが多すぎて困ってる** for advice on managing tabs, then **もっと詳しく** for an example or **別の案は？** for another approach. Start a message with **要約：** and paste text to extract up to three sentences locally. The limit is 4,000 characters including the instruction.
+
+Combine up to six commands, for example **文字を大きくしてからページの一番下へ**. Put actions requiring confirmation or navigation last. Earlier actions remain in effect if a later one fails. Approving a web search sends the query to the search engine.
+
+Ask **本文の期限は？** after a local summary to see a matching sentence from the pasted text. **タブバーの位置を変える方法は？** retrieves instructions from the bundled guide. Check that the excerpt addresses your question.
+
+To draft a message, try **田中さんに「資料の確認」の依頼メールを書いて**, followed by **期限は金曜日** or **もっと短く**. Offline assistance only drafts text. Start a new conversation to reset this context.
+
+If the assistant offers numbered examples, reply **1番** to place the first one in the composer. Review it before sending. **重複したタブを閉じて** previews a cleanup based on identical web URLs. Current and pinned tabs are protected. Check for unsaved edits before approving.
+
+### Refine a set of tabs
+
+Try **右側で「資料」を含むタブを見せて**, then **その中で固定タブを除いて** to exclude pinned tabs. **その中の2件目を表示して** selects the second search result. **その結果をブックマークして** and **その結果を「調べもの」グループにまとめて** require review and apply only to the displayed results, up to 30 tabs.
+
+### Follow up on a calculation or plan
+
+Ask **90分で英語と数学と読書の予定を組んで**, then **数学を優先して** or **休憩は5分にして** to adjust the allocation. The plan stays in the conversation. It creates no calendar events or notifications. Try **来週の金曜は何日？** followed by **その日から3日後は？** for dates, or **（120＋30）×4は？** followed by **それを3で割って** for arithmetic. After summarizing pasted text, **本文のキーワードは？** shows candidate keywords and counts.

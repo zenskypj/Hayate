@@ -54,9 +54,9 @@ const fontList = '';
     e.preventDefault();
     adjust(rail,next[e.key]);
   });
-  const picture = id=>'<img alt="" draggable="false" src="'+document.getElementById('art-'+id).getAttribute('src')+'">';
+  const picture = id=>'<img alt="" draggable="false" data-art="'+id+'">';
   host.portraits = [0,1,2].map(i=>picture('avatar-'+i));
-  host.logo = '<img class="bird" alt="" src="'+document.querySelector('.mark img').getAttribute('src')+'">';
+  host.logo = '<img class="bird" alt="" data-art="logo">';
   host.flyer = ()=>{
     const bird=document.createElement('div');
     bird.className='bird';
@@ -130,8 +130,7 @@ const fontList = '';
       context ||= new AudioContext();
       if (context.state==='suspended') await context.resume();
       if (!buffers.has(id)) {
-        const data=document.getElementById('sound-'+id).getAttribute('data-pcm');
-        buffers.set(id,context.decodeAudioData(Uint8Array.fromBase64(data).buffer));
+        buffers.set(id,context.decodeAudioData(hayateSounds[id]));
       }
       const buffer=await buffers.get(id);
       if (document.getElementById('audio').getAttribute('aria-pressed')!=='true') return;

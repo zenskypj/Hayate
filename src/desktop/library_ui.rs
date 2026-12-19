@@ -19,6 +19,7 @@ use super::{
 
 const TEXT: c_int = 0;
 const URL: c_int = 1;
+const CATEGORY: c_int = 2;
 
 pub(super) struct LibraryWidgets {
     star: *mut Widget,
@@ -32,6 +33,7 @@ pub(super) struct LibraryWidgets {
     bookmark_label_width: c_int,
     entry: *mut Widget,
     candidates: Vec<Page>,
+    engine: crate::browser::settings::SearchEngine,
     completion: *mut Widget,
     model: *mut Widget,
     panel: *mut Widget,
@@ -121,12 +123,37 @@ impl LibraryWidgets {
             gtk_widget_set_name(popover, c"hayate-library".as_ptr());
 
             let string = g_type_from_name(c"gchararray".as_ptr());
-            let columns = [string, string];
+            let columns = [string, string, string];
             let model = gtk_list_store_newv(columns.len() as c_int, columns.as_ptr());
             let completion = gtk_entry_completion_new();
             gtk_entry_completion_set_model(completion, model);
             gtk_entry_completion_set_minimum_key_length(completion, 1);
             gtk_entry_completion_set_text_column(completion, TEXT);
+            // Keep plain text for keyboard completion. Render the category separately
+            // so long titles cannot push the action out of view.
+            gtk_cell_layout_clear(completion);
+            for (column, weight, scale) in [(CATEGORY, 600_i32, 0.86_f64), (TEXT, 400, 1.0)] {
+                let cell = gtk_cell_renderer_text_new();
+                g_object_set(
+                    cell,
+                    c"weight".as_ptr(),
+                    weight,
+                    c"scale".as_ptr(),
+                    scale,
+                    c"xpad".as_ptr(),
+                    10u32,
+                    c"ypad".as_ptr(),
+                    8u32,
+                    c"single-paragraph-mode".as_ptr(),
+                    1i32,
+                    ptr::null::<c_char>(),
+                );
+                if column == TEXT {
+                    g_object_set(cell, c"ellipsize".as_ptr(), 3i32, ptr::null::<c_char>());
+                }
+                gtk_cell_layout_pack_start(completion, cell, (column == TEXT).into());
+                gtk_cell_layout_add_attribute(completion, cell, c"text".as_ptr(), column);
+            }
             gtk_entry_completion_set_match_func(completion, history_matches, ptr::null_mut(), None);
             gtk_entry_set_completion(entry, completion);
             g_object_unref(completion.cast());
@@ -144,6 +171,7 @@ impl LibraryWidgets {
                 bookmark_label_width: 24,
                 entry,
                 candidates: Vec::new(),
+                engine: Default::default(),
                 completion,
                 model,
                 panel: ptr::null_mut(),
@@ -282,19 +310,29 @@ impl LibraryWidgets {
         self.update_address_candidates();
     }
 
+    pub(super) fn set_search_engine(&mut self, engine: crate::browser::settings::SearchEngine) {
+        self.engine = engine;
+        let hint = ctext(&format!("{} で検索、または URL を入力", engine.label()));
+        unsafe { gtk_entry_set_placeholder_text(self.entry, hint.as_ptr()) };
+    }
+
     fn update_address_candidates(&self) {
         let query = unsafe { read_c_string(gtk_entry_get_text(self.entry)) };
-        let query = query.trim().to_lowercase();
+        let input = query.trim();
+        let query = input.to_lowercase();
+        let mut choices = address_actions(input, self.engine.label());
         let mut matches = self
             .candidates
             .iter()
             .filter_map(|page| {
+                if query.is_empty() || query.starts_with('@') {
+                    return None;
+                }
                 let title = page.title.to_lowercase();
                 let url = page.url.to_lowercase();
-                if query.is_empty()
-                    || !query
-                        .split_whitespace()
-                        .all(|part| title.contains(part) || url.contains(part))
+                if !query
+                    .split_whitespace()
+                    .all(|part| title.contains(part) || url.contains(part))
                 {
                     return None;
                 }
@@ -315,11 +353,28 @@ impl LibraryWidgets {
             })
             .collect::<Vec<_>>();
         matches.sort_by_key(|(tier, _)| *tier);
+        choices.extend(matches.into_iter().take(8).map(|(_, page)| {
+            let kind = if self.bookmark_urls.contains(&page.url) {
+                "★ ブックマーク"
+            } else {
+                "履歴"
+            };
+            (
+                kind.to_string(),
+                if page.title == page.url {
+                    page.url.clone()
+                } else {
+                    format!("{}  ·  {}", page.title, page.url)
+                },
+                page.url.clone(),
+            )
+        }));
         unsafe {
             gtk_list_store_clear(self.model);
-            for (_, page) in matches.into_iter().take(12) {
-                let text = ctext(&format!("{}  ·  {}", page.title, page.url));
-                let url = ctext(&page.url);
+            for (category, label, target) in choices {
+                let category = ctext(&category);
+                let text = ctext(&label);
+                let url = ctext(&target);
                 let mut iter = MaybeUninit::<TreeIter>::uninit();
                 gtk_list_store_append(self.model, iter.as_mut_ptr());
                 gtk_list_store_set(
@@ -329,6 +384,8 @@ impl LibraryWidgets {
                     text.as_ptr(),
                     URL,
                     url.as_ptr(),
+                    CATEGORY,
+                    category.as_ptr(),
                     -1i32,
                 );
             }
@@ -717,7 +774,23 @@ impl State {
         Page::new(&tab.address, &tab.title)
     }
 
+    fn refresh_home_sites(&self) {
+        if super::is_private() {
+            return;
+        }
+        let mut sites = None;
+        for tab in self.tabs.iter().filter(|tab| tab.show_home_sites) {
+            let sites =
+                sites.get_or_insert_with(|| self.library.frequent_sites().unwrap_or_default());
+            let _ = tab.commands.send(super::Command::HomeSites(
+                tab.permission_document,
+                sites.clone(),
+            ));
+        }
+    }
+
     pub(super) fn library_refresh(&mut self) {
+        self.refresh_home_sites();
         match self.library.entries(true) {
             Ok(bookmarks) => {
                 self.library_widgets
@@ -975,6 +1048,37 @@ unsafe fn column(model: *mut Widget, iter: *const TreeIter, index: c_int) -> Str
     }
 }
 
+fn address_actions(input: &str, engine: &str) -> Vec<(String, String, String)> {
+    if input.is_empty() {
+        return vec![];
+    }
+    if input.starts_with('@') {
+        let (prefix, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+        return [
+            ("@history", "履歴"),
+            ("@bookmarks", "ブックマーク"),
+            ("@tabs", "開いているタブ"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .map(|(key, name)| {
+            (
+                format!("{name}を検索"),
+                format!("{key} {query}"),
+                format!("{key} {query}"),
+            )
+        })
+        .collect();
+    }
+    match crate::browser::resolve_address(input, |term| {
+        crate::browser::settings::Settings::default().search_url(term)
+    }) {
+        Ok((_, Some(_))) => vec![(format!("{engine} で検索"), input.into(), input.into())],
+        Ok((_, None)) => vec![("移動".into(), input.into(), input.into())],
+        Err(_) => vec![],
+    }
+}
+
 extern "C" fn address_changed(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.library_widgets.update_address_candidates();
@@ -1009,7 +1113,7 @@ extern "C" fn select_suggestion(
         if url.is_empty() {
             return 0;
         }
-        state.navigate(Action::Address(url, None));
+        state.go_value(url);
         1
     })
 }
@@ -1085,7 +1189,12 @@ extern "C" fn activate_library_row(button: *mut Widget, data: *mut c_void) {
                     })
                 };
                 match result {
-                    Ok(()) => state.show_library(history, &query),
+                    Ok(()) => {
+                        if history {
+                            state.refresh_home_sites();
+                        }
+                        state.show_library(history, &query)
+                    }
                     Err(error) => state.library_error(&error),
                 }
             }
@@ -1143,7 +1252,10 @@ extern "C" fn activate_library_row(button: *mut Widget, data: *mut c_void) {
                 gtk_widget_grab_focus(*clear);
             },
             RowAction::ClearHistory => match state.library.clear_history() {
-                Ok(()) => state.open_library(true),
+                Ok(()) => {
+                    state.refresh_home_sites();
+                    state.open_library(true)
+                }
                 Err(error) => state.library_error(&error),
             },
         }
@@ -1156,4 +1268,58 @@ extern "C" fn close_manager(_dialog: *mut Widget, _response: c_int, data: *mut c
         state.close_library_manager();
         0
     });
+}
+
+#[test]
+fn address_actions_distinguish_search_navigation_and_local_commands() {
+    assert_eq!(address_actions("@", "Google").len(), 3);
+    assert_eq!(address_actions("@h 猫", "Google")[0].2, "@history 猫");
+    assert!(
+        address_actions("example.org", "Google")[0]
+            .0
+            .starts_with("移動")
+    );
+    assert!(
+        address_actions("? example.org", "Google")[0]
+            .0
+            .starts_with("Google で検索")
+    );
+    assert!(
+        address_actions("猫 写真", "Google")[0]
+            .0
+            .starts_with("Google で検索")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn gtk_address_actions() {
+    unsafe {
+        assert_ne!(gtk_init_check(ptr::null_mut(), ptr::null_mut()), 0);
+        let window = gtk_window_new(0);
+        let overlay = gtk_overlay_new();
+        gtk_container_add(window, overlay);
+        let entry = gtk_entry_new();
+        gtk_container_add(overlay, entry);
+        let mut widgets = LibraryWidgets::new(entry, overlay, entry);
+        widgets.set_search_engine(crate::browser::settings::SearchEngine::Google);
+        gtk_widget_show_all(window);
+        for (input, category, target) in [
+            ("猫", "Google で検索", "猫"),
+            ("@h 猫", "履歴を検索", "@history 猫"),
+            ("example.org", "移動", "example.org"),
+        ] {
+            gtk_entry_set_text(entry, ctext(input).as_ptr());
+            widgets.update_address_candidates();
+            let mut iter = MaybeUninit::uninit();
+            assert_ne!(
+                gtk_tree_model_get_iter_first(widgets.model, iter.as_mut_ptr()),
+                0
+            );
+            assert_eq!(column(widgets.model, iter.as_ptr(), CATEGORY), category);
+            assert_eq!(column(widgets.model, iter.as_ptr(), URL), target);
+        }
+        gtk_widget_destroy(window);
+    }
 }

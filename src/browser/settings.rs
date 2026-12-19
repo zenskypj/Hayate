@@ -138,6 +138,14 @@ pub enum SearchEngine {
 }
 
 impl SearchEngine {
+    pub(crate) fn label(self) -> &'static str {
+        Self::OPTIONS
+            .iter()
+            .find(|option| option.0 == self)
+            .unwrap()
+            .2
+    }
+
     pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 9] = [
         (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
         (Self::Google, "google", "Google"),

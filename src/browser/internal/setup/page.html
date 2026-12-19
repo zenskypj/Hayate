@@ -2,10 +2,10 @@
 <style>{style}
 {layout}</style></head><body>
 <div class="sky" aria-hidden="true">
-  <img class="day" src="data:image/jpeg;base64,{light}" alt="">
-  <img class="night" src="data:image/jpeg;base64,{dark}" alt="">
-  <img class="day portrait" src="data:image/jpeg;base64,{day_portrait}" alt="">
-  <img class="night portrait" src="data:image/jpeg;base64,{night_portrait}" alt="">
+  <img class="day" data-art="light" alt="">
+  <img class="night" data-art="dark" alt="">
+  <img class="day portrait" data-art="day_portrait" alt="">
+  <img class="night portrait" data-art="night_portrait" alt="">
   <div class="scenery"></div>
 </div>
 <div class="tools">
@@ -14,7 +14,7 @@
 </div>
 <main id="onboarding">
   <section id="welcome">
-    <button class="mark" aria-label="Hayate ロゴを回す"><img class="bird" src="data:image/png;base64,{logo}" alt=""></button>
+    <button class="mark" aria-label="Hayate ロゴを回す"><img class="bird" data-art="logo" alt=""></button>
     <h1 tabindex="-1"><span>Hayate</span> へようこそ</h1>
     <p>使い方に合わせて、ブラウザを設定しましょう。</p>
     <button class="primary" id="start">はじめる　→</button>
@@ -34,7 +34,7 @@
     </div>
   </section>
   <section id="done" hidden>
-    <img class="bird" src="data:image/png;base64,{logo}" alt="">
+    <img class="bird" data-art="logo" alt="">
     <h1 tabindex="-1">準備ができました</h1>
     <p id="saved-state">{status}</p>
     <a class="primary" href="hayate:home">ブラウザーを開く</a>
@@ -48,7 +48,6 @@
   {fields}
   <button type="submit" id="setup-save">設定を保存</button>
 </form>
-<div hidden>{assets}</div>
 <canvas id="water" aria-hidden="true"></canvas>
 <div id="cursor" hidden aria-hidden="true"><svg viewBox="0 0 34 38"><path fill="#298aff" stroke="white" stroke-width="2" d="M3 4Q2 1 5 2.5L29 19Q32 21 28 22L17 23 10 33Q8 35 7.5 32Z"/></svg></div>
 <script>globalThis.hayateSetup = {config};
