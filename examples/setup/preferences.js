@@ -56,6 +56,7 @@ function loadProfile() {
 }
 // The bundled wizard is seeded from the active profile by SettingsView.
 const builtin = globalThis.hayateSetup;
+if (builtin) steps.splice(12,0,'モジュールを選ぶ');
 const prefs = builtin ? builtin.settings : loadProfile();
 
 function validTemplate(text) {

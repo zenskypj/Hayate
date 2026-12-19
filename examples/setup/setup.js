@@ -87,7 +87,10 @@ function options() {
       <label class="row">タイムゾーン<input id="time_zone" list="zones" maxlength="128" placeholder="Asia/Tokyo"></label>
       <datalist id="zones"></datalist>`+select('platform','サイトに提示する端末',platformNames)+
       '<p class="note">言語とタイムゾーンは空欄で端末の設定を使います。</p>';
-    case 13: return '<div id="review"></div><p class="note">各項目から修正できます。</p>';
+    case 13:
+      if (builtin) return builtin.moduleOptions();
+      // fall through for the standalone preview
+    case 14: return '<div id="review"></div><p class="note">各項目から修正できます。</p>';
   }
 }
 function message(text='') {
@@ -112,7 +115,13 @@ function previewBrowser() {
   $('#page b').style.fontSize = prefs.zoom*.15+'px';
 }
 function renderReview() {
-  summary().forEach((value,i)=>{
+  const items=summary();
+  if (builtin) {
+    const set=builtin.sets.find(item=>item.id===prefs.module_set);
+    items.push(set?set.title:'今の選択を維持');
+    if (!prefs.modules.tabs) items[4]=items[9]='単一ページ';
+  }
+  items.forEach((value,i)=>{
     const item = document.createElement('button');
     item.dataset.edit = i+1;
     const label = document.createElement('small');
@@ -130,7 +139,7 @@ function fillList(id,items) {
 }
 function sync() {
   root.classList.toggle('dark',prefs.theme==='dark');
-  const selected = {...prefs,font:prefs.ui_font.source,preview:home?'home':'site',
+  const selected = {module_set:"custom",...prefs,font:prefs.ui_font.source,preview:home?'home':'site',
     ai:!prefs.ai_sidebar?'off':prefs.local_assist?'local':'online'};
   for (const b of slide.querySelectorAll('[data-key]')) {
     const active = String(selected[b.dataset.key])===b.dataset.value;
@@ -226,7 +235,7 @@ async function go(to,flying=false) {
     if (step===steps.length) renderReview();
     next.hidden = step===steps.length;
     $('#save').hidden = !next.hidden;
-    $('#next span').textContent = editing?'確認に戻る':step===12?'設定を確認':'次へ';
+    $('#next span').textContent = editing?'確認に戻る':step===steps.length-1?'設定を確認':'次へ';
     sync();
   }
   window.scrollTo(0,0);
@@ -275,7 +284,8 @@ slide.addEventListener('click',async e=>{
   if (button.id==='font-load') return checkFont();
   const {key,value} = button.dataset;
   if (!key) return;
-  if (key==='assistant_avatar') {
+  if (key==='module_set') builtin.chooseSet(value);
+  else if (key==='assistant_avatar') {
     if (!prefs.assistant_name.trim() || prefs.assistant_name===guides[prefs.assistant_avatar]) {
       prefs.assistant_name = guides[value];
     }

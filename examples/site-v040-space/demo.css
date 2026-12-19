@@ -1,0 +1,38 @@
+.window{border-radius:19px;background:#f4f7fd;overflow:hidden;box-shadow:0 0 0 1px #4768a323;font-size:1.31cqw}
+.tools{height:5.6cqw;background:#edf3fd;padding:0 1.7cqw;gap:1.55cqw;border-bottom:1px solid var(--line)}
+.dots{display:flex;gap:.55cqw;margin-right:2.6cqw}
+.dots b{background:#ff827a;width:1.06cqw;aspect-ratio:1;border-radius:50%}
+.dots b:nth-child(2){background:#ffca57}.dots b:last-child{background:#4bce9d}
+.url{background:white;border-radius:50px;flex:1;text-align:center;padding:.48cqw;color:#495976;font-size:1.17cqw}
+.tools button,.side button{border-radius:9px}
+.tools button{padding:.4cqw .9cqw;color:var(--blue);font-weight:bold}
+.frame button[aria-pressed=true]{background:#dce8ff;color:#1649cc}
+.workspace{display:flex;height:41cqw;padding:1cqw;gap:1cqw}
+.side{width:18%;padding:.4cqw;flex:none}
+.side small{display:block;color:#667893;letter-spacing:.06em;margin:.7cqw .8cqw;font-weight:600}
+.side button{width:100%;padding:.82cqw;font-weight:600;margin-bottom:.35cqw;gap:.8cqw}
+.side hr{border:0;border-top:1px solid var(--line);margin:1cqw 0 1.5cqw}
+.side .page{display:flex;align-items:center;gap:.6cqw;padding:.78cqw;font-size:1.19cqw}
+.page:first-child{background:white;border-radius:8px;box-shadow:0 2px 6px #203e7010}
+.pane{border-radius:1.2cqw;background:white;overflow:hidden;border:1px solid var(--line);flex:1;position:relative}
+.mag{display:flex;justify-content:space-between;align-items:center;padding:1cqw 1.65cqw;font: bold 1.75cqw Georgia;color:#153f44}
+#art{display:block;width:100%;height:19cqw}
+.copy{padding:1.6cqw 2.1cqw}
+.copy b,.maplabel{font:bold 1cqw Arial;letter-spacing:.13em;color:#26766e}
+.copy h3{font: bold 2.25cqw/1.5 "Noto Serif CJK JP",serif;margin:.55cqw 0}
+.copy p{margin:0;color:#506169;font-size:1.25cqw}
+#map svg{width:100%;height:100%;display:block}
+.maplabel{position:absolute;top:1.4cqw;left:1.4cqw;background:white;padding:1cqw;border-radius:.7cqw;box-shadow:0 3px 8px #285c5720;color:#25524b}
+#answer{padding:2.2cqw;background:linear-gradient(145deg,#fff,#ebf3ff)}
+#answer h3{color:var(--blue);font-size:1.7cqw;margin:0 0 2cqw}
+#answer p{background:white;border-radius:1.2cqw;padding:1.5cqw;line-height:2}
+#answer strong{background:#dce8ff;padding:.8cqw 1.2cqw;border-radius:1.2cqw;display:inline-block}
+#answer small{color:#546383}
+
+@media(max-width:760px){
+.frame{width:96%;padding:4px;border-radius:16px;margin-bottom:40px}.window{border-radius:12px;font-size:2.7cqw}
+.tools{height:10cqw;gap:2cqw}.tools>svg,.dots{display:none}.url{font-size:2.5cqw}.tools button{padding:1cqw}
+.workspace{height:auto;flex-wrap:wrap}.side{width:100%;display:flex}.side button{justify-content:center;padding:1.6cqw}
+.side small,.side hr,#pages{display:none}.pane{height:64cqw}#map{background:#d7ebd4}#map svg{height:80%;margin-top:6cqw}.mag{font-size:3cqw;padding:2cqw}#art{height:24cqw}.copy h3{font-size:3.4cqw}.copy p{font-size:2.48cqw}.copy b,.maplabel{font-size:1.9cqw}
+#answer h3{font-size:3.6cqw}#answer p{line-height:1.65}
+}

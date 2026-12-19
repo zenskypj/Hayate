@@ -24,6 +24,7 @@ mod library;
 mod library_ui;
 mod menu_ui;
 mod modal;
+mod modules;
 mod page_input;
 mod password_device;
 mod password_import;
@@ -38,9 +39,11 @@ mod site_ui;
 mod tab_bar;
 mod tab_menu;
 mod tab_search;
+mod tabs;
 mod task_ui;
 mod translation;
 mod updates;
+mod workspace;
 
 use std::{
     cell::{Cell, RefCell},
@@ -111,13 +114,7 @@ struct Tab {
     overlay: *mut Widget,
     editor: Option<NativeEditor>,
     input: page_input::Input,
-    header: *mut Widget,
-    selector: *mut Widget,
-    closer: *mut Widget,
-    resize_handle: *mut Widget,
-    label: *mut Widget,
-    favicon: *mut Widget,
-    fallback_icon: *mut Widget,
+    ui: Option<tabs::PageWidgets>,
     icon_rgba: Option<Vec<u8>>,
     discarded_thumbnail: Option<Thumbnail>,
     preview_popover: *mut Widget,
@@ -175,6 +172,7 @@ struct Tab {
     selection: find::TextSelection,
     press: Option<PrimaryPress>,
     drag_uri: Option<String>,
+    passwords_enabled: bool,
     credential_draft: Option<password_ui::Draft>,
 }
 
@@ -246,6 +244,7 @@ impl Tab {
     }
 
     fn update_tab_label(&self) {
+        let Some(ui) = &self.ui else { return };
         let title = if self.address.is_empty() {
             "新しいタブ"
         } else {
@@ -275,9 +274,9 @@ impl Tab {
             tooltip.push_str(&self.address);
         }
         unsafe {
-            gtk_label_set_text(self.label, ctext(&label).as_ptr());
+            gtk_label_set_text(ui.label, ctext(&label).as_ptr());
             atk_object_set_name(
-                gtk_widget_get_accessible(self.selector),
+                gtk_widget_get_accessible(ui.selector),
                 ctext(&tooltip).as_ptr(),
             );
         }
@@ -288,15 +287,17 @@ impl Tab {
         if self.icon_rgba == icon {
             return;
         }
-        unsafe {
-            let visible = icon
-                .as_ref()
-                .is_some_and(|rgba| set_rgba_image(self.favicon, rgba, 16, 16));
-            if !visible {
-                gtk_image_set_from_pixbuf(self.favicon, ptr::null_mut());
+        if let Some(ui) = &self.ui {
+            unsafe {
+                let visible = icon
+                    .as_ref()
+                    .is_some_and(|rgba| set_rgba_image(ui.favicon, rgba, 16, 16));
+                if !visible {
+                    gtk_image_set_from_pixbuf(ui.favicon, ptr::null_mut());
+                }
+                gtk_widget_set_visible(ui.favicon, visible.into());
+                gtk_widget_set_visible(ui.fallback_icon, (!visible).into());
             }
-            gtk_widget_set_visible(self.favicon, visible.into());
-            gtk_widget_set_visible(self.fallback_icon, (!visible).into());
         }
         self.icon_rgba = icon;
     }
@@ -319,7 +320,7 @@ impl Tab {
         let live = self.live_thumbnail();
         let preview = live.as_ref().or(self.discarded_thumbnail.as_ref());
         unsafe {
-            let popover = gtk_popover_new(self.selector);
+            let popover = gtk_popover_new(self.tab_ui().selector);
             gtk_popover_set_modal(popover, 0);
             gtk_popover_set_position(popover, 3);
             gtk_widget_set_name(popover, c"hayate-menu".as_ptr());
@@ -970,7 +971,9 @@ impl Tab {
                 && let Some(field) = editor.credential_field
                 && self.input.edited.replace(false)
             {
-                password_ui::remember(self, field, value);
+                if self.passwords_enabled {
+                    password_ui::remember(self, field, value);
+                }
             }
             let kind = if matches!(editor.kind, EditorKind::Textarea(_)) {
                 NativeControl::Textarea
@@ -1048,6 +1051,16 @@ impl Drop for Tab {
 }
 
 struct State {
+    modules: crate::browser::settings::Modules,
+    single_page_links: crate::browser::settings::SinglePageLinks,
+    layout: *mut Widget,
+    toolbar: *mut Widget,
+    address_slot: *mut Widget,
+    omnibox: *mut Widget,
+    page_host: *mut Widget,
+    settings_button: *mut Widget,
+    home_button: *mut Widget,
+    split: Option<workspace::Split>,
     profile: Option<std::path::PathBuf>,
     package_smoke_report: Option<std::path::PathBuf>,
     updates: updates::Updates,
@@ -1097,8 +1110,9 @@ struct State {
     library_widgets: library_ui::LibraryWidgets,
     menu_widgets: menu_ui::Widgets,
     password_button: *mut Widget,
-    agent: agent_ui::Sidebar,
-    tab_search: tab_search::Widgets,
+    tools: *mut Widget,
+    agent: agent_ui::Panel,
+    tab_search: Option<tab_search::Widgets>,
     tab_hover: Option<(u64, Instant)>,
     context_popup: Option<context_menu::Popup>,
     tab_popup: Option<tab_menu::Popup>,
@@ -1173,6 +1187,12 @@ impl Drop for State {
 
 impl State {
     fn current(&self) -> Option<usize> {
+        if let Some(split) = self.split {
+            return self.tabs.iter().position(|tab| tab.id == split.focused);
+        }
+        if self.notebook.is_null() {
+            return (!self.tabs.is_empty()).then_some(0);
+        }
         let page = unsafe { gtk_notebook_get_current_page(self.notebook) };
         usize::try_from(page)
             .ok()
@@ -1195,6 +1215,9 @@ impl State {
     }
 
     fn new_window(&mut self, private: bool) {
+        if (private && !self.modules.private_window) || (!private && !self.modules.windows) {
+            return;
+        }
         if let Err(error) = Self::spawn_window(private) {
             unsafe {
                 gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr());
@@ -1203,6 +1226,9 @@ impl State {
     }
 
     fn move_tab(&mut self, right: bool) {
+        if self.notebook.is_null() {
+            return;
+        }
         let Some(index) = self.current() else { return };
         let target = if right {
             (index + 1).min(self.tabs.len().saturating_sub(1))
@@ -1225,8 +1251,12 @@ impl State {
             for position in affected {
                 let tab = &self.tabs[position];
                 unsafe {
-                    gtk_notebook_reorder_child(self.notebook, tab.surface, position as c_int);
-                    gtk_box_reorder_child(self.tab_bar.strip, tab.header, position as c_int);
+                    gtk_notebook_reorder_child(self.notebook, tab.tab_ui().slot, position as c_int);
+                    gtk_box_reorder_child(
+                        self.tab_bar.strip(),
+                        tab.tab_ui().header,
+                        position as c_int,
+                    );
                 }
             }
             self.update_chrome();
@@ -1250,8 +1280,8 @@ impl State {
         }
         let tab = self.tabs.remove(index);
         unsafe {
-            gtk_notebook_reorder_child(self.notebook, tab.surface, target as c_int);
-            gtk_box_reorder_child(self.tab_bar.strip, tab.header, target as c_int);
+            gtk_notebook_reorder_child(self.notebook, tab.tab_ui().slot, target as c_int);
+            gtk_box_reorder_child(self.tab_bar.strip(), tab.tab_ui().header, target as c_int);
         }
         self.tabs.insert(target, tab);
         self.update_chrome();
@@ -1291,8 +1321,8 @@ impl State {
         for position in affected {
             let tab = &self.tabs[position];
             unsafe {
-                gtk_notebook_reorder_child(self.notebook, tab.surface, position as c_int);
-                gtk_box_reorder_child(self.tab_bar.strip, tab.header, position as c_int);
+                gtk_notebook_reorder_child(self.notebook, tab.tab_ui().slot, position as c_int);
+                gtk_box_reorder_child(self.tab_bar.strip(), tab.tab_ui().header, position as c_int);
             }
         }
         self.update_chrome();
@@ -1322,11 +1352,16 @@ impl State {
         } else {
             self.tabs.len() - 1
         };
+        self.end_split();
+        self.shown_tab = None;
         self.tabs[index].organization = organization;
         self.tabs[index].update_tab_label();
         self.reorder_tab(index, target);
-        if self.tab_search.visible() {
-            self.tab_search.refresh(&self.tabs);
+        self.update_chrome();
+        if let Some(search) = &mut self.tab_search
+            && search.visible()
+        {
+            search.refresh(&self.tabs);
         }
         self.save_session();
     }
@@ -1340,6 +1375,10 @@ impl State {
     }
 
     fn open_settings(&mut self) {
+        if !self.modules.tabs {
+            self.navigate(Action::Address("hayate:settings".into(), None));
+            return;
+        }
         if let Some(index) = self
             .tabs
             .iter()
@@ -1364,12 +1403,32 @@ impl State {
         restored: Option<(String, f64)>,
         foreground: bool,
     ) {
+        if !self.modules.tabs && !self.tabs.is_empty() {
+            if foreground && !matches!(&action, Action::Address(text, _) if text.is_empty()) {
+                self.navigate(action);
+            }
+            return;
+        }
         if self.tabs.len() >= self.tab_limit {
             unsafe {
                 gtk_label_set_text(self.status, c"タブ数が上限に達しました。".as_ptr())
             };
             return;
         }
+        if foreground {
+            self.end_split();
+        }
+        let organization = if self.modules.workspaces && self.modules.tabs {
+            self.current()
+                .map(|i| restore::Organization {
+                    pinned: false,
+                    group: self.tabs[i].organization.group.clone(),
+                })
+                .unwrap_or_default()
+        } else {
+            restore::Organization::default()
+        };
+        self.shown_tab = None;
         let focus_address =
             foreground && matches!(&action, Action::Address(text, _) if text.is_empty());
         let pending_restore = !foreground && restored.is_some();
@@ -1414,56 +1473,6 @@ impl State {
             let canvas = gtk_drawing_area_new();
             drag_ui::connect_page(canvas, callbacks);
             let overlay = gtk_overlay_new();
-            let header = gtk_box_new(BOX_HORIZONTAL, 2);
-            let selector = gtk_button_new();
-            let resize_handle = tab_bar::resize_handle();
-            tab_bar::connect_resize(resize_handle, callbacks);
-            let closer = Icon::Close.button(c"タブを閉じる (Ctrl+W)");
-            let label = gtk_label_new(c"新しいタブ".as_ptr());
-            style_class(header, c"hayate-tab");
-            style_class(selector, c"hayate-tab-button");
-            style_class(closer, c"hayate-tab-close");
-            gtk_label_set_xalign(label, 0.0);
-            gtk_label_set_ellipsize(label, 3);
-            gtk_label_set_max_width_chars(label, 18);
-            gtk_label_set_width_chars(label, 6);
-            let details = gtk_box_new(BOX_HORIZONTAL, 6);
-            let favicon = gtk_image_new();
-            let fallback_icon = Icon::Tab.image(16);
-            for icon in [favicon, fallback_icon] {
-                gtk_widget_set_no_show_all(icon, 1);
-                gtk_widget_set_size_request(icon, dpi::px(16), dpi::px(16));
-                gtk_box_pack_start(details, icon, 0, 0, 0);
-            }
-            gtk_widget_set_visible(fallback_icon, 1);
-            gtk_box_pack_start(details, label, 1, 1, 0);
-            gtk_container_add(selector, details);
-            drag_ui::connect_tab(selector, callbacks);
-            gtk_box_pack_start(header, selector, 1, 1, 0);
-            gtk_box_pack_start(header, closer, 0, 0, 0);
-            gtk_box_pack_start(header, resize_handle, 0, 0, 0);
-            gtk_box_pack_start(self.tab_bar.strip, header, 0, 0, 0);
-            gtk_box_reorder_child(self.tab_bar.strip, header, self.tabs.len() as c_int);
-            connect(
-                selector,
-                c"clicked",
-                tab_selected as *const c_void,
-                callbacks,
-            );
-            gtk_widget_add_events(selector, BUTTON_PRESS_MASK);
-            connect(
-                selector,
-                c"button-press-event",
-                tab_menu::press as *const c_void,
-                callbacks,
-            );
-            connect(
-                selector,
-                c"popup-menu",
-                tab_menu::keyboard as *const c_void,
-                callbacks,
-            );
-            connect(closer, c"clicked", tab_closed as *const c_void, callbacks);
             gtk_widget_set_can_focus(canvas, 1);
             gtk_widget_add_events(
                 canvas,
@@ -1521,13 +1530,27 @@ impl State {
                 leave_canvas as *const c_void,
                 callbacks,
             );
-            let index = gtk_notebook_append_page(self.notebook, surface, ptr::null_mut());
+            let index = self.tabs.len() as c_int;
+            let ui = if self.notebook.is_null() {
+                gtk_box_pack_start(self.page_host, surface, 1, 1, 0);
+                gtk_widget_show_all(surface);
+                None
+            } else {
+                Some(tabs::PageWidgets::attach(
+                    self.notebook,
+                    self.tab_bar.strip(),
+                    surface,
+                    callbacks,
+                    index,
+                ))
+            };
             self.next_tab += 1;
             let scale = crate::desktop::dpi::page(zoom);
             self.tabs.push(Tab {
                 callback_target,
                 id: self.next_tab,
-                organization: restore::Organization::default(),
+                organization,
+                ui,
                 last_active: Instant::now(),
                 discarded: false,
                 pending_restore,
@@ -1545,13 +1568,6 @@ impl State {
                 overlay,
                 editor: None,
                 input: Default::default(),
-                header,
-                selector,
-                closer,
-                resize_handle,
-                label,
-                favicon,
-                fallback_icon,
                 icon_rgba: None,
                 discarded_thumbnail: None,
                 preview_popover: ptr::null_mut(),
@@ -1627,11 +1643,10 @@ impl State {
                 selection: find::TextSelection::default(),
                 press: None,
                 drag_uri: None,
+                passwords_enabled: self.modules.passwords,
                 credential_draft: None,
             });
-            gtk_widget_show_all(surface);
-            gtk_widget_show_all(header);
-            if foreground {
+            if foreground && !self.notebook.is_null() {
                 gtk_notebook_set_current_page(self.notebook, index);
             }
         }
@@ -1658,31 +1673,44 @@ impl State {
     }
 
     fn close_at(&mut self, index: usize) {
+        if self.notebook.is_null() {
+            return;
+        }
         if self.tabs[index].settings_changed && !self.confirm_discard_settings() {
             return;
         }
         self.hide_tab_preview();
         self.dismiss_context_menus();
+        self.end_split();
+        self.shown_tab = None;
         let mut tab = self.tabs.remove(index);
         self.site_permissions.forget_tab(tab.id);
+
         let closed = if tab.address.starts_with("hayate:") {
             restore::SavedTab::closed(&tab.address, tab.zoom, tab.target_scroll())
         } else {
             tab.saved()
         };
-        if !closed.address.is_empty()
+        if self.modules.reopen
+            && self.modules.tabs
+            && !closed.address.is_empty()
             && let Err(error) = self.library.remember_closed(&closed)
         {
             eprintln!("閉じたタブを保存できません: {error}");
         }
         unsafe {
-            gtk_widget_destroy(tab.header);
+            gtk_widget_destroy(tab.tab_ui().header);
             gtk_notebook_remove_page(self.notebook, index as c_int);
         }
         if let Some(engine) = tab.engine.take() {
             engine.retire();
         }
         drop(tab);
+        if !self.modules.tabs && self.tabs.len() == 1 {
+            // The remaining page may be a suspended or lazily restored tab.
+            self.select_tab(0);
+            self.sync_modules();
+        }
         if self.tabs.is_empty() {
             self.create(String::new());
         } else {
@@ -1692,6 +1720,9 @@ impl State {
     }
 
     fn duplicate_tab(&mut self, index: usize) {
+        if !self.modules.tabs {
+            return;
+        }
         let source = &self.tabs[index];
         let tab = restore::SavedTab::closed(&source.committed, source.zoom, source.target_scroll());
         let before = self.tabs.len();
@@ -1708,6 +1739,9 @@ impl State {
     }
 
     fn reopen_tab(&mut self) {
+        if !(self.modules.reopen && self.modules.tabs) {
+            return;
+        }
         self.dismiss_context_menus();
         if self.tabs.len() >= self.tab_limit {
             unsafe {
@@ -1743,6 +1777,10 @@ impl State {
     }
 
     fn select_tab(&mut self, index: usize) {
+        if self.notebook.is_null() {
+            return;
+        }
+        self.end_split();
         self.dismiss_context_menus();
         if let Some(previous) = self.current().filter(|&previous| previous != index) {
             self.tabs[previous].stop_autoscroll();
@@ -1774,7 +1812,12 @@ impl State {
     fn cycle_tab(&mut self, reverse: bool) {
         if let Some(index) = self.current() {
             let count = self.tabs.len();
-            self.select_tab((index + if reverse { count - 1 } else { 1 }) % count);
+            if let Some(next) = (1..count)
+                .map(|offset| (index + if reverse { count - offset } else { offset }) % count)
+                .find(|&next| self.same_workspace(index, next))
+            {
+                self.select_tab(next);
+            }
         }
     }
 
@@ -1783,12 +1826,20 @@ impl State {
     }
 
     fn toggle_tab_search(&mut self) {
-        if !self.tab_search.close_if_open() {
+        if !self
+            .tab_search
+            .as_ref()
+            .is_some_and(tab_search::Widgets::close_if_open)
+        {
             self.open_tab_search();
         }
     }
 
     fn open_browser_menu(&mut self) {
+        if !self.modules.menu {
+            self.open_settings();
+            return;
+        }
         if !self.menu_widgets.close_if_open() {
             self.dismiss_popovers();
             self.menu_widgets
@@ -1797,6 +1848,9 @@ impl State {
     }
 
     fn toggle_downloads(&mut self) {
+        if !(self.modules.downloads || self.downloads.active()) {
+            return;
+        }
         if !self.downloads.close_if_open() {
             self.dismiss_popovers();
             self.downloads.show();
@@ -1804,12 +1858,24 @@ impl State {
     }
 
     fn search_tabs(&mut self, query: &str) {
+        if !(self.modules.tabs && self.modules.tab_search) {
+            return;
+        }
         self.dismiss_popovers();
         let active = self.current().map(|index| self.tabs[index].id);
-        self.tab_search.show(self.window, &self.tabs, active, query);
+        let anchor = self.tab_bar.search_button();
+        let search = self.tab_search.get_or_insert_with(|| unsafe {
+            let search = tab_search::Widgets::new(anchor);
+            search.connect(self.callbacks);
+            search
+        });
+        search.show(self.window, &self.tabs, active, query);
     }
 
     fn toggle_bookmarks_bar(&mut self) {
+        if !self.modules.bookmarks {
+            return;
+        }
         let mut settings = Settings::load();
         let home = self.current().is_some_and(|index| self.tabs[index].home);
         settings.bookmarks_bar = match (self.library_widgets.bar_visible(), home) {
@@ -1819,6 +1885,8 @@ impl State {
         };
         settings.save();
         self.bookmarks_bar = settings.bookmarks_bar;
+        self.sync_modules();
+        self.library_refresh();
         self.update_chrome();
     }
 
@@ -1829,6 +1897,9 @@ impl State {
     }
 
     fn change_zoom(&mut self, direction: i8) {
+        if !(self.modules.zoom) {
+            return;
+        }
         let Some(index) = self.current() else { return };
         let tab = &mut self.tabs[index];
         let zoom = match direction {
@@ -1894,6 +1965,12 @@ impl State {
     }
 
     fn navigate(&mut self, action: Action) {
+        match &action {
+            Action::Back | Action::Forward if !self.modules.navigation => return,
+            Action::Reload | Action::ReloadUncached if !self.modules.reload => return,
+            Action::InstallExtension(..) if !self.modules.extensions => return,
+            _ => {}
+        }
         let Some(index) = self.current() else { return };
         if self.tabs[index].settings_changed && !self.confirm_discard_settings() {
             self.shown_address = None;
@@ -1918,7 +1995,9 @@ impl State {
 
     fn can_request_discard(&self, index: usize) -> bool {
         let tab = &self.tabs[index];
-        self.current() != Some(index)
+        self.modules.tabs
+            && self.current() != Some(index)
+            && !self.split.is_some_and(|split| split.contains(tab.id))
             && !self.downloads.active()
             && !tab.settings_changed
             && !tab.discarded
@@ -1948,6 +2027,9 @@ impl State {
     }
 
     fn can_detach_tab(&self, index: usize) -> bool {
+        if self.split.is_some() || !self.modules.windows || !self.modules.tabs {
+            return false;
+        }
         let tab = &self.tabs[index];
         !self.downloads.active()
             && tab.discard_pending.is_none()
@@ -1955,15 +2037,12 @@ impl State {
             && (tab.discarded || tab.pending_restore || tab.engine_online)
     }
 
-    fn request_detach_tab(&mut self, index: usize) {
-        if !self.can_detach_tab(index) {
-            return;
-        }
+    fn sibling_window(&self) -> Option<OpenWindow> {
         let library = match open_library(self.profile.as_deref()) {
             Ok(library) => library,
             Err(error) => {
                 unsafe { gtk_label_set_text(self.status, ctext(&error.to_string()).as_ptr()) };
-                return;
+                return None;
             }
         };
         let size = unsafe {
@@ -1983,6 +2062,17 @@ impl State {
                 size,
             )
         };
+        Some(new_window)
+    }
+
+    fn request_detach_tab(&mut self, index: usize) {
+        self.sync_settings();
+        if !self.can_detach_tab(index) {
+            return;
+        }
+        let Some(new_window) = self.sibling_window() else {
+            return;
+        };
         let find =
             (self.current() == Some(index) && self.find_open).then(|| self.find_query.clone());
         self.dismiss_popovers();
@@ -2001,10 +2091,10 @@ impl State {
 
         // GTK containers own their children. Retain both widgets during the move.
         unsafe {
-            g_object_ref(tab.surface.cast());
-            g_object_ref(tab.header.cast());
+            g_object_ref(tab.tab_ui().slot.cast());
+            g_object_ref(tab.tab_ui().header.cast());
             gtk_notebook_remove_page(self.notebook, index as c_int);
-            gtk_container_remove(self.tab_bar.strip, tab.header);
+            gtk_container_remove(self.tab_bar.strip(), tab.tab_ui().header);
         }
         tab.callback_target
             .0
@@ -2014,12 +2104,12 @@ impl State {
             self.site_permissions
                 .move_tab(tab.id, &mut destination.site_permissions);
             destination.next_tab = tab.id;
-            let (surface, header) = (tab.surface, tab.header);
+            let (surface, header) = (tab.tab_ui().slot, tab.tab_ui().header);
             destination.tabs.push(tab);
             unsafe {
                 gtk_notebook_append_page(destination.notebook, surface, ptr::null_mut());
-                gtk_box_pack_start(destination.tab_bar.strip, header, 0, 0, 0);
-                gtk_box_reorder_child(destination.tab_bar.strip, header, 0);
+                gtk_box_pack_start(destination.tab_bar.strip(), header, 0, 0, 0);
+                gtk_box_reorder_child(destination.tab_bar.strip(), header, 0);
                 g_object_unref(surface.cast());
                 g_object_unref(header.cast());
                 gtk_notebook_set_current_page(destination.notebook, 0);
@@ -2055,14 +2145,16 @@ impl State {
             self.update_chrome();
             self.fit_tab_titles();
         }
-        if self.tab_search.visible() {
-            self.tab_search.refresh(&self.tabs);
+        if let Some(search) = &mut self.tab_search
+            && search.visible()
+        {
+            search.refresh(&self.tabs);
         }
         self.save_session();
     }
 
     fn discard_tab(&mut self, index: usize) {
-        if self.current() == Some(index) || self.downloads.active() {
+        if !self.modules.tabs || self.current() == Some(index) || self.downloads.active() {
             let _ = self.tabs[index].commands.send(Command::Resume);
             return;
         }
@@ -2089,7 +2181,7 @@ impl State {
         tab.status = "休止中 — 選択すると復元します。".into();
         unsafe {
             gtk_style_context_add_class(
-                gtk_widget_get_style_context(tab.header),
+                gtk_widget_get_style_context(tab.tab_ui().header),
                 c"discarded".as_ptr(),
             );
         }
@@ -2116,6 +2208,9 @@ impl State {
             .prewarm_tabs
             .then(|| Instant::now() + Duration::from_millis(250));
         let (commands, views) = engine.open(zoom)?;
+        if self.modules.preload && !is_private() {
+            let _ = commands.send(Command::Preload(true));
+        }
         Ok((engine, commands, views))
     }
 
@@ -2156,11 +2251,13 @@ impl State {
         tab.discarded = false;
         tab.last_active = Instant::now();
         tab.discard_pending = None;
-        unsafe {
-            gtk_style_context_remove_class(
-                gtk_widget_get_style_context(tab.header),
-                c"discarded".as_ptr(),
-            );
+        if let Some(ui) = &tab.ui {
+            unsafe {
+                gtk_style_context_remove_class(
+                    gtk_widget_get_style_context(ui.header),
+                    c"discarded".as_ptr(),
+                );
+            }
         }
         tab.paint_key = None;
         tab.refresh_period = 0;
@@ -2223,6 +2320,9 @@ impl State {
     }
 
     fn open_find(&mut self) {
+        if !(self.modules.find) {
+            return;
+        }
         self.find_open = true;
         unsafe {
             gtk_widget_set_visible(self.find_widgets.bar, 1);
@@ -2265,6 +2365,9 @@ impl State {
     }
 
     fn toggle_fullscreen(&mut self) {
+        if !self.fullscreen && !self.modules.fullscreen {
+            return;
+        }
         self.fullscreen = !self.fullscreen;
         unsafe {
             if self.fullscreen {
@@ -2301,7 +2404,9 @@ impl State {
     fn update_tab_preview(&mut self) {
         const PRELIGHT: c_uint = 1 << 1;
         let panels = [
-            self.tab_search.popover,
+            self.tab_search
+                .as_ref()
+                .map_or(ptr::null_mut(), |search| search.popover),
             self.library_widgets.popover,
             self.menu_widgets.popover,
             self.extension_widgets.popover,
@@ -2312,11 +2417,11 @@ impl State {
             || unsafe { gtk_widget_has_focus(self.address) != 0 }
             || panels
                 .into_iter()
-                .any(|panel| unsafe { gtk_widget_get_visible(panel) != 0 });
+                .any(|panel| !panel.is_null() && unsafe { gtk_widget_get_visible(panel) != 0 });
         let hovered = (!blocked)
             .then(|| {
                 self.tabs.iter().position(|tab| unsafe {
-                    gtk_widget_get_state_flags(tab.selector) & PRELIGHT != 0
+                    gtk_widget_get_state_flags(tab.tab_ui().selector) & PRELIGHT != 0
                 })
             })
             .flatten();
@@ -2336,7 +2441,10 @@ impl State {
 
     fn fit_downloads_button(&self) {
         let width = unsafe { gtk_widget_get_allocated_width(self.window) };
-        let visible = width >= 540 || self.downloads.active();
+        let threshold = if self.show_tabs() { 540 } else { 850 };
+        let visible = (self.modules.downloads
+            && (width >= dpi::px(threshold) || !self.modules.menu))
+            || self.downloads.active();
         unsafe {
             if (gtk_widget_get_visible(self.downloads.button) != 0) != visible {
                 self.downloads.popdown();
@@ -2357,12 +2465,15 @@ impl State {
     }
 
     fn fit_tab_titles(&mut self) {
+        if !self.show_tabs() {
+            return;
+        }
         const PINNED_WIDTH: c_int = 96;
         let vertical = self.tab_bar.position() != crate::browser::settings::TabBarPosition::Top;
         let horizontal = c_int::from(self.horizontal_tab_width);
         for tab in &mut self.tabs {
             let resizable = !vertical && !tab.organization.pinned;
-            unsafe { gtk_widget_set_visible(tab.resize_handle, resizable.into()) };
+            unsafe { gtk_widget_set_visible(tab.tab_ui().resize_handle, resizable.into()) };
             let (chars, width) = if vertical {
                 (((c_int::from(self.vertical_tab_width) - 92) / 9).max(5), -1)
             } else {
@@ -2375,9 +2486,9 @@ impl State {
             };
             if tab.title_width != (chars, width) {
                 unsafe {
-                    gtk_label_set_width_chars(tab.label, chars.min(4));
-                    gtk_label_set_max_width_chars(tab.label, chars);
-                    gtk_widget_set_size_request(tab.header, dpi::px(width), -1);
+                    gtk_label_set_width_chars(tab.tab_ui().label, chars.min(4));
+                    gtk_label_set_max_width_chars(tab.tab_ui().label, chars);
+                    gtk_widget_set_size_request(tab.tab_ui().header, dpi::px(width), -1);
                 }
                 tab.title_width = (chars, width);
             }
@@ -2387,7 +2498,12 @@ impl State {
     fn poll(&mut self) {
         self.library.flush_site_zoom(false);
         tab_bar::poll_sidebar_resize(self);
-        self.updates.poll(self.window, self.callbacks);
+        self.updates.poll(
+            self.window,
+            self.callbacks,
+            self.modules.updates,
+            self.modules.update_notifications,
+        );
         if self.spare_engine.as_ref().is_some_and(|(engine, created)| {
             engine.is_closed() || created.elapsed() > Duration::from_secs(120)
         }) {
@@ -2463,17 +2579,15 @@ impl State {
                     }
                 }
             }
-            let period = if current == Some(index) {
-                self.frame_period
-            } else {
-                0
-            };
+            let displayed =
+                current == Some(index) || self.split.is_some_and(|pair| pair.contains(tab.id));
+            let period = if displayed { self.frame_period } else { 0 };
             let hiding = period == 0 && tab.refresh_period != 0;
             if tab.engine_online && period != tab.refresh_period {
                 tab.refresh_period = period;
                 let _ = tab.commands.send(Command::RefreshPeriod(period));
             }
-            if current != Some(index) {
+            if !displayed {
                 if recent == Some(index)
                     && !tab.paint_pending
                     && tab.paint_key.is_some()
@@ -2534,7 +2648,7 @@ impl State {
                     let request = tab.discard_pending.take().filter(|request| {
                         request.version == view.version && view.version == tab.version
                     });
-                    if ready && current != Some(index) && !tab.loading && request.is_some() {
+                    if ready && !displayed && !tab.loading && request.is_some() {
                         discard_tabs.push(index);
                     } else {
                         let _ = tab.commands.send(Command::Resume);
@@ -2553,6 +2667,7 @@ impl State {
                     open_clear_data = true;
                 }
                 if view.version == tab.version
+                    && self.modules.downloads
                     && let Some(download) = view.download.take()
                 {
                     self.downloads.enqueue(download);
@@ -2560,7 +2675,7 @@ impl State {
                 if view.version == tab.version
                     && let Some(tab) = view.new_tab.take()
                 {
-                    new_tabs.push(tab);
+                    new_tabs.push((index, tab));
                 }
                 if view.version == tab.version
                     && view.visit
@@ -2580,7 +2695,9 @@ impl State {
                 {
                     page_source = Some(text);
                 }
-                if let Some(signal) = view.agent.take() {
+                if self.agent.get().is_some()
+                    && let Some(signal) = view.agent.take()
+                {
                     self.agent.page_reply(tab.id, signal);
                 }
                 let search =
@@ -2625,7 +2742,8 @@ impl State {
                     } else if let Some((v, _, _)) = tab.rtc_host.as_mut() {
                         *v = key.0;
                     }
-                    let allowed = !rtc_requests.is_empty()
+                    let allowed = self.modules.webrtc
+                        && !rtc_requests.is_empty()
                         && crate::browser::rtc_document::configured_origin().is_some_and(|o| {
                             url::Url::parse(&view.url)
                                 .is_ok_and(|u| u.origin().ascii_serialization() == o)
@@ -2641,6 +2759,7 @@ impl State {
                     view.committed || view.document_id != tab.permission_document;
                 if accepted
                     && view.home
+                    && self.modules.frequent
                     && view.show_home_sites
                     && !is_private()
                     && (!tab.show_home_sites || view.document_id != tab.permission_document)
@@ -2669,7 +2788,7 @@ impl State {
         let expanded = current
             .and_then(|i| self.tabs.get(i))
             .is_some_and(|tab| tab.expanded_media);
-        if expanded && !self.fullscreen {
+        if expanded && !self.fullscreen && self.modules.fullscreen {
             self.toggle_fullscreen();
             self.media_fullscreen = true;
         } else if !expanded && self.media_fullscreen {
@@ -2858,7 +2977,7 @@ impl State {
             let address = self.tabs[index].committed.clone();
             self.restart_tab_engine(index, Action::Address(address, None));
         }
-        if self.discard_after_minutes != 0 && !self.downloads.active() {
+        if self.modules.tabs && self.discard_after_minutes != 0 && !self.downloads.active() {
             let idle = Duration::from_secs(u64::from(self.discard_after_minutes) * 60);
             for index in 0..self.tabs.len() {
                 let tab = &self.tabs[index];
@@ -2880,21 +2999,45 @@ impl State {
             );
         }
         tab_labels_changed |= !new_tabs.is_empty();
-        for tab in new_tabs {
-            self.add_tab(
-                Action::Link(tab.url, tab.source),
-                self.default_zoom,
-                None,
-                tab.foreground,
-            );
+        for (index, tab) in new_tabs {
+            use crate::browser::settings::SinglePageLinks;
+            let action = Action::Link(tab.url, tab.source);
+            if self.modules.tabs {
+                self.add_tab(action, self.default_zoom, None, tab.foreground);
+            } else if current == Some(index) && tab.foreground {
+                match self.single_page_links {
+                    SinglePageLinks::Current => self.navigate(action),
+                    SinglePageLinks::Window if self.modules.windows => {
+                        if let Some(window) = self.sibling_window() {
+                            unsafe { show_window(&window.state) };
+                            window.state.borrow_mut().add_tab(
+                                action,
+                                self.default_zoom,
+                                None,
+                                true,
+                            );
+                            WINDOWS.with(|windows| windows.borrow_mut().push(window));
+                        }
+                    }
+                    SinglePageLinks::Window => unsafe {
+                        gtk_label_set_text(self.status, c"追加ウィンドウがオフです。".as_ptr());
+                    },
+                    SinglePageLinks::Block => {}
+                }
+            }
         }
-        if tab_labels_changed && self.tab_search.visible() {
-            self.tab_search.refresh(&self.tabs);
+        if tab_labels_changed
+            && let Some(search) = &mut self.tab_search
+            && search.visible()
+        {
+            search.refresh(&self.tabs);
         }
-        if let Some((tab, menu)) = context {
+        if self.modules.context
+            && let Some((tab, menu)) = context
+        {
             self.show_context_menu(tab, menu);
         }
-        if !visits.is_empty() {
+        if self.modules.history && !visits.is_empty() {
             for page in visits {
                 if let Err(error) = self.library.visit(&page) {
                     eprintln!("閲覧履歴に保存できません: {error}");
@@ -2904,11 +3047,11 @@ impl State {
         }
         self.update_chrome();
         unsafe {
-            let sidebar = self.agent.root;
-            let docked_width = if gtk_widget_get_parent(sidebar) == self.content
-                && gtk_widget_get_visible(sidebar) != 0
+            let docked_width = if let Some(panel) = self.agent.get()
+                && gtk_widget_get_parent(panel.root) == self.content
+                && gtk_widget_get_visible(panel.root) != 0
             {
-                gtk_widget_get_allocated_width(sidebar)
+                gtk_widget_get_allocated_width(panel.root)
             } else {
                 0
             };
@@ -2931,6 +3074,19 @@ impl State {
                 self.start_frame_clock();
             }
         }
+        if let Some(pair) = self.split
+            && let Some(tab) = self
+                .tabs
+                .iter_mut()
+                .find(|tab| pair.contains(tab.id) && tab.id != pair.focused)
+        {
+            tab.resize(tab.zoom);
+            tab.apply_jump();
+            tab.request_paint(false);
+            if tab.paint_pending {
+                self.start_frame_clock();
+            }
+        }
         if std::mem::take(&mut self.bookmarks_dirty) {
             self.library_refresh();
         }
@@ -2939,13 +3095,25 @@ impl State {
             let tab = &self.tabs[i];
             tab.input.flush(tab);
         }
-        self.agent.poll(&mut self.tabs, active);
-        self.poll_agent_browser();
-        self.downloads
-            .poll(self.window, &self.library, self.callbacks);
+        if let Some(panel) = self.agent.get() {
+            if panel.enabled_for_poll() {
+                self.agent.poll(&mut self.tabs, active);
+                self.poll_agent_browser();
+            } else if !self.tabs.iter().any(|tab| tab.translated) {
+                self.sync_sidebar(&Settings::load());
+            } else {
+                self.agent.poll(&mut self.tabs, active);
+            }
+        }
+        if self.modules.downloads || self.downloads.active() {
+            self.downloads
+                .poll(self.window, &self.library, self.callbacks);
+        }
         self.fit_downloads_button();
         self.fit_tab_titles();
-        self.update_tab_preview();
+        if self.show_tabs() {
+            self.update_tab_preview();
+        }
         if self.restore.is_some() && Instant::now() >= self.next_save {
             self.save_session();
             self.next_save = Instant::now() + Duration::from_secs(1);
@@ -2981,6 +3149,14 @@ impl State {
             compact_address(&address.1)
         };
         unsafe {
+            gtk_entry_set_alignment(
+                self.address,
+                if !self.show_tabs() && !editing {
+                    0.5
+                } else {
+                    0.0
+                },
+            );
             gtk_entry_set_text(self.address, ctext(&display).as_ptr());
             emphasize_address_domain(self.address, &display, editing);
             let tooltip = if address.1.is_empty() {
@@ -3001,7 +3177,9 @@ impl State {
 
     fn update_chrome(&mut self) {
         self.update_address();
-        password_ui::update_button(self);
+        if self.modules.passwords {
+            password_ui::update_button(self);
+        }
         if is_private() {
             unsafe {
                 gtk_widget_set_visible(self.password_button, 0);
@@ -3010,8 +3188,11 @@ impl State {
         let Some(index) = self.current() else { return };
         let tab = &self.tabs[index];
         self.library_widgets
-            .set_bar_visible(self.bookmarks_bar.visible(tab.home));
+            .set_bar_visible(self.modules.bookmarks && self.bookmarks_bar.visible(tab.home));
         let changed_tab = self.shown_tab != Some(tab.id);
+        if changed_tab && self.show_tabs() {
+            self.refresh_workspace(index);
+        }
         if self.find_open && changed_tab {
             if let Some(previous) = self
                 .shown_tab
@@ -3026,7 +3207,9 @@ impl State {
         self.find_widgets
             .update((self.find_open && tab.find.query == self.find_query).then_some(&tab.find));
         let page = self.current_library_page();
-        self.library_widgets.update_star(page.as_ref());
+        if self.modules.bookmarks {
+            self.library_widgets.update_star(page.as_ref());
+        }
         unsafe {
             if self.shown_connection != (tab.connection_security, tab.home) {
                 let (icon, description, _) = connection_indicator(tab.connection_security);
@@ -3064,7 +3247,8 @@ impl State {
             gtk_widget_set_sensitive(self.forward, tab.forward.into());
             if self.shown_tab != Some(tab.id) {
                 for item in &self.tabs {
-                    let context = gtk_widget_get_style_context(item.header);
+                    let Some(ui) = &item.ui else { continue };
+                    let context = gtk_widget_get_style_context(ui.header);
                     if item.id == tab.id {
                         gtk_style_context_add_class(context, c"active".as_ptr());
                     } else {
@@ -3149,6 +3333,9 @@ impl State {
     }
 
     fn page_source(&mut self, save: bool) {
+        if (save && !self.modules.save_page) || (!save && !self.modules.source) {
+            return;
+        }
         if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
             let _ = tab.commands.send(Command::PageSource {
                 version: tab.version,
@@ -3158,12 +3345,18 @@ impl State {
     }
 
     fn print_page(&mut self) {
+        if !(self.modules.print) {
+            return;
+        }
         if let Some(tab) = self.current().and_then(|index| self.tabs.get(index)) {
             let _ = tab.commands.send(Command::PrintPage(tab.version));
         }
     }
 
     fn open_developer_console(&mut self) {
+        if !(self.modules.console) {
+            return;
+        }
         self.dismiss_popovers();
         if let Some(tab) = self.current().and_then(|index| self.tabs.get_mut(index))
             && let Some(engine) = &tab.engine
@@ -3203,7 +3396,9 @@ impl State {
             self.extension_widgets.popover,
             self.downloads.panel,
             self.menu_widgets.popover,
-            self.tab_search.popover,
+            self.tab_search
+                .as_ref()
+                .map_or(ptr::null_mut(), |search| search.popover),
             self.site_popover,
         ] {
             unsafe {
@@ -3230,7 +3425,9 @@ impl State {
             self.extension_widgets.popdown();
             self.downloads.popdown();
             self.menu_widgets.popdown();
-            self.tab_search.popdown();
+            if let Some(search) = &self.tab_search {
+                search.popdown();
+            }
             gtk_popover_popdown(self.site_popover);
         }
         self.dismiss_context_menus();
@@ -3253,20 +3450,43 @@ impl State {
             return;
         }
         self.settings_stamp = stamp;
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        if self.modules.extensions != settings.modules.extensions {
+            self.spare_engine.take();
+            self.next_spare = self.prewarm_tabs.then(Instant::now);
+        }
+        if self.modules.preload != settings.modules.preload {
+            for tab in &self.tabs {
+                let _ = tab
+                    .commands
+                    .send(Command::Preload(settings.modules.preload && !is_private()));
+            }
+        }
+        if self.modules.bookmarks != settings.modules.bookmarks
+            || self.modules.history_list != settings.modules.history_list
+        {
+            self.library_widgets.close_if_open();
+            self.close_library_manager();
+        }
+        self.modules = settings.modules;
+        self.single_page_links = settings.single_page_links;
+        settings.prewarm_tabs &= self.modules.tabs;
+        for tab in &mut self.tabs {
+            tab.passwords_enabled = self.modules.passwords;
+        }
         self.library_widgets
             .set_search_engine(settings.search_engine);
         self.horizontal_tab_width = settings.horizontal_tab_width;
         self.vertical_tab_width = settings.vertical_tab_width;
         self.tab_bar.set_column_width(settings.vertical_tab_width);
         if settings.tab_bar_position != self.tab_bar.position() {
-            self.tab_search.popdown();
+            if let Some(search) = &self.tab_search {
+                search.popdown();
+            }
             self.dismiss_context_menus();
             self.tab_bar.set_position(settings.tab_bar_position);
         }
-        self.agent.personalize(&settings, &self.tabs);
-        self.agent
-            .set_enabled(settings.ai_sidebar && !is_private(), &self.tabs);
+        self.sync_sidebar(&settings);
         self.show_full_url = settings.show_full_url;
         self.default_zoom = settings.zoom;
         self.tab_limit = usize::from(settings.tab_limit);
@@ -3281,6 +3501,8 @@ impl State {
         self.bookmarks_bar = settings.bookmarks_bar;
         self.library_widgets
             .set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
+        self.sync_modules();
+        self.library_refresh();
         if settings.theme != self.theme
             || settings.appearance_style != self.appearance_style
             || settings.ui_font != self.ui_font
@@ -3325,7 +3547,7 @@ impl State {
                 .console
                 .push(&format!("[UI] click sent version={version}"));
         }
-        if input.middle {
+        if input.middle && self.modules.autoscroll {
             tab.autoscroll = Some(autoscroll::Autoscroll::new((x, y)));
         } else if !(input.control || input.shift || input.alt || input.meta) {
             tab.rtc_activation = Some((tab.permission_document, Instant::now()));
@@ -3611,7 +3833,8 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
     callback(data, |state| {
         unsafe {
             let width = dpi::logical(gtk_widget_get_allocated_width(window));
-            let compact = width < 620;
+            let compact = !state.modules.extensions
+                || (state.modules.menu && width < if state.show_tabs() { 620 } else { 900 });
             let extensions = &state.extension_widgets;
             if (gtk_widget_get_visible(extensions.button) != 0) == compact {
                 extensions.popdown();
@@ -3626,7 +3849,10 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
                 );
             }
 
-            let sidebar = state.agent.root;
+            let Some(panel) = state.agent.get() else {
+                return 0;
+            };
+            let sidebar = panel.root;
             let overlay = width < 850
                 || width
                     < 252
@@ -3654,7 +3880,9 @@ extern "C" fn window_resized(window: *mut Widget, _allocation: *const c_void, da
 
 extern "C" fn destroy(_window: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        state.agent.flush_model();
+        if state.agent.get().is_some() {
+            state.agent.flush_model();
+        }
         state.alive = false;
         state.site_permissions.close();
         state.downloads.shutdown(&state.library);
@@ -3759,7 +3987,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             let scroll = tab.scroll_pixels();
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
             let layout_fits = tab.layout_fits();
-            let agent_cursor = state.agent.cursor(tab);
+            let agent_cursor = state.agent.get().and_then(|panel| panel.cursor(tab));
             if tab.tile.is_some() {
                 tab.trace_paint("draw", tab.displayed_paint_sequence);
             }
@@ -3923,6 +4151,14 @@ extern "C" fn button_press(
     data: *mut c_void,
 ) -> c_int {
     callback(data, |state| {
+        if let Some(pair) = &mut state.split
+            && let Some(tab) = state.tabs.iter().find(|tab| tab.canvas == canvas)
+            && pair.contains(tab.id)
+            && pair.focused != tab.id
+        {
+            pair.focused = tab.id;
+            state.update_chrome();
+        }
         if engine::tracing()
             && let Some(i) = state.current()
         {
@@ -4130,7 +4366,11 @@ extern "C" fn leave_canvas(
 
 extern "C" fn tab_selected(button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        if let Some(index) = state.tabs.iter().position(|tab| tab.selector == button) {
+        if let Some(index) = state
+            .tabs
+            .iter()
+            .position(|tab| tab.ui.as_ref().is_some_and(|ui| ui.selector == button))
+        {
             state.select_tab(index);
         }
         0
@@ -4139,7 +4379,11 @@ extern "C" fn tab_selected(button: *mut Widget, data: *mut c_void) {
 
 extern "C" fn tab_closed(button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        if let Some(index) = state.tabs.iter().position(|tab| tab.closer == button) {
+        if let Some(index) = state
+            .tabs
+            .iter()
+            .position(|tab| tab.ui.as_ref().is_some_and(|ui| ui.closer == button))
+        {
             state.close_at(index);
         }
         0
@@ -4166,7 +4410,7 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
         unsafe {
             gdk_event_get_state(event, &mut modifiers);
         }
-        if key == 0xff1b && state.agent.close_picker() {
+        if key == 0xff1b && state.agent.get().is_some() && state.agent.close_picker() {
             return 1;
         }
         if modifiers & (CONTROL_MASK | MOD1_MASK | META_MASK) == 0
@@ -4260,7 +4504,10 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
                 state.step_find(find::Direction::Previous);
             }
             (0xff1b, _, _)
-                if state.tab_search.close_if_open()
+                if state
+                    .tab_search
+                    .as_ref()
+                    .is_some_and(tab_search::Widgets::close_if_open)
                     || state.library_widgets.close_if_open()
                     || state.extension_widgets.close_if_open()
                     || state.downloads.close_if_open() => {}
@@ -4271,7 +4518,7 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0xff56, true, false) if shift => state.move_tab(true),
             (0x6c | 0x4c, true, _) | (0x64 | 0x44, false, true) => state.focus_address(),
             (0xff0d | 0xff8d, false, true)
-                if unsafe { gtk_widget_has_focus(state.address) } != 0 =>
+                if state.modules.tabs && unsafe { gtk_widget_has_focus(state.address) } != 0 =>
             {
                 let address = unsafe { read_c_string(gtk_entry_get_text(state.address)) };
                 state.create(address);
@@ -4287,7 +4534,11 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0xff09 | 0xfe20, true, _) => state.cycle_tab(shift),
             (0x31..=0x38, true, _) => state.select_tab((key - 0x31) as usize),
             (0x39, true, _) => state.select_tab(state.tabs.len().saturating_sub(1)),
-            (0x64 | 0x44, true, false) if shift => state.bookmark_tabs(),
+            (0x64 | 0x44, true, false) if shift => {
+                if state.modules.tabs {
+                    state.bookmark_tabs();
+                }
+            }
             (0x64 | 0x44, true, false) => state.toggle_bookmark(),
             (0x62 | 0x42, true, false) if shift => state.toggle_bookmarks_bar(),
             (0x6f | 0x4f, true, _) if shift => state.open_library(false),
@@ -4321,6 +4572,11 @@ macro_rules! action {
 }
 
 action!(go, State::go);
+action!(toggle_split, State::toggle_split);
+action!(cycle_workspace, State::cycle_workspace);
+action!(open_settings, State::open_settings);
+action!(open_home, |state: &mut State| state
+    .navigate(Action::Address(String::new(), None)));
 action!(back, |state: &mut State| state.navigate(Action::Back));
 action!(forward, |state: &mut State| state.navigate(Action::Forward));
 action!(reload, State::reload_or_stop);
@@ -4586,7 +4842,10 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                 ctext(&icons.to_string_lossy()).as_ptr(),
             );
         }
-        let (restore, snapshot) = if addresses.is_empty()
+        let settings = Settings::load();
+        let (restore, snapshot) = if settings.modules.tabs
+            && settings.modules.restore
+            && addresses.is_empty()
             && let Some(directory) = &profile
         {
             match restore::Store::open(&directory.join("session.sqlite3")) {
@@ -4599,7 +4858,6 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         } else {
             (None, restore::Snapshot::default())
         };
-        let settings = Settings::load();
         let show_setup =
             Settings::path().is_some() && !settings.setup_complete && addresses.is_empty();
         let style_provider = gtk_css_provider_new();
@@ -4641,7 +4899,14 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             } else if addresses.is_empty() && !show_setup {
                 state.create(String::new());
             } else {
-                let mut batch = addresses.into_iter().take(state.tab_limit).peekable();
+                let mut batch = addresses
+                    .into_iter()
+                    .take(if state.modules.tabs {
+                        state.tab_limit
+                    } else {
+                        1
+                    })
+                    .peekable();
                 let queue = batch.len() > STARTUP_PARALLELISM;
                 while let Some(address) = batch.next() {
                     if queue
@@ -4710,7 +4975,8 @@ unsafe fn make_window(
     style_provider: *mut Widget,
     size: (c_int, c_int),
 ) -> OpenWindow {
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    settings.prewarm_tabs &= settings.modules.tabs;
     let settings_path = Settings::path();
     unsafe {
         let window = gtk_window_new(TOPLEVEL);
@@ -4721,8 +4987,6 @@ unsafe fn make_window(
         let content = gtk_box_new(BOX_HORIZONTAL, 0);
         let mut tab_bar = tab_bar::Widgets::new(titlebar, content);
         tab_bar.set_column_width(settings.vertical_tab_width);
-        let add_button = tab_bar.add_button;
-        let tab_search_button = tab_bar.search_button;
 
         let toolbar = gtk_box_new(BOX_HORIZONTAL, 4);
         gtk_widget_set_name(toolbar, c"hayate-toolbar".as_ptr());
@@ -4742,6 +5006,9 @@ unsafe fn make_window(
             gtk_box_pack_start(navigation, widget, 0, 0, 0);
         }
         gtk_box_pack_start(toolbar, navigation, 0, 0, 0);
+        let home_button = Icon::Home.button(c"ホーム (Alt+Home)");
+        style_class(home_button, c"hayate-tool-button");
+        gtk_box_pack_start(toolbar, home_button, 0, 0, 0);
         let shown_connection = ConnectionSecurity::Unconfirmed;
         let (connection_icon, description, _) = connection_indicator(shown_connection);
         let site_tooltip = ctext(&format!("サイト情報 · {}", description.to_string_lossy()));
@@ -4785,7 +5052,9 @@ unsafe fn make_window(
         gtk_widget_show_all(site_box);
         gtk_container_add(omnibox, entry);
         gtk_overlay_add_overlay(omnibox, connection_button);
-        gtk_box_pack_start(toolbar, omnibox, 1, 1, 0);
+        let address_slot = gtk_box_new(BOX_HORIZONTAL, 0);
+        gtk_box_pack_start(address_slot, omnibox, 1, 1, 0);
+        gtk_box_pack_start(toolbar, address_slot, 1, 1, 0);
         let find_widgets = find_ui::Widgets::new();
         let tools = gtk_box_new(BOX_HORIZONTAL, 2);
         gtk_box_pack_start(toolbar, tools, 0, 0, 0);
@@ -4794,19 +5063,16 @@ unsafe fn make_window(
         let password_button = Icon::Lock.button(c"パスワードマネージャー");
         style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(tools, password_button, 0, 0, 0);
-        let mut agent = agent_ui::Sidebar::new(tools);
-        agent.set_preferred_width(settings.assistant_width);
-        agent.personalize(&settings, &[]);
-        agent.set_enabled(settings.ai_sidebar && !is_private(), &[]);
         let menu_widgets = menu_ui::Widgets::new(toolbar);
+        let settings_button = Icon::Settings.button(c"設定 (Ctrl+,)");
+        style_class(settings_button, c"hayate-tool-button");
+        gtk_box_pack_start(toolbar, settings_button, 0, 0, 0);
         let library_widgets = library_ui::LibraryWidgets::new(entry, omnibox, menu_widgets.button);
-        let tab_search = tab_search::Widgets::new(tab_search_button);
+        let tab_search = None;
 
         let surface = gtk_overlay_new();
-        let notebook = gtk_notebook_new();
-        gtk_notebook_set_show_tabs(notebook, 0);
-        gtk_notebook_set_show_border(notebook, 0);
-        gtk_container_add(surface, notebook);
+        let page_host = gtk_box_new(BOX_HORIZONTAL, 0);
+        gtk_container_add(surface, page_host);
         let status = gtk_label_new(c"".as_ptr());
         gtk_widget_set_name(status, c"hayate-status".as_ptr());
         gtk_widget_set_halign(status, ALIGN_START);
@@ -4827,11 +5093,20 @@ unsafe fn make_window(
         gtk_box_pack_start(layout, library_widgets.bar(), 0, 0, 0);
         gtk_box_pack_start(layout, find_widgets.bar, 0, 0, 0);
         gtk_box_pack_start(content, surface, 1, 1, 0);
-        gtk_box_pack_start(content, agent.root, 0, 0, 0);
         tab_bar.set_position(settings.tab_bar_position);
         gtk_box_pack_start(layout, content, 1, 1, 0);
         gtk_container_add(window, layout);
         let state = Rc::new(RefCell::new(State {
+            layout,
+            toolbar,
+            address_slot,
+            omnibox,
+            page_host,
+            modules: settings.modules,
+            single_page_links: settings.single_page_links,
+            settings_button,
+            home_button,
+            split: None,
             profile: profile.clone(),
             package_smoke_report: std::env::var_os("KAZE_PACKAGE_SMOKE_REPORT").map(Into::into),
             updates: updates::Updates::new(profile.clone()),
@@ -4857,7 +5132,7 @@ unsafe fn make_window(
             site_data_button,
             site_data_target: None,
             site_permissions,
-            notebook,
+            notebook: ptr::null_mut(),
             tab_bar,
             horizontal_tab_width: settings.horizontal_tab_width,
             vertical_tab_width: settings.vertical_tab_width,
@@ -4883,7 +5158,8 @@ unsafe fn make_window(
             library_widgets,
             menu_widgets,
             password_button,
-            agent,
+            tools,
+            agent: Default::default(),
             tab_search,
             tab_hover: None,
             context_popup: None,
@@ -4916,21 +5192,19 @@ unsafe fn make_window(
             state.library_widgets.connect(data);
             state.extension_widgets.connect(data);
             state.menu_widgets.connect(data);
-            state.agent.connect(data);
-            tab_bar::connect_sidebar_resize(state.agent.resize_handle, data);
-            state.tab_search.connect(data);
+            state.sync_sidebar(&settings);
+
             state.find_widgets.connect(data);
             state.downloads.connect(data);
             let state = &mut *state;
-            state.downloads.restore(&state.library, data);
-            drag_ui::connect_tabs(state.tab_bar.strip, data);
-            tab_bar::connect_resize(state.tab_bar.resize_edge, data);
+
             state
                 .library_widgets
                 .set_bar_appearance(settings.bookmark_bar_compact, settings.bookmark_label_width);
             state
                 .library_widgets
                 .set_search_engine(settings.search_engine);
+            state.sync_modules();
             state.library_refresh();
         }
         for (widget, signal, handler) in [
@@ -4945,6 +5219,8 @@ unsafe fn make_window(
             ),
             (window, c"button-press-event", window_press as *const c_void),
             (entry, c"activate", go as *const c_void),
+            (settings_button, c"clicked", open_settings as *const c_void),
+            (home_button, c"clicked", open_home as *const c_void),
             (entry, c"button-press-event", address_press as *const c_void),
             (back_button, c"clicked", back as *const c_void),
             (back_button, c"clicked", dismiss as *const c_void),
@@ -4962,9 +5238,6 @@ unsafe fn make_window(
             ),
             (reload_button, c"clicked", reload as *const c_void),
             (reload_button, c"clicked", dismiss as *const c_void),
-            (add_button, c"clicked", new_tab as *const c_void),
-            (add_button, c"clicked", dismiss as *const c_void),
-            (tab_search_button, c"clicked", search_tabs as *const c_void),
             (
                 password_button,
                 c"clicked",
@@ -5006,6 +5279,7 @@ unsafe fn show_window(state: &RefCell<State>) {
     };
     unsafe {
         gtk_widget_show_all(window);
+        state.borrow_mut().sync_modules();
         state.borrow().site_permissions.hide_capture_indicator();
         gtk_widget_set_visible(find_bar, find_open.into());
     }

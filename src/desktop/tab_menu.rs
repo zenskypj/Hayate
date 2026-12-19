@@ -25,8 +25,15 @@ pub(super) extern "C" fn press(
 
 pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c_int {
     callback(data, |state| {
+        if !state.modules.tabs || !state.modules.tab_menu {
+            return 0;
+        }
         state.dismiss_context_menus();
-        let Some(index) = state.tabs.iter().position(|tab| tab.selector == selector) else {
+        let Some(index) = state
+            .tabs
+            .iter()
+            .position(|tab| tab.tab_ui().selector == selector)
+        else {
             return 0;
         };
         let tab = &state.tabs[index];
@@ -38,7 +45,7 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
             gtk_container_add(widget, items);
             type Handler = extern "C" fn(*mut Widget, *mut c_void);
             for (title, handler, enabled) in [
-                ("再読み込み", reload as Handler, true),
+                ("再読み込み", reload as Handler, state.modules.reload),
                 ("タブを複製", duplicate as Handler, true),
                 (
                     "新しいウィンドウへ移動",
@@ -57,7 +64,7 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                         "タブをピン留め"
                     },
                     pin as Handler,
-                    true,
+                    state.modules.pin,
                 ),
                 (
                     "グループから外す",
@@ -184,7 +191,7 @@ extern "C" fn copy(_: *mut Widget, data: *mut c_void) {
     with_tab(data, |state, index| {
         let tab = &state.tabs[index];
         if let Some(page) = super::library::Page::new(&tab.committed, &tab.title) {
-            copy_text(tab.selector, &page.url);
+            copy_text(tab.tab_ui().selector, &page.url);
         }
     });
 }

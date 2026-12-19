@@ -81,7 +81,13 @@ impl Updates {
         self.refresh();
     }
 
-    pub(super) fn poll(&mut self, parent: *mut Widget, callbacks: *mut c_void) {
+    pub(super) fn poll(
+        &mut self,
+        parent: *mut Widget,
+        callbacks: *mut c_void,
+        automatic: bool,
+        notifications: bool,
+    ) {
         if let Some(job) = &self.job {
             let result = match job.try_recv() {
                 Ok(result) => Some(result),
@@ -105,7 +111,7 @@ impl Updates {
                             None => "現在の配布形式に対応する新しい版はありません。".into(),
                         };
                         self.update = update;
-                        if notify && self.dialog.is_none() {
+                        if notifications && notify && self.dialog.is_none() {
                             self.show(parent, callbacks);
                         }
                     }
@@ -114,7 +120,8 @@ impl Updates {
                 self.refresh();
             }
         }
-        if self.profile.is_some()
+        if automatic
+            && self.profile.is_some()
             && self.distribution.is_some()
             && Instant::now() >= self.next_check
         {

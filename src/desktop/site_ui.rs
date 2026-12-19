@@ -516,6 +516,15 @@ extern "C" fn respond(dialog: *mut Widget, response: i32, data: *mut c_void) {
 }
 
 impl State {
+    fn permission_module_enabled(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Camera => self.modules.camera,
+            Kind::Microphone => self.modules.microphone,
+            Kind::Notifications => self.modules.notifications,
+            _ => true,
+        }
+    }
+
     fn permission_tab(&self, target: &Target) -> Option<&Tab> {
         self.tabs
             .iter()
@@ -587,7 +596,11 @@ impl State {
         }
         let id = request.id;
         let kind = request.operation.kind();
-        let decision = self.site_permissions.decision(&target, kind);
+        let decision = if self.permission_module_enabled(kind) {
+            self.site_permissions.decision(&target, kind)
+        } else {
+            Decision::Block
+        };
         if matches!(request.operation, Operation::Query(_)) {
             self.permission_reply(&target, id, Outcome::Decision(decision));
             return;
@@ -862,6 +875,21 @@ mod tests {
 
 #[cfg(any(target_os = "linux", windows))]
 impl State {
+    pub(super) fn sync_capture_modules(&mut self) {
+        if self
+            .site_permissions
+            .capture
+            .as_ref()
+            .is_some_and(|(_, capture)| {
+                capture
+                    .live()
+                    .any(|kind| !self.permission_module_enabled(kind))
+            })
+        {
+            self.end_device_capture();
+        }
+    }
+
     fn start_device_capture(
         &mut self,
         target: Target,
@@ -872,9 +900,10 @@ impl State {
         let id = request.id;
         let decisions = &self.site_permissions;
         if !self.current_permission_tab(&target)
-            || media
-                .kinds()
-                .any(|kind| decisions.decision(&target, kind) == Decision::Block)
+            || media.kinds().any(|kind| {
+                !self.permission_module_enabled(kind)
+                    || decisions.decision(&target, kind) == Decision::Block
+            })
         {
             self.permission_reply(&target, id, Outcome::Denied);
             return;

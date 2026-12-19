@@ -22,6 +22,9 @@ const URL: c_int = 1;
 const CATEGORY: c_int = 2;
 
 pub(super) struct LibraryWidgets {
+    modules: crate::browser::settings::Modules,
+    suggestions: bool,
+    build_bar: bool,
     star: *mut Widget,
     displayed_star: Cell<Option<bool>>,
     menu: *mut Widget,
@@ -160,6 +163,9 @@ impl LibraryWidgets {
             g_object_unref(model.cast());
 
             Self {
+                modules: Default::default(),
+                suggestions: true,
+                build_bar: true,
                 star,
                 displayed_star: Cell::new(None),
                 menu,
@@ -185,6 +191,26 @@ impl LibraryWidgets {
                 rows: Vec::new(),
                 panes: Vec::new(),
             }
+        }
+    }
+
+    pub(super) fn configure(&mut self, modules: crate::browser::settings::Modules, bar: bool) {
+        self.modules = modules;
+        self.set_search_engine(self.engine);
+        self.suggestions = modules.suggestions;
+        self.build_bar = modules.bookmarks && bar;
+        unsafe {
+            gtk_widget_set_visible(self.star, modules.bookmarks.into());
+        }
+        if !self.suggestions {
+            self.candidates = Vec::new();
+            unsafe {
+                gtk_list_store_clear(self.model);
+            }
+        }
+        if !self.build_bar {
+            self.set_bar_visible(false);
+            self.refresh_bar(&[], std::ptr::null_mut());
         }
     }
 
@@ -299,7 +325,12 @@ impl LibraryWidgets {
 
     pub(super) fn refresh(&mut self, library: &Library, bookmarks: &[Page], data: *mut c_void) {
         self.bookmark_urls = bookmarks.iter().map(|page| page.url.clone()).collect();
-        self.refresh_bar(bookmarks, data);
+        if self.build_bar {
+            self.refresh_bar(bookmarks, data);
+        }
+        if !self.suggestions {
+            return;
+        }
         self.candidates = match library.address_candidates() {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -312,15 +343,22 @@ impl LibraryWidgets {
 
     pub(super) fn set_search_engine(&mut self, engine: crate::browser::settings::SearchEngine) {
         self.engine = engine;
-        let hint = ctext(&format!("{} で検索、または URL を入力", engine.label()));
+        let hint = if self.modules.search {
+            ctext(&format!("{} で検索、または URL を入力", engine.label()))
+        } else {
+            ctext("URL を入力")
+        };
         unsafe { gtk_entry_set_placeholder_text(self.entry, hint.as_ptr()) };
     }
 
     fn update_address_candidates(&self) {
+        if !self.suggestions {
+            return;
+        }
         let query = unsafe { read_c_string(gtk_entry_get_text(self.entry)) };
         let input = query.trim();
         let query = input.to_lowercase();
-        let mut choices = address_actions(input, self.engine.label());
+        let mut choices = address_actions(input, self.engine.label(), self.modules);
         let mut matches = self
             .candidates
             .iter()
@@ -424,6 +462,7 @@ impl LibraryWidgets {
     unsafe fn show(
         &mut self,
         window: *mut Widget,
+        modules: crate::browser::settings::Modules,
         history: &[Page],
         bookmarks: &[Page],
         history_selected: bool,
@@ -483,6 +522,13 @@ impl LibraryWidgets {
                 (true, history, c"履歴", c"履歴はありません"),
             ] {
                 let pane = gtk_box_new(BOX_VERTICAL, 4);
+                if !(if is_history {
+                    modules.history_list
+                } else {
+                    modules.bookmarks
+                }) {
+                    gtk_widget_set_no_show_all(pane, 1);
+                }
                 let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
                 gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
                 gtk_scrolled_window_set_min_content_height(
@@ -775,7 +821,7 @@ impl State {
     }
 
     fn refresh_home_sites(&self) {
-        if super::is_private() {
+        if !self.modules.frequent || super::is_private() {
             return;
         }
         let mut sites = None;
@@ -791,6 +837,11 @@ impl State {
 
     pub(super) fn library_refresh(&mut self) {
         self.refresh_home_sites();
+        if !self.modules.bookmarks {
+            self.library_widgets
+                .refresh(&self.library, &[], self.callbacks);
+            return;
+        }
         match self.library.entries(true) {
             Ok(bookmarks) => {
                 self.library_widgets
@@ -801,6 +852,9 @@ impl State {
     }
 
     pub(super) fn toggle_bookmark(&mut self) {
+        if !self.modules.bookmarks {
+            return;
+        }
         if let Some(page) = self.current_library_page() {
             match self.library.toggle_bookmark(&page) {
                 Ok(Some(removed)) => {
@@ -815,6 +869,9 @@ impl State {
     }
 
     pub(super) fn bookmark_tabs(&mut self) {
+        if !self.modules.bookmarks {
+            return;
+        }
         let pages: Vec<_> = self
             .tabs
             .iter()
@@ -881,6 +938,14 @@ impl State {
     }
 
     pub(super) fn open_library(&mut self, history_selected: bool) {
+        let enabled = if history_selected {
+            self.modules.history_list
+        } else {
+            self.modules.bookmarks
+        };
+        if !enabled {
+            return;
+        }
         for pane in &mut self.library_widgets.panes {
             pane.offset = 0;
         }
@@ -910,18 +975,37 @@ impl State {
     }
 
     pub(super) fn show_library(&mut self, history_selected: bool, query: &str) {
+        let enabled = if history_selected {
+            self.modules.history_list
+        } else {
+            self.modules.bookmarks
+        };
+        if !enabled {
+            return;
+        }
         if unsafe {
             gtk_widget_get_allocated_width(self.window) < 500
                 || gtk_widget_get_allocated_height(self.window) < 410
         } {
             self.open_library_manager();
         }
-        match (self.library.entries(false), self.library.entries(true)) {
+        let history = if self.modules.history_list {
+            self.library.entries(false)
+        } else {
+            Ok(Vec::new())
+        };
+        let bookmarks = if self.modules.bookmarks {
+            self.library.entries(true)
+        } else {
+            Ok(Vec::new())
+        };
+        match (history, bookmarks) {
             (Ok(history), Ok(bookmarks)) => unsafe {
                 self.library_widgets
                     .refresh(&self.library, &bookmarks, self.callbacks);
                 self.library_widgets.show(
                     self.window,
+                    self.modules,
                     &history,
                     &bookmarks,
                     history_selected,
@@ -933,7 +1017,7 @@ impl State {
         }
     }
 
-    fn close_library_manager(&mut self) {
+    pub(super) fn close_library_manager(&mut self) {
         let dialog = std::mem::replace(&mut self.library_widgets.manager, ptr::null_mut());
         if !dialog.is_null() {
             self.library_widgets.panel = ptr::null_mut();
@@ -1048,20 +1132,28 @@ unsafe fn column(model: *mut Widget, iter: *const TreeIter, index: c_int) -> Str
     }
 }
 
-fn address_actions(input: &str, engine: &str) -> Vec<(String, String, String)> {
+fn address_actions(
+    input: &str,
+    engine: &str,
+    modules: crate::browser::settings::Modules,
+) -> Vec<(String, String, String)> {
     if input.is_empty() {
         return vec![];
     }
     if input.starts_with('@') {
         let (prefix, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         return [
-            ("@history", "履歴"),
-            ("@bookmarks", "ブックマーク"),
-            ("@tabs", "開いているタブ"),
+            ("@history", "履歴", modules.history_list),
+            ("@bookmarks", "ブックマーク", modules.bookmarks),
+            (
+                "@tabs",
+                "開いているタブ",
+                modules.tabs && modules.tab_search,
+            ),
         ]
         .into_iter()
-        .filter(|(key, _)| key.starts_with(prefix))
-        .map(|(key, name)| {
+        .filter(|(key, _, enabled)| *enabled && key.starts_with(prefix))
+        .map(|(key, name, _)| {
             (
                 format!("{name}を検索"),
                 format!("{key} {query}"),
@@ -1073,6 +1165,7 @@ fn address_actions(input: &str, engine: &str) -> Vec<(String, String, String)> {
     match crate::browser::resolve_address(input, |term| {
         crate::browser::settings::Settings::default().search_url(term)
     }) {
+        Ok((_, Some(_))) if !modules.search => vec![],
         Ok((_, Some(_))) => vec![(format!("{engine} で検索"), input.into(), input.into())],
         Ok((_, None)) => vec![("移動".into(), input.into(), input.into())],
         Err(_) => vec![],
@@ -1272,6 +1365,12 @@ extern "C" fn close_manager(_dialog: *mut Widget, _response: c_int, data: *mut c
 
 #[test]
 fn address_actions_distinguish_search_navigation_and_local_commands() {
+    let minimal = crate::browser::settings::Modules::minimal();
+    assert!(address_actions("@", "Google", minimal).is_empty());
+    assert!(address_actions("猫", "Google", minimal).is_empty());
+    assert_eq!(address_actions("example.org", "Google", minimal).len(), 1);
+    let address_actions =
+        |input: &str, engine: &str| address_actions(input, engine, Default::default());
     assert_eq!(address_actions("@", "Google").len(), 3);
     assert_eq!(address_actions("@h 猫", "Google")[0].2, "@history 猫");
     assert!(

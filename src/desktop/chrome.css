@@ -411,3 +411,15 @@ button.hayate-agent-send:hover { background: shade(@ai_send,0.9); }
 }
 #hayate-agent-sidebar .hayate-agent-review button.allow-once {background:@ai_send; color:white;}
 #hayate-agent-sidebar .hayate-agent-review button:hover {box-shadow: inset 0 0 0 2px alpha(@ai_send,0.5);}
+
+/* Single-row title bar when the tab strip is hidden. */
+#hayate-window-titlebar #hayate-toolbar {
+  background: transparent;
+  border: 0;
+  padding: 6px 4px 6px 10px;
+}
+#hayate-window-titlebar #hayate-address {
+  border-radius: 10px;
+  min-height: 32px;
+  font-size: 15px;
+}

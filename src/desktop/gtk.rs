@@ -370,8 +370,12 @@ unsafe extern "C" {
     pub(super) fn gtk_container_add(container: *mut Widget, child: *mut Widget);
     pub(super) fn gtk_container_remove(container: *mut Widget, child: *mut Widget);
     pub(super) fn gtk_bin_get_child(bin: *mut Widget) -> *mut Widget;
+    pub(super) fn gtk_box_set_homogeneous(widget: *mut Widget, homogeneous: c_int);
     pub(super) fn gtk_box_new(orientation: c_int, spacing: c_int) -> *mut Widget;
     pub(super) fn gtk_orientable_set_orientation(widget: *mut Widget, orientation: c_int);
+    pub(super) fn gtk_box_set_center_widget(container: *mut Widget, child: *mut Widget);
+    pub(super) fn gtk_entry_set_max_width_chars(entry: *mut Widget, width: c_int);
+    pub(super) fn gtk_entry_set_alignment(entry: *mut Widget, alignment: f32);
     pub(super) fn gtk_box_pack_start(
         container: *mut Widget,
         child: *mut Widget,

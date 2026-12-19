@@ -1,5 +1,18 @@
 //! Browser settings stored in the profile directory.
 
+mod modules;
+pub use modules::Modules;
+pub(crate) use modules::PRESETS;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SinglePageLinks {
+    #[default]
+    Current,
+    Window,
+    Block,
+}
+
 use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +36,8 @@ pub enum AppearanceStyle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub modules: Modules,
+    pub single_page_links: SinglePageLinks,
     pub theme: Theme,
     pub ui_font: crate::fonts::ui::UiFont,
     pub appearance_style: AppearanceStyle,
@@ -381,6 +396,8 @@ impl Default for Settings {
             https_only: false,
             video_acceleration: true,
             tab_limit: 64,
+            modules: Modules::default(),
+            single_page_links: SinglePageLinks::Current,
             prewarm_tabs: true,
             discard_after_minutes: 0,
             ai_sidebar: false,
@@ -447,6 +464,7 @@ impl Settings {
         let previous = self.clone();
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             match key.as_ref() {
+                key if key.starts_with("module_") => self.modules.set(key, &value),
                 "ui_font"
                     if matches!(
                         value.as_ref(),
@@ -562,6 +580,12 @@ impl Settings {
                     self.video_acceleration = value == "1"
                 }
                 "https_only" if value == "0" || value == "1" => self.https_only = value == "1",
+                "single_page_links" => match value.as_ref() {
+                    "current" => self.single_page_links = SinglePageLinks::Current,
+                    "window" => self.single_page_links = SinglePageLinks::Window,
+                    "block" => self.single_page_links = SinglePageLinks::Block,
+                    _ => {}
+                },
                 "prewarm_tabs" if value == "0" || value == "1" => self.prewarm_tabs = value == "1",
                 "tab_limit" => {
                     if let Ok(limit) = value.parse::<u16>() {
@@ -619,6 +643,12 @@ impl Settings {
                 }
                 _ => {}
             }
+        }
+        // Presets override submitted selectors regardless of form order.
+        if let Some((_, preset)) =
+            url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "preset")
+        {
+            self.apply_module_preset(&preset);
         }
         // Validate the pair after reading every field: form order must not
         // affect whether a newly configured custom provider can be selected.

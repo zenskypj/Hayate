@@ -8,11 +8,14 @@ use url::Url;
 
 #[path = "setup.rs"]
 mod setup;
+#[path = "store.rs"]
+mod store;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     #[default]
     Appearance,
+    Modules,
     Tabs,
     Privacy,
     Language,
@@ -21,8 +24,9 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
+        Self::Modules,
         Self::Tabs,
         Self::Privacy,
         Self::Language,
@@ -37,6 +41,12 @@ impl Section {
                 "外観",
                 "ブラウザーの配色や文字、ページの表示倍率を調整します。",
                 include_str!("../../assets/material-symbols/settings.svg"),
+            ),
+            Self::Modules => (
+                "modules",
+                "モジュールストア",
+                "使いたい機能を選んで保存。すべて Hayate に同梱されています。すべての変更を反映するには再起動してください。",
+                include_str!("../../assets/material-symbols/extension.svg"),
             ),
             Self::Tabs => (
                 "tabs",
@@ -80,6 +90,7 @@ pub(in crate::browser) struct SettingsView {
     section: Section,
     search: String,
     confirm_reset: bool,
+    module_detail: Option<String>,
     pub(in crate::browser) setup: bool,
     pub(in crate::browser) setup_finished: bool,
     pub(in crate::browser) feedback: Option<&'static str>,
@@ -91,6 +102,14 @@ impl SettingsView {
     pub(in crate::browser) fn from_url(url: &Url) -> Self {
         let mut view = Self {
             section: Section::default(),
+            // Internal scripts run during parsing, before Page installs location.
+            module_detail: url
+                .fragment()
+                .and_then(|fragment| fragment.strip_prefix("about-"))
+                .filter(|id| {
+                    id.len() <= 64 && id.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+                })
+                .map(str::to_owned),
             search: String::new(),
             confirm_reset: false,
             setup: false,
@@ -121,6 +140,7 @@ impl SettingsView {
     pub(in crate::browser) fn for_privacy() -> Self {
         Self {
             section: Section::Privacy,
+            module_detail: None,
             search: String::new(),
             confirm_reset: false,
             setup: false,
@@ -183,9 +203,12 @@ impl SettingsView {
         } else {
             (label, description.to_owned())
         };
+        let showcase = !searching && self.section == Section::Modules;
         let groups = groups(
             self.draft.as_ref().unwrap_or(settings),
             self.draft_search_url.as_deref(),
+            searching,
+            showcase,
         );
         let terms = self
             .search
@@ -210,6 +233,10 @@ impl SettingsView {
             terms.iter().all(|term| haystack.contains(term))
         }) {
             editable |= group.body.contains("<select ") || group.body.contains("<input ");
+            if showcase {
+                cards.push_str(&group.body);
+                continue;
+            }
             let mut marker = String::new();
             if searching {
                 let _ = write!(
@@ -268,6 +295,18 @@ impl SettingsView {
         }
         let icon = decorative_symbol(include_str!("../../assets/material-symbols/search.svg"));
         let stylesheet = include_str!("settings.css");
+        let store_css = if showcase {
+            let _ = write!(
+                discard_prompt,
+                "<script>({})({},{})</script>",
+                include_str!("store.js"),
+                serde_json::to_string(&store::sets()).unwrap(),
+                serde_json::to_string(&self.module_detail).unwrap()
+            );
+            include_str!("store.css")
+        } else {
+            ""
+        };
         let ui_font = settings.ui_font.css(false);
         if cards.contains("id=\"ui_font\"") {
             let local = serde_json::to_string(crate::fonts::installed_names()).unwrap();
@@ -285,6 +324,7 @@ impl SettingsView {
 <style>
 html {{ --ui-font:{ui_font}; {colors} }}
 {stylesheet}
+{store_css}
 </style></head><body class="{body_class}">
 <header class="settings-header">
   <div class="header-inner">
@@ -400,7 +440,12 @@ fn input(name: &str, label: &str, value: &str, placeholder: &str, limit: u16) ->
     )
 }
 
-fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
+fn groups(
+    settings: &Settings,
+    draft_search_url: Option<&str>,
+    searching: bool,
+    showcase: bool,
+) -> Vec<Group> {
     use Section::*;
     let source = settings.ui_font.key();
     let font = select(
@@ -462,6 +507,28 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
                 .into_iter()
                 .map(|step| (step, format!("{step}%"), step == settings.zoom)),
         ),
+    );
+    use crate::browser::settings::SinglePageLinks;
+    let links = select(
+        "single_page_links",
+        "単一ページでのリンク先",
+        &choices([
+            (
+                "current",
+                "現在のページで開く",
+                settings.single_page_links == SinglePageLinks::Current,
+            ),
+            (
+                "window",
+                "別ウィンドウで開く",
+                settings.single_page_links == SinglePageLinks::Window,
+            ),
+            (
+                "block",
+                "開かない",
+                settings.single_page_links == SinglePageLinks::Block,
+            ),
+        ]),
     );
     let tabs = select(
         "tab_bar_position",
@@ -681,11 +748,73 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>) -> Vec<Group> {
         16,
     );
 
+    let mut module_fields = String::new();
+    if searching || showcase {
+        let mut entries = settings.modules.entries().collect::<Vec<_>>();
+        entries.sort_by_key(|e| match e.0 {
+            "module_tabs" => 0,
+            "module_workspaces" => 1,
+            "module_preload" => 2,
+            _ => 3,
+        });
+        for (name, label, enabled) in entries {
+            let label = if showcase {
+                label.split('（').next().unwrap_or(label)
+            } else {
+                label
+            };
+            let field = select(
+                name,
+                label,
+                &choices([("1", "オン", enabled), ("0", "オフ", !enabled)]),
+            );
+            if showcase {
+                module_fields.push_str(&store::card(name, &field));
+            } else {
+                module_fields.push_str(&field);
+            }
+        }
+    }
+    let bar = select(
+        "bookmarks_bar",
+        "ブックマークバー",
+        &choices(
+            BookmarksBar::OPTIONS
+                .map(|(mode, key, label)| (key, label, mode == settings.bookmarks_bar)),
+        ),
+    );
+    let assist_mode = select(
+        "ai_sidebar",
+        "アシスタント",
+        &choices([
+            ("0", "オフ", !settings.ai_sidebar),
+            ("2", "端末内", settings.ai_sidebar && settings.local_assist),
+            (
+                "1",
+                "AI 接続",
+                settings.ai_sidebar && !settings.local_assist,
+            ),
+        ]),
+    );
+    if showcase {
+        for (name, field) in [
+            ("bookmarks_bar", &bar),
+            ("prewarm_tabs", &prewarm),
+            ("discard_after_minutes", &discard),
+            ("video_acceleration", &acceleration),
+            ("ai_sidebar", &assist_mode),
+        ] {
+            module_fields.push_str(&store::card(name, field));
+        }
+        module_fields = store::page(module_fields, &links);
+    }
     vec![
+        Group { section: Modules, id: "modules", title: "Truly Simple.", description: "タブバーをオフにすると単一ページになります。", keywords: "モジュール 最小 標準", body: module_fields },
         Group { section: Appearance, id: "theme", title: "カラーテーマ", description: "ツールバー、タブ、設定ページの配色を切り替えます。", keywords: "ライト ダーク 従来 旧テーマ classic 明るい 暗い コントラスト theme dark light", body: format!("{theme}{style}") },
         Group { section: Appearance, id: "ui-font", title: "ブラウザーの文字", description: "タブ、メニュー、設定画面などに使うフォントです。ウェブサイトの書体は変更しません。", keywords: "フォント ゴシック 書体 日本語 OS Google Fonts", body: format!(r#"{font}<div id="font-picker">{family}<div id="font-options"></div><p class="note" id="font-note"></p></div><p class="font-preview" id="font-preview">表示サンプル　あいうえお 漢字 Aa 123</p>"#) },
         Group { section: Appearance, id: "address", title: "アドレスバーの表示", description: "通常時の URL 欄に表示する範囲を選びます。入力時は URL 全体が表示されます。", keywords: "URL ホスト名 アドレスバー フル表示", body: address },
         Group { section: Appearance, id: "zoom", title: "既定のズーム", description: "新しく開くタブの表示倍率です。", keywords: "拡大 縮小 文字 サイズ zoom", body: zoom },
+        Group { section: Tabs, id: "new-links", title: "新規タブを指定したリンク", description: "タブがオンなら新規タブで開きます。オフのときだけ次の設定を使います。別ウィンドウを選ぶ場合は「追加ウィンドウ」もオンにしてください。", keywords: "target _blank href", body: links },
         Group { section: Tabs, id: "tab-position", title: "タブバーの位置", description: "タブをウィンドウの上、左、右のどこに並べるかを選びます。", keywords: "縦 横 vertical tabs", body: tabs },
         Group { section: Tabs, id: "tab-width", title: "タブの幅", description: "横置きと縦置きの幅を個別に設定できます。横置きのタブは、空きが少ないときに縮みます。", keywords: "横幅 縦タブ サイズ tab width", body: format!("{horizontal_width}{vertical_width}") },
         Group { section: Tabs, id: "bookmarks", title: "ブックマークバー", description: "表示する場所、項目間の余白、タイトルの幅を調整します。", keywords: "お気に入り 表示密度 コンパクト タイトル幅 bookmark", body: format!("{bookmark_bar}{bookmark_density}{bookmark_width}") },
@@ -827,11 +956,17 @@ mod tests {
             type('#language','ja-jp');
             type('#time_zone','Asia/Tokyo');
             onward(12);
-            if(step!==13 || $('#review').children.length!==12)throw new Error('review '+step+' '+$('#feedback').textContent);
+            pick('module_set','minimal');
+            if(prefs.modules.tabs || prefs.ai_sidebar || prefs.prewarm_tabs)throw new Error('minimal');
+            pick('module_set','full');
+            if(!prefs.modules.split || !prefs.local_assist)throw new Error('full');
+            pick('module_set','custom');
+            onward(13);
+            if(step!==14 || $('#review').children.length!==13)throw new Error('review '+step+' '+$('#feedback').textContent);
             $('#save').click();
             step
         "#).unwrap();
-        assert_eq!(result, Value::Number(13.0));
+        assert_eq!(result, Value::Number(14.0));
         assert!(
             page.scripts().errors().is_empty(),
             "{:?}",
@@ -896,5 +1031,18 @@ mod tests {
         assert_eq!(Settings::load().theme, Theme::Dark);
         let done = skipped.document().element_by_id("done").unwrap();
         assert!(skipped.document().node(done).attribute("hidden").is_none());
+    }
+}
+
+#[test]
+fn module_store_is_reachable_without_optional_modules() {
+    let url = Url::parse("hayate:settings?section=modules").unwrap();
+    let view = SettingsView::from_url(&url);
+    let mut settings = Settings::default();
+    settings.apply_query("preset=minimal");
+    let html = view.html(&settings);
+    assert!(html.contains("モジュールストア") && html.contains("value=\"standard\""));
+    for (field, _, _) in settings.modules.entries() {
+        assert_eq!(html.matches(&format!("name=\"{field}\"")).count(), 1);
     }
 }

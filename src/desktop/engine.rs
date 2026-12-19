@@ -33,7 +33,7 @@ use crate::{
 
 mod damage;
 pub(super) use damage::Damage;
-const PROTOCOL: u32 = 19;
+const PROTOCOL: u32 = 20;
 const PATCH: usize = u32::MAX as usize;
 
 pub(super) fn tracing() -> bool {
@@ -1195,8 +1195,15 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
         [] => Network::default().with_local_storage(Arc::new(private_storage)),
         [profile] => {
             let profile = Path::new(profile);
-            Network::with_storage_profile(profile.join("webstorage/local.sqlite3"))
-                .with_extension_profile(profile)
+            let storage = Network::with_storage_profile(profile.join("webstorage/local.sqlite3"));
+            if crate::browser::settings::Settings::load()
+                .modules
+                .extensions
+            {
+                storage.with_extension_profile(profile)
+            } else {
+                storage
+            }
         }
         _ => return Err(invalid("invalid page engine arguments")),
     }

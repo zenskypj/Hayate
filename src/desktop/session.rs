@@ -1,5 +1,6 @@
 mod keyboard;
 pub(super) mod navigation_benchmark;
+mod preload;
 
 use super::{agent_page, find};
 
@@ -46,6 +47,7 @@ impl Drop for RtcFramePermit {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Command {
     RefreshPeriod(u64),
+    Preload(bool),
     AgentPage {
         request: agent_page::Request,
         #[serde(skip)]
@@ -659,6 +661,7 @@ impl Session {
                 .flatten(),
             self.script_redraw
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            self.preload.delay(),
             self.hover_redraw
                 .map(|deadline| deadline.saturating_duration_since(Instant::now())),
             self.resize_assets_due
@@ -729,6 +732,8 @@ impl Session {
         if self.frozen || cancel.load(Ordering::Relaxed) || crate::js::input::cancelled() {
             return;
         }
+        self.preload
+            .poll(&self.network, self.page.as_ref().map(Page::url));
         const MIN_FRAME_GAP: Duration = Duration::from_millis(17);
         // Give queued input priority, but reserve a page turn during sustained
         // input. Budgets are checked at task boundaries, never inside a job.
@@ -1212,7 +1217,14 @@ impl Session {
                     session.render(None, true);
                 }
             }
+            Command::Preload(enabled) => {
+                session.preload_enabled = enabled;
+                session.preload = Default::default();
+            }
             Command::RefreshPeriod(micros) => {
+                if micros == 0 {
+                    session.preload = Default::default();
+                }
                 session.refresh_period =
                     (micros != 0).then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
                 if session.refresh_period.is_some() {
@@ -1528,6 +1540,8 @@ struct Session {
     trim_at: Option<Instant>,
     layout_trim_at: Option<Instant>,
     resize_assets_due: Option<Instant>,
+    preload: preload::Preload,
+    preload_enabled: bool,
     hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
     next_layout: Option<Instant>,
@@ -1645,6 +1659,8 @@ impl Session {
             trim_at: None,
             layout_trim_at: None,
             resize_assets_due: None,
+            preload: Default::default(),
+            preload_enabled: false,
             hover_redraw: None,
             initial_script_navigation: false,
             next_layout: None,
@@ -1750,6 +1766,7 @@ impl Session {
             );
         }
         self.pending_file_picker = None;
+        self.preload = Default::default();
         self.hovered_link = None;
         self.cursor = None;
         let target = self.traversal_target(&action);
@@ -1772,6 +1789,11 @@ impl Session {
             Action::Address(input, offset) => {
                 let settings = self.network.preferences();
                 match crate::browser::resolve_address(&input, |term| settings.search_url(term)) {
+                    Ok((_, Some(_))) if !settings.modules.search => {
+                        self.status = "ウェブ検索はオフです。URL を入力してください。".into();
+                        self.emit(None, None, true);
+                        return;
+                    }
                     Ok((url, term)) => {
                         if let Some(post) = term
                             .and_then(|term| crate::browser::hesearch::submission(&settings, term))
@@ -1848,6 +1870,7 @@ impl Session {
                 self.version
             ),
         );
+        self.preload = Default::default();
         self.hovered_link = None;
         self.cursor = None;
         self.scrollbar_drag = None;
@@ -2751,6 +2774,13 @@ impl Session {
             .page
             .as_mut()
             .is_some_and(|page| page.scripts().hover_element(hovered));
+        if link != self.hovered_link
+            && self.preload_enabled
+            && self.refresh_period.is_some()
+            && let Some(page) = &self.page
+        {
+            self.preload.schedule(page.url(), link.as_deref());
+        }
         let chrome_changed = link != self.hovered_link || cursor != self.cursor;
         self.hovered_link = link;
         self.cursor = cursor;

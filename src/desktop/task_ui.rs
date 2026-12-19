@@ -18,6 +18,9 @@ struct RowAction {
 
 impl State {
     pub(super) fn open_task_manager(&mut self) {
+        if !self.modules.task_manager {
+            return;
+        }
         self.dismiss_popovers();
         let dialog = Dialog::new(self.window, c"タスクマネージャー");
         unsafe {

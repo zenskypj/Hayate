@@ -187,7 +187,8 @@ impl Page {
             let scale = (rect.width / 300.0).min(rect.height / 46.0).min(1.0);
             let right = (rect.right() - x) / scale;
             let bottom = (rect.bottom() - y) / scale;
-            if (48.0..=76.0).contains(&bottom)
+            if self.preferences.modules.captions
+                && (48.0..=76.0).contains(&bottom)
                 && right < 128.0
                 && !self.document().media_tracks(node).is_empty()
             {
@@ -248,8 +249,10 @@ impl Page {
                     .find(|rate| *rate > media.rate)
                     .unwrap_or(0.5),
             ),
-            "c" => self.document.media_control(node, "captions", 0.0),
-            "f" => self.video.expand = Some(node),
+            "c" if self.preferences.modules.captions => {
+                self.document.media_control(node, "captions", 0.0)
+            }
+            "f" if self.preferences.modules.fullscreen => self.video.expand = Some(node),
             _ => return false,
         }
         true
@@ -450,6 +453,18 @@ impl Page {
     }
 
     fn restart_file_video(&mut self, network: &Network, node: NodeId, play: bool, start: f64) {
+        let modules = self.preferences.modules;
+        let enabled = if forms::is_html(self.document().node(node), "audio") {
+            modules.audio
+        } else {
+            modules.video
+        };
+        if !enabled {
+            self.document.file_video_playing(node, false);
+            self.document
+                .complete_file_video_start(node, Some("Media playback disabled"));
+            return;
+        }
         let sources = self.file_video_sources(node);
         if sources.is_empty() {
             if self.document.owns_file_video(node) {
@@ -514,6 +529,9 @@ impl Page {
         let cancel = Arc::new(AtomicBool::new(false));
         let cues = resumed.unwrap_or_else(|| {
             self.document.clear_media_tracks(node);
+            if !modules.captions {
+                return None;
+            }
             let base = document_base(self.document(), &self.url);
             let mut tracks: Vec<_> = self
                 .document()

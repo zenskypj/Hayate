@@ -37,6 +37,8 @@ pub(super) struct Widgets {
     scroll: *mut Widget,
     stack: *mut Widget,
     panel: Cell<Panel>,
+    task_row: *mut Widget,
+    task_panels: [*mut Widget; 2],
     entries: Vec<(*mut Widget, Handler)>,
     branches: [(*mut Widget, Panel); 3],
     first: [*mut Widget; 4],
@@ -181,7 +183,7 @@ impl Widgets {
                 menu_reopen_tab as Handler,
             );
 
-            add_action(
+            let task_row = add_action(
                 tab_panel,
                 Icon::Tab,
                 "タスクマネージャー",
@@ -272,6 +274,8 @@ impl Widgets {
                 stack,
                 panel: Cell::new(Panel::Main),
                 entries,
+                task_row,
+                task_panels: [tools_panel, tab_panel],
                 branches: [
                     (tabs, Panel::Tabs),
                     (bookmarks, Panel::Bookmarks),
@@ -281,6 +285,49 @@ impl Widgets {
                 bookmarks_bar_label,
                 bookmarks_bar_row,
             }
+        }
+    }
+
+    pub(super) fn configure(&self, m: crate::browser::settings::Modules) {
+        let actions = [
+            (menu_new_tab as Handler, m.tabs),
+            (menu_new_window as Handler, m.windows),
+            (menu_private_window as Handler, m.private_window),
+            (menu_history as Handler, m.history_list),
+            (menu_downloads as Handler, m.downloads),
+            (menu_external as Handler, m.external_browser),
+            (menu_tab_search as Handler, m.tabs && m.tab_search),
+            (menu_reopen_tab as Handler, m.tabs && m.reopen),
+            (menu_task_manager as Handler, m.task_manager),
+            (menu_library as Handler, m.bookmarks),
+            (menu_bookmark_tabs as Handler, m.bookmarks && m.tabs),
+            (menu_bookmarks_bar as Handler, m.bookmarks),
+            (menu_find as Handler, m.find),
+            (menu_apps as Handler, m.site_apps),
+            (menu_install_app as Handler, m.site_apps),
+            (menu_developer_console as Handler, m.console),
+            (menu_fullscreen as Handler, m.fullscreen),
+            (super::zoom_in as Handler, m.zoom),
+            (super::zoom_out as Handler, m.zoom),
+            (super::reset_zoom as Handler, m.zoom),
+        ];
+        for &(widget, handler) in &self.entries {
+            if let Some(&(_, enabled)) = actions.iter().find(|(action, _)| *action == handler) {
+                unsafe {
+                    gtk_widget_set_visible(widget, enabled.into());
+                }
+            }
+        }
+        unsafe {
+            let target = self.task_panels[usize::from(m.tabs)];
+            if gtk_widget_get_parent(self.task_row) != target {
+                super::tab_bar::move_to(self.task_row, target, 0, -1);
+            }
+            gtk_widget_set_visible(
+                self.branches[0].0,
+                (m.tabs && (m.tab_search || m.reopen || m.task_manager)).into(),
+            );
+            gtk_widget_set_visible(self.branches[1].0, m.bookmarks.into());
         }
     }
 

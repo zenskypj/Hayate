@@ -367,7 +367,7 @@ pub(super) extern "C" fn accept_filter(entry: *mut Widget, data: *mut c_void) {
 }
 pub(super) extern "C" fn choose(list: *mut Widget, row: *mut Widget, data: *mut c_void) {
     callback(data, |state| unsafe {
-        let sidebar = &mut state.agent;
+        let sidebar = &mut *state.agent;
         let Some(picker) = sidebar
             .pickers()
             .into_iter()

@@ -268,7 +268,9 @@ impl Widgets {
 
 extern "C" fn changed(_entry: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        state.tab_search.filter(&state.tabs, None);
+        if let Some(search) = &mut state.tab_search {
+            search.filter(&state.tabs, None);
+        }
         0
     });
 }
@@ -280,7 +282,9 @@ extern "C" fn key_press(_entry: *mut Widget, event: *const GdkEvent, data: *mut 
     }
     callback(data, |state| match key {
         0xff52 | 0xff54 => {
-            state.tab_search.step(key == 0xff52);
+            if let Some(search) = &state.tab_search {
+                search.step(key == 0xff52);
+            }
             1
         }
         _ => 0,
@@ -289,7 +293,10 @@ extern "C" fn key_press(_entry: *mut Widget, event: *const GdkEvent, data: *mut 
 
 extern "C" fn activate(_entry: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        let row = unsafe { gtk_list_box_get_selected_row(state.tab_search.list) };
+        let Some(search) = &state.tab_search else {
+            return 0;
+        };
+        let row = unsafe { gtk_list_box_get_selected_row(search.list) };
         state.activate_tab_result(row);
         0
     });
@@ -304,10 +311,11 @@ extern "C" fn row_activated(_list: *mut Widget, row: *mut Widget, data: *mut c_v
 
 impl super::State {
     fn activate_tab_result(&mut self, row: *mut Widget) {
-        if let Some(id) = self.tab_search.tab_at(row)
+        if let Some(search) = &self.tab_search
+            && let Some(id) = search.tab_at(row)
             && let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
         {
-            self.tab_search.popdown();
+            search.popdown();
             self.select_tab(index);
             unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
         }

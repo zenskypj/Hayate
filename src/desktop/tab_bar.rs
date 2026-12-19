@@ -9,15 +9,21 @@ use crate::browser::settings::{
 
 use super::{State, callback, connect, gtk::*, icon::Icon, style_class};
 
-pub(super) struct Widgets {
+struct Strip {
     bar: *mut Widget,
-    title_slot: *mut Widget,
-    content: *mut Widget,
     scroll: *mut Widget,
-    pub(super) resize_edge: *mut Widget,
-    pub(super) strip: *mut Widget,
-    pub(super) add_button: *mut Widget,
-    pub(super) search_button: *mut Widget,
+    resize_edge: *mut Widget,
+    strip: *mut Widget,
+    add_button: *mut Widget,
+    search_button: *mut Widget,
+    workspace_button: *mut Widget,
+    split_button: *mut Widget,
+}
+
+pub(super) struct Widgets {
+    mounted: Option<Strip>,
+    pub(super) title_slot: *mut Widget,
+    content: *mut Widget,
     position: TabBarPosition,
     column_width: i32,
     column_limit: i32,
@@ -33,6 +39,43 @@ impl Widgets {
             gtk_widget_set_hexpand(title_slot, 1);
             gtk_header_bar_set_custom_title(titlebar, title_slot);
 
+            gtk_box_pack_start(title_slot, drag_space, 0, 0, 0);
+            Self {
+                mounted: None,
+                title_slot,
+                content,
+                position: TabBarPosition::Top,
+                column_width: 240,
+                column_limit: i32::from(*VERTICAL_TAB_WIDTHS.end()),
+                resize: None,
+            }
+        }
+    }
+
+    pub(super) fn strip(&self) -> *mut Widget {
+        self.mounted.as_ref().expect("tab bar mounted").strip
+    }
+
+    pub(super) fn search_button(&self) -> *mut Widget {
+        self.mounted
+            .as_ref()
+            .expect("tab bar mounted")
+            .search_button
+    }
+
+    pub(super) fn workspace_button(&self) -> *mut Widget {
+        self.mounted
+            .as_ref()
+            .expect("tab bar mounted")
+            .workspace_button
+    }
+    pub(super) fn split_button(&self) -> *mut Widget {
+        self.mounted.as_ref().expect("tab bar mounted").split_button
+    }
+
+    unsafe fn mount(&mut self, tools: *mut Widget, data: *mut c_void) {
+        let content = self.content;
+        unsafe {
             let bar = gtk_box_new(BOX_HORIZONTAL, 0);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             let resize_edge = resize_handle();
@@ -49,21 +92,106 @@ impl Widgets {
             gtk_box_pack_start(bar, scroll, 1, 1, 0);
             gtk_box_pack_start(strip, add_button, 0, 0, 0);
             gtk_box_pack_start(bar, search_button, 0, 0, 0);
-            gtk_box_pack_start(title_slot, bar, 1, 1, 0);
-            gtk_box_pack_start(title_slot, drag_space, 0, 0, 0);
-            Self {
+            gtk_box_pack_start(self.title_slot, bar, 1, 1, 0);
+            gtk_box_reorder_child(self.title_slot, bar, 0);
+            super::drag_ui::connect_tabs(strip, data);
+            connect_resize(resize_edge, data);
+            connect(
+                add_button,
+                c"clicked",
+                super::new_tab as *const c_void,
+                data,
+            );
+            connect(
+                add_button,
+                c"clicked",
+                super::dismiss as *const c_void,
+                data,
+            );
+            connect(
+                search_button,
+                c"clicked",
+                super::search_tabs as *const c_void,
+                data,
+            );
+            let workspace_button = Icon::Workspaces.button(c"ワークスペースを切り替え");
+            let split_button = Icon::Split.button(c"次のタブと分割表示");
+            for button in [workspace_button, split_button] {
+                style_class(button, c"hayate-tool-button");
+                gtk_box_pack_start(tools, button, 0, 0, 0);
+            }
+            gtk_box_reorder_child(tools, workspace_button, 3);
+            gtk_box_reorder_child(tools, split_button, 4);
+            connect(
+                split_button,
+                c"clicked",
+                super::toggle_split as *const c_void,
+                data,
+            );
+            connect(
+                workspace_button,
+                c"clicked",
+                super::cycle_workspace as *const c_void,
+                data,
+            );
+            self.mounted = Some(Strip {
+                workspace_button,
+                split_button,
                 bar,
-                title_slot,
-                content,
                 scroll,
                 resize_edge,
                 strip,
                 add_button,
                 search_button,
-                position: TabBarPosition::Top,
-                column_width: 240,
-                column_limit: i32::from(*VERTICAL_TAB_WIDTHS.end()),
-                resize: None,
+            });
+            let position = std::mem::replace(&mut self.position, TabBarPosition::Top);
+            self.set_position(position);
+            gtk_widget_show_all(bar);
+        }
+    }
+
+    pub(super) fn cancel_sidebar_resize(&mut self, handle: *mut Widget) {
+        if self
+            .resize
+            .as_ref()
+            .is_some_and(|resize| resize.handle == handle)
+        {
+            self.resize = None;
+        }
+    }
+
+    pub(super) fn configure(
+        &mut self,
+        visible: bool,
+        modules: crate::browser::settings::Modules,
+        tools: *mut Widget,
+        data: *mut c_void,
+    ) {
+        unsafe {
+            if !visible {
+                if let Some(ui) = self.mounted.take() {
+                    self.resize = None;
+                    gtk_widget_destroy(ui.workspace_button);
+                    gtk_widget_destroy(ui.split_button);
+                    gtk_widget_destroy(ui.bar);
+                    gtk_widget_destroy(ui.resize_edge);
+                }
+                return;
+            }
+            if self.mounted.is_none() {
+                self.mount(tools, data);
+            }
+            if let Some(ui) = &self.mounted {
+                gtk_widget_set_visible(
+                    ui.workspace_button,
+                    (modules.tabs && modules.workspaces).into(),
+                );
+                gtk_widget_set_visible(ui.split_button, (modules.tabs && modules.split).into());
+                gtk_widget_set_visible(ui.add_button, modules.tabs.into());
+                gtk_widget_set_visible(
+                    ui.search_button,
+                    (modules.tabs && modules.tab_search).into(),
+                );
             }
         }
     }
@@ -82,7 +210,7 @@ impl Widgets {
     }
 
     pub(super) fn reserve_page_width(&mut self, available: i32) {
-        if available <= 1 {
+        if self.mounted.is_none() || available <= 1 {
             return;
         }
         let limit = (super::dpi::logical(available) - 252).clamp(
@@ -96,7 +224,7 @@ impl Widgets {
     }
 
     pub(super) fn vertical_width(&self) -> i32 {
-        if self.position == TabBarPosition::Top {
+        if self.position == TabBarPosition::Top || self.mounted.is_none() {
             0
         } else {
             self.column_width.min(self.column_limit) + 6
@@ -104,18 +232,23 @@ impl Widgets {
     }
 
     fn apply_width(&self) {
+        let Some(ui) = &self.mounted else { return };
         let width = if self.position == TabBarPosition::Top {
             -1
         } else {
             self.column_width.min(self.column_limit)
         };
-        unsafe { gtk_widget_set_size_request(self.bar, super::dpi::px(width), -1) };
+        unsafe { gtk_widget_set_size_request(ui.bar, super::dpi::px(width), -1) };
     }
 
     pub(super) fn set_position(&mut self, position: TabBarPosition) {
         if position == self.position {
             return;
         }
+        let Some(ui) = &self.mounted else {
+            self.position = position;
+            return;
+        };
         let vertical = position != TabBarPosition::Top;
         unsafe {
             if vertical != (self.position != TabBarPosition::Top) {
@@ -124,18 +257,18 @@ impl Widgets {
                 } else {
                     (BOX_HORIZONTAL, POLICY_AUTOMATIC, POLICY_NEVER)
                 };
-                gtk_orientable_set_orientation(self.bar, orientation);
-                gtk_orientable_set_orientation(self.strip, orientation);
-                gtk_scrolled_window_set_policy(self.scroll, horizontal_policy, vertical_policy);
-                let style = gtk_widget_get_style_context(self.bar);
+                gtk_orientable_set_orientation(ui.bar, orientation);
+                gtk_orientable_set_orientation(ui.strip, orientation);
+                gtk_scrolled_window_set_policy(ui.scroll, horizontal_policy, vertical_policy);
+                let style = gtk_widget_get_style_context(ui.bar);
                 if vertical {
-                    move_to(self.add_button, self.bar, 0, 1);
+                    move_to(ui.add_button, ui.bar, 0, 1);
                     gtk_style_context_add_class(style, c"vertical-tabs".as_ptr());
-                    move_to(self.bar, self.content, 0, 0);
+                    move_to(ui.bar, self.content, 0, 0);
                 } else {
-                    move_to(self.add_button, self.strip, 0, -1);
+                    move_to(ui.add_button, ui.strip, 0, -1);
                     gtk_style_context_remove_class(style, c"vertical-tabs".as_ptr());
-                    move_to(self.bar, self.title_slot, 1, 0);
+                    move_to(ui.bar, self.title_slot, 1, 0);
                 }
             }
             if vertical {
@@ -145,22 +278,22 @@ impl Widgets {
                     -1
                 };
                 if position == TabBarPosition::Left {
-                    gtk_box_reorder_child(self.content, self.bar, index);
-                    gtk_box_reorder_child(self.content, self.resize_edge, 1);
+                    gtk_box_reorder_child(self.content, ui.bar, index);
+                    gtk_box_reorder_child(self.content, ui.resize_edge, 1);
                 } else {
-                    gtk_box_reorder_child(self.content, self.resize_edge, -1);
-                    gtk_box_reorder_child(self.content, self.bar, index);
+                    gtk_box_reorder_child(self.content, ui.resize_edge, -1);
+                    gtk_box_reorder_child(self.content, ui.bar, index);
                 }
             }
         }
         self.resize = None;
-        unsafe { gtk_widget_set_visible(self.resize_edge, vertical.into()) };
+        unsafe { gtk_widget_set_visible(ui.resize_edge, vertical.into()) };
         self.position = position;
         self.apply_width();
     }
 }
 
-unsafe fn move_to(widget: *mut Widget, parent: *mut Widget, expand: i32, index: i32) {
+pub(super) unsafe fn move_to(widget: *mut Widget, parent: *mut Widget, expand: i32, index: i32) {
     unsafe {
         // A box owns its children. Keep the widget alive while switching parents.
         let reference = g_object_ref(widget.cast());
@@ -266,7 +399,9 @@ extern "C" fn sidebar_resize_begin(
 }
 
 pub(super) fn poll_sidebar_resize(state: &mut State) {
-    let handle = state.agent.resize_handle;
+    let Some(handle) = state.agent.get().map(|panel| panel.resize_handle) else {
+        return;
+    };
     if !state
         .tab_bar
         .resize
@@ -337,7 +472,11 @@ extern "C" fn resize_begin(gesture: *mut Widget, _: f64, _: f64, data: *mut c_vo
 }
 
 fn apply_resize(state: &mut State, handle: *mut Widget, width: u16) {
-    if handle == state.agent.resize_handle {
+    if state
+        .agent
+        .get()
+        .is_some_and(|panel| handle == panel.resize_handle)
+    {
         if state.agent.preferred_width() != width {
             state.agent.set_preferred_width(width);
         }
@@ -359,7 +498,11 @@ fn resize_to_pointer(state: &mut State, handle: *mut Widget, root_x: f64) -> Opt
         .resize
         .as_ref()
         .filter(|resize| resize.handle == handle)?;
-    let (minimum, maximum, direction) = if handle == state.agent.resize_handle {
+    let (minimum, maximum, direction) = if state
+        .agent
+        .get()
+        .is_some_and(|panel| handle == panel.resize_handle)
+    {
         (290, state.agent_width_limit(), -1.0)
     } else {
         match state.tab_bar.position() {

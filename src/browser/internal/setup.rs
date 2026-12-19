@@ -18,9 +18,10 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
     // Never interpolate a profile string into script syntax or HTML.
     let config = serde_json::json!({
         "settings":settings,
+        "sets":super::store::sets(),
         "finished":view.setup_finished,
         "error":view.draft.as_ref().and(view.feedback),
-        "errorStep":if view.draft_search_url.is_some() {8} else if settings.ui_font != saved.ui_font {3} else {13},
+        "errorStep":if view.draft_search_url.is_some() {8} else if settings.ui_font != saved.ui_font {3} else {14},
         "localFonts":crate::fonts::installed_names(),
         "googleFonts":crate::fonts::ui::google_names(),
         "zones":jiff::tz::db().available().map(|zone|zone.to_string()).collect::<Vec<_>>(),
@@ -29,11 +30,17 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
     if !view.setup_finished {
         // Reuse the ordinary settings controls, including their submitted
         // values and range checks. Keep IDs distinct from the live editors.
-        for group in groups(&settings, view.draft_search_url.as_deref()) {
-            if matches!(group.id, "data" | "extensions" | "reset" | "setup") {
+        for group in groups(&settings, view.draft_search_url.as_deref(), false, false) {
+            if matches!(
+                group.id,
+                "modules" | "data" | "extensions" | "reset" | "setup"
+            ) {
                 continue;
             }
             fields.push_str(&group.body);
+        }
+        for (name, _, _) in settings.modules.entries() {
+            fields.push_str(&format!(r#"<input type="hidden" name="{name}">"#));
         }
         for id in [
             "horizontal_tab_width",

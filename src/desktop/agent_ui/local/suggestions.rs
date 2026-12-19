@@ -414,7 +414,7 @@ impl Suggestions {
 }
 extern "C" fn choose(widget: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        let sidebar = &mut state.agent;
+        let sidebar = &mut *state.agent;
         if !sidebar.enabled || sidebar.run.is_some() || sidebar.pending_local.is_some() {
             return 0;
         }

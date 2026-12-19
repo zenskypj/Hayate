@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 720" fill="none">
+  <defs>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#fff079"/><stop offset="1" stop-color="#ffbf47"/>
+    </linearGradient>
+    <linearGradient id="wing" x2=".6" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d5eeff"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".3" y2="1">
+      <stop stop-color="#4385ff"/><stop offset="1" stop-color="#2851d8"/>
+    </linearGradient>
+    <path id="spark" d="M0-23Q3-3 19 0Q3 3 0 23Q-3 3-19 0Q-3-3 0-23Z"/>
+    <g id="bird">
+      <path fill="url(#wing)" d="M0 0 214 127 113 158Z"/>
+      <path fill="#659aff" d="M113 158 214 127 14 265Z"/>
+      <path fill="#2149b9" d="M214 127 164 227 14 265Z"/>
+      <path fill="url(#blue)" d="M214 127 269 221 118 326Z"/>
+      <path fill="#a9c8ff" d="M214 127 241 176 118 326Z"/>
+      <path fill="#fdfefe" d="M214 127 293 42 337 122 269 221Z"/>
+      <path fill="#d8ecff" d="M293 42 396 78 337 122Z"/>
+      <path fill="#fff" d="M0 0 214 127 189 135Z" opacity=".85"/>
+    </g>
+  </defs>
+
+  <g stroke="white" stroke-linecap="round">
+    <path d="M-120 544Q109 502 248 287M-120 563Q88 519 238 302" opacity=".38" stroke-width="2"/>
+    <path d="M-120 555Q109 511 248 287" stroke-width="5" stroke-dasharray="1 14"/>
+    <path d="M1560 358Q1368 486 1194 253" stroke-width="3" stroke-dasharray="6 11" opacity=".7"/>
+    <path d="M68 290l64-34M77 299l30-16M1240 137l72-37M1281 130l29-15" stroke-width="3"/>
+  </g>
+  <g fill="#ffdf50">
+    <use href="#spark" transform="translate(150 163) scale(.82)"/>
+    <use href="#spark" transform="translate(1280 291) scale(.92)"/>
+    <use href="#spark" transform="translate(1037 119) scale(.52)"/>
+  </g>
+  <g fill="white">
+    <use href="#spark" transform="translate(386 131) scale(.42)"/>
+    <use href="#spark" transform="translate(1338 224) scale(.38)"/>
+    <use href="#spark" transform="translate(1135 339) scale(.53)"/>
+    <use href="#spark" transform="translate(70 405) scale(.5)"/>
+  </g>
+  <use href="#bird" transform="translate(155 207) rotate(-12) scale(.49)"/>
+  <use href="#bird" transform="translate(1240 176) rotate(13) scale(-.32 .32)"/>
+  <use href="#bird" transform="translate(1340 330) rotate(8) scale(-.13 .13)"/>
+</svg>

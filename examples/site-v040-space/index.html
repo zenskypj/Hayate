@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Truly Simple. — Hayate Browser v0.4.0 宇宙版プレビュー</title>
+  <meta name="description" content="Rust でつくる、独自エンジンのウェブブラウザー。Hayate Browser v0.4.0 の構想を操作デモでご紹介します。">
+  <meta name="theme-color" content="#040508">
+  <link rel="icon" type="image/png" href="../../docs/assets/hayate-icon.png">
+  <link rel="stylesheet" href="../../docs/assets/site.css?v=moon2">
+  <link rel="alternate" hreflang="en" href="https://zenskypj.github.io/Hayate/en/">
+  <link rel="stylesheet" href="demo.css">
+  <link rel="stylesheet" href="preview.css">
+</head>
+<body>
+<a class="skip" href="#main">本文へ</a>
+<div class="cosmos">
+  <svg class="stars" aria-hidden="true" viewBox="0 0 1440 780" preserveAspectRatio="xMidYMin slice"></svg>
+  <header class="wrap">
+    <a class="brand" href="#"><img src="../../docs/assets/hayate-icon.png" alt="" width="40" height="40">Hayate Browser</a>
+    <button type="button" id="menu" aria-controls="links" aria-expanded="false">メニュー ☰</button>
+    <nav id="links" aria-label="サイト内リンク">
+      <a href="#simple">軽さのしくみ</a>
+      <a href="#demo">操作デモ</a>
+      <a href="#movie">PV</a>
+      <a href="#guide">ガイド</a>
+      <a class="language" href="https://zenskypj.github.io/Hayate/en/" lang="en">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
+        English
+      </a>
+      <a class="get" href="#download"><i data-i="download"></i> 現行版を入手</a>
+    </nav>
+  </header>
+  <div class="premiere" id="main">
+    <div class="kicker">HAYATE BROWSER &nbsp; 0.4.0 &nbsp; / &nbsp; PREVIEW</div>
+    <h1>Truly <span>Simple.</span></h1>
+    <p class="tagline">使う機能だけで、もっと軽く。</p>
+    <p class="concept">すべてのブラウザ機能を、ひとつずつ独立した部品に。<br>オフにした機能は読み込まず、処理も省きます。</p>
+    <div class="orbit">
+    <div id="demo">
+      <div class="settings" role="group" aria-label="機能の切り替えデモ">
+        <div class="settings-title"><h2>機能を選ぶ</h2><output id="count" aria-live="polite"></output></div>
+        <label><i data-i="side"></i>ワークスペース<input type="checkbox" role="switch" id="workspaces" checked></label>
+        <label><i data-i="book"></i>ブックマークバー<input type="checkbox" role="switch" id="bookmarks" checked></label>
+        <label><i data-i="spark"></i>Assist 2.0<input type="checkbox" role="switch" id="assistant" checked></label>
+        <label><i data-i="split"></i>分割表示<input type="checkbox" role="switch" id="splitView"></label>
+        <div class="presets"><button id="minimal">すべてオフ</button><button id="all">すべてオン</button></div>
+      </div>
+<div class="frame" id="preview" role="region" aria-label="ブラウザの操作デモ">
+<div class="window">
+<div class="tools">
+<div class="dots"><b></b><b></b><b></b></div>
+<i data-i="back"></i><i data-i="next"></i><i data-i="refresh"></i>
+<div class="url"><i data-i="lock"></i> &nbsp;<span id="address"></span></div>
+<button id="split" aria-pressed="false"><i data-i="split"></i> 分割表示</button>
+<button id="assist" aria-pressed="false"><i data-i="spark"></i> Assist</button>
+<i data-i="menu"></i>
+</div>
+<div id="favorites"><span>★　旅のしおり</span><span>天気予報</span><span>あとで読む</span></div>
+<div class="workspace">
+<div class="side"><small>ワークスペース</small>
+<button aria-pressed="true"><i data-i="mount"></i>旅の計画</button>
+<button aria-pressed="false"><i data-i="work"></i>仕事</button>
+<button aria-pressed="false"><i data-i="book"></i>読書</button>
+<hr><small>開いているタブ</small><div id="pages"></div></div>
+<div class="pane"><div class="mag"><span id="magName"></span><i data-i="menu"></i></div>
+<svg id="art" viewBox="0 0 500 255" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+<div class="copy" aria-live="polite"><b id="topic"></b><h3 id="title"></h3><p id="desc"></p></div></div>
+<div class="pane" id="map"></div>
+<div class="pane" id="answer" hidden><h3><i data-i="spark"></i> Hayate Assist</h3><strong>このページを要約して</strong><p id="summary"></p><small>端末内アシストの応答例</small></div>
+</div></div></div>
+      <p id="feedback" role="status"></p>
+    </div>
+    </div>
+    <p class="caption">4つの機能を例にしたデモです。軽量化の効果は未測定です。</p>
+  </div>
+</div>
+<main>
+  <section class="wrap" id="simple">
+    <p class="eyebrow">TRULY SIMPLE.</p>
+    <h2>オフにした機能は、<span>動かさない。</span></h2>
+    <p>Hayate 0.4.0 では、機能の組み合わせを自分で決められるブラウザを目指します。</p>
+    <ol>
+      <li><i data-i="side"></i><h3>機能ごとに分ける</h3><p>タブの管理も、ブックマークの表示も、AI アシストも独立した部品に。必要なものを一つずつ選べます。</p></li>
+      <li><i data-i="refresh"></i><h3>起動時に読み込まない</h3><p>オフにした部品は初期化を省きます。起動時に読み込むコードやデータを減らして、立ち上がりを軽くします。</p></li>
+      <li><i data-i="spark"></i><h3>使わない間は休ませる</h3><p>オフにすると、その機能のバックグラウンド処理を止め、使っていたメモリを解放。必要なときにまたオンにできます。</p></li>
+    </ol>
+    <a class="textlink" href="#demo">機能の組み合わせを試す ↑</a>
+  </section>
+  <section class="wrap" id="news">
+    <p class="eyebrow">ALSO IN 0.4.0</p>
+    <h2>ほかにも、<span>新しくなること。</span></h2>
+    <ul class="pillars">
+      <li>
+        <svg viewBox="0 0 100 80" aria-hidden="true">
+          <rect x="12" y="23" width="65" height="47" rx="7" fill="#78a3ff" transform="rotate(-10 45 46)"/>
+          <rect x="23" y="12" width="65" height="48" rx="7" fill="white"/>
+          <path d="M23 26h65M43 26v34M31 36h5m-5 8h5m-5 8h5"/>
+          <path d="M52 51l10-15 6 9 4-5 7 11z" fill="#ffdf50"/>
+          <path d="M10 8v12m-6-6h12"/>
+        </svg>
+        <div class="category">01 &nbsp; WORKSPACE</div>
+        <h3>ワークスペース</h3>
+        <p>旅の計画、仕事、読書。目的ごとにタブを整理して、必要なページを一度に呼び出せます。</p>
+        <a href="#demo" data-view="work">タブを切り替える ↑</a>
+      </li>
+      <li>
+        <svg viewBox="0 0 100 80" aria-hidden="true">
+          <path d="M24 15h46q10 0 10 10v26q0 10-10 10H46L30 73V61h-6q-10 0-10-10V25q0-10 10-10Z" fill="white"/>
+          <path d="M25 30h27M25 40h38M25 50h18"/>
+          <path d="M76 3Q78 20 94 22 78 24 76 41 74 24 58 22 74 20 76 3Z" fill="#ffdf50"/>
+          <path d="M86 54v14m-7-7h14"/>
+        </svg>
+        <div class="category">02 &nbsp; HAYATE ASSIST</div>
+        <h3>Assist 2.0</h3>
+        <p>長い記事の要点を、端末内のアシストが横に表示。所要時間や締め切りを、原文と照らし合わせられます。</p>
+        <a href="#demo" data-view="assist">要約の例を見る ↑</a>
+      </li>
+      <li>
+        <svg viewBox="0 0 100 80" aria-hidden="true">
+          <circle cx="45" cy="39" r="31" fill="white"/>
+          <ellipse cx="45" cy="39" rx="14" ry="31" fill="#a9ddff"/>
+          <path d="M15 39h60M20 22q25 9 50 0M20 56q25-9 50 0"/>
+          <circle cx="73" cy="56" r="17" fill="#ffdf50"/><path d="m65 56 6 6 10-12"/>
+        </svg>
+        <div class="category">03 &nbsp; WEB COMPATIBILITY</div>
+        <h3>Web 互換性の向上</h3>
+        <p>ページのレイアウトからメニューの開閉、フォーム入力まで。普段の操作を通して独自エンジンを改善します。</p>
+        <a href="#engine">改善のポイントを見る ↓</a>
+      </li>
+    </ul>
+  </section>
+  <section id="engine" class="wrap">
+    <div>
+      <p class="eyebrow">WEB COMPATIBILITY</p>
+      <h2>いつものサイトを、<br>もっと使いやすく。</h2>
+      <p>Hayate は HTML の解析から JavaScript の実行、画面の描画まで、Rust で独自に開発しています。v0.4.0 では、次の3つの場面を重点的に改善する予定です。</p>
+      <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/platform.md">現在の Web 仕様の対応範囲 ↗</a>
+    </div>
+    <ul>
+      <li><i data-i="side"></i><div><strong>レイアウトの表示</strong><p>幅の狭い画面でも、画像と文章が重ならずに読めるか。</p></div></li>
+      <li><i data-i="refresh"></i><div><strong>JavaScript による画面の更新</strong><p>メニューを開いたり、検索結果を絞り込んだりできるか。</p></div></li>
+      <li><i data-i="book"></i><div><strong>フォームの操作</strong><p>入力欄の移動や選択、送信前のエラー表示が正しく動くか。</p></div></li>
+    </ul>
+  </section>
+  <section class="wrap" id="today">
+    <p class="eyebrow">HAYATE  /  v0.3.41 ALPHA</p>
+    <h2>今の Hayate でできること</h2>
+    <ul class="grid features">
+      <li>
+        <svg aria-hidden="true" viewBox="0 0 48 48"><path d="M6 36a20 20 0 1 1 36 0H6ZM10 27h4m2-10 3 3m5-8v4m11 11h4"/><path fill="#ffda46" d="m21 28 14-12-8 16a4 4 0 1 1-6-4Z"/></svg>
+        <div class="category">SPEED</div>
+        <h3>高速化</h3>
+        <strong>読み込み中も、手を止めずに。</strong>
+        <p>画像と外部スクリプトを並行して読み込みます。重い処理の途中でもスクロールやズーム、タブの切り替えがしやすくなりました。</p>
+        <details><summary>もっと見る</summary><p>長時間実行の通知が出たら、Esc キーでそのスクリプトを停止できます。</p></details>
+      </li>
+      <li>
+        <svg aria-hidden="true" viewBox="0 0 48 48"><path d="M24 5Q25 24 43 25 25 26 24 44 23 26 5 25 23 24 24 5Z" fill="white"/><path d="M38 3v12m-6-6h12M9 34v8m-4-4h8"/></svg>
+        <div class="category">ASSIST</div>
+        <h3>AI サイドバー</h3>
+        <strong>読んでいるページのすぐ横に。</strong>
+        <p>ページの要約や翻訳を AI に依頼。ページの内容、タブ操作、履歴など、何を許可するかは個別に決められます。</p>
+        <details><summary>もっと見る</summary><p>AI に接続しない「簡易アシスト」も。「重複タブを確認して」などの日本語の指示を端末内で解析します。</p></details>
+      </li>
+      <li>
+        <svg aria-hidden="true" viewBox="0 0 48 48"><path d="M6 11h36M6 24h36M6 37h36"/><g fill="#fff"><circle cx="17" cy="11" r="5"/><circle cx="33" cy="24" r="5"/><circle cx="21" cy="37" r="5"/></g></svg>
+        <div class="category">CUSTOMIZE</div>
+        <h3>カスタマイズ</h3>
+        <strong>開くたび、自分らしく。</strong>
+        <p>縦タブも横タブも、幅はドラッグで調整。外観をプレビューしながら、フォント、検索エンジン、アドレスバーの表示まで選べます。</p>
+        <details><summary>もっと見る</summary><p>Noto Sans JP、BIZ UDPGothic、LINE Seed JP を同梱。初回セットアップは設定から何度でも開けます。</p></details>
+      </li>
+    </ul>
+    <a class="textlink" href="https://github.com/zenskypj/Hayate/releases/tag/v0.3.41">リリースノートを読む ↗</a>
+  </section>
+  <section class="wrap" id="movie" aria-labelledby="movie-title">
+    <p class="eyebrow">現行版の映像  /  0:46</p>
+    <h2 id="movie-title">月から、地球へ。</h2>
+    <p>ホームから Wikipedia へ。月の記事を読みながら AI に質問し、答えに出てきた「地球」の記事を開いてもらいます。</p>
+    <video controls playsinline preload="none" width="1920" height="1080" poster="../../docs/assets/hayate-moon.jpg" aria-labelledby="movie-title">
+      <source src="../../docs/assets/hayate-moon.mp4?v=60p2" type="video/mp4">
+      <track kind="captions" src="../../docs/assets/hayate-moon.ja.vtt" srclang="ja" label="日本語">
+      <track kind="subtitles" src="../../docs/assets/hayate-moon.en.vtt" srclang="en" label="English">
+      <a href="../../docs/assets/hayate-moon.mp4?v=60p2">月から、地球へ。 (MP4)</a>
+    </video>
+    <div class="film-chapters" role="group" aria-label="シーンから再生" hidden>
+      <button type="button" data-time="4">ホームから開く</button>
+      <button type="button" data-time="7.7">月を検索</button>
+      <button type="button" data-time="15.6">AI を開く</button>
+      <button type="button" data-time="19.5">記事について質問</button>
+      <button type="button" data-time="29">リンクを開いてもらう</button>
+    </div>
+    <div class="film-links">
+      <a href="../../docs/assets/hayate-moon.mp4?v=60p2" download>動画を保存 (MP4)</a>
+      <a href="https://zenskypj.github.io/Hayate/#films">これまでの PV を見る ↓</a>
+    </div>
+    <p class="film-note">1.50 秒は Linux での収録時に、読み込み表示から本文が出るまでを計測した 1 回の結果です。撮影用に設定したローカル AI を使用し、別テイクをつないで入力と待ち時間を短縮しています。</p>
+    <details class="film-note">
+      <summary>映像の出典とライセンス</summary>
+      <p>日本語版ウィキペディア各記事の執筆者による
+        <a href="https://ja.wikipedia.org/wiki/メインページ">メインページ</a> ·
+        <a href="https://ja.wikipedia.org/wiki/月">月</a> ·
+        <a href="https://ja.wikipedia.org/wiki/地球">地球</a>
+        (抜粋・拡大・合成, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).</p>
+      <p><a href="https://commons.wikimedia.org/wiki/File:Full_Moon_Luc_Viatour.jpg">Full Moon</a> © Luc Viatour
+        (トリミング・合成, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>) ·
+        <a href="https://commons.wikimedia.org/wiki/File:The_Blue_Marble_(remastered).jpg">The Blue Marble</a> (NASA / Apollo 17) ·
+        <a href="https://commons.wikimedia.org/wiki/File:2012遊子水荷浦の段畑1.jpg">遊子水荷浦の段畑</a> (osami) ·
+        <a href="https://commons.wikimedia.org/wiki/File:Raizō_Ichikawa_VIII_in_Junan-bō_Hangan.jpg">市川雷蔵</a>.</p>
+      <p>ピアノ音源 · <a href="https://github.com/sfzinstruments/SalamanderGrandPiano">Salamander Grand Piano V3</a>
+        © Alexander Holm (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>),
+        <a href="https://tonejs.github.io/">Tone.js</a> · 音程と長さを調整し、残響を加えてミックスしました。</p>
+    </details>
+  </section>
+  <section id="download">
+    <div class="wrap">
+      <p class="eyebrow">DOWNLOAD · v0.3.41 ALPHA</p>
+      <h2>現行版をダウンロード</h2>
+      <p>v0.3.41 Alpha は開発中の試用版です。正しく表示・操作できないサイトがあります。</p>
+      <ul class="grid packages">
+      <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.3.41/HayateBrowser-0.3.41-Windows-x64.exe">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg>
+        <strong>Windows</strong><small>インストーラー · x64</small>
+        <span aria-hidden="true">↓</span>
+      </a></li>
+      <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.3.41/HayateBrowser-0.3.41-x86_64.AppImage">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7 5l9 5"/></svg>
+        <strong>Linux</strong><small>AppImage · x86-64</small>
+        <span aria-hidden="true">↓</span>
+      </a></li>
+      <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.3.41/hayate-browser_0.3.41_amd64.deb">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+        <strong>Debian 13 / Ubuntu 24.04</strong><small>.deb · amd64</small>
+        <span aria-hidden="true">↓</span>
+      </a></li>
+      </ul>
+      <p class="note">Windows 版は未署名です。Linux 版には Landlock が必要です。<br>Linux で動画・音声を再生するには FFmpeg と bubblewrap が必要です。<br>ダウンロード後はファイルの SHA-256 を照合してください。</p>
+      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/download/v0.3.41/SHA256SUMS">SHA-256 一覧 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
+    </div>
+  </section>
+  <section id="guide" class="wrap">
+    <p class="eyebrow">GUIDES</p>
+    <h2>Hayate をもっと知る</h2>
+    <ul class="chapters">
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/guide/README.md">利用ガイド：インストール・操作・困ったとき<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/engineering/README.md">技術者向け教科書：内部実装・実習<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストールと初回起動<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/browsing.md">タブ・履歴・ショートカット<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/privacy.md">保存されるデータ<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/webrtc.md">マイク・カメラの設定<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/platform.md">Web 仕様の対応範囲<span aria-hidden="true">↗</span></a></li>
+        <li><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/architecture.md">エンジンの構造<span aria-hidden="true">↗</span></a></li>
+    </ul>
+    <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/README.md">ドキュメントの目次へ ↗</a>
+  </section>
+</main>
+<footer><div class="wrap"><strong>ZenSky Project</strong><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>
+<script src="demo.js"></script>
+</body>
+</html>

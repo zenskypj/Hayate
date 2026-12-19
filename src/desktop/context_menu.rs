@@ -33,7 +33,7 @@ impl State {
         let mut groups: Vec<Vec<Item>> = Vec::new();
         if context.link.is_some() {
             groups.push(vec![
-                ("リンクを新しいタブで開く", open_link, true),
+                ("リンクを新しいタブで開く", open_link, self.modules.tabs),
                 ("リンクのアドレスをコピー", copy_link, true),
             ]);
         }
@@ -41,12 +41,16 @@ impl State {
             let mut items: Vec<Item> = Vec::new();
             if let Some(address) = &image.address {
                 if matches!(address.scheme(), "http" | "https") {
-                    items.push(("画像を新しいタブで開く", open_image, true));
+                    items.push(("画像を新しいタブで開く", open_image, self.modules.tabs));
                 }
                 items.push(("画像のアドレスをコピー", copy_image_address, true));
             }
             items.push(("画像をコピー", copy_context_image, true));
-            items.push(("画像をPNGで保存…", save_context_image, true));
+            items.push((
+                "画像をPNGで保存…",
+                save_context_image,
+                self.modules.save_page,
+            ));
             groups.push(items);
         }
         if editable {
@@ -64,14 +68,18 @@ impl State {
         } else if context.selection && !tab.selection.text.is_empty() {
             groups.push(vec![
                 ("選択したテキストをコピー", copy, true),
-                ("選択したテキストを検索", search_selected, true),
+                (
+                    "選択したテキストを検索",
+                    search_selected,
+                    self.modules.search,
+                ),
             ]);
         }
         if groups.is_empty() {
             groups.push(vec![
-                ("戻る", page_back, tab.back),
-                ("進む", page_forward, tab.forward),
-                ("再読み込み", page_reload, true),
+                ("戻る", page_back, self.modules.navigation && tab.back),
+                ("進む", page_forward, self.modules.navigation && tab.forward),
+                ("再読み込み", page_reload, self.modules.reload),
                 ("すべて選択", select_all, true),
             ]);
         }

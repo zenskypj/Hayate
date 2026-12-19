@@ -223,8 +223,15 @@ extern "C" fn drop_tabs(
 ) {
     let accepted = callback(data, |state| {
         if info == TAB_TARGET_INFO {
+            if !state.modules.tabs {
+                return 0;
+            }
             let source = unsafe { gtk_drag_get_source_widget(context) };
-            let Some(index) = state.tabs.iter().position(|tab| tab.selector == source) else {
+            let Some(index) = state
+                .tabs
+                .iter()
+                .position(|tab| tab.tab_ui().selector == source)
+            else {
                 return 0;
             };
             let vertical =
@@ -237,15 +244,20 @@ extern "C" fn drop_tabs(
                 .find_map(|(index, tab)| unsafe {
                     let (mut left, mut top) = (0, 0);
                     if gtk_widget_translate_coordinates(
-                        tab.header, widget, 0, 0, &mut left, &mut top,
+                        tab.tab_ui().header,
+                        widget,
+                        0,
+                        0,
+                        &mut left,
+                        &mut top,
                     ) == 0
                     {
                         return None;
                     }
                     let (start, length) = if vertical {
-                        (top, gtk_widget_get_allocated_height(tab.header))
+                        (top, gtk_widget_get_allocated_height(tab.tab_ui().header))
                     } else {
-                        (left, gtk_widget_get_allocated_width(tab.header))
+                        (left, gtk_widget_get_allocated_width(tab.tab_ui().header))
                     };
                     (point < start + length).then_some((index, point >= start + length / 2))
                 })

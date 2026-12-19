@@ -138,7 +138,7 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
     let Ok(mut browser) = state.try_borrow_mut() else {
         return;
     };
-    if !browser.alive {
+    if !browser.alive || !browser.modules.passwords {
         return;
     }
     browser.dismiss_popovers();
@@ -163,7 +163,7 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
             tab: tab.id,
             version: tab.version,
             origin,
-            field,
+            field: field.filter(|_| browser.modules.autofill),
             has_login: tab
                 .editor
                 .as_ref()
@@ -203,7 +203,10 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
         }) => {
             let mut sent = false;
             callback(data, |state| {
-                if let Some(index) = state.current() {
+                if state.modules.passwords
+                    && state.modules.autofill
+                    && let Some(index) = state.current()
+                {
                     let tab = &mut state.tabs[index];
                     if tab.id == context.tab
                         && tab.version == context.version

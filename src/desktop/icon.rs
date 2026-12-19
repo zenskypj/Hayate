@@ -49,6 +49,10 @@ pub(super) enum Icon {
     Compose,
     Settings,
     Tab,
+    Home,
+    Workspaces,
+    Split,
+    SplitActive,
 }
 
 impl Icon {
@@ -81,6 +85,14 @@ impl Icon {
             Self::Previous => include_str!("../assets/material-symbols/keyboard_arrow_up.svg"),
             Self::Refresh => include_str!("../assets/material-symbols/refresh.svg"),
             Self::Remove => include_str!("../assets/material-symbols/remove.svg"),
+            Self::Home => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="2" stroke-linejoin="round" d="M4 10l8-7 8 7v10h-6v-6h-4v6H4Z"/></svg>"#
+            }
+            Self::Workspaces => include_str!("../assets/workspaces.svg"),
+            Self::Split => include_str!("../assets/split.svg"),
+            Self::SplitActive => {
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M4 4h7v16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM13 4h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7Z"/></svg>"#
+            }
             Self::Compose => {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6M18 3a2.12 2.12 0 0 1 3 3l-10 10-4 1 1-4Z" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>"#
             }

@@ -159,6 +159,68 @@ impl Run {
     }
 }
 
+// Only callbacks registered by a mounted sidebar access it directly.
+// The window's periodic work checks get() before dispatching any AI work.
+#[derive(Default)]
+pub(super) struct Panel(Option<Box<Sidebar>>);
+
+impl Panel {
+    pub(super) fn get(&self) -> Option<&Sidebar> {
+        self.0.as_deref()
+    }
+}
+
+impl std::ops::Deref for Panel {
+    type Target = Sidebar;
+    fn deref(&self) -> &Sidebar {
+        self.get()
+            .expect("sidebar callback without a mounted panel")
+    }
+}
+impl std::ops::DerefMut for Panel {
+    fn deref_mut(&mut self) -> &mut Sidebar {
+        self.0
+            .as_deref_mut()
+            .expect("sidebar callback without a mounted panel")
+    }
+}
+
+impl State {
+    pub(super) fn sync_sidebar(&mut self, settings: &crate::browser::settings::Settings) {
+        let enabled = settings.ai_sidebar && !super::is_private();
+        if !enabled {
+            if let Some(mut panel) = self.agent.0.take() {
+                panel.flush_model();
+                panel.set_enabled(false, &self.tabs);
+                if self.tabs.iter().any(|tab| tab.translated) {
+                    // Keep the original-text action until the translated page is gone.
+                    self.agent.0 = Some(panel);
+                    return;
+                }
+                self.tab_bar.cancel_sidebar_resize(panel.resize_handle);
+                unsafe {
+                    gtk_widget_destroy(panel.button);
+                    gtk_widget_destroy(panel.restore_text);
+                    gtk_widget_destroy(panel.root);
+                }
+            }
+            return;
+        }
+        if self.agent.get().is_none() {
+            unsafe {
+                let panel = Sidebar::new(self.tools);
+                gtk_box_pack_start(self.content, panel.root, 0, 0, 0);
+                panel.connect(self.callbacks);
+                super::tab_bar::connect_sidebar_resize(panel.resize_handle, self.callbacks);
+                self.agent.0 = Some(Box::new(panel));
+            }
+        }
+        self.agent.set_preferred_width(settings.assistant_width);
+        self.agent.personalize(settings, &self.tabs);
+        self.agent.set_enabled(true, &self.tabs);
+    }
+}
+
 pub(super) struct Sidebar {
     cursor: Option<Cursor>,
     restore_text: *mut Widget,
@@ -1345,6 +1407,10 @@ impl Sidebar {
         }
     }
 
+    pub(super) fn enabled_for_poll(&self) -> bool {
+        self.enabled || self.run.is_some() || self.signing_in.is_some()
+    }
+
     pub fn poll(&mut self, tabs: &mut [Tab], active: Option<u64>) {
         let visible = tabs.iter().any(|t| Some(t.id) == active && t.translated);
         unsafe {
@@ -2513,10 +2579,11 @@ fn save_connection_settings(
 extern "C" fn manual_model_changed(entry: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         let model = unsafe { read_c_string(gtk_entry_get_text(entry)) };
+        let provider = state.agent.provider;
         state
             .agent
             .connections
-            .entry(state.agent.provider)
+            .entry(provider)
             .or_default()
             .manual_model = model.trim().to_owned();
         state.agent.model_dirty = true;

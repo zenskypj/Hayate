@@ -1350,6 +1350,9 @@ impl Network {
             )));
         }
         if is_extensions(&url) {
+            if !self.preferences().modules.extensions {
+                return Err(LoadError::UnsupportedMedia("設定で拡張機能を有効にしてください。".into()));
+            }
             let profile = self
                 .extension_rules
                 .as_ref()
@@ -1362,6 +1365,9 @@ impl Network {
             )));
         }
         if apps::is_manager(&url) {
+            if !self.preferences().modules.site_apps {
+                return Err(LoadError::UnsupportedMedia("設定でサイトアプリを有効にしてください。".into()));
+            }
             return Ok(BrowseResult::Page(self.apps_page(
                 url,
                 initiator.as_ref(),
@@ -1454,7 +1460,11 @@ impl Network {
                 .as_ref()
                 .filter(|(origin, _)| *origin == opened.url.origin())
                 .map(|(_, name)| name.as_str());
-            if attachment || hint.is_some() || !opened.media.is_displayable() {
+            let pdf_download = opened.media.mime == "application/pdf" && !self.preferences().modules.pdf;
+            if attachment || hint.is_some() || !opened.media.is_displayable() || pdf_download {
+                if !self.preferences().modules.downloads {
+                    return Err(LoadError::UnsupportedMedia("設定のモジュールストアでダウンロードを有効にしてください。".into()));
+                }
                 let name = download::filename(&opened.url, filename, hint);
                 return Ok(BrowseResult::Download(download::Download::new(
                     name,
@@ -1509,6 +1519,9 @@ impl Network {
             seed
         });
         let (mut document, encoding) = if response.media.mime == "application/pdf" {
+            if !self.preferences().modules.pdf {
+                return Err(LoadError::UnsupportedMedia("設定で PDF ビューアを有効にしてください。".into()));
+            }
             let document = crate::pdf::open(&response.data, &mut resources)
                 .map_err(|error| LoadError::UnsupportedMedia(format!("PDF: {error}")))?;
             (document, UTF_8)

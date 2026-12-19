@@ -141,7 +141,7 @@ impl Home {
         } else {
             r#"<div id="sites" aria-label="よく開くサイト"><p>よく開くサイトがここに表示されます</p></div>"#
         };
-        let customize = if private {
+        let customize = if private || !settings.modules.wallpaper || !settings.modules.frequent {
             String::new()
         } else {
             format!(
@@ -197,6 +197,16 @@ impl Home {
         } else {
             ""
         };
+        let search_form = if settings.modules.home_search {
+            format!(
+                r#"<form id="search" action="hayate:home" method="get">
+{search}<input id="query" name="q" aria-label="検索または URL を入力" placeholder="{engine} で検索、または URL を入力" autofocus>
+<button class="primary" type="submit" aria-label="検索" title="検索">{arrow}</button></form>
+"#
+            )
+        } else {
+            String::new()
+        };
         format!(
             r##"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>新しいタブ</title>
 <style>
@@ -241,9 +251,7 @@ input[name=color] {{width:110px}}
 {photo_style}
 </style></head><body>{image}<main>
 <h1><img id="brand" alt="">Hayate</h1>
-<form id="search" action="hayate:home" method="get">
-{search}<input id="query" name="q" aria-label="検索または URL を入力" placeholder="{engine} で検索、または URL を入力" autofocus>
-<button class="primary" type="submit" aria-label="検索" title="検索">{arrow}</button></form>
+{search_form}
 {sites}</main><header>{customize}<a href="hayate:settings" aria-label="設定" title="設定">{gear}</a></header></body></html>"##
         )
     }
@@ -290,7 +298,21 @@ fn brand() -> Option<Arc<RasterImage>> {
 
 impl Page {
     pub(in crate::browser) fn home(preferences: Arc<Settings>) -> Self {
-        let home = Home::load();
+        let mut home = if preferences.modules.wallpaper || preferences.modules.frequent {
+            Home::load()
+        } else {
+            Home::default()
+        };
+        if !preferences.modules.wallpaper {
+            home.wallpaper = if preferences.theme == Theme::Dark {
+                "ink"
+            } else {
+                "white"
+            }
+            .into();
+            home.photo.clear();
+        }
+        home.hide_sites |= !preferences.modules.frequent;
         let mut page = Self::internal(home_url(), home.html(&preferences));
         if let Some(node) = page.document().element_by_id("brand")
             && let Some(image) = brand()
@@ -496,4 +518,15 @@ mod tests {
         assert!(color("#000000; background:url(x)").is_none());
         assert!(color("#ff00AA").is_some());
     }
+}
+
+#[test]
+fn minimal_home_keeps_settings_without_loading_optional_content() {
+    let mut prefs = Settings::default();
+    prefs.apply_query("preset=minimal");
+    let page = Page::home(Arc::new(prefs));
+    for id in ["sites", "wallpaper", "search", "customize"] {
+        assert!(page.document().element_by_id(id).is_none(), "{id}");
+    }
+    assert!(page.document().element_by_id("brand").is_some());
 }

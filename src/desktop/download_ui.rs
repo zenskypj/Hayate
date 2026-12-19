@@ -26,6 +26,7 @@ pub(super) struct Downloads {
     pub(super) panel: *mut Widget,
     list: *mut Widget,
     notice: *mut Widget,
+    history: bool,
     items: VecDeque<Item>,
     pending: VecDeque<Download>,
     choosing: Option<(Download, *mut Widget)>,
@@ -83,6 +84,7 @@ impl Downloads {
                 scroll,
                 list,
                 notice,
+                history: false,
                 items: VecDeque::new(),
                 pending: VecDeque::new(),
                 choosing: None,
@@ -184,8 +186,15 @@ impl Downloads {
         }
     }
 
-    pub fn restore(&mut self, library: &Library, data: *mut c_void) {
-        if super::is_private() {
+    pub fn configure_history(&mut self, enabled: bool, library: &Library, data: *mut c_void) {
+        let enabled = enabled && !super::is_private();
+        if self.history == enabled {
+            return;
+        }
+        self.history = enabled;
+        self.remove_history_rows(|_| true);
+        self.update_notice();
+        if !enabled {
             return;
         }
         match library.download_history(MAX_RECENT) {
@@ -318,7 +327,7 @@ impl Downloads {
         }
 
         for item in &mut self.items {
-            if item.poll() {
+            if item.poll() && self.history {
                 item.save_history(library);
             }
         }
@@ -365,7 +374,7 @@ impl Downloads {
         else {
             return;
         };
-        if !super::is_private()
+        if self.history
             && self.items[index].completed_at.is_some()
             && let Ok(url) = url::Url::from_file_path(&self.items[index].path)
             && let Err(error) = library.forget_download(url.as_str())
@@ -431,7 +440,9 @@ impl Downloads {
                 let _ = transfer.worker.join();
                 if matches!(transfer.result.try_recv(), Ok(Ok(()))) {
                     item.completed_at = Some(time::OffsetDateTime::now_utc().unix_timestamp());
-                    item.save_history(library);
+                    if self.history {
+                        item.save_history(library);
+                    }
                 }
             }
         }

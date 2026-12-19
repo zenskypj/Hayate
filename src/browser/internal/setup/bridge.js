@@ -66,10 +66,27 @@ const fontList = '';
   host.track = ()=>{
     form.toggleAttribute('data-unsaved',!!host.error || JSON.stringify(host.settings)!==initial);
   };
+  let original;
+  host.moduleOptions = ()=>{
+    if (!original || !host.settings.module_set) {
+      original={};
+      for (const key of Object.keys(host.sets[0].values)) original[key]=host.settings[key];
+    }
+    const options=[{id:'custom',title:'今の選択を維持',description:'ここまでに選んだ項目をそのまま使います。'},...host.sets];
+    return '<p class="note">セットを選ぶとバーや AI なども切り替わります。後からストアで変更できます。</p><div id="sets">'+
+      options.map(set=>`<button data-key="module_set" data-value="${set.id}"><b>${set.title}</b><span>${set.description}</span></button>`).join('')+'</div>';
+  };
+  host.chooseSet = id=>{
+    const set=host.sets.find(item=>item.id===id);
+    Object.assign(host.settings,set?set.values:original);
+    if (set) host.settings.module_set=id;
+    else delete host.settings.module_set;
+  };
   host.save = ()=>{
     const p=host.settings;
     const values={...p,ui_font:p.ui_font.source||'noto',ui_font_family:p.ui_font.family,
       ai_sidebar:p.ai_sidebar?(p.local_assist?2:1):0,hesearch_method:p.hesearch_post?'post':'get'};
+    for (const key of Object.keys(p.modules)) values['module_'+key]=p.modules[key];
     for (const field of form.querySelectorAll('[name]')) {
       const key=field.getAttribute('name');
       if (!Object.hasOwn(values,key)) continue;

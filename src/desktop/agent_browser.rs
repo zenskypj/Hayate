@@ -583,6 +583,22 @@ pub(super) fn execute(
     if !tool.permitted(access) || (tool.review(context).is_some() && !approved) {
         return Err("This browser action has not been authorized.".into());
     }
+    if !state.modules.tabs
+        && matches!(
+            &tool,
+            BrowserTool::ListTabs
+                | BrowserTool::Tab { .. }
+                | BrowserTool::Group { .. }
+                | BrowserTool::OpenSaved { .. }
+                | BrowserTool::SearchWeb(_)
+                | BrowserTool::Navigate { .. }
+                | BrowserTool::Panel(
+                    Panel::NewTab | Panel::RestoreTab | Panel::SearchTabs | Panel::BookmarkAllTabs
+                )
+        )
+    {
+        return Err("単一ページではタブ操作を利用できません。".into());
+    }
     let mut retarget = false;
     match tool {
         BrowserTool::Preferences => return Ok((preferences::describe(), false)),
