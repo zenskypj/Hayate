@@ -1,0 +1,10 @@
+.archive-bar { background:#14213e; color:white; font-size:.9rem }
+.archive-bar .wrap {
+  display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center;
+  gap:.25rem 1rem; padding-block:.7rem;
+}
+.archive-bar a { color:#ffea83; text-decoration:underline; text-underline-offset:.2em }
+body { overflow-wrap:anywhere }
+@media(max-width:780px) {
+  .archive-bar .wrap { justify-content:center }
+}
