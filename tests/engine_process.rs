@@ -102,7 +102,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
     );
     let replies = messages(&mut child);
     let ready = observe(&replies, |message| message.get("Ready").is_some());
-    assert_eq!(ready["Ready"]["protocol"], 19);
+    assert_eq!(ready["Ready"]["protocol"], 20);
     assert_eq!(ready["Ready"]["pid"], child.0.id());
     assert_ne!(child.0.id(), std::process::id());
 
