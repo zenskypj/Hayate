@@ -2593,10 +2593,23 @@ fn paint_shadow(
     unsafe {
         cairo_save(cairo);
         if rect.width > 0.0 && rect.height > 0.0 {
-            let (mut left, mut top, mut right, mut bottom) = (0.0, 0.0, 0.0, 0.0);
-            cairo_clip_extents(cairo, &mut left, &mut top, &mut right, &mut bottom);
+            // Bound the inverse rounded clip to the largest shadow layer.
+            // Otherwise Cairo builds a viewport-sized mask for every button.
+            let extent = shadow.blur.max(0.0) * 0.5 + 2.0;
+            let bounds = Rect {
+                x: base.x - extent,
+                y: base.y - extent,
+                width: base.width + 2.0 * extent,
+                height: base.height + 2.0 * extent,
+            };
+            if outside_clip(cairo, bounds) {
+                cairo_restore(cairo);
+                return;
+            }
+            cairo_rectangle(cairo, bounds.x, bounds.y, bounds.width, bounds.height);
+            cairo_clip(cairo);
             rounded_path(cairo, rect, corner_radii(rect, radius));
-            cairo_rectangle(cairo, left, top, right - left, bottom - top);
+            cairo_rectangle(cairo, bounds.x, bounds.y, bounds.width, bounds.height);
             cairo_set_fill_rule(cairo, 1); // CAIRO_FILL_RULE_EVEN_ODD
             cairo_clip(cairo);
             cairo_set_fill_rule(cairo, 0); // CAIRO_FILL_RULE_WINDING
@@ -2796,6 +2809,27 @@ fn gradient_source(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+
+    #[test]
+    fn offset_shadow_outside_the_box_survives_tight_clipping() {
+        let document = crate::html::parse(
+            r#"<style>body {margin:0;background:white}
+            div {width:30px;height:24px;border-radius:8px;
+            box-shadow:18px 6px 10px 2px black}</style><div></div>"#,
+        );
+        let viewport = crate::css::Viewport {
+            width: 100.0,
+            height: 80.0,
+        };
+        let mut measure = RasterMeasurer::new().unwrap();
+        let layout = crate::layout::layout(&document, viewport, &mut measure);
+        let tile = Frame::new(Arc::new(layout)).tile(100, 80, 1., 0.).unwrap();
+        let pixel = |x: usize, y: usize| tile.pixels[(y * 100 + x) * 4];
+        assert_eq!(pixel(22, 12), 255);
+        assert!(pixel(40, 16) < pixel(52, 16));
+        assert!(pixel(52, 16) < 255);
+        assert_eq!(pixel(60, 16), 255);
+    }
 
     #[test]
     fn transparent_sides_preserve_the_curved_border_ring() {

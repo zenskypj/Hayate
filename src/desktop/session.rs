@@ -4382,6 +4382,26 @@ mod history_tests {
                 point(session, "top", "height"),
             )
         };
+        // A splash must cover its click, not allocate a full-window bitmap.
+        // Moving the canvas must also move its drawing origin back to the click.
+        assert_eq!(
+            eval(
+                &mut session,
+                r#"
+                (()=>{
+                    drops=[{x:220,y:180,start:performance.now()}];
+                    positionWater();
+                    ctx.fillRect(220,180,1,1);
+                    const fits=!canvas.hidden && canvas.width<=128 && canvas.height<=128
+                        && ctx.getImageData(42,42,1,1).data[3]>0;
+                    drops=[];
+                    draw();
+                    return fits && canvas.hidden;
+                })()
+            "#
+            ),
+            Value::Boolean(true)
+        );
         let origin = center(&mut session, ".mark");
         let end = (origin.0 + 125., origin.1 + 40.);
         session.begin_selection(origin);

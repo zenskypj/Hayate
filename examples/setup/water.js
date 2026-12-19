@@ -15,6 +15,10 @@ let frame;
 let drops = [];
 let last;
 function resize() {
+  if (builtin) {
+    canvas.hidden = true;
+    return;
+  }
   const ratio = Math.min(devicePixelRatio,2);
   canvas.width = innerWidth * ratio;
   canvas.height = innerHeight * ratio;
@@ -82,12 +86,46 @@ function splash(x,y,t) {
   ring(x,y,t/.52,36);
   ring(x,y,(t-.085)/.40,24);
 }
+// The desktop renderer snapshots the canvas for each paint. Keep only the
+// active water in that bitmap and retain its size while the pointer moves.
+function positionWater() {
+  let left=innerWidth, top=innerHeight, right=0, bottom=0;
+  for (const d of drops) {
+    const r = d.trail ? 4 : 42;
+    left = Math.min(left, d.x-r);
+    top = Math.min(top, d.y-r);
+    right = Math.max(right, d.x+r);
+    bottom = Math.max(bottom, d.y+r);
+  }
+  left = Math.max(0, Math.floor(left));
+  top = Math.max(0, Math.floor(top));
+  const span = (size,limit)=>Math.min(limit,Math.max(64,Math.ceil(size/64)*64));
+  const w = span(right-left,innerWidth-left);
+  const h = span(bottom-top,innerHeight-top);
+  if (w<=0 || h<=0) {
+    canvas.hidden = true;
+    return;
+  }
+  if (canvas.width!==w) canvas.width=w;
+  if (canvas.height!==h) canvas.height=h;
+  canvas.hidden = false;
+  canvas.style.transform = `translate(${left}px,${top}px)`;
+  ctx.setTransform(1,0,0,1,-left,-top);
+  ctx.clearRect(left,top,w,h);
+}
 function draw() {
-  ctx.clearRect(0,0,innerWidth,innerHeight);
   const now = performance.now();
-  drops = drops.filter(d=>{
+  drops = drops.filter(d=>now-d.start < (d.trail ? 310 : 520));
+  if (builtin) {
+    if (!drops.length) {
+      canvas.hidden = true;
+      frame = null;
+      return;
+    }
+    positionWater();
+  } else ctx.clearRect(0,0,innerWidth,innerHeight);
+  for (const d of drops) {
     const t = (now-d.start)/1000;
-    if (t >= (d.trail ? .31 : .52)) return false;
     if (d.trail) {
       ctx.globalAlpha = .64-t*2;
       ctx.beginPath();
@@ -95,8 +133,7 @@ function draw() {
       ctx.fillStyle = '#56aaff';
       ctx.fill();
     } else splash(d.x,d.y,t);
-    return true;
-  });
+  }
   frame = drops.length ? requestAnimationFrame(draw) : null;
 }
 function spawn(x,y,trail=false) {

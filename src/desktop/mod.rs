@@ -698,10 +698,13 @@ impl Tab {
                 }
                 self.tile = None;
             }
+            // Invalidate in-flight pixels on navigation or geometry changes.
+            // For animation within a document, present the completed frame
+            // while paint_key below schedules the newest layout. Discarding
+            // both would starve rendering when layout runs faster than paint.
             if self.rendered_zoom != view.zoom
                 || view.committed
                 || self.rendered_document != (view.version, view.document_id)
-                || self.paint_pending && self.layout_generation != view.layout_generation
                 || self.rendered_viewport.is_none_or(|old| {
                     engine::canvas_size(old, self.rendered_zoom)
                         != engine::canvas_size(view.viewport, view.zoom)
