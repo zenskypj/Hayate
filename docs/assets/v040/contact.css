@@ -9,7 +9,24 @@
 }
 .contact-grid h3 { margin-top: 1.5rem; font-size: 1rem }
 #social a, .contact-grid a { color: var(--blue); text-decoration: underline; text-underline-offset: .2em }
-#social iframe { display: block; margin: 1.5rem auto 0 }
+#social details { margin: 1rem auto 0; max-width: 500px }
+#social summary {
+  width: fit-content;
+  margin: auto;
+  padding: .6rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: .75rem;
+  background: var(--surface);
+  color: var(--blue);
+  cursor: pointer;
+}
+#social summary:hover { border-color: currentColor }
+#social iframe {
+  display: block;
+  margin-top: .75rem;
+  max-height: min(320px, 45vh);
+  max-height: min(320px, 45svh);
+}
 #social bdi { user-select: all; color: var(--ink); font-size: clamp(1rem, 4vw, 1.35rem); font-weight: 700 }
 #contact-form { min-width: 0 }
 #contact-form label { display: block; font-weight: 600 }
