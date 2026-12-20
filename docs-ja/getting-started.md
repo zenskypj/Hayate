@@ -8,9 +8,15 @@
 | Debian 13／Ubuntu 24.04 amd64 deb | パッケージ管理を通して Rust 版を導入する | 共有ライブラリはシステムのものを使用。機能によって推奨パッケージが必要。 |
 | Windows x64 インストーラー | Rust 版と必要なランタイムを一緒に導入する | この配布版はコード署名なし。AppContainer のワーカーや同梱ファイルも必要。 |
 | Python 試作版 | 静的ページの描画や基本操作を試す | JavaScript、Flexbox／Grid、Rust 版の分離ワーカーは未対応。 |
-| Android プロジェクト | モバイル UI と WebView の開発 | Rust エンジンは未統合。拡張機能や権限はデスクトップ版と同一ではない。[Android 開発メモ](../android/README.md)参照。 |
+| Android 8.0 以降 | Hayate エンジン搭載の APK | arm64-v8a と x86_64 に対応。画面は日本語です。 |
 
-## ファイルを検証して起動する
+## Android デバッグ版を試す
+
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.1-Android-debug.apk) をダウンロードし、[SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android.txt) と照合してください。開発用の鍵で署名したデバッグ版です。ファイルを開くと Android のインストール画面が表示されます。別の鍵で署名した開発版には上書きできません。実機での動作は未確認です。ページはアプリと同じプロセスで動作します。重要なアカウントや機密情報を扱う用途は避けてください。
+
+下部のアドレス欄に URL か検索語を入力します。下部バーを左右に払うと隣のタブに移動し、リンクを長押しすると新しいタブで開いたり共有したりできます。[操作と制限](../android/README.md)
+
+## Windows・Linux 版を検証して起動する
 
 1. [GitHub のリリース](https://github.com/zenskypj/Hayate/releases/tag/v0.4.2)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
 2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\HayateBrowser-0.4.2-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。

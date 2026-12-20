@@ -1,6 +1,6 @@
 # Hayate Browser documentation
 
-This guide describes the Rust desktop browser at the v0.1.93 source baseline. Linux and Windows release packages, the Python prototype, and the Android WebView shell are different products for compatibility purposes. A feature marked partial or experimental is not a promise that all websites using the API work.
+This guide describes the Rust desktop browser at the v0.1.93 source baseline. Linux and Windows release packages, the Python prototype, and the [Android app](getting-started.md) are different products for compatibility purposes. A feature marked partial or experimental is not a promise that all websites using the API work.
 
 An index for each audience:
 
