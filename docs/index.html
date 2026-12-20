@@ -11,7 +11,7 @@
   <link rel="alternate" hreflang="en" href="./en/">
   <link rel="stylesheet" href="./assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="./assets/v040/demo.css?v=041">
-  <link rel="stylesheet" href="./assets/v040/contact.css">
+  <link rel="stylesheet" href="./assets/v040/contact.css?v=social1">
 </head>
 <body>
 <a class="skip" href="#main">本文へ</a>
@@ -25,6 +25,7 @@
       <a href="#today">機能一覧</a>
       <a href="#history">歩み</a>
       <a href="#guide">ガイド</a>
+      <a href="#social">公式SNS</a>
       <a href="#contact">ご意見</a>
       <a class="language" href="./en/" lang="en">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
@@ -389,6 +390,15 @@
     </ul>
     <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/README.md">ドキュメントの目次へ ↗</a>
   </section>
+  <section id="social" class="wrap" aria-labelledby="social-title">
+    <h2 id="social-title">公式SNS</h2>
+    <a id="social-url" href="https://mk-juice.dev/@zspj" rel="me">Misskey ↗</a> <button type="button" hidden data-copy="social-url" aria-label="Misskey のURLをコピー">コピー</button><span role="status"></span>
+    <p>連合アドレス <bdi id="social-address">@zspj@mk-juice.dev</bdi> <button type="button" hidden data-copy="social-address" aria-label="連合アドレスをコピー">コピー</button><span role="status"></span></p>
+    <iframe title="Misskey の公式投稿一覧"
+      src="https://mk-juice.dev/embed/user-timeline/aubckxmtxwyc0x0r?maxHeight=700"
+      data-misskey-embed-id="v1_auzj0tppeg" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+      style="border: none; width: 100%; max-width: 500px; height: 300px; color-scheme: light dark;"></iframe>
+  </section>
   <section id="contact" class="wrap" aria-labelledby="contact-title">
     <p class="eyebrow">CONTACT</p>
     <h2 id="contact-title">ブラウザーやウェブへの声をお聞かせください</h2>
@@ -396,10 +406,7 @@
       <div>
         <p>Hayate や他社のブラウザーについて、質問や疑問、使いづらい点、不満、機能のご要望をお寄せください。ウェブ全体への期待や、こんなことができたらというアイデアも歓迎します。</p>
         <h3>ご意見・ご質問の送付先</h3>
-        <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a>
-        <h3>公式SNS</h3>
-        <a href="https://mk-juice.dev/@zspj" rel="me">Misskey ↗</a>
-        <p>連合アドレス <bdi>@zspj@mk-juice.dev</bdi></p>
+        <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a> <button type="button" hidden data-copy="contact-email" aria-label="メールアドレスをコピー">コピー</button><span role="status"></span>
       </div>
       <form id="contact-form" hidden>
         <label for="contact-topic">話題</label>
@@ -418,6 +425,7 @@
 </main>
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="./archive/v0.3.41/">v0.3.x 最終版アーカイブ</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>
 <script src="./assets/v040/demo.js?v=041en"></script>
-<script src="./assets/v040/contact.js"></script>
+<script src="./assets/v040/contact.js?v=copy1"></script>
+<script defer src="https://mk-juice.dev/embed.js"></script>
 </body>
 </html>
