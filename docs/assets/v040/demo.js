@@ -160,7 +160,7 @@ function render() {
   $('split').hidden = !hasTabs || !$('splitView').checked
   $('split').disabled = !nextTab()
   if ($('split').hidden || $('split').disabled || !visibleTabs().includes(splitTab)) splitTab = null
-  $('split').title = splitTab ? '分割表示を解除' : nextTab() ? '次のタブと分割表示' : 'もう1つタブを追加してください'
+  $('split').title = splitTab ? '分割表示を解除' : nextTab() ? '並べるタブを選ぶ' : 'もう1つタブを追加してください'
   $('split').setAttribute('aria-label', $('split').title)
   $('split').setAttribute('aria-pressed', !!splitTab)
   $('assist').hidden = !$('assistant').checked
@@ -189,7 +189,7 @@ function render() {
   $('favorites').innerHTML = [...saved].map(id =>
     '<button data-visit="'+id+'">'+icon('bookmark')+library[id].name+'</button>').join('') || 'アドレスバーのしおりから追加できます'
   showPage($('primary'), active)
-  $('secondary').hidden = !splitTab
+  $('divider').hidden = $('secondary').hidden = !splitTab
   if (splitTab) showPage($('secondary'), splitTab)
   $('answer').hidden = !assistOpen
   if (assistOpen) {
@@ -212,7 +212,29 @@ function choose(source) {
   popup = source
   $(source).setAttribute('aria-expanded', true)
   $('chooser').hidden = false
-  $('chooser').innerHTML = source === 'more'
+  if (source === 'cycle' || source === 'split') {
+    const chooser = $('chooser')
+    const heading = document.createElement('b')
+    heading.textContent = source === 'cycle' ? 'ワークスペース' : '右側に並べるタブ'
+    chooser.replaceChildren(heading)
+    function option(value, label, title) {
+      const button = document.createElement('button')
+      button.dataset.choice = value
+      button.textContent = label
+      button.title = title
+      chooser.append(button)
+    }
+    if (source === 'cycle') {
+      groups.forEach((name, i) => {
+        const count = tabs.filter(tab => tab.group === i).length
+        option(i, (i === active.group ? '✓ ' : '') + name + '（' + count + '）', name)
+      })
+    } else {
+      for (const tab of visibleTabs()) {
+        if (tab !== active) option(tabs.indexOf(tab), page(tab).name, page(tab).url)
+      }
+    }
+  } else $('chooser').innerHTML = source === 'more'
     ? '<button data-action="locations">ページを開く</button>'+
       ['back','forward','home','savePage'].map(id =>
         '<button data-action="'+id+'"'+($(id).disabled ? ' disabled' : '')+'>'+$(id).title+'</button>'
@@ -230,6 +252,7 @@ function visit(id, tab = active) {
 }
 function resetDemo() {
   closePopup()
+  resizeSplit(50)
   completed.clear()
   completed.add('2-0')
   completed.add('4-0')
@@ -273,6 +296,13 @@ $('chooser').onclick = event => {
   if (button.dataset.action === 'locations') return choose('locations')
   if (button.dataset.action) return $(button.dataset.action).click()
   const id = Number(button.dataset.choice)
+  if (source === 'cycle') return switchGroup(id)
+  if (source === 'split') {
+    splitTab = tabs[id]
+    render()
+    say('仕切りをドラッグするか、仕切りにフォーカスして左右キーで幅を調整できます。')
+    return
+  }
   if (source !== 'addTab') return visit(id)
   const added = newTab(id, active.group)
   tabs.splice(tabs.indexOf(active)+1, 0, added)
@@ -282,7 +312,7 @@ $('chooser').onclick = event => {
   say(page(active).name+'を新しいタブで開きました。')
 }
 document.addEventListener('click', event => {
-  if (popup && !event.target.closest('#chooser,#locations,#addTab,#more')) closePopup()
+  if (popup && !event.target.closest('#chooser,#locations,#addTab,#more,#cycle,#split')) closePopup()
 })
 document.addEventListener('keydown', event => {
   if (popup && event.key === 'Escape') {
@@ -311,8 +341,9 @@ for (const pane of [$('primary'),$('secondary')]) pane.onclick = event => {
   const link = event.target.closest('[data-next]')
   if (link) visit(Number(link.dataset.next), pane === $('primary') ? active : splitTab)
 }
-$('cycle').onclick = () => {
-  const group = (active.group+1) % groups.length
+$('cycle').onclick = () => choose('cycle')
+function switchGroup(group) {
+  if (active.group === group) return
   // Recreate a group from its sample if all its tabs were closed while ungrouped.
   let next = tabs.find(tab => tab.group === group)
   if (!next) {
@@ -325,9 +356,29 @@ $('cycle').onclick = () => {
   say('「'+groups[group]+'」のタブに切り替えました。')
 }
 $('split').onclick = () => {
-  splitTab = splitTab ? null : nextTab()
+  if (!splitTab) return choose('split')
+  splitTab = null
   render()
-  say(splitTab ? '次のタブと並べて表示しています。' : '分割表示を解除しました。')
+  say('分割表示を解除しました。')
+}
+const divider = $('divider')
+function resizeSplit(value) {
+  const percent = Math.min(80, Math.max(20, Math.round(value)))
+  divider.setAttribute('aria-valuenow', percent)
+  $('primary').style.flexGrow = percent
+  $('secondary').style.flexGrow = 100 - percent
+}
+divider.onpointerdown = event => divider.setPointerCapture(event.pointerId)
+divider.onpointermove = event => {
+  if (!divider.hasPointerCapture(event.pointerId)) return
+  const left = $('primary').getBoundingClientRect()
+  const right = $('secondary').getBoundingClientRect()
+  resizeSplit(100 * (event.clientX - left.left - divider.offsetWidth / 2) / (left.width + right.width))
+}
+divider.onkeydown = event => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  event.preventDefault()
+  resizeSplit(Number(divider.getAttribute('aria-valuenow')) + (event.key === 'ArrowLeft' ? -5 : 5))
 }
 $('assist').onclick = $('closeAssist').onclick = () => {
   assistOpen = !assistOpen
@@ -346,12 +397,11 @@ for (const button of edges) button.onclick = () => {
 }
 for (const input of switches) input.onchange = () => {
   // The two child settings remain selected while their parent is off.
-  if (input.id === 'tabs' && input.checked && $('splitView').checked) splitTab = nextTab()
-  if (input.id === 'splitView') splitTab = input.checked ? nextTab() : null
+  closePopup()
   if (input.id === 'assistant') assistOpen = input.checked
   render()
   say(input.id === 'tabs' && !input.checked ? 'タブバーを戻すと、ワークスペースと分割表示の選択も復元されます。' :
-      input.id === 'splitView' && input.checked && !splitTab ? '＋から同じグループにタブを追加してください。' :
+      input.id === 'splitView' && input.checked ? (nextTab() ? '分割ボタンから並べるタブを選べます。' : '＋から同じグループにタブを追加してください。') :
       input.parentElement.textContent.trim()+(input.checked ? 'をオンにしました。' : 'をオフにしました。'))
 }
 function preset(on) {
@@ -365,14 +415,14 @@ $('minimal').onclick = () => preset(false)
 $('all').onclick = () => preset(true)
 $('resetDemo').onclick = resetDemo
 document.querySelectorAll('[data-view]').forEach(link => {
-  link.addEventListener('click', () => {
-    const work = link.dataset.view === 'work'
+  link.addEventListener('click', event => {
+    event.stopPropagation()
     resetDemo()
-    if (work) $('cycle').click()
+    if (link.dataset.view === 'work') choose('cycle')
     else {
-      $('assist').click()
-      $('summarize').click()
-      say('記事から要点を抜き出した例です。タブを変えて別の記事も試せます。')
+      $('splitView').checked = true
+      render()
+      choose('split')
     }
   })
 })

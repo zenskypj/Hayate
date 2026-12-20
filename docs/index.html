@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Truly Simple. — Hayate Browser v0.4.0</title>
-  <meta name="description" content="Rust でつくる、独自エンジンのウェブブラウザー。Hayate Browser v0.4.0 の機能を操作デモでご紹介します。">
+  <title>Truly Simple. — Hayate Browser v0.4.1 Alpha</title>
+  <meta name="description" content="Rust でつくる、独自エンジンのウェブブラウザー。Hayate Browser v0.4.1 で進化した分割表示とワークスペースをお試しください。">
   <meta name="theme-color" content="#040508">
   <link rel="icon" type="image/png" href="./assets/hayate-icon.png">
   <link rel="stylesheet" href="./assets/site.css?v=moon2">
   <link rel="alternate" hreflang="en" href="./en/">
   <link rel="stylesheet" href="./assets/v040/preview.css?v=metrics1">
-  <link rel="stylesheet" href="./assets/v040/demo.css">
+  <link rel="stylesheet" href="./assets/v040/demo.css?v=041">
 </head>
 <body>
 <a class="skip" href="#main">本文へ</a>
@@ -32,14 +32,11 @@
     </nav>
   </header>
   <div class="premiere" id="main">
-    <div class="kicker">HAYATE BROWSER &nbsp; v0.4.0</div>
+    <div class="kicker">HAYATE BROWSER &nbsp; v0.4.1 ALPHA</div>
     <h1>Truly <span>Simple.</span></h1>
     <p class="tagline">使う機能を、自分で選ぶ。</p>
     <p class="concept">設定からモジュールストアを開き、使う機能を選べます。<br>最小構成なら、ひとつのページと一段のツールバー。</p>
-    <a class="countdown before-open" href="#download">
-      <span>v0.4.0 公開まで <time datetime="2026-12-19T22:00:00+09:00">2026.12.19 22:00 JST</time></span>
-      <span class="digits" role="timer"></span>
-    </a>
+    <a class="textlink" href="#news">v0.4.1 の変更点を見る ↓</a>
     <div class="orbit">
       <div id="demo">
         <div class="settings" role="group" aria-label="機能の切り替えデモ">
@@ -72,14 +69,15 @@
                   <button id="locations" aria-label="デモのページを選択" aria-expanded="false" aria-controls="chooser"><i data-i="lock"></i><span id="address"></span></button>
                   <button id="savePage" aria-label="ブックマークに追加"><i data-i="bookmark"></i></button>
                 </div>
-                <button id="cycle" aria-label="ワークスペースを切り替え"><i data-i="work"></i><span id="groupName"></span></button>
-                <button id="split" aria-label="次のタブと分割表示" aria-pressed="false"><i data-i="split"></i></button>
+                <button id="cycle" aria-controls="chooser" aria-expanded="false" aria-label="ワークスペースを切り替え"><i data-i="work"></i><span id="groupName"></span></button>
+                <button id="split" aria-controls="chooser" aria-expanded="false" aria-label="並べるタブを選ぶ" aria-pressed="false"><i data-i="split"></i></button>
                 <button id="assist" aria-label="簡易アシスト" title="簡易アシスト" aria-pressed="false"><i data-i="spark"></i></button>
                 <button id="more" aria-label="ブラウザーメニュー" title="ブラウザーメニュー" aria-expanded="false" aria-controls="chooser"><i data-i="more"></i></button>
               </div>
               <div id="favorites" role="group" aria-label="ブックマークバー"></div>
               <div class="workspace">
                 <div class="pane" id="primary"></div>
+                <div id="divider" role="separator" aria-label="分割幅" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" tabindex="0" hidden></div>
                 <div class="pane" id="secondary" hidden></div>
                 <section id="answer" aria-label="簡易アシスト" hidden>
                   <div class="assist-title"><i data-i="spark"></i>簡易アシスト · 端末内<button id="closeAssist" aria-label="アシストを閉じる"><i data-i="close"></i></button></div>
@@ -134,8 +132,8 @@
     <a class="textlink" href="#demo">機能の組み合わせを試す ↑</a>
   </section>
   <section class="wrap" id="news">
-    <p class="eyebrow">ALSO IN 0.4.0</p>
-    <h2>v0.4.0 の<span>主な変更点</span></h2>
+    <p class="eyebrow">NEW IN 0.4.1</p>
+    <h2>v0.4.1 の<span>主な変更点</span></h2>
     <ul class="pillars">
       <li>
         <svg viewBox="0 0 100 80" aria-hidden="true">
@@ -147,20 +145,20 @@
         </svg>
         <div class="category">01 &nbsp; WORKSPACE</div>
         <h3>ワークスペース</h3>
-        <p>旅の計画、仕事、読書。目的ごとにタブを整理して、必要なページを一度に呼び出せます。</p>
-        <a href="#demo" data-view="work">タブを切り替える ↑</a>
+        <p>仕事や読書など、目的別にワークスペースを作成・改名できます。かばんのボタンから、開きたい場所を直接選べます。</p>
+        <a href="#demo" data-view="work">一覧から選ぶ ↑</a>
       </li>
       <li>
         <svg viewBox="0 0 100 80" aria-hidden="true">
-          <path d="M24 15h46q10 0 10 10v26q0 10-10 10H46L30 73V61h-6q-10 0-10-10V25q0-10 10-10Z" fill="white"/>
-          <path d="M25 30h27M25 40h38M25 50h18"/>
-          <path d="M76 3Q78 20 94 22 78 24 76 41 74 24 58 22 74 20 76 3Z" fill="#ffdf50"/>
-          <path d="M86 54v14m-7-7h14"/>
+          <rect x="9" y="10" width="82" height="60" rx="7" fill="white"/>
+          <path d="M9 26h82M56 26v44M18 18h10m5 0h10"/>
+          <rect x="16" y="33" width="33" height="30" rx="3" fill="#a9ddff"/>
+          <rect x="63" y="33" width="21" height="30" rx="3" fill="#ffdf50"/>
         </svg>
-        <div class="category">02 &nbsp; HAYATE ASSIST</div>
-        <h3>Assist 2.0</h3>
-        <p>端末内モードで「このページを要約」を選び、サイトを確認します。本文の先頭から最大24,000文字を読み、原文のまま最大5文を抜粋します。</p>
-        <a href="#demo" data-view="assist">要約の例を見る ↑</a>
+        <div class="category">02 &nbsp; SPLIT VIEW</div>
+        <h3>分割表示</h3>
+        <p>右側に並べるタブを選べます。地図を大きく見たいときは、中央の仕切りをドラッグして幅を調整できます。</p>
+        <a href="#demo" data-view="split">タブを並べる ↑</a>
       </li>
       <li>
         <svg viewBox="0 0 100 80" aria-hidden="true">
@@ -171,8 +169,8 @@
         </svg>
         <div class="category">03 &nbsp; WEB COMPATIBILITY</div>
         <h3>Web 互換性の向上</h3>
-        <p>狭い画面でのページ表示や、メニューの開閉、フォームへの入力に関わる処理を改善しました。</p>
-        <a href="#engine">改善のポイントを見る ↓</a>
+        <p>CSS のネストや文字組み、背景の描画を改善しました。IndexedDB を使うサイトでのデータの保存と読み出しにも対応を広げました。</p>
+        <a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">変更内容をすべて見る ↗</a>
       </li>
     </ul>
   </section>
@@ -190,7 +188,7 @@
     </ul>
   </section>
   <section class="wrap" id="today">
-    <p class="eyebrow">MODULES &nbsp; / &nbsp; v0.4.0</p>
+    <p class="eyebrow">MODULES &nbsp; / &nbsp; v0.4.1</p>
     <h2>機能一覧</h2>
     <p>モジュールストアで選べる機能です。<br>利用には、ほかの機能や対応する環境が必要な場合があります。</p>
     <div class="catalog">
@@ -295,7 +293,7 @@
   <section class="wrap" id="history">
     <p class="eyebrow">RELEASE HISTORY</p>
     <h2>Hayate の歩み</h2>
-    <p>v0.3.0 から v0.4.0 へ</p>
+    <p>v0.3.0 から v0.4.1 へ</p>
     <ol class="timeline">
       <li>
         <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.3.0">v0.3.0 ↗</a></div>
@@ -336,50 +334,42 @@
         </div>
       </li>
       <li>
-        <div><a href="#demo">v0.4.0 ↑</a><small class="before-open">22時公開</small></div>
+        <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.0">v0.4.0 ↗</a></div>
         <div><h3>使う機能を、自分で選ぶ</h3><p>設定から独立したモジュールストアで、依存関係や動作条件を確認できます。タブバーの向きなどは、有効にした機能ごとに設定できます。</p></div>
+      </li>
+      <li>
+        <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">v0.4.1 ↗</a></div>
+        <div><h3>タブの並べ方を、作業に合わせて</h3><p>分割表示とワークスペースを改善し、ボタンや入力欄に機能名のヒントを追加しました。パスワードマネージャーでは Windows Hello の認証待ちをキャンセルできます。</p></div>
       </li>
     </ol>
   </section>
 
   <section id="download">
     <div class="wrap">
-      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.4.0</p>
+      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.4.1 ALPHA</p>
       <h2>ダウンロード</h2>
-      <div class="before-open">
-        <p>Windows x64 ・ Linux AppImage ・ Debian / Ubuntu (.deb)</p>
-        <p><a class="stable" href="https://github.com/zenskypj/Hayate/releases/tag/v0.3.41">現行版 v0.3.41 を入手 ↗</a></p>
-        <noscript>公開時刻以降にリンクを有効にするには JavaScript をオンにしてください。</noscript>
-      </div>
-      <p id="choose-package" hidden>お使いの環境に合うファイルを選んでください。</p>
+      <p>お使いの環境に合うファイルを選んでください。</p>
       <div class="release-panel">
         <ul class="grid packages">
-          <li><a role="link" aria-disabled="true" data-download="https://github.com/zenskypj/Hayate/releases/download/v0.4.0/HayateBrowser-0.4.0-Windows-x64.exe">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/HayateBrowser-0.4.1-Windows-x64.exe">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg>
             <strong>Windows</strong><small>インストーラー · x64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a role="link" aria-disabled="true" data-download="https://github.com/zenskypj/Hayate/releases/download/v0.4.0/HayateBrowser-0.4.0-x86_64.AppImage">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/HayateBrowser-0.4.1-x86_64.AppImage">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7 5l9 5"/></svg>
             <strong>Linux</strong><small>AppImage · x86-64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a role="link" aria-disabled="true" data-download="https://github.com/zenskypj/Hayate/releases/download/v0.4.0/hayate-browser_0.4.0_amd64.deb">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/hayate-browser_0.4.1_amd64.deb">
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
             <strong>Debian 13 / Ubuntu 24.04</strong><small>.deb · amd64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
         </ul>
-        <div class="seal before-open">
-          <div class="chains" aria-hidden="true"></div>
-          <div class="countdown">
-            <span>公開まで <time>2026.12.19 22:00 JST</time></span>
-            <span class="digits" role="timer"></span>
-          </div>
-        </div>
       </div>
       <p class="note">Windows 版は未署名です。Linux 版には Landlock が必要です。<br>Linux で動画・音声を再生するには FFmpeg と bubblewrap が必要です。<br>ダウンロード後はファイルの SHA-256 を照合してください。</p>
-      <div class="refs"><a role="link" aria-disabled="true" data-download="https://github.com/zenskypj/Hayate/releases/download/v0.4.0/SHA256SUMS">SHA-256 一覧 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
+      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/SHA256SUMS">SHA-256 一覧 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
     </div>
   </section>
   <section id="guide" class="wrap">
@@ -399,7 +389,6 @@
   </section>
 </main>
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="./archive/v0.3.41/">v0.3.x 最終版アーカイブ</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>
-<script src="./assets/v040/launch.js"></script>
-<script src="./assets/v040/demo.js"></script>
+<script src="./assets/v040/demo.js?v=041"></script>
 </body>
 </html>

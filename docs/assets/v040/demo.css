@@ -71,7 +71,9 @@
 .workspace {flex:1;align-items:stretch;isolation:isolate;position:relative}
 .pane,#answer {position:relative;min-width:0;flex:1;overflow:auto;scrollbar-width:thin;container-type:inline-size}
 .pane {background:#fafaf7;color:#182b35}
-#secondary {border-left:3px solid #455c55}
+#divider {flex:0 0 12px;cursor:col-resize;touch-action:none;background:#334b43;display:grid;place-items:center}
+#divider::after {content:"";width:3px;height:32px;background:var(--mint);border-radius:3px}
+#divider:hover,#divider:focus-visible {background:#176653;outline:2px solid var(--mint);outline-offset:-2px}
 .mag {justify-content:space-between;padding:0 5%;height:39px;gap:7px}
 .mag b {font:700 18px Georgia,"Noto Serif CJK JP",serif;white-space:nowrap;letter-spacing:-.04em}
 .mag span,.maplabel {color:#446157;font:700 10px/1.3 system-ui;letter-spacing:.13em}
