@@ -34,3 +34,11 @@ regexes = [
   '^4f6c1a5c1b106316b299e898991b79aaa97bf5c7b8f6871aa2ec9409feb61ba1$',
   '^a18f277edc65866a6587ec87b8f7ba34f435d27ced066689a528a72a036704ad$',
 ]
+
+[[allowlists]]
+description = "The public Misskey timeline iframe identifier on the two homepages"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/(en/)?index\.html$''']
+regexTarget = "match"
+regexes = ['''^data-misskey-embed-id="v1_auzj0tppeg"$''']
