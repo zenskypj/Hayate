@@ -79,6 +79,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(reportPan)
         removeCallbacks(reportScroll)
         scrollQueued = false
         super.onDetachedFromWindow()
@@ -101,6 +102,33 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         invalidate()
     }
 
+    // Coalesce touch samples while the engine is painting. Keep hit testing at
+    // the start of the drag even when the content moves under the finger.
+    private var panelDrag = false
+    private var gestureId = 0
+    private var hitX = 0f
+    private var hitY = 0f
+    private var pendingX = 0f
+    private var pendingY = 0f
+    private val reportPan = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow || tab != state.current || tab.loading || tab.frame == null || multi) return
+            if (tab.rendering) {
+                postDelayed(this, 16)
+                return
+            }
+            val dx = pendingX
+            val dy = pendingY
+            val gesture = gestureId
+            pendingX = 0f
+            pendingY = 0f
+            state.pan(hitX, hitY, dx / scale, dy / scale) {
+                if (gesture == gestureId && isAttachedToWindow && tab == state.current && !multi)
+                    move(scrollX + dx.roundToInt(), scrollY + dy.roundToInt())
+            }
+        }
+    }
+
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             zoom(detector.scaleFactor, detector.focusX, detector.focusY)
@@ -113,11 +141,18 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
             return true
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
-            if (!pinch.isInProgress) move(scrollX + distanceX.roundToInt(), scrollY + distanceY.roundToInt())
+            if (pinch.isInProgress || multi) return true
+            if (panelDrag || frame?.panels?.any { it.accepts(hitX, hitY, distanceX, distanceY) } == true) {
+                panelDrag = true
+                pendingX += distanceX
+                pendingY += distanceY
+                removeCallbacks(reportPan)
+                postOnAnimation(reportPan)
+            } else move(scrollX + distanceX.roundToInt(), scrollY + distanceY.roundToInt())
             return true
         }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (multi || armed != null || pinch.isInProgress) return true
+            if (panelDrag || multi || armed != null || pinch.isInProgress) return true
             scroller.fling(scrollX, scrollY, -velocityX.toInt(), -velocityY.toInt(), 0, maxX, 0, maxY)
             postInvalidateOnAnimation()
             return true
@@ -146,6 +181,13 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                gestureId++
+                removeCallbacks(reportPan)
+                pendingX = 0f
+                pendingY = 0f
+                panelDrag = false
+                hitX = (scrollX + event.x) / scale
+                hitY = (scrollY + event.y) / scale
                 multi = false
                 originX = event.x
                 originY = event.y
@@ -154,7 +196,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
             MotionEvent.ACTION_POINTER_DOWN -> multi = true
             MotionEvent.ACTION_MOVE -> if (scrollY > 0) atTop = false
         }
-        val gesture = if (state.gestures && !tab.loading && frame != null && tab == state.current)
+        val gesture = if (!panelDrag && state.gestures && !tab.loading && frame != null && tab == state.current)
             pageGesture(originX / density, width / density, (event.x - originX) / density,
                 (event.y - originY) / density, atTop, tab.zoom > 1f, multi)?.takeUnless {
                     (it != PageGesture.REFRESH && maxX > 1) ||

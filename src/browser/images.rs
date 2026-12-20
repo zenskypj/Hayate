@@ -71,6 +71,8 @@ impl PendingImages {
         let remaining = Arc::new(AtomicU64::new(PAGE_PIXELS.saturating_sub(pixels)));
         let (sender, results) = mpsc::channel();
         for _ in 0..WORKERS.min(jobs.len()) {
+            #[cfg(target_os = "android")]
+            let density = crate::android::density();
             let sender = sender.clone();
             let remaining = Arc::clone(&remaining);
             let (jobs, cancel, queue) =
@@ -83,6 +85,8 @@ impl PendingImages {
             let _ = std::thread::Builder::new()
                 .name("hayate-image".into())
                 .spawn(move || {
+                    #[cfg(target_os = "android")]
+                    crate::android::set_density(density);
                     while !cancel.load(Ordering::Relaxed)
                         && deadline.is_none_or(|end| Instant::now() < end)
                     {
@@ -506,6 +510,10 @@ pub(crate) fn picture_sources(
 }
 
 fn candidates(node: &Node, base: &Url, viewport: Viewport) -> Vec<Url> {
+    candidates_at_density(node, base, viewport, crate::css::device_pixel_ratio())
+}
+
+fn candidates_at_density(node: &Node, base: &Url, viewport: Viewport, target: f64) -> Vec<Url> {
     let mut candidates = node
         .attribute("srcset")
         .into_iter()
@@ -534,10 +542,10 @@ fn candidates(node: &Node, base: &Url, viewport: Viewport) -> Vec<Url> {
             Descriptor::Density(density) => density,
             Descriptor::Width(width) => width / source_size,
         };
-        // Prefer the smallest candidate that fills the target CSS pixel size.
+        // Prefer the smallest candidate that covers the device pixels.
         (
-            density < 1.0,
-            if density < 1.0 { -density } else { density },
+            density < target,
+            if density < target { -density } else { density },
         )
     };
     candidates.sort_by(|(_, a), (_, b)| {
@@ -729,6 +737,31 @@ mod tests {
             ["/small.png", "/large.png", "/backup.png", "/retina.png"]
         );
         assert_eq!(selected(800.0), ["/backup.png", "/retina.png"]);
+    }
+
+    #[test]
+    fn high_density_images_use_sizes_and_fall_back_to_largest() {
+        let doc = crate::html::parse(
+            r#"<img id="i" sizes="50vw" srcset="s 180w, m 360w, l 720w"><img id="j" src="a" srcset="b 2x, c 3x">"#,
+        );
+        let base = Url::parse("https://example.test/").unwrap();
+        let first = |id, target| {
+            candidates_at_density(
+                doc.node(doc.element_by_id(id).unwrap()),
+                &base,
+                Viewport {
+                    width: 360.,
+                    height: 640.,
+                },
+                target,
+            )[0]
+            .path()
+            .to_owned()
+        };
+        assert_eq!(first("i", 1.5), "/m");
+        assert_eq!(first("i", 3.), "/l");
+        assert_eq!(first("j", 1.), "/a");
+        assert_eq!(first("j", 4.), "/c");
     }
 
     #[test]

@@ -372,6 +372,8 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     pub font: Font,
     pub color: Color,
+    pub(crate) svg_fill: Option<Color>,
+    pub(crate) svg_stroke: Option<Color>,
     pub background: Color,
     // CSSOM and currentcolor must retain coordinates before gamut mapping.
     precise_color: Option<Rc<FloatColor>>,
@@ -506,6 +508,8 @@ impl Default for ComputedStyle {
                 features: String::new(),
             },
             color: Color::BLACK,
+            svg_fill: None,
+            svg_stroke: None,
             background: Color::TRANSPARENT,
             precise_color: None,
             precise_background: None,
@@ -1188,6 +1192,8 @@ impl ComputedStyle {
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
             color: parent.color,
+            svg_fill: parent.svg_fill,
+            svg_stroke: parent.svg_stroke,
             precise_color: parent.precise_color.clone(),
             color_scheme: parent.color_scheme,
             text_gradient: parent.text_gradient.clone(),
@@ -1447,6 +1453,17 @@ impl ComputedStyle {
                 true,
                 first.and_then(|value| font_size(value, units))
             ),
+            "fill" | "stroke" => {
+                let paint = match word.as_deref() {
+                    Some("none") => Some(Some(Color::TRANSPARENT)),
+                    _ => first.and_then(|v| color(v, self.color)).map(Some),
+                };
+                if name == "fill" {
+                    field!(svg_fill, true, paint);
+                } else {
+                    field!(svg_stroke, true, paint);
+                }
+            }
             "color" | "background-color" => {
                 let foreground = name == "color";
                 let (paint, precise) = if let Some(source) = wide(foreground) {
@@ -1717,6 +1734,7 @@ impl ComputedStyle {
                 self.radius[corner] = value;
                 return true;
             }
+            "mask" | "-webkit-mask" => field!(mask_image, false, paint_image::mask(&values, units)),
             "mask-image" | "-webkit-mask-image" => field!(
                 mask_image.source,
                 false,

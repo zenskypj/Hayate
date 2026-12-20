@@ -763,6 +763,29 @@ impl Page {
             }
         }
     }
+    // Bubble past a panel at its limit to the nearest ancestor that can move.
+    pub(crate) fn scroll_target(
+        &self,
+        layout: &crate::layout::LayoutPage,
+        regions: &std::collections::HashMap<NodeId, [f64; 2]>,
+        x: f64,
+        y: f64,
+        delta: [f64; 2],
+    ) -> Option<(NodeId, [f64; 2])> {
+        let hit = layout
+            .node_at(x, y)
+            .or_else(|| layout.scrollbar_at(x, y).map(|hit| hit.node))?;
+        std::iter::once(hit)
+            .chain(crate::html::forms::ancestors(self.document(), hit))
+            .find_map(|id| {
+                let maximum = *regions.get(&id)?;
+                let current = self.element_scroll(id);
+                let next =
+                    [0, 1].map(|axis| (current[axis] + delta[axis]).clamp(0., maximum[axis]));
+                (next != current).then_some((id, next))
+            })
+    }
+
     pub(crate) fn element_scroll(&self, node: NodeId) -> [f64; 2] {
         self.document.element_scroll(node)
     }
@@ -778,7 +801,9 @@ impl Page {
             .encoding
             .decode(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
         let mut text = text.into_owned();
-        if truncated {
+        if truncated && cfg!(target_os = "android") {
+            text.push_str("\n\n[プレビューはここまでです。「HTML を保存」で全文を保存できます。]");
+        } else if truncated {
             text.push_str(crate::ui!(
                 "\n\n[プレビューはここまでです。Ctrl+S で全文を保存できます。]",
                 "\n\n[End of preview. Press Ctrl+S to save the full text.]"
@@ -1326,8 +1351,14 @@ impl Network {
     }
 
     #[cfg(target_os = "android")]
-    pub(crate) fn mobile_preferences(mut self, desktop: bool) -> Self {
+    pub(crate) fn mobile_preferences(mut self, desktop: bool, provider: Option<&str>) -> Self {
         let mut settings = Settings::load();
+        if let Some((engine, _, _)) = settings::SearchEngine::options()
+            .into_iter()
+            .find(|(_, key, _)| Some(*key) == provider && *key != "custom")
+        {
+            settings.search_engine = engine;
+        }
         settings.platform = if desktop {
             settings::Platform::Linux
         } else {

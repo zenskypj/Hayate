@@ -10,23 +10,35 @@ pub(crate) fn width_hint(doc: &Document, device: f64) -> Option<f64> {
     })?;
     let mut width = None;
     let mut scale = None;
-    for item in content.split([',', ';']) {
-        let Some((key, value)) = item.split_once('=') else {
+    // Some sites separate descriptors with whitespace alone.
+    let separator = |c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';');
+    let mut rest = content;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(separator);
+        let end = rest
+            .find(|c| separator(c) || c == '=')
+            .unwrap_or(rest.len());
+        let key = &rest[..end];
+        rest = rest[end..].trim_start();
+        let Some(tail) = rest.strip_prefix('=') else {
             continue;
         };
-        let value = value.trim();
+        rest = tail.trim_start();
+        let end = rest.find(separator).unwrap_or(rest.len());
+        let value = &rest[..end];
+        rest = &rest[end..];
         let number = value
             .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite() && *n > 0.);
         if key.trim().eq_ignore_ascii_case("width") {
-            width = if value.eq_ignore_ascii_case("device-width") {
-                Some(device)
-            } else {
-                number
-            };
+            if value.eq_ignore_ascii_case("device-width") {
+                width = Some(device);
+            } else if number.is_some() {
+                width = number;
+            }
         } else if key.trim().eq_ignore_ascii_case("initial-scale") {
-            scale = number;
+            scale = number.or(scale);
         }
     }
     width
@@ -104,6 +116,8 @@ mod tests {
         for (meta, expected) in [
             ("width=device-width, initial-scale=1", 360.),
             ("WIDTH = 960", 960.),
+            ("width = 960 initial-scale=1 width=broken", 960.),
+            ("user-scalable=no initial-scale = 0.5", 720.),
             ("initial-scale=0.5", 720.),
         ] {
             let doc = parse(&format!("<meta name=viewport content='{meta}'>"));

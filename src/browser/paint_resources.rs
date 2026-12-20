@@ -60,6 +60,8 @@ impl Pending {
         let pixels = Arc::new(AtomicU64::new(pixels));
         let requests = Load::new(&network, &cancel, Some(url.clone()), false).requests_left;
         for index in 0..3 {
+            #[cfg(target_os = "android")]
+            let density = crate::android::density();
             let stop = Arc::clone(&cancel);
             let queue = Arc::clone(&queue);
             let pixels = Arc::clone(&pixels);
@@ -70,6 +72,8 @@ impl Pending {
             let worker = std::thread::Builder::new()
                 .name("hayate-paint-images".into())
                 .spawn(move || {
+                    #[cfg(target_os = "android")]
+                    crate::android::set_density(density);
                     let secure = url.scheme() == "https";
                     let mut load = Load::new(&network, &stop, Some(url), false);
                     load.requests_left = requests;

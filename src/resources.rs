@@ -283,10 +283,18 @@ impl RasterImage {
         let size = tree.size();
         let (width, height) = (size.width().ceil() as u32, size.height().ceil() as u32);
         pixel_bytes(width, height)?;
-        let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+        // Keep the CSS intrinsic size while rasterizing small icons at screen density.
+        let factor = if width <= 512 && height <= 512 {
+            crate::css::device_pixel_ratio().ceil().clamp(1., 3.) as u32
+        } else {
+            1
+        };
+        let (pixel_width, pixel_height) = (width * factor, height * factor);
+        pixel_bytes(pixel_width, pixel_height)?;
+        let mut pixmap = tiny_skia::Pixmap::new(pixel_width, pixel_height)?;
         resvg::render(
             &tree,
-            tiny_skia::Transform::identity(),
+            tiny_skia::Transform::from_scale(factor as f32, factor as f32),
             &mut pixmap.as_mut(),
         );
         let mut pixels = pixmap.take();
@@ -297,8 +305,8 @@ impl RasterImage {
         Some(Self {
             width,
             height,
-            pixel_width: width,
-            pixel_height: height,
+            pixel_width,
+            pixel_height,
             webgl_rgba: None,
             animation: None,
             pixels: pixels.into_boxed_slice(),

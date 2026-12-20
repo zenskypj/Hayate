@@ -171,3 +171,73 @@ pub(super) fn repeat(parts: &[&Component]) -> Option<[Repeat; 2]> {
         _ => None,
     }
 }
+
+// Single-layer icon masks. The slash separates position from size. Both
+// the image and repeat keywords may precede or follow that pair.
+pub(super) fn mask(parts: &[&Component], units: Units) -> Option<PaintImage> {
+    let mut image = PaintImage::default();
+    let mut seen = false;
+    let mut after_slash = false;
+    let mut offsets = Vec::new();
+    let mut sizes = Vec::new();
+    let mut repeats = Vec::new();
+    for &part in parts {
+        if let Some(url) = source(part) {
+            if seen {
+                return None;
+            }
+            seen = true;
+            image.source = url;
+        } else if matches!(part, Component::Token(Token::Delim('/'))) {
+            if after_slash || offsets.is_empty() {
+                return None;
+            }
+            after_slash = true;
+        } else if repeat(&[part]).is_some() {
+            repeats.push(part);
+        } else if after_slash {
+            sizes.push(part);
+        } else {
+            offsets.push(part);
+        }
+    }
+    if !seen {
+        return None;
+    }
+    if !offsets.is_empty() {
+        image.position = position(&offsets, units)?;
+    }
+    if after_slash {
+        image.size = dimensions(&sizes, units)?;
+    }
+    if !repeats.is_empty() {
+        image.repeat = repeat(&repeats)?;
+    }
+    Some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::{Cascade, ComputedStyle, Viewport};
+    #[test]
+    fn icon_mask_shorthand_handles_centered_sprites() {
+        for property in ["mask", "-webkit-mask"] {
+            let doc = crate::html::parse(&format!(
+                "<div id=i style='{property}:url(icon.svg) center / contain no-repeat'></div>"
+            ));
+            let style = Cascade::from_document(&doc).computed(
+                &doc,
+                doc.element_by_id("i").unwrap(),
+                &ComputedStyle::default(),
+                16.,
+                Viewport::default(),
+            );
+            let image = style.mask_image;
+            assert_eq!(image.source.as_deref(), Some("icon.svg"));
+            assert_eq!(image.size, PaintSize::Contain);
+            assert_eq!(image.repeat, [Repeat::NoRepeat; 2]);
+            assert_eq!(image.position[0].resolve(40.), 20.);
+        }
+    }
+}

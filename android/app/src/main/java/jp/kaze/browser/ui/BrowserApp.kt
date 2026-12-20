@@ -1,5 +1,6 @@
 package jp.kaze.browser.ui
 
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +18,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -55,6 +55,18 @@ import androidx.lifecycle.repeatOnLifecycle
 fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>) {
     val context = LocalContext.current
     val state = remember { BrowserState(context) }
+    val dark = when (state.theme) {
+        0 -> isSystemInDarkTheme()
+        2 -> false
+        else -> true
+    }
+    HayateTheme(dark) {
+        Surface(Modifier.fillMaxSize()) { BrowserContent(state, initialUrl, incoming) }
+    }
+}
+
+@Composable
+private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>) {
     val tab = state.current
     val focus = LocalFocusManager.current
     var download by remember { mutableStateOf<Tab?>(null) }
@@ -72,14 +84,15 @@ fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<Strin
     LaunchedEffect(incoming) {
         incoming.collect { url ->
             state.panel = ""
+            state.appPrompt?.let { state.resolveApp(it, false) }
             if (state.current.url.isNotEmpty()) state.newTab()
             state.load(url)
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.saveSession() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(tab, lifecycle, tab.pending, tab.field, tab.reader, tab.media) {
-        if (!tab.pending || tab.field != null || tab.reader || tab.media != null) return@LaunchedEffect
+    LaunchedEffect(tab, lifecycle, tab.pending, tab.field, tab.reader, tab.source, tab.media) {
+        if (!tab.pending || tab.field != null || tab.reader || tab.source != null || tab.media != null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (tab.pending) {
                 delay(100)
@@ -90,10 +103,10 @@ fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<Strin
     LaunchedEffect(tab, tab.url, state.panel) { focus.clearFocus() }
     BackHandler(enabled = tab.url.isNotEmpty() || state.tabs.size > 1) { state.goBack() }
 
-    Column(Modifier.fillMaxSize().background(HayateInk).statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding()) {
         val submit: (String) -> Unit = { focus.clearFocus(); if (it.isNotBlank()) state.load(it) }
         if (!state.bottomAddress && !tab.finding) AddressBar(state, submit)
-        if (state.tabs.size > 1 && !tab.finding) TabStrip(state)
+        if (state.showStrip && state.tabs.size > 1 && !tab.finding) TabStrip(state)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 tab.url.isEmpty() -> HomeScreen(state, state::load)
@@ -102,12 +115,7 @@ fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<Strin
                     TextButton(onClick = state::reload) { Text("再読み込み") }
                     TextButton(onClick = state::goBack) { Text("戻る") }
                 }
-                tab.reader -> Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
-                    TextButton(onClick = { tab.reader = false }) { Text("ページに戻る") }
-                    Text(tab.displayTitle, style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(20.dp))
-                    SelectionContainer { Text(tab.frame?.text.toString(), fontSize = state.textSize.sp, lineHeight = (state.textSize * 1.8).sp) }
-                }
+                tab.reader || tab.source != null -> key(tab.id, tab.source != null) { ReadingPane(state, tab) }
                 else -> key(tab.id, tab.desktop) {
                     AndroidView(factory = { NativePage(it, state, tab) }, modifier = Modifier.fillMaxSize(),
                         update = { it.display(tab.frame, tab.displayTitle, if (tab.finding) tab.matches else emptyList(), tab.matchIndex) })
@@ -119,6 +127,7 @@ fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<Strin
     }
     if (state.panel.isNotEmpty()) MenuSheet(state)
     tab.media?.let { file -> MediaPlayerDialog(file) { tab.media = null } }
+    state.appPrompt?.let { AppPrompt(state, it) }
     PageForms(tab, state)
 }
 
@@ -136,7 +145,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xFF111A2B),
+        color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
     ) {
         Column {
@@ -148,7 +157,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                 Icon(
                     imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = if (secure) HayateTeal else Color(0xFF94A3B8),
+                    tint = if (secure) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(10.dp))
@@ -156,8 +165,8 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     value = if (focused) field else TextFieldValue(state.current.url),
                     onValueChange = { field = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = Color(0xFFE6EDF7), fontSize = 15.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(HayateTeal),
+                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Go,
@@ -179,7 +188,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                             if (showingCurrent && state.current.url.isBlank()) {
                                 Text(
                                     "検索または URL を入力",
-                                    color = Color(0xFF64748B),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 15.sp,
                                 )
                             }
@@ -193,7 +202,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "停止",
-                        tint = Color(0xFF94A3B8),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .size(48.dp)
                             .clickable { state.reload() }.padding(14.dp),
@@ -202,7 +211,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     Icon(
                         Icons.Rounded.Refresh,
                         contentDescription = "再読み込み",
-                        tint = Color(0xFF94A3B8),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .size(48.dp)
                             .clickable { state.reload() }.padding(14.dp),
@@ -218,10 +227,10 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     candidates.forEach { entry ->
                         Row(Modifier.fillMaxWidth().clickable { onSubmit(entry.url); keyboard?.hide() }
                             .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Search, null, tint = HayateTeal, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Column(Modifier.padding(start = 10.dp)) {
                                 Text(entry.title, maxLines = 1, fontSize = 14.sp, overflow = TextOverflow.Ellipsis)
-                                Text(entry.url, maxLines = 1, fontSize = 12.sp, color = HayateTeal, overflow = TextOverflow.Ellipsis)
+                                Text(entry.url, maxLines = 1, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -232,7 +241,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = HayateTeal,
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = Color.Transparent,
                 )
             }
@@ -256,7 +265,7 @@ private fun TabStrip(state: BrowserState) {
             val selected = tab.id == state.selectedId
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (selected) Color(0xFF1B2740) else Color(0x66111A2B),
+                color = if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .width(168.dp)
                     .clickable { state.select(tab.id) },
@@ -269,7 +278,7 @@ private fun TabStrip(state: BrowserState) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         tab.displayTitle,
-                        color = if (selected) Color(0xFFE6EDF7) else Color(0xFF94A3B8),
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -278,7 +287,7 @@ private fun TabStrip(state: BrowserState) {
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "タブを閉じる",
-                        tint = Color(0xFF64748B),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .size(16.dp)
                             .clip(CircleShape)
@@ -290,13 +299,13 @@ private fun TabStrip(state: BrowserState) {
         item {
             Surface(
                 shape = CircleShape,
-                color = Color(0x66111A2B),
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .size(34.dp)
                     .clickable { state.newTab() },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, contentDescription = "新しいタブ", tint = HayateTeal, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "新しいタブ", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -309,10 +318,10 @@ private fun Favicon(tab: Tab, selected: Boolean) {
         Modifier
             .size(18.dp)
             .clip(CircleShape)
-            .background(if (selected) HayateTeal.copy(alpha = 0.22f) else Color(0xFF1B2740)),
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Text(tab.displayTitle.take(1).uppercase(), color = HayateTeal, fontSize = 10.sp)
+        Text(tab.displayTitle.take(1).uppercase(), color = MaterialTheme.colorScheme.primary, fontSize = 10.sp)
     }
 }
 
@@ -326,83 +335,87 @@ private fun HomeScreen(state: BrowserState, onOpen: (String) -> Unit) {
             .padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(16.dp))
-        Image(androidx.compose.ui.res.painterResource(jp.kaze.browser.R.drawable.hayate), null, Modifier.size(72.dp))
-        Text("Hayate", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Color(0xFFE6EDF7))
-        Text("Hayate Engine  /  Rust", color = HayateTeal, fontSize = 13.sp)
-        TextButton(onClick = { state.panel = "保護" }) {
-            Icon(Icons.Rounded.Lock, "通信保護", Modifier.size(18.dp))
-            Text(if (state.protect) "  広告・トラッカーを ${state.blocked} 件ブロック" else "  通信保護はオフ")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Image(androidx.compose.ui.res.painterResource(jp.kaze.browser.R.drawable.hayate), null, Modifier.size(52.dp))
+            Text("Hayate", Modifier.weight(1f).padding(start = 12.dp), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { state.panel = "設定" }) { Icon(Icons.Rounded.Settings, "設定") }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(22.dp))
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF111A2B),
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 BasicTextField(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = Color(0xFFE6EDF7), fontSize = 15.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(HayateTeal),
+                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onOpen(query) }),
                     modifier = Modifier.weight(1f),
                     decorationBox = { inner ->
                         Box {
-                            if (query.isEmpty()) Text("検索", color = Color(0xFF64748B), fontSize = 15.sp)
+                            if (query.isEmpty()) Text("${providers[state.provider]} で検索", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
                             inner()
                         }
                     },
                 )
             }
         }
-        Spacer(Modifier.height(22.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            QuickLink("GitHub", Color(0xFF1F2937), Modifier.weight(1f)) { onOpen("https://github.com") }
-            QuickLink("Wikipedia", Color(0xFF334155), Modifier.weight(1f)) { onOpen("https://ja.wikipedia.org") }
+        TextButton(onClick = { state.panel = "保護" }) {
+            Icon(Icons.Rounded.Lock, "通信保護", Modifier.size(18.dp))
+            Text(if (state.protect) "  広告・トラッカーを ${state.blocked} 件ブロック" else "  通信保護はオフ")
         }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            QuickLink("DuckDuckGo", Color(0xFF0F766E), Modifier.weight(1f)) { onOpen("https://duckduckgo.com") }
-            QuickLink("はてな", Color(0xFF1E3A5F), Modifier.weight(1f)) { onOpen("https://b.hatena.ne.jp") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            QuickLink("ブックマーク", Icons.Rounded.Star, Modifier.weight(1f)) { state.panel = "ブックマーク" }
+            QuickLink("履歴", Icons.Rounded.DateRange, Modifier.weight(1f)) { state.panel = "履歴" }
+            QuickLink("タブ", Icons.AutoMirrored.Rounded.List, Modifier.weight(1f)) { state.panel = "タブ一覧" }
         }
-        Spacer(Modifier.height(14.dp))
-        state.bookmarks.take(5).forEach { entry ->
-            MenuRow(Icons.Rounded.FavoriteBorder, entry.title) { onOpen(entry.url) }
+        if (state.closed.isNotEmpty()) {
+            MenuRow(Icons.Rounded.Refresh, "閉じたタブを開き直す") { state.reopen() }
+        }
+        Text("ショートカット", Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 10.dp), fontWeight = FontWeight.SemiBold)
+        val links = (state.bookmarks + listOf(Entry("GitHub", "https://github.com"),
+            Entry("Wikipedia", "https://ja.wikipedia.org"), Entry("DuckDuckGo", "https://duckduckgo.com"),
+            Entry("はてな", "https://b.hatena.ne.jp"))).distinctBy { it.url.trimEnd('/') }.take(6)
+        links.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { page ->
+                    Surface(Modifier.weight(1f).clickable { onOpen(page.url) }, shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                            Text(page.url.toUri().host ?: page.url, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
         }
         TextButton(onClick = { onOpen("hayate:home") }) { Text("Hayate ホームをエンジンで開く") }
     }
 }
 
 @Composable
-private fun QuickLink(label: String, accent: Color, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF111A2B),
-        modifier = modifier
-            .height(76.dp)
-            .clickable(onClick = onClick),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(accent)
-            )
-            Text(label, color = Color(0xFFE6EDF7), fontSize = 14.sp)
+private fun QuickLink(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
 private fun BottomToolbar(state: BrowserState) {
-    Surface(color = Color(0xFF0B1220), tonalElevation = 0.dp) {
+    Surface(color = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -431,8 +444,8 @@ private fun BottomToolbar(state: BrowserState) {
             ToolButton(Icons.AutoMirrored.Rounded.ArrowForward, "進む", state.current.forward.isNotEmpty()) { state.goForward() }
             ToolButton(Icons.Rounded.Home, "ホーム", true) { state.home() }
             Box(Modifier.size(48.dp).semantics { contentDescription = "タブ一覧" }.clickable { state.panel = "タブ一覧" }, contentAlignment = Alignment.Center) {
-                Text(state.tabs.size.toString(), modifier = Modifier.border(1.5.dp, HayateTeal, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp), color = HayateTeal, fontSize = 13.sp)
+                Text(state.tabs.size.toString(), modifier = Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp), color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
             }
             ToolButton(Icons.Rounded.Add, "新しいタブ", true) { state.newTab() }
             ToolButton(Icons.Rounded.MoreVert, "メニュー", true) { state.panel = "メニュー" }
@@ -442,7 +455,7 @@ private fun BottomToolbar(state: BrowserState) {
 
 @Composable
 private fun ToolButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    val tint = if (enabled) Color(0xFFE6EDF7) else Color(0xFF475569)
+    val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         Modifier
             .size(48.dp)
@@ -461,7 +474,7 @@ private fun MenuSheet(state: BrowserState) {
     val close = { state.panel = "" }
     ModalBottomSheet(onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF0F1727)) {
+        containerColor = MaterialTheme.colorScheme.surface) {
         key(state.panel) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
                 if (state.panel != "メニュー") {
@@ -472,11 +485,17 @@ private fun MenuSheet(state: BrowserState) {
                     "タブ一覧" -> {
                         MenuRow(Icons.Rounded.Add, "新しいタブ") { close(); state.newTab() }
                         if (state.closed.isNotEmpty()) MenuRow(Icons.Rounded.Refresh, "閉じたタブを開き直す") { close(); state.reopen() }
-                        state.tabs.toList().forEach { item ->
+                        if (state.tabs.size > 1) MenuRow(Icons.Rounded.Delete, "他のタブを閉じる") { state.panel = "タブを整理" }
+                        var filter by remember { mutableStateOf("") }
+                        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp), singleLine = true,
+                            placeholder = { Text("タブを検索") })
+                        val results = state.tabs.filter { matchesPage(it.displayTitle, it.url, filter) }
+                        if (results.isEmpty()) Text("該当するタブはありません", Modifier.padding(20.dp))
+                        results.forEach { item ->
                             Row(Modifier.fillMaxWidth().clickable { close(); state.select(item.id) }.padding(start = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(item.displayTitle, color = if (item == tab) HayateTeal else Color.White,
+                                    Text(item.displayTitle, color = if (item == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (item.url.isNotEmpty()) Text(item.url, maxLines = 1, fontSize = 12.sp, overflow = TextOverflow.Ellipsis)
                                 }
@@ -484,20 +503,31 @@ private fun MenuSheet(state: BrowserState) {
                             }
                         }
                     }
+                    "タブを整理" -> {
+                        Text("現在のタブ以外の ${state.tabs.size - 1} 件を閉じます。入力中の内容は失われます。", Modifier.padding(18.dp))
+                        MenuRow(Icons.Rounded.Delete, "他のタブを閉じる") {
+                            state.tabs.filter { it != tab }.forEach { state.close(it.id) }
+                            close()
+                        }
+                        MenuRow(Icons.AutoMirrored.Rounded.ArrowBack, "キャンセル") { state.panel = "タブ一覧" }
+                    }
                     "リンク" -> {
                         val url = state.link
-                        Text(url, Modifier.padding(16.dp), color = HayateTeal, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Text(url, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.primary, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         MenuRow(Icons.Rounded.Add, "新しいタブで開く") { close(); state.newTab(url) }
+                        MenuRow(Icons.AutoMirrored.Rounded.List, "背景タブに追加") { close(); state.background(url) }
                         MenuRow(Icons.Rounded.Edit, "リンクをコピー") { close(); state.copy(url) }
                         MenuRow(Icons.Rounded.Share, "リンクを共有") { close(); state.share(url) }
                     }
                     "ページ操作", "メニュー" -> {
                         if (tab.frame != null) {
                             MenuRow(Icons.Rounded.FavoriteBorder, if (state.bookmarks.any { it.url == tab.url }) "ブックマークを解除" else "ブックマークに追加") { state.bookmark(); close() }
-                            MenuRow(Icons.Rounded.Search, "ページ内検索") { close(); tab.reader = false; tab.finding = true }
+                            MenuRow(Icons.Rounded.Search, "ページ内検索") { close(); tab.source = null; tab.reader = false; tab.finding = true }
                             MenuRow(Icons.Rounded.Edit, "URL をコピー") { close(); state.copy(tab.url) }
                             MenuRow(Icons.Rounded.Share, "共有") { close(); state.share() }
-                            MenuRow(Icons.AutoMirrored.Rounded.List, if (tab.reader) "ページに戻る" else "テキスト表示") { tab.reader = !tab.reader; close() }
+                            MenuRow(Icons.AutoMirrored.Rounded.List, if (tab.reader) "ページに戻る" else "テキスト表示") { tab.source = null; tab.finding = false; tab.reader = !tab.reader; close() }
+                            MenuRow(Icons.Rounded.Info, "ページのソースを表示") { close(); state.source() }
+                            if (tab.url.startsWith("http")) MenuRow(Icons.Rounded.Add, "タブを複製") { close(); state.newTab(tab.url) }
                             MenuRow(Icons.Rounded.Build, if (tab.desktop) "モバイル版に戻す" else "デスクトップ版サイト") {
                                 close()
                                 tab.desktop = !tab.desktop
@@ -512,20 +542,20 @@ private fun MenuSheet(state: BrowserState) {
                         MenuRow(Icons.Rounded.AddCircle, "拡張機能") { state.panel = "拡張機能"; state.extension("extensions") }
                         MenuRow(Icons.Rounded.Lock, "プライバシーと通信保護") { state.panel = "保護" }
                         MenuRow(Icons.Rounded.Settings, "設定") { state.panel = "設定" }
-                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2 ・ ライセンス") { close(); state.load("hayate:licenses") }
+                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.4 ・ ライセンス") { close(); state.load("hayate:licenses") }
                     }
                     "履歴", "ブックマーク" -> {
                         val list = if (state.panel == "履歴") state.history else state.bookmarks
                         var filter by remember { mutableStateOf("") }
                         OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp), singleLine = true,
                             placeholder = { Text("タイトル・URL で検索") })
-                        val results = list.filter { it.title.contains(filter, true) || it.url.contains(filter, true) }
+                        val results = list.filter { matchesPage(it.title, it.url, filter) }
                         if (results.isEmpty()) Text("該当するページはありません", Modifier.padding(20.dp))
                         results.forEach { entry ->
                             Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f).clickable { close(); state.load(entry.url) }.padding(vertical = 12.dp)) {
                                     Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(entry.url, color = HayateTeal, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.url, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { state.removeEntry(entry, state.panel == "履歴") }) {
                                     Icon(Icons.Rounded.Delete, "一覧から削除")
@@ -533,8 +563,28 @@ private fun MenuSheet(state: BrowserState) {
                             }
                         }
                     }
+                    "検索エンジン" -> {
+                        providers.forEach { (id, name) ->
+                            MenuRow(if (state.provider == id) Icons.Rounded.Check else Icons.Rounded.Search, name) {
+                                state.chooseProvider(id)
+                                state.panel = "設定"
+                            }
+                        }
+                    }
                     "設定" -> {
                         DefaultBrowserRow()
+                        MenuRow(Icons.Rounded.Search, "検索エンジン　${providers[state.provider]}") { state.panel = "検索エンジン" }
+                        Text("外観", Modifier.padding(horizontal = 18.dp), fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("端末に合わせる", "ダーク", "ライト").forEachIndexed { index, name ->
+                                FilterChip(selected = state.theme == index, onClick = { state.chooseTheme(index) }, label = { Text(name) })
+                            }
+                        }
+                        Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("上部にタブを表示", Modifier.weight(1f))
+                            Switch(state.showStrip, state::toggleStrip)
+                        }
                         Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("アドレス欄を下に配置", Modifier.weight(1f))
                             Switch(state.bottomAddress, state::setAddressPosition)
@@ -612,9 +662,9 @@ internal fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, color = Color(0xFFE6EDF7), fontSize = 15.sp)
+        Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
     }
 }
 @Composable
@@ -639,17 +689,17 @@ private fun FindBar(tab: Tab) {
             tab.query = it.take(256)
             tab.matchIndex = 0
         }, Modifier.weight(1f).focusRequester(requester), singleLine = true,
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(HayateTeal),
-            textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { step(1) }),
             decorationBox = { inner ->
                 Box {
-                    if (tab.query.isEmpty()) Text("ページ内検索", color = Color.LightGray)
+                    if (tab.query.isEmpty()) Text("ページ内検索", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     inner()
                 }
             })
-        Text(if (count == 0) "0 件" else "${tab.matchIndex + 1} / $count", color = HayateTeal, fontSize = 12.sp)
+        Text(if (count == 0) "0 件" else "${tab.matchIndex + 1} / $count", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
         ToolButton(Icons.Rounded.KeyboardArrowUp, "前の一致", count > 0) { step(-1) }
         ToolButton(Icons.Rounded.KeyboardArrowDown, "次の一致", count > 0) { step(1) }
         ToolButton(Icons.Rounded.Close, "検索を終了", true) { tab.finding = false }

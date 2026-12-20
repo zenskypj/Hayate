@@ -15,7 +15,7 @@ pub(crate) fn is_private() -> bool {
 }
 
 use crate::{
-    browser::{self, Network, Page, Submission, cookies::CookieJar, settings::Settings},
+    browser::{self, Network, Page, Submission, cookies::CookieJar},
     css::Viewport,
     extensions::registry::{PreparedInstall, Registry},
     html::{
@@ -44,6 +44,9 @@ use url::Url;
 
 pub(crate) fn touch_input() -> bool {
     TOUCH.get()
+}
+pub(crate) fn set_density(value: f64) {
+    DENSITY.set(value.clamp(0.5, 8.));
 }
 pub(crate) fn density() -> f64 {
     DENSITY.get()
@@ -138,6 +141,21 @@ pub extern "system" fn Java_jp_kaze_browser_ui_NativeEngine_dispatch(
 fn packet(mut meta: Value, layout: Option<&LayoutPage>) -> Vec<u8> {
     meta["blocked"] = json!(BLOCKED.load(Ordering::Relaxed));
     if let Some(layout) = layout {
+        // Only intercept drags starting over a scrollable axis. The engine
+        // checks the actual hit and ancestor chain before applying the delta.
+        meta["panels"] = layout
+            .fragments()
+            .filter_map(|(rect, fragment)| {
+                let crate::layout::FragmentKind::Box(paint) = &fragment.kind else {
+                    return None;
+                };
+                let [x, y] = paint.scroll_max;
+                (x > 0. || y > 0.)
+                    .then(|| json!([rect.x, rect.y, rect.right(), rect.bottom(), x > 0., y > 0.]))
+            })
+            .take(512)
+            .collect::<Vec<_>>()
+            .into();
         meta["width"] = json!(layout.container.width);
         meta["contentWidth"] = json!(layout.content_width());
     }
@@ -209,7 +227,7 @@ impl Session {
         }
         let desktop = req["desktop"] == true;
         TOUCH.set(!desktop);
-        DENSITY.set(req["density"].as_f64().unwrap_or(1.).clamp(0.5, 8.));
+        set_density(req["density"].as_f64().unwrap_or(1.));
         let device = Viewport {
             width: req["w"].as_f64().unwrap_or(360.).clamp(1., 16384.),
             height: req["h"].as_f64().unwrap_or(640.).clamp(1., 16384.),
@@ -231,7 +249,7 @@ impl Session {
         let network = tab
             .network
             .with_viewport(viewport)
-            .mobile_preferences(req["desktop"] == true);
+            .mobile_preferences(desktop, req["provider"].as_str());
         if op == "save" || op == "discard" {
             let download = tab.download.take().ok_or("保存期限切れ")?;
             if op == "save" {
@@ -243,7 +261,7 @@ impl Session {
         let mut submission: Option<Submission> = None;
         let mut meta = json!({});
         if op == "load" {
-            let url = browser::address_with_search(value, &Settings::load())?;
+            let url = browser::address_with_search(value, &network.preferences())?;
             tab.scroll = 0.;
             tab.download = None;
             tab.page = None;
@@ -261,6 +279,15 @@ impl Session {
             );
         }
         let page = tab.page.as_mut().ok_or("ページを再読み込みしてください")?;
+        if op == "saveSource" {
+            let download = page.save_html_source().ok_or("HTML を保存できません")?;
+            meta["download"] = json!(download.name);
+            tab.download = Some(download);
+            return Ok(packet(meta, None));
+        }
+        if op == "source" {
+            return Ok(packet(json!({"source":page.html_source_preview()}), None));
+        }
         if op == "context" {
             let x = req["x"].as_f64().unwrap_or_default();
             let y = req["y"].as_f64().unwrap_or_default();
@@ -283,6 +310,29 @@ impl Session {
         }
         page.set_viewport(viewport);
         let previous = page.url().clone();
+        if op == "pan"
+            && let Some(layout) = &mut tab.layout
+        {
+            let [x, y, dx, dy] =
+                ["x", "y", "dx", "dy"].map(|k| req[k].as_f64().unwrap_or_default());
+            let regions = layout.scroll_regions().collect();
+            let Some((id, next)) = page.scroll_target(layout, &regions, x, y, [dx, dy]) else {
+                return Ok(packet(json!({"bubble":true,"pending":pending(page)}), None));
+            };
+            let current = page.element_scroll(id);
+            page.scripts().set_element_scroll(id, next);
+            let delta = [0, 1].map(|axis| next[axis] - current[axis]);
+            layout.offset_scroll_contents(|node| (node == id).then_some(delta));
+            layout.update_sticky(viewport, tab.scroll);
+            page.prioritize_images(&network, Some(layout), viewport, tab.scroll);
+            page.scripts()
+                .sample_viewport_intersections(layout, viewport);
+            return Ok(packet(
+                json!({"pending":pending(page),"title":page.title(),"url":page.url(),
+                "height":layout.container.height.max(viewport.height)}),
+                Some(layout),
+            ));
+        }
         if op == "scroll" {
             let old_scroll = tab.scroll;
             tab.scroll = req["scroll"].as_f64().unwrap_or_default();
@@ -300,6 +350,10 @@ impl Session {
             }
         }
         match op {
+            "follow" => {
+                link =
+                    Some(browser::resource_address(page.url(), value).ok_or("無効なリンクです")?);
+            }
             "tap" => {
                 let x = req["x"].as_f64().unwrap_or_default();
                 let y = req["y"].as_f64().unwrap_or_default();
@@ -393,7 +447,34 @@ impl Session {
                         {
                             submission = page.form_submission(form, Some(target))?;
                         } else {
-                            link = page.link(id)
+                            link = page.link(id);
+                            // Only a real, uncancelled tap may offer app handoff.
+                            // Resume the normal Link navigation after the user's choice.
+                            if req["checkApps"] == true && !page.scripts().has_navigation() {
+                                let app_link = link
+                                    .as_ref()
+                                    .filter(|url| {
+                                        matches!(url.scheme(), "http" | "https")
+                                            && url[..url::Position::AfterQuery]
+                                                != page.url()[..url::Position::AfterQuery]
+                                    })
+                                    .map(|url| url.as_str())
+                                    .or_else(|| {
+                                        std::iter::once(id)
+                                            .chain(forms::ancestors(page.document(), id))
+                                            .map(|i| page.document().node(i))
+                                            .find(|node| forms::is_html(node, "a"))?
+                                            .attribute("href")
+                                            .map(str::trim)
+                                            .filter(|href| href.starts_with("intent://"))
+                                    });
+                                if let Some(href) = app_link {
+                                    return Ok(packet(
+                                        json!({"appLink":href,"pending":pending(page)}),
+                                        None,
+                                    ));
+                                }
+                            }
                         }
                     }
                 }

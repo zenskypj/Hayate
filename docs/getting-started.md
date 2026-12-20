@@ -12,11 +12,15 @@
 
 ## Try the Android debug build
 
-Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.3-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.3.txt), then open it to install. Avoid sensitive data in this debug build.
+Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.4-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.4.txt), then open it to install. Avoid sensitive data in this debug build.
 
 **Set as default**　Open ⋮ → 設定 (Settings) → 標準ブラウザに設定 (Set as default browser) and select Hayate. On Android 8–9, choose Hayate under Browser app in system settings.
 
-Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.3/android)
+**Choose where links open.** When Hayate finds a matching app, tap アプリで開く to launch it. Tap ウェブで開く or dismiss the prompt to continue in Hayate. If an app-only link has no web fallback, dismissing it keeps you on the current page.
+
+**Customize browsing.** In ⋮ → 設定, choose a search engine, select a light, dark or system theme, or hide the tab strip. Use ⋮ → テキスト表示 to adjust reading size.
+
+Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.4/android)
 
 ## Verify and start on Windows or Linux
 

@@ -17,7 +17,7 @@ mod media;
 pub(crate) mod nesting;
 pub use layers::LayerName;
 pub(crate) use layers::{layer_block, layer_statement};
-pub(crate) use media::{MediaQueries, image_source_size};
+pub(crate) use media::{MediaQueries, device_pixel_ratio, image_source_size};
 mod selectors;
 mod supports;
 pub(crate) use supports::{supports_property, supports_text};

@@ -107,4 +107,24 @@ class BrowserPolicyTest {
         assertEquals(1080, horizontalRange(1080, 980f, portrait * 2f))
         assertEquals(2160, horizontalRange(2160, 980f, landscape * 2f))
     }
+
+    @Test fun appFallbackOnlyAcceptsWebLinks() {
+        for (url in listOf("https://github.com/a/b?x=1#c", "http://localhost:8000/page"))
+            assertEquals(url, safeWebLink(url))
+        for (url in listOf(null, "javascript:alert(1)", "content://file", "file:///etc", "intent://evil",
+            "https://github.com@evil.test/", "https://a.b:99999/", "//test", "https://a.b/\n"))
+            assertNull(safeWebLink(url))
+    }
+
+    @Test fun panelDragMatchesBoundsAndDirection() {
+        val panel = ScrollPanel(10f, 20f, 80f, 60f, true, false)
+        assertTrue(panel.accepts(10f, 24f, -40f, 1f))
+        assertFalse(panel.accepts(80f, 24f, -40f, 1f))
+        assertFalse(panel.accepts(16f, 24f, -4f, 17f))
+    }
+
+    @Test fun searchMatchesAcrossTitleAndUrl() {
+        assertTrue(matchesPage("東京", "https://ja.wikipedia.org/", "Wiki 東京"))
+        assertFalse(matchesPage("東京", "https://ja.wikipedia.org/", "Wiki 大阪"))
+    }
 }

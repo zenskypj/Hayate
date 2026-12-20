@@ -88,3 +88,21 @@ internal fun pageScale(viewWidth: Int, layoutWidth: Float, density: Float): Floa
 
 internal fun horizontalRange(viewWidth: Int, contentWidth: Float, scale: Float): Int =
     kotlin.math.round(contentWidth * scale - viewWidth).toInt().coerceAtLeast(0)
+
+
+internal data class ScrollPanel(val left: Float, val top: Float, val right: Float, val bottom: Float,
+                                val horizontal: Boolean, val vertical: Boolean) {
+    fun accepts(x: Float, y: Float, dx: Float, dy: Float): Boolean =
+        x >= left && x < right && y >= top && y < bottom &&
+            (if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) horizontal else vertical)
+}
+
+internal fun matchesPage(title: String, url: String, filter: String): Boolean =
+    filter.trim().split(' ').all { title.contains(it, true) || url.contains(it, true) }
+
+internal fun safeWebLink(raw: String?): String? {
+    if (raw.isNullOrBlank() || raw.any { it.isISOControl() || it == '\\' }) return null
+    val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+    return raw.takeIf { uri.scheme?.lowercase(Locale.ROOT) in setOf("https", "http") &&
+        !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.port in -1..65535 }
+}

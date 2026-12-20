@@ -32,6 +32,7 @@ internal class Tab(val id: Long) {
     var pendingScroll: Float? = null
     var zoom by mutableFloatStateOf(1f)
     var desktop by mutableStateOf(false)
+    var source by mutableStateOf<String?>(null)
     var reader by mutableStateOf(false)
     var width = 0
     var height = 0
@@ -63,6 +64,28 @@ internal class BrowserState(private val context: Context) {
         private set
     var textSize by mutableIntStateOf(prefs.getInt("textSize", 18))
         private set
+    var theme by mutableIntStateOf(prefs.getInt("theme", 1))
+        private set
+    var provider by mutableStateOf(prefs.getString("provider", "duckduckgo") ?: "duckduckgo")
+        private set
+    var showStrip by mutableStateOf(prefs.getBoolean("showStrip", true))
+        private set
+
+    fun chooseTheme(value: Int) {
+        theme = value
+        prefs.edit().putInt("theme", value).apply()
+    }
+
+    fun chooseProvider(value: String) {
+        provider = value
+        prefs.edit().putString("provider", value).apply()
+    }
+
+    fun toggleStrip(value: Boolean) {
+        showStrip = value
+        prefs.edit().putBoolean("showStrip", value).apply()
+    }
+
     val history = read("history")
     val bookmarks = read("bookmarks")
     fun start(initialUrl: String?) {
@@ -255,6 +278,52 @@ internal class BrowserState(private val context: Context) {
         if (url != null) load(url)
     }
 
+    fun background(url: String) {
+        tabs.add(Tab(nextId.incrementAndGet()).apply { this.url = url })
+        toast("バックグラウンドに追加しました")
+    }
+
+    var appPrompt by mutableStateOf<AppChoice?>(null)
+        private set
+
+    fun resolveApp(choice: AppChoice, launch: Boolean) {
+        if (appPrompt !== choice) return
+        appPrompt = null
+        if (current != choice.tab || current.url != choice.from || disposed) return
+        if (launch && runCatching { context.startActivity(choice.intent) }.isSuccess) return
+        if (choice.fallback != null) send(current, request("follow", choice.fallback))
+        else if (launch) toast("アプリを開けませんでした")
+    }
+
+    private fun offerApp(tab: Tab, link: String) {
+        val (target, fallback) = appTarget(link)
+        val choice = if (tab == current && target != null)
+            runCatching { context.appChoice(tab, target, fallback) }.getOrNull() else null
+        if (choice != null) appPrompt = choice
+        else if (fallback != null) send(tab, request("follow", fallback))
+        else toast("対応するアプリやウェブリンクがありません")
+    }
+
+    fun saveSource() {
+        if (!current.loading) send(current, request("saveSource"))
+    }
+
+    fun source() {
+        val tab = current
+        val url = tab.url
+        NativeEngine.request(tab.id, request("source")) { meta, _ ->
+            if (!disposed && current == tab && tab.url == url && !tab.loading) {
+                val source = meta.opt("source") as? String
+                if (source == null) toast("ソースを取得できません")
+                else {
+                    tab.finding = false
+                    tab.reader = false
+                    tab.source = source
+                }
+            }
+        }
+    }
+
     fun select(id: Long) { current = tabs.first { it.id == id } }
 
     fun close(id: Long) {
@@ -272,6 +341,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     private fun stop(tab: Tab) {
+        if (appPrompt?.tab == tab) appPrompt = null
         tab.media?.delete()
         tab.media = null
         tab.revision++
@@ -302,6 +372,7 @@ internal class BrowserState(private val context: Context) {
         tab.matches = emptyList()
         tab.frame = null
         tab.reader = false
+        tab.source = null
         tab.field = null
         tab.error = ""
         if (tab.url.isEmpty()) NativeEngine.request(tab.id, request("close"))
@@ -318,7 +389,8 @@ internal class BrowserState(private val context: Context) {
 
     fun reload() { if (current.loading) stop(current) else load(current.url, false) }
     fun goBack() {
-        if (current.finding) current.finding = false
+        if (current.source != null) current.source = null
+        else if (current.finding) current.finding = false
         else if (current.reader) current.reader = false
         else if (current.back.isNotEmpty()) {
             current.forward.add(current.url to (current.scroll / current.zoom).toInt())
@@ -341,7 +413,7 @@ internal class BrowserState(private val context: Context) {
         load("", false)
     }
     fun tap(x: Float, y: Float, scroll: Float) {
-        if (!current.loading) send(current, request("tap").put("x", x).put("y", y).put("scroll", scroll))
+        if (!current.loading) send(current, request("tap").put("checkApps", true).put("x", x).put("y", y).put("scroll", scroll))
     }
 
     fun choose(indices: List<Int>) {
@@ -415,18 +487,23 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun tick(tab: Tab) {
-        if (!disposed && tab == current && tab.pending && !tab.rendering && !tab.loading && tab.field == null && tab.media == null)
+        if (!disposed && appPrompt == null && tab == current && tab.pending && !tab.rendering && !tab.loading && tab.field == null && tab.media == null)
             send(tab, request("tick"))
     }
 
-    private fun send(tab: Tab, body: JSONObject, upload: File? = null) {
+    fun pan(x: Float, y: Float, dx: Float, dy: Float, bubble: () -> Unit) {
+        send(current, request("pan").put("x", x).put("y", y).put("dx", dx).put("dy", dy), bubble = bubble)
+    }
+
+    private fun send(tab: Tab, body: JSONObject, upload: File? = null, bubble: (() -> Unit)? = null) {
         val ticket = ++tab.revision
         tab.rendering = true
         val op = body.getString("op")
-        tab.loading = op !in setOf("tick", "resize", "scroll")
+        tab.loading = op !in setOf("tick", "resize", "scroll", "pan")
         tab.pending = false
         val width = tab.width
         val height = tab.height
+        body.put("provider", provider)
         body.put("density", context.resources.displayMetrics.density.toDouble())
         body.put("w", width).put("h", height).put("desktop", tab.desktop)
         NativeEngine.request(tab.id, body) { meta, frame ->
@@ -451,6 +528,11 @@ internal class BrowserState(private val context: Context) {
                 return@request
             }
             tab.pending = meta.optBoolean("pending")
+            if (meta.has("appLink")) {
+                offerApp(tab, meta.getString("appLink"))
+                return@request
+            }
+            if (meta.optBoolean("bubble")) bubble?.invoke()
             if (frame != null) {
                 val url = meta.getString("url")
                 val changed = url != tab.url

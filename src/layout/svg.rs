@@ -235,7 +235,7 @@ impl Images {
         document: &Document,
         node: NodeId,
         space: Space,
-        Color(r, g, b, _): Color,
+        style: &crate::css::ComputedStyle,
         resources: &Resources,
     ) -> Option<Arc<RasterImage>> {
         let isolated = resources.isolate_images;
@@ -253,10 +253,24 @@ impl Images {
         if width > 8192 || height > 8192 || pixels == 0 {
             return None;
         }
+        let Color(r, g, b, _) = style.color;
         let color = format!("#{r:02x}{g:02x}{b:02x}");
         let mut source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}""#,
         );
+        // External document rules are absent from the standalone SVG.
+        // Reintroduce inherited solid paints without duplicating XML attributes.
+        for (name, paint) in [("fill", style.svg_fill), ("stroke", style.svg_stroke)] {
+            if let Some(Color(r, g, b, a)) = paint
+                && document.node(node).attribute(name).is_none()
+            {
+                if a == 0 {
+                    write!(source, " {name}=\"none\"").ok()?;
+                } else {
+                    write!(source, " {name}=\"#{r:02x}{g:02x}{b:02x}{a:02x}\"").ok()?;
+                }
+            }
+        }
         let references = References::Inline(&resources.svg_uses);
         serialize(document, node, &mut source, Some(&color), 0, references)?;
         // A sprite can be declared in a separate, hidden SVG on this page.
@@ -293,7 +307,7 @@ impl Images {
             RasterImage::decode(source.as_bytes())
         }
         .filter(|bitmap| {
-            let size = u64::from(bitmap.width) * u64::from(bitmap.height);
+            let size = u64::from(bitmap.pixel_width) * u64::from(bitmap.pixel_height);
             if self.pixels + size > 8_000_000 {
                 return false;
             }
@@ -444,6 +458,31 @@ fn escape(value: &str, out: &mut String) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use crate::{css::Viewport, layout::FragmentKind, raster::RasterMeasurer};
+
+    #[test]
+    fn stylesheet_paints_icons_and_preserves_path_overrides() {
+        let doc = crate::html::parse(
+            r##"<style>.icon { color:#147850; fill:currentColor; stroke:none }</style>
+            <svg class="icon" width="20" height="10"><path d="M0 0H10V10H0Z"/><path fill="#ee0000" d="M10 0H20V10H10Z"/></svg>"##,
+        );
+        let layout = crate::layout::layout(
+            &doc,
+            Viewport::default(),
+            &mut RasterMeasurer::new().unwrap(),
+        );
+        let image = layout
+            .fragments()
+            .find_map(|(_, f)| {
+                if let FragmentKind::Image(p) = &f.kind {
+                    Some(&p.image)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(&image.pixels[..4], &0xff147850_u32.to_ne_bytes());
+        assert_eq!(&image.pixels[60..64], &0xffee0000_u32.to_ne_bytes());
+    }
 
     #[test]
     fn inline_svg_resolves_shared_symbols() {

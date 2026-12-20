@@ -1601,7 +1601,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .svg
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            image = cache.render(self.document, id, contents, style.color, self.resources);
+            image = cache.render(self.document, id, contents, &style, self.resources);
         }
         if controls && image.is_none() {
             let mut blank = crate::resources::RasterImage::transparent(1, 1).unwrap();

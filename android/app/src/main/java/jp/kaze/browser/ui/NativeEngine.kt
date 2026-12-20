@@ -75,7 +75,15 @@ internal object NativeEngine {
                 val meta = JSONObject(data.string())
                 val frame = if (data.hasRemaining()) Frame(
                     data, meta.getDouble("height").toFloat(), meta.getDouble("width").toFloat(),
-                    meta.getDouble("contentWidth").toFloat()
+                    meta.getDouble("contentWidth").toFloat(),
+                    meta.getJSONArray("panels").let { panels ->
+                        List(panels.length()) { i ->
+                            val row = panels.getJSONArray(i)
+                            ScrollPanel(row.getDouble(0).toFloat(), row.getDouble(1).toFloat(),
+                                row.getDouble(2).toFloat(), row.getDouble(3).toFloat(),
+                                row.getBoolean(4), row.getBoolean(5))
+                        }
+                    }
                 ) else null
                 main.post { callback(meta, frame) }
             } catch (e: Exception) {
@@ -113,7 +121,8 @@ private fun ByteBuffer.rect() = RectF(float, float, float, float)
 // Record once on the engine worker. Scrolling replays the immutable picture
 // without parsing HTML, crossing JNI or rebuilding bitmaps on the UI thread.
 internal class Frame(
-    data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float
+    data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float,
+    val panels: List<ScrollPanel>
 ) {
     val picture = Picture()
     val text = StringBuilder()
@@ -124,6 +133,7 @@ internal class Frame(
         return bounds.getOrNull(if (index >= 0) index else -index - 2)
     }
     init {
+        val bitmaps = ArrayList<Bitmap>()
         val canvas = picture.beginRecording(ceil(contentWidth).toInt().coerceIn(1, 16384), ceil(height).toInt().coerceIn(1, 2_000_000))
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG)
         val matrix = Matrix()
@@ -148,7 +158,8 @@ internal class Frame(
                     val radius = data.float
                     val background = data.int
                     val clip = data.int != 0
-                    if (opacity < 1f) {
+                    val masked = data.int != 0
+                    if (masked || opacity < 1f) {
                         canvas.saveLayerAlpha(box, (255 * opacity).toInt())
                     } else canvas.save()
                     paint.color = background
@@ -230,8 +241,13 @@ internal class Frame(
                     val rect = data.rect()
                     val clip = data.rect()
                     val repeat = data.int
-                    val bitmap = createBitmap(data.int, data.int, Bitmap.Config.ARGB_8888)
-                    bitmap.copyPixelsFromBuffer(data)
+                    val index = data.int
+                    val bitmap = if (index == bitmaps.size) {
+                        createBitmap(data.int, data.int, Bitmap.Config.ARGB_8888).also {
+                            it.copyPixelsFromBuffer(data)
+                            bitmaps.add(it)
+                        }
+                    } else bitmaps[index]
                     paint.alpha = 255
                     canvas.withSave {
                         canvas.clipRect(clip)
@@ -251,6 +267,11 @@ internal class Frame(
                         }
                     }
                 }
+                6 -> {
+                    val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+                    canvas.saveLayer(data.rect(), mask)
+                }
+                7 -> canvas.restore()
                 5 -> {
                     val area = data.rect()
                     val radius = min(30f, min(area.width(), area.height()) * 0.4f)

@@ -2902,25 +2902,10 @@ impl Session {
             return;
         }
         if let (Some(page), Some(layout)) = (&self.page, &self.layout)
-            && let Some(hit) = layout
-                .node_at(x, y)
-                .or_else(|| layout.scrollbar_at(x, y).map(|hit| hit.node))
+            && let Some((id, next)) = page.scroll_target(layout, &self.scroll_regions, x, y, delta)
+            && self.scroll_region_to(id, next, (x, y), false)
         {
-            let doc = page.document();
-            let update = std::iter::once(hit)
-                .chain(forms::ancestors(doc, hit))
-                .find_map(|id| {
-                    let maximum = *self.scroll_regions.get(&id)?;
-                    let current = page.element_scroll(id);
-                    let next =
-                        [0, 1].map(|axis| (current[axis] + delta[axis]).clamp(0.0, maximum[axis]));
-                    (next != current).then_some((id, next))
-                });
-            if let Some((id, next)) = update
-                && self.scroll_region_to(id, next, (x, y), false)
-            {
-                return;
-            }
+            return;
         }
         self.scroll_delta = delta[1];
         self.emit(None, None, false);

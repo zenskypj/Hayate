@@ -1,7 +1,7 @@
 package jp.kaze.browser.ui
 
 import android.content.Context
-import android.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import android.text.InputType
 import android.view.View
 import android.view.ViewStructure
@@ -83,9 +83,10 @@ internal fun PageForms(tab: Tab, state: BrowserState) {
                 text = {
                     Column {
                         Text(origin ?: tab.url.substringBefore('?').take(120), style = MaterialTheme.typography.bodySmall)
+                        val ink = MaterialTheme.colorScheme.onSurface.toArgb()
                         AndroidView(factory = { context ->
                             WebInput(context, origin, field).also { input = it }
-                        }, modifier = Modifier.fillMaxWidth())
+                        }, update = { it.setTextColor(ink) }, modifier = Modifier.fillMaxWidth())
                     }
                 },
                 confirmButton = { TextButton(onClick = { accept(false) }) { Text("入力") } },
@@ -99,7 +100,6 @@ internal fun PageForms(tab: Tab, state: BrowserState) {
 private class WebInput(context: Context, private val origin: String?, field: JSONObject) : EditText(context) {
     init {
         isSaveEnabled = false
-        setTextColor(Color.WHITE)
         val password = field.optBoolean("password")
         val kind = field.optString("inputType")
         val autocomplete = field.optString("autocomplete").lowercase().substringAfterLast(' ')

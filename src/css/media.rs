@@ -99,6 +99,8 @@ enum Feature {
     Width,
     Height,
     Ratio,
+    Resolution,
+    PixelRatio,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,15 +221,18 @@ impl Condition {
 impl Feature {
     fn parse(name: &str) -> Option<Self> {
         match name {
-            "width" => Some(Self::Width),
-            "height" => Some(Self::Height),
-            "aspect-ratio" => Some(Self::Ratio),
+            "resolution" => Some(Self::Resolution),
+            "-webkit-device-pixel-ratio" => Some(Self::PixelRatio),
+            "width" | "device-width" => Some(Self::Width),
+            "height" | "device-height" => Some(Self::Height),
+            "aspect-ratio" | "device-aspect-ratio" => Some(Self::Ratio),
             _ => None,
         }
     }
 
     fn value(self, viewport: Viewport) -> f64 {
         match self {
+            Self::Resolution | Self::PixelRatio => device_pixel_ratio(),
             Self::Width => viewport.width,
             Self::Height => viewport.height,
             Self::Ratio => viewport.width / viewport.height,
@@ -281,6 +286,17 @@ impl Quantity {
                 super::computed::media_length(value, viewport).unwrap_or(f64::NAN)
             }
         }
+    }
+}
+
+pub(crate) fn device_pixel_ratio() -> f64 {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::density()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        1.0
     }
 }
 
@@ -469,7 +485,11 @@ fn parse_feature(parts: &[&Component]) -> Option<Query> {
                     text: format!("{name}: {word}"),
                 });
             }
-            let (feature, comparison) = if let Some(base) = name.strip_prefix("min-") {
+            let (feature, comparison) = if name == "-webkit-min-device-pixel-ratio" {
+                (Feature::PixelRatio, Comparison::AtLeast)
+            } else if name == "-webkit-max-device-pixel-ratio" {
+                (Feature::PixelRatio, Comparison::AtMost)
+            } else if let Some(base) = name.strip_prefix("min-") {
                 (Feature::parse(base)?, Comparison::AtLeast)
             } else if let Some(base) = name.strip_prefix("max-") {
                 (Feature::parse(base)?, Comparison::AtMost)
@@ -535,6 +555,27 @@ fn parse_range(parts: &[&Component]) -> Option<Query> {
 
 fn quantity(parts: &[&Component], feature: Feature) -> Option<(Quantity, String, usize)> {
     let number = |number: f64| number.is_finite().then_some(number);
+    if matches!(feature, Feature::Resolution) {
+        let Component::Token(Token::Dimension(value, unit)) = *parts.first()? else {
+            return None;
+        };
+        let value = number(value.value)?;
+        let unit = unit.to_ascii_lowercase();
+        let ratio = match unit.as_str() {
+            "dppx" | "x" => value,
+            "dpi" => value / 96.,
+            "dpcm" => value * 2.54 / 96.,
+            _ => return None,
+        };
+        return Some((Quantity::Fixed(ratio), format!("{value}{unit}"), 1));
+    }
+    if matches!(feature, Feature::PixelRatio) {
+        let Component::Token(Token::Number(value)) = *parts.first()? else {
+            return None;
+        };
+        let value = number(value.value)?;
+        return Some((Quantity::Fixed(value), value.to_string(), 1));
+    }
     if matches!(feature, Feature::Ratio) {
         let Component::Token(Token::Number(a)) = *parts.first()? else {
             return None;
@@ -577,8 +618,8 @@ fn quantity(parts: &[&Component], feature: Feature) -> Option<(Quantity, String,
             let value = number(value.value)?;
             let unit = unit.to_ascii_lowercase();
             let quantity = match unit.as_str() {
-                "vw" => Quantity::Relative(value, Feature::Width),
-                "vh" => Quantity::Relative(value, Feature::Height),
+                "vw" | "svw" | "dvw" | "lvw" | "vi" => Quantity::Relative(value, Feature::Width),
+                "vh" | "svh" | "dvh" | "lvh" | "vb" => Quantity::Relative(value, Feature::Height),
                 unit => Quantity::Fixed(
                     value
                         * match unit {
@@ -603,6 +644,31 @@ fn quantity(parts: &[&Component], feature: Feature) -> Option<(Quantity, String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_and_legacy_device_queries() {
+        let vp = Viewport {
+            width: 360.,
+            height: 640.,
+        };
+        for q in [
+            "(resolution: 96dpi)",
+            "(0.5x < resolution <= 1dppx)",
+            "(min-resolution: 37dpcm)",
+            "(-webkit-max-device-pixel-ratio: 1)",
+            "(max-device-width: 360px) and (height: 100dvh)",
+        ] {
+            assert!(MediaQueries::parse(q).matches(vp), "{q}");
+        }
+        for q in [
+            "(resolution: 1px)",
+            "(resolution: 1)",
+            "(min-resolution: 2dppx)",
+            "(-webkit-min-device-pixel-ratio: 2)",
+        ] {
+            assert!(!MediaQueries::parse(q).matches(vp), "{q}");
+        }
+    }
 
     #[test]
     fn discrete_features_follow_preferences() {

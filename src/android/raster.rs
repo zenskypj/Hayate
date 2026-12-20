@@ -290,7 +290,10 @@ pub(crate) fn draw_canvas(
 
 // Little-endian records consumed by NativePage. Image pixels are premultiplied BGRA.
 #[derive(Default)]
-pub(crate) struct DisplayList(pub Vec<u8>);
+pub(crate) struct DisplayList(
+    pub Vec<u8>,
+    std::collections::HashMap<*const RasterImage, u32>,
+);
 impl DisplayList {
     pub fn int(&mut self, n: u32) {
         self.0.extend(n.to_le_bytes())
@@ -310,14 +313,30 @@ impl DisplayList {
         if r.width <= 0. || r.height <= 0. || clip.width <= 0. || clip.height <= 0. {
             return;
         }
-        let pixels = image.frame_pixels(Some(std::time::Instant::now()));
-        if self.0.len() + pixels.len() > 32 * 1024 * 1024 {
+        // Layout holds every image alive throughout this packet. Repeated
+        // logos, sprites and masks only need one bitmap in the Android Picture.
+        let key = std::ptr::from_ref(image);
+        let existing = self.1.get(&key).copied();
+        let bytes = if existing.is_some() {
+            0
+        } else {
+            image.pixel_width as usize * image.pixel_height as usize * 4
+        };
+        if self.0.len() + bytes + 52 > 32 * 1024 * 1024 {
             return;
         }
         self.int(4);
         self.rect(r);
         self.rect(clip);
         self.int(repeat);
+        if let Some(index) = existing {
+            self.int(index);
+            return;
+        }
+        let index = self.1.len() as u32;
+        self.1.insert(key, index);
+        self.int(index);
+        let pixels = image.frame_pixels(Some(std::time::Instant::now()));
         self.int(image.pixel_width);
         self.int(image.pixel_height);
         for p in pixels.chunks_exact(4) {
@@ -341,6 +360,12 @@ impl DisplayList {
                     {
                         continue;
                     }
+                    if b.mask_image
+                        .as_ref()
+                        .is_some_and(|mask| mask.bitmap.is_none())
+                    {
+                        continue;
+                    }
                     self.int(1);
                     let m = crate::layout::box_matrix(r, b);
                     for v in [m.a, m.b, m.c, m.d, m.e, m.f, r.x, r.y, b.opacity] {
@@ -355,6 +380,7 @@ impl DisplayList {
                     self.float(b.radius[0][0].resolve(r.width));
                     self.color(b.background);
                     self.int(b.clip as u32);
+                    self.int(b.mask_image.is_some() as u32);
                     for i in 0..4 {
                         self.float(b.border_width[i]);
                         self.color(b.border_color[i])
@@ -393,6 +419,23 @@ impl DisplayList {
                         }
                     }
                     self.fragments(&f.children, depth + 1);
+                    if let Some(mask) = &b.mask_image
+                        && let Some(image) = &mask.bitmap
+                    {
+                        let [x, y] = mask
+                            .style
+                            .repeat
+                            .map(|axis| u32::from(axis != crate::css::Repeat::NoRepeat));
+                        self.int(6);
+                        self.rect(local);
+                        self.image(
+                            mask.destination(local, (image.width as _, image.height as _)),
+                            image,
+                            local,
+                            x | y << 1,
+                        );
+                        self.int(7);
+                    }
                     self.int(2);
                 }
                 FragmentKind::Text(t) => {

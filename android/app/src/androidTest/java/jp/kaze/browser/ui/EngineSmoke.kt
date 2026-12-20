@@ -69,12 +69,17 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             <!doctype html><title>Next</title>
                             <style>body{margin:0}input{display:block;width:200px;height:60px}</style>
                             <form action="/result"><input name="q" value="Start"></form>"""
+                        else if (request.startsWith("GET /panel ")) """
+                            <!doctype html><style>body{margin:0}section{overflow:auto;height:80px}
+                            a{display:block;height:80px}svg{color:#008040;fill:currentColor}</style>
+                            <section><div style="height:80px"><svg width="60" height="60" viewBox="0 0 10 10">
+                            <path d="M0 0H10V10H0Z"/></svg></div><a href="/next">Next</a></section>"""
                         else if (request.startsWith("GET /wide ")) """
                             <!doctype html><style>body{margin:0}main{width:960px;height:720px}</style><main></main>"""
                         else if (request.startsWith("GET /phone ")) """
                             <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
                             <style>body{margin:0}div{height:80px;width:100%;background:red}
-                            @media (max-width:400px) and (pointer:coarse) and (hover:none){div{background:#00aa44}}
+                            @media (max-width:400px) and (pointer:coarse) and (hover:none) and (min-resolution: 288dpi){div{background:#00aa44}}
                             @media (pointer:fine){div{background:red}}</style><div></div>
                             <script>document.title = [innerWidth, devicePixelRatio, navigator.maxTouchPoints].join('-')</script>"""
                         else if (request.startsWith("GET /result?q=Android ")) "<title>Submitted</title>OK"
@@ -93,7 +98,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             fun send(op: String, value: String = url): Pair<JSONObject, Frame?> {
                 val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
                 val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
-                    .put("submit", op == "edit")
+                    .put("submit", op == "edit").put("dy", 80).put("checkApps", op == "tap")
                     .put("density", 3).put("w", 360).put("h", 640).put("x", 12).put("y", 40)
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
@@ -107,7 +112,9 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(bitmap.getPixel(100, 60) == 0xff00aa44.toInt()) { "CSS paint" }
             val context = send("context").first
             check(context.optString("link") == url + "next") { context }
-            val next = send("tap").first
+            val paused = send("tap").first
+            check(paused.optString("appLink") == url + "next") { paused }
+            val next = send("follow", paused.getString("appLink")).first
             check(next.optString("url") == url + "next") { next }
             val field = send("tap").first
             check(field.optString("field") == "Start") { field }
@@ -121,6 +128,17 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(mobile.layoutWidth == 360f)
             mobile.picture.draw(Canvas(bitmap))
             check(bitmap.getPixel(330, 40) == 0xff00aa44.toInt()) { "touch media queries" }
+            val panel = checkNotNull(send("load", url + "panel").second)
+            check(panel.panels.any { it.vertical })
+            panel.picture.draw(Canvas(bitmap))
+            check(bitmap.getPixel(20, 20) == 0xff008040.toInt()) { "SVG fill" }
+            check(send("source").first.optString("source").contains("<section>"))
+            check(send("pan").second != null)
+            check(send("context").first.optString("link") == url + "next")
+            check(send("pan").first.optBoolean("bubble"))
+            val (target, fallback) = appTarget("intent://example.org/path#Intent;scheme=https;package=org.example;S.browser_fallback_url=https%3A%2F%2Fexample.org%2Fweb;S.secret=x;end")
+            check(target?.dataString == "https://example.org/path" && target.extras == null && target.component == null)
+            check(fallback == "https://example.org/web")
             check(send("extensions").first.has("extensions"))
             check(send("load", "file:///invalid").first.has("error"))
             check(!send("clear").first.has("error"))
