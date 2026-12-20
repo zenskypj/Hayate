@@ -79,19 +79,26 @@ pub(super) fn results(response: &Response, settings: &Settings) -> String {
             );
         }
         if body.is_empty() {
-            body.push_str("<p>検索結果がありません。</p>");
+            body.push_str(crate::ui!(
+                "<p>検索結果がありません。</p>",
+                "<p>No results found.</p>"
+            ));
         }
     } else {
-        body.push_str(
+        body.push_str(crate::ui!(
             "<p>検索結果を取得できませんでした。接続を確認し、検索をやり直してください。</p>",
-        );
+            "<p>Could not load results. Check your connection and try again.</p>"
+        ));
     }
     let palette = super::internal::appearance_palette(settings);
     let font = settings.ui_font.css(false);
-    format!(
+    crate::ui_format!(
         r#"<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>HeSearch の検索結果</title>
     <style>html{{background:{background};color:{text};font:16px/1.6 {font}}}main{{max-width:800px;margin:auto;padding:24px}}article{{border-bottom:1px solid {border};padding:12px 0;overflow-wrap:anywhere}}h2{{margin:0;font-size:19px}}p{{margin:6px 0}}a{{color:{accent}}}</style>
     <main><h1>HeSearch の検索結果</h1>{body}</main></html>"#,
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>HeSearch results</title>
+    <style>html{{background:{background};color:{text};font:16px/1.6 {font}}}main{{max-width:800px;margin:auto;padding:24px}}article{{border-bottom:1px solid {border};padding:12px 0;overflow-wrap:anywhere}}h2{{margin:0;font-size:19px}}p{{margin:6px 0}}a{{color:{accent}}}</style>
+    <main><h1>HeSearch results</h1>{body}</main></html>"#,
         background = palette.background,
         text = palette.text,
         border = palette.border,

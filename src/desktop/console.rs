@@ -18,7 +18,11 @@ impl Lines {
     fn text(&self) -> String {
         let mut text = String::with_capacity(self.bytes);
         if self.dropped > 0 {
-            text.push_str(&format!("古いログ {} 行を省略しました。\n", self.dropped));
+            text.push_str(&crate::ui_format!(
+                "古いログ {} 行を省略しました。\n",
+                "Omitted {} older log lines.\n",
+                self.dropped
+            ));
         }
         for line in &self.entries {
             text.push_str(line);
@@ -92,7 +96,10 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(parent: *mut Widget, history: Arc<History>) -> Box<Self> {
         unsafe {
-            let shell = modal::Dialog::new(parent, c"開発者コンソール");
+            let shell = modal::Dialog::new(
+                parent,
+                crate::ui!(c"開発者コンソール", c"Developer console"),
+            );
             let dialog = shell.widget;
             gtk_window_set_modal(dialog, 0);
             gtk_window_set_default_size(
@@ -100,7 +107,10 @@ impl Panel {
                 crate::desktop::dpi::px(940),
                 crate::desktop::dpi::px(620),
             );
-            let warning = c"共有前に URL やサイトの出力に個人情報がないか確認してください。";
+            let warning = crate::ui!(
+                c"共有前に URL やサイトの出力に個人情報がないか確認してください。",
+                c"Check URLs and site output for private information before sharing."
+            );
             let note = gtk_label_new(warning.as_ptr());
             gtk_box_pack_start(shell.content, note, 0, 0, 4);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
@@ -109,10 +119,10 @@ impl Panel {
             gtk_text_view_set_monospace(view, 1);
             gtk_container_add(scroll, view);
             gtk_box_pack_start(shell.content, scroll, 1, 1, 0);
-            let pause = shell.button(c"一時停止", 3);
-            shell.button(c"すべてコピー", 1);
-            shell.button(c"クリア", 2);
-            shell.button(c"閉じる", -6);
+            let pause = shell.button(crate::ui!(c"一時停止", c"Pause"), 3);
+            shell.button(crate::ui!(c"すべてコピー", c"Copy all"), 1);
+            shell.button(crate::ui!(c"クリア", c"Clear"), 2);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
             let panel = Box::new(Self {
                 dialog,
                 view,
@@ -181,7 +191,12 @@ extern "C" fn response(dialog: *mut Widget, value: c_int, data: *mut c_void) {
                 panel.paused.set(paused);
                 set_action_label(
                     panel.pause,
-                    if paused { c"再開" } else { c"一時停止" }.as_ptr(),
+                    if paused {
+                        crate::ui!(c"再開", c"Resume")
+                    } else {
+                        crate::ui!(c"一時停止", c"Pause")
+                    }
+                    .as_ptr(),
                 );
             }
             2 => {

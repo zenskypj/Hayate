@@ -33,10 +33,19 @@ impl Widgets {
             let panel = gtk_box_new(BOX_VERTICAL, 6);
             gtk_container_add(popover, panel);
             let entry = gtk_entry_new();
-            entry_hint(entry, c"タブのタイトルやアドレスを検索");
+            entry_hint(
+                entry,
+                crate::ui!(
+                    c"タブのタイトルやアドレスを検索",
+                    c"Search tab titles or addresses"
+                ),
+            );
             gtk_entry_set_max_length(entry, 256);
             gtk_entry_set_width_chars(entry, 18);
-            atk_object_set_name(gtk_widget_get_accessible(entry), c"タブを検索".as_ptr());
+            atk_object_set_name(
+                gtk_widget_get_accessible(entry),
+                crate::ui!(c"タブを検索", c"Search tabs").as_ptr(),
+            );
             gtk_box_pack_start(panel, entry, 0, 0, 0);
             let list = gtk_list_box_new();
             let count = gtk_label_new(c"".as_ptr());
@@ -48,7 +57,9 @@ impl Widgets {
             gtk_container_add(scroll, list);
             gtk_list_box_set_adjustment(list, gtk_scrolled_window_get_vadjustment(scroll));
             gtk_box_pack_start(panel, scroll, 0, 0, 0);
-            let empty = gtk_label_new(c"一致するタブがありません。".as_ptr());
+            let empty = gtk_label_new(
+                crate::ui!(c"一致するタブがありません。", c"No matching tabs.").as_ptr(),
+            );
             gtk_box_pack_start(panel, empty, 0, 0, 4);
             let rows = (0..MAX_TABS)
                 .map(|_| {
@@ -171,7 +182,7 @@ impl Widgets {
         }
         let mut matches = tabs.iter().filter_map(|tab| {
             let title = if tab.address.is_empty() {
-                "新しいタブ"
+                crate::ui!("新しいタブ", "New tab")
             } else {
                 &tab.title
             };
@@ -186,7 +197,7 @@ impl Widgets {
             };
             let haystack = text.to_lowercase();
             let heading = if active == Some(tab.id) {
-                format!("現在のタブ · {title}")
+                crate::ui_format!("現在のタブ · {title}", "Current tab · {title}")
             } else {
                 title.to_owned()
             };
@@ -230,7 +241,11 @@ impl Widgets {
             gtk_widget_set_visible(self.scroll, (count > 0).into());
             gtk_label_set_text(
                 self.count,
-                ctext(&format!("タブ検索 · {count} 件")).as_ptr(),
+                ctext(&crate::ui_format!(
+                    "タブ検索 · {count} 件",
+                    "Tab search · {count}"
+                ))
+                .as_ptr(),
             );
             gtk_list_box_select_row(
                 self.list,

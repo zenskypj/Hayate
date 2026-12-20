@@ -33,10 +33,14 @@ impl Picker {
             gtk_stack_add_named(stack, layer, name.as_ptr());
             self::label(layer, title, c"ai-heading");
             let search = gtk_entry_new();
-            entry_hint(search, c"候補を検索");
+            entry_hint(search, crate::ui!(c"候補を検索", c"Search options"));
             gtk_entry_set_max_length(search, 128);
             gtk_box_pack_start(layer, search, 0, 0, 0);
-            let empty = self::label(layer, c"候補がありません", c"ai-subtitle");
+            let empty = self::label(
+                layer,
+                crate::ui!(c"候補がありません", c"No results"),
+                c"ai-subtitle",
+            );
             gtk_widget_set_no_show_all(empty, 1);
             let list = gtk_list_box_new();
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
@@ -69,7 +73,7 @@ impl Picker {
                 }
                 gtk_widget_destroy(row);
             }
-            gtk_label_set_text(self.label, c"未選択".as_ptr());
+            gtk_label_set_text(self.label, crate::ui!(c"未選択", c"Not selected").as_ptr());
             for (index, item) in items.into_iter().enumerate() {
                 let label = gtk_label_new(ctext(item).as_ptr());
                 gtk_label_set_xalign(label, 0.);
@@ -182,46 +186,91 @@ pub(super) struct Panels {
 impl Panels {
     pub fn new(stack: *mut Widget, back: *mut Widget) -> Self {
         unsafe {
-            let translation = page(stack, c"translate", c"翻訳");
-            let source = label(translation, c"このページを翻訳", c"ai-subtitle");
+            let translation = page(stack, c"translate", crate::ui!(c"翻訳", c"Translation"));
+            let source = label(
+                translation,
+                crate::ui!(c"このページを翻訳", c"Translate this page"),
+                c"ai-subtitle",
+            );
             let choices = card(translation);
-            label(choices, c"翻訳先", c"ai-caption");
-            let language = Picker::new(stack, c"languages", c"翻訳先");
-            language.fill(LANGUAGES.iter().copied(), 0);
+            label(
+                choices,
+                crate::ui!(c"翻訳先", c"Translate into"),
+                c"ai-caption",
+            );
+            let language = Picker::new(
+                stack,
+                c"languages",
+                crate::ui!(c"翻訳先", c"Translate into"),
+            );
+            language.fill(languages().iter().copied(), 0);
             gtk_box_pack_start(choices, language.root, 0, 0, 0);
-            label(choices, c"自由入力（優先）", c"ai-caption");
+            label(
+                choices,
+                crate::ui!(c"自由入力（優先）", c"Custom language (takes priority)"),
+                c"ai-caption",
+            );
             let custom = gtk_entry_new();
-            entry_hint(custom, c"例：イギリス英語");
+            entry_hint(
+                custom,
+                crate::ui!(c"例：イギリス英語", c"Example: British English"),
+            );
             gtk_entry_set_max_length(custom, 80);
             gtk_box_pack_start(choices, custom, 0, 0, 0);
-            let translate = action(translation, c"サイドバーで翻訳");
-            let inline = action(translation, c"ページ内で読む");
+            let translate = action(
+                translation,
+                crate::ui!(c"サイドバーで翻訳", c"Translate in sidebar"),
+            );
+            let inline = action(translation, crate::ui!(c"ページ内で読む", c"Read on page"));
             gtk_widget_set_no_show_all(inline, 1);
 
-            let local = page(stack, c"local-read", c"端末内で要約");
+            let local = page(
+                stack,
+                c"local-read",
+                crate::ui!(c"端末内で要約", c"Summarize on device"),
+            );
             let local_origin = label(local, c"", c"ai-caption");
-            label(local, c"表示中の本文を最大24,000文字読み、原文から要点を抜粋します。外部には送信しません。", c"ai-subtitle");
-            let local_read = action(local, c"今回のみ読み取る");
-            let consent = page(stack, c"share", c"本文の共有");
+            label(local, crate::ui!(c"表示中の本文を最大24,000文字読み、原文から要点を抜粋します。外部には送信しません。", c"Reads up to 24,000 characters and extracts key passages locally. Nothing is sent externally."), c"ai-subtitle");
+            let local_read = action(local, crate::ui!(c"今回のみ読み取る", c"Read once"));
+            let consent = page(
+                stack,
+                c"share",
+                crate::ui!(c"本文の共有", c"Share page text"),
+            );
             let details = card(consent);
             let origin = label(details, c"", c"ai-caption");
             label(
                 details,
-                c"選択中の AI に本文のみ送信（最大24,000文字）",
+                crate::ui!(
+                    c"選択中の AI に本文のみ送信（最大24,000文字）",
+                    c"Send only text to the selected AI (up to 24,000 characters)"
+                ),
                 c"ai-subtitle",
             );
-            let share = action(consent, c"今回のみ共有");
-            let share_session = action_button(c"このセッションでは許可");
+            let share = action(consent, crate::ui!(c"今回のみ共有", c"Share once"));
+            let share_session =
+                action_button(crate::ui!(c"このセッションでは許可", c"Allow this session"));
             gtk_box_pack_start(consent, share_session, 0, 0, 0);
             label(
                 consent,
-                c"このサイトのみ。新規会話・サイドバー終了で解除。",
+                crate::ui!(
+                    c"このサイトのみ。新規会話・サイドバー終了で解除。",
+                    c"This site only. Ends with a new chat or when the sidebar closes."
+                ),
                 c"ai-subtitle",
             );
-            let permissions = page(stack, c"access", c"操作と権限");
-            label(permissions, c"このウィンドウのタスク用", c"ai-subtitle");
+            let permissions = page(
+                stack,
+                c"access",
+                crate::ui!(c"操作と権限", c"Actions and permissions"),
+            );
+            label(
+                permissions,
+                crate::ui!(c"このウィンドウのタスク用", c"For tasks in this window"),
+                c"ai-subtitle",
+            );
             let options = card(permissions);
-            let checks = PERMISSIONS.map(|(title, description)| {
+            let checks = permission_rows().map(|(title, description)| {
                 let check = check_button(title);
                 gtk_box_pack_start(options, check, 0, 0, 0);
                 let hint = label(options, description, c"hayate-agent-hint");
@@ -230,17 +279,27 @@ impl Panels {
             });
             let row = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_box_pack_start(permissions, row, 0, 0, 0);
-            let all = action_button(c"すべて許可…");
-            let clear = action_button(c"全解除");
+            let all = action_button(crate::ui!(c"すべて許可…", c"Allow all…"));
+            let clear = action_button(crate::ui!(c"全解除", c"Clear all"));
             for button in [all, clear] {
                 gtk_box_pack_start(row, button, 1, 1, 0);
             }
-            let apply = action(permissions, c"適用する");
-            let revoke = action_button(c"セッションの許可を解除");
+            let apply = action(permissions, crate::ui!(c"適用する", c"Apply"));
+            let revoke = action_button(crate::ui!(
+                c"セッションの許可を解除",
+                c"Revoke session access"
+            ));
             gtk_box_pack_start(permissions, revoke, 0, 0, 0);
-            let warning = page(stack, c"warning", c"すべて許可する？");
-            label(card(warning), WARNING, c"ai-subtitle");
-            let grant = action(warning, c"すべての権限を許可");
+            let warning = page(
+                stack,
+                c"warning",
+                crate::ui!(c"すべて許可する？", c"Allow everything?"),
+            );
+            label(card(warning), warning_text(), c"ai-subtitle");
+            let grant = action(
+                warning,
+                crate::ui!(c"すべての権限を許可", c"Allow all permissions"),
+            );
             style_class(grant, c"ai-danger");
             Self {
                 stack,
@@ -428,72 +487,159 @@ pub(super) extern "C" fn choose(list: *mut Widget, row: *mut Widget, data: *mut 
         0
     });
 }
-const WARNING:&CStr=c"AI と共有する情報\n・ページの本文や画像、タブのタイトルと URL\n・閲覧履歴、ブックマーク、ダウンロード名と日時\n・ブラウザ設定（保存前に毎回確認）\n\nタブの開閉・グループ変更は確認なし。\nタブを閉じると未保存の入力を失う場合があります。\n\nこのウィンドウでは接続先の変更後も許可が継続。\n送信済みの情報は取り消せません。";
-const PERMISSIONS: [(&CStr, &CStr); 6] = [
-    (
-        c"タブ・ページ操作",
-        c"タブの開閉・整理は確認なし。ページ操作には本文共有が必要。",
-    ),
-    (c"ページ内容", c"本文・画像・タブ名・URL"),
-    (c"閲覧履歴", c"検索可。削除は毎回確認。"),
-    (c"ブックマーク", c"検索可。追加・編集・削除は毎回確認。"),
-    (c"ダウンロード履歴", c"完了したファイル名・日時のみ"),
-    (c"ブラウザ設定", c"外観・タブ・検索など。変更は毎回確認。"),
-];
-pub(super) const LANGUAGES: &[&str] = &[
-    "日本語",
-    "英語",
-    "中国語（簡体字）",
-    "中国語（繁体字）",
-    "韓国語",
-    "フランス語",
-    "ドイツ語",
-    "スペイン語",
-    "イタリア語",
-    "ポルトガル語",
-    "ポルトガル語（ブラジル）",
-    "ロシア語",
-    "アラビア語",
-    "ヒンディー語",
-    "ベンガル語",
-    "インドネシア語",
-    "ベトナム語",
-    "タイ語",
-    "マレー語",
-    "フィリピノ語",
-    "トルコ語",
-    "オランダ語",
-    "スウェーデン語",
-    "ノルウェー語",
-    "デンマーク語",
-    "フィンランド語",
-    "アイスランド語",
-    "ポーランド語",
-    "ウクライナ語",
-    "チェコ語",
-    "スロバキア語",
-    "ハンガリー語",
-    "ルーマニア語",
-    "ギリシャ語",
-    "ブルガリア語",
-    "クロアチア語",
-    "セルビア語",
-    "リトアニア語",
-    "ラトビア語",
-    "エストニア語",
-    "スロベニア語",
-    "カタルーニャ語",
-    "ヘブライ語",
-    "ペルシャ語",
-    "ウルドゥー語",
-    "スワヒリ語",
-    "タミル語",
-    "テルグ語",
-    "ネパール語",
-    "モンゴル語",
-    "ミャンマー語",
-    "クメール語",
-    "ラオ語",
-    "広東語",
-    "やさしい日本語",
-];
+fn warning_text() -> &'static CStr {
+    crate::ui!(c"AI と共有する情報\n・ページの本文や画像、タブのタイトルと URL\n・閲覧履歴、ブックマーク、ダウンロード名と日時\n・ブラウザ設定（保存前に毎回確認）\n\nタブの開閉・グループ変更は確認なし。\nタブを閉じると未保存の入力を失う場合があります。\n\nこのウィンドウでは接続先の変更後も許可が継続。\n送信済みの情報は取り消せません。", c"Information shared with AI\n• Page text and images, tab titles and URLs\n• History, bookmarks, download names and times\n• Browser settings (asks before each save)\n\nTabs can open, close and change groups without confirmation.\nClosing a tab may discard unsaved input.\n\nAccess persists in this window even if the provider changes.\nYou cannot recall information already sent.")
+}
+fn permission_rows() -> [(&'static CStr, &'static CStr); 6] {
+    crate::ui!(
+        [
+            (
+                c"タブ・ページ操作",
+                c"タブの開閉・整理は確認なし。ページ操作には本文共有が必要。",
+            ),
+            (c"ページ内容", c"本文・画像・タブ名・URL"),
+            (c"閲覧履歴", c"検索可。削除は毎回確認。"),
+            (c"ブックマーク", c"検索可。追加・編集・削除は毎回確認。"),
+            (c"ダウンロード履歴", c"完了したファイル名・日時のみ"),
+            (c"ブラウザ設定", c"外観・タブ・検索など。変更は毎回確認。"),
+        ],
+        [
+            (
+                c"Tab and page actions",
+                c"Tab changes need no confirmation. Page actions require text sharing.",
+            ),
+            (c"Page content", c"Text, images, tab titles and URLs"),
+            (
+                c"Browsing history",
+                c"Search allowed. Always ask before deleting."
+            ),
+            (
+                c"Bookmarks",
+                c"Search allowed. Always ask before edits, additions or removal."
+            ),
+            (c"Download history", c"Completed file names and times only"),
+            (
+                c"Browser settings",
+                c"Appearance, tabs and search. Always ask before changes."
+            ),
+        ]
+    )
+}
+pub(super) fn languages() -> &'static [&'static str] {
+    crate::ui!(
+        &[
+            "日本語",
+            "英語",
+            "中国語（簡体字）",
+            "中国語（繁体字）",
+            "韓国語",
+            "フランス語",
+            "ドイツ語",
+            "スペイン語",
+            "イタリア語",
+            "ポルトガル語",
+            "ポルトガル語（ブラジル）",
+            "ロシア語",
+            "アラビア語",
+            "ヒンディー語",
+            "ベンガル語",
+            "インドネシア語",
+            "ベトナム語",
+            "タイ語",
+            "マレー語",
+            "フィリピノ語",
+            "トルコ語",
+            "オランダ語",
+            "スウェーデン語",
+            "ノルウェー語",
+            "デンマーク語",
+            "フィンランド語",
+            "アイスランド語",
+            "ポーランド語",
+            "ウクライナ語",
+            "チェコ語",
+            "スロバキア語",
+            "ハンガリー語",
+            "ルーマニア語",
+            "ギリシャ語",
+            "ブルガリア語",
+            "クロアチア語",
+            "セルビア語",
+            "リトアニア語",
+            "ラトビア語",
+            "エストニア語",
+            "スロベニア語",
+            "カタルーニャ語",
+            "ヘブライ語",
+            "ペルシャ語",
+            "ウルドゥー語",
+            "スワヒリ語",
+            "タミル語",
+            "テルグ語",
+            "ネパール語",
+            "モンゴル語",
+            "ミャンマー語",
+            "クメール語",
+            "ラオ語",
+            "広東語",
+            "やさしい日本語",
+        ],
+        &[
+            "Japanese",
+            "English",
+            "Chinese (Simplified)",
+            "Chinese (Traditional)",
+            "Korean",
+            "French",
+            "German",
+            "Spanish",
+            "Italian",
+            "Portuguese",
+            "Portuguese (Brazil)",
+            "Russian",
+            "Arabic",
+            "Hindi",
+            "Bengali",
+            "Indonesian",
+            "Vietnamese",
+            "Thai",
+            "Malay",
+            "Filipino",
+            "Turkish",
+            "Dutch",
+            "Swedish",
+            "Norwegian",
+            "Danish",
+            "Finnish",
+            "Icelandic",
+            "Polish",
+            "Ukrainian",
+            "Czech",
+            "Slovak",
+            "Hungarian",
+            "Romanian",
+            "Greek",
+            "Bulgarian",
+            "Croatian",
+            "Serbian",
+            "Lithuanian",
+            "Latvian",
+            "Estonian",
+            "Slovenian",
+            "Catalan",
+            "Hebrew",
+            "Persian",
+            "Urdu",
+            "Swahili",
+            "Tamil",
+            "Telugu",
+            "Nepali",
+            "Mongolian",
+            "Burmese",
+            "Khmer",
+            "Lao",
+            "Cantonese",
+            "Easy Japanese",
+        ]
+    )
+}

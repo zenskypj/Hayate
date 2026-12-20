@@ -31,6 +31,21 @@ pub(super) struct Widgets {
 }
 
 impl Widgets {
+    pub(super) fn relabel(&self) {
+        let Some(strip) = &self.mounted else {
+            return;
+        };
+        unsafe {
+            crate::desktop::icon::relabel(strip.add_button, crate::desktop::icon::tip_add());
+            crate::desktop::icon::relabel(strip.search_button, crate::desktop::icon::tip_search());
+            crate::desktop::icon::relabel(
+                strip.workspace_button,
+                crate::desktop::icon::tip_workspaces(),
+            );
+            crate::desktop::icon::relabel(strip.split_button, crate::desktop::icon::tip_split());
+        }
+    }
+
     pub(super) unsafe fn new(titlebar: *mut Widget, content: *mut Widget) -> Self {
         unsafe {
             let title_slot = gtk_box_new(BOX_HORIZONTAL, 0);
@@ -81,8 +96,8 @@ impl Widgets {
             let resize_edge = resize_handle();
             gtk_box_pack_start(content, resize_edge, 0, 0, 0);
             let strip = gtk_box_new(BOX_HORIZONTAL, 0);
-            let add_button = Icon::Add.button(c"新しいタブ (Ctrl+T)");
-            let search_button = Icon::Search.button(c"タブを検索 (Ctrl+Shift+A)");
+            let add_button = Icon::Add.button(crate::desktop::icon::tip_add());
+            let search_button = Icon::Search.button(crate::desktop::icon::tip_search());
             gtk_widget_set_name(bar, c"hayate-tabs".as_ptr());
             gtk_widget_set_name(scroll, c"hayate-tab-strip".as_ptr());
             gtk_widget_set_name(add_button, c"hayate-new-tab".as_ptr());
@@ -114,8 +129,8 @@ impl Widgets {
                 super::search_tabs as *const c_void,
                 data,
             );
-            let workspace_button = Icon::Workspaces.button(c"ワークスペースを切り替え");
-            let split_button = Icon::Split.button(c"分割表示するタブを選択");
+            let workspace_button = Icon::Workspaces.button(crate::desktop::icon::tip_workspaces());
+            let split_button = Icon::Split.button(crate::desktop::icon::tip_split());
             for button in [workspace_button, split_button] {
                 style_class(button, c"hayate-tool-button");
                 gtk_box_pack_start(tools, button, 0, 0, 0);
@@ -317,7 +332,10 @@ pub(super) unsafe fn resize_handle() -> *mut Widget {
         style_class(handle, c"hayate-tab-resize");
         gtk_widget_set_no_show_all(handle, 1);
         gtk_widget_set_size_request(handle, super::dpi::px(7), -1);
-        gtk_widget_set_tooltip_text(handle, c"ドラッグしてタブの幅を変更".as_ptr());
+        gtk_widget_set_tooltip_text(
+            handle,
+            crate::ui!(c"ドラッグしてタブの幅を変更", c"Drag to resize tabs").as_ptr(),
+        );
         handle
     }
 }

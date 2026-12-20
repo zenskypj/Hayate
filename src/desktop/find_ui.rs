@@ -18,13 +18,17 @@ impl Widgets {
             let bar = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_widget_set_name(bar, c"hayate-find".as_ptr());
             let entry = gtk_entry_new();
-            entry_hint(entry, c"ページ内を検索");
+            entry_hint(entry, crate::ui!(c"ページ内を検索", c"Find on page"));
             gtk_entry_set_max_length(entry, 160);
             let count = gtk_label_new(c"".as_ptr());
             gtk_widget_set_size_request(count, crate::desktop::dpi::px(86), -1);
-            let previous = Icon::Previous.button(c"前の一致 (Shift+F3)");
-            let next = Icon::Next.button(c"次の一致 (F3)");
-            let close = Icon::Close.button(c"検索を閉じる (Esc)");
+            let previous = Icon::Previous.button(crate::ui!(
+                c"前の一致 (Shift+F3)",
+                c"Previous match (Shift+F3)"
+            ));
+            let next = Icon::Next.button(crate::ui!(c"次の一致 (F3)", c"Next match (F3)"));
+            let close =
+                Icon::Close.button(crate::ui!(c"検索を閉じる (Esc)", c"Close search (Esc)"));
             gtk_box_pack_start(bar, entry, 1, 1, 0);
             gtk_box_pack_start(bar, count, 0, 0, 0);
             for control in [previous, next, close] {
@@ -69,7 +73,7 @@ impl Widgets {
         self.shown = shown;
         let text = shown.map_or_else(String::new, |(selected, total, limited)| {
             if total == 0 {
-                "0 件".to_string()
+                crate::ui!("0 件", "0 matches").to_string()
             } else {
                 let suffix = if limited { "+" } else { "" };
                 format!("{} / {total}{suffix}", selected + 1)

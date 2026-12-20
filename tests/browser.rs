@@ -1080,7 +1080,7 @@ fn installed_site_apps_persist_and_require_browser_initiated_installation() {
             .unwrap()
             .document()
             .text_content(hayate::html::Document::ROOT)
-            .contains("追加しました")
+            .contains(hayate::ui!("追加しました", "Site app added."))
     );
     let reopened = Network::default().with_extension_profile(profile.path());
     let manager = reopened
@@ -1286,8 +1286,8 @@ fn builtin_settings_page_is_addressable_and_renders() {
         .load(address("hayate:settings").unwrap(), &cancel)
         .unwrap();
     let text = page.document().text_content(hayate::html::Document::ROOT);
-    assert!(text.contains("設定"), "{text}");
-    assert!(text.contains("外観"), "{text}");
+    assert!(text.contains(hayate::ui!("設定", "Settings")), "{text}");
+    assert!(text.contains(hayate::ui!("外観", "Appearance")), "{text}");
     assert!(
         page.document()
             .walk(hayate::html::Document::ROOT)
@@ -1333,7 +1333,8 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
     let document = search.document();
     let text = document.text_content(hayate::html::Document::ROOT);
     assert!(
-        text.contains("設定の検索結果") && text.contains("閲覧データを消去"),
+        text.contains(hayate::ui!("設定の検索結果", "Settings search results"))
+            && text.contains(hayate::ui!("閲覧データを消去", "Clear browsing data")),
         "{text}"
     );
     assert!(
@@ -1342,10 +1343,20 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
             .filter_map(|(id, _)| search.link(id))
             .any(|url| url.query() == Some("clear_data=1"))
     );
-    assert!(!text.contains("タブの休止と上限"), "{text}");
+    assert!(
+        !text.contains(hayate::ui!("タブの休止と上限", "Tab suspension and limits")),
+        "{text}"
+    );
 
     let mut editable_search = network
-        .load(address("hayate:settings?q=ライト").unwrap(), &cancel)
+        .load(
+            address(hayate::ui!(
+                "hayate:settings?q=ライト",
+                "hayate:settings?q=Light"
+            ))
+            .unwrap(),
+            &cancel,
+        )
         .unwrap();
     let form = editable_search
         .document()
@@ -1378,7 +1389,7 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
         editable_search
             .url()
             .query_pairs()
-            .any(|(key, value)| key == "q" && value == "ライト")
+            .any(|(key, value)| key == "q" && value == hayate::ui!("ライト", "Light"))
     );
 
     let confirmation = network
@@ -1391,7 +1402,7 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
     assert!(
         document
             .text_content(hayate::html::Document::ROOT)
-            .contains("設定を初期化しますか")
+            .contains(hayate::ui!("設定を初期化しますか", "Reset settings?"))
     );
     assert!(
         document
@@ -1409,7 +1420,10 @@ fn builtin_settings_categories_and_search_find_the_relevant_controls() {
     assert!(
         document
             .text_content(hayate::html::Document::ROOT)
-            .contains("一致する設定がありません")
+            .contains(hayate::ui!(
+                "一致する設定がありません",
+                "No matching settings"
+            ))
     );
     assert!(
         !document
@@ -1453,7 +1467,12 @@ fn builtin_settings_confirms_leaving_a_dirty_view() {
 #[test]
 fn builtin_settings_invalid_submission_preserves_other_changes_and_search() {
     let cancel = AtomicBool::new(false);
-    let source = address("hayate:settings?q=既定").unwrap();
+    let _ = hayate::browser::settings::Settings::load();
+    let source = address(hayate::ui!(
+        "hayate:settings?q=既定",
+        "hayate:settings?q=default"
+    ))
+    .unwrap();
     let mut target = source.clone();
     target
         .query_pairs_mut()
@@ -1500,7 +1519,10 @@ fn builtin_licenses_page_opens_from_settings() {
     let licenses = network.load(link, &cancel).unwrap();
     assert_eq!(
         licenses.title(),
-        "オープンソースライセンス – Hayate Browser"
+        hayate::ui!(
+            "オープンソースライセンス – Hayate Browser",
+            "Open source licenses – Hayate Browser"
+        )
     );
     let text = licenses
         .document()
@@ -3000,7 +3022,7 @@ fn ui_font_picker_preserves_an_unknown_google_family_without_saving() {
         "Noto Sans JP",
         "BIZ UDPGothic",
         "LINE Seed JP",
-        "OS",
+        hayate::ui!("OS の標準フォント", "System font"),
         "Google Fonts",
     ] {
         assert!(choices.contains(label));

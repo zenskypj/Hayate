@@ -374,23 +374,44 @@ impl FormState {
             return self.custom_validity[&id].clone();
         }
         let message = if state.value_missing {
-            "この項目を入力または選択してください。"
+            crate::ui!(
+                "この項目を入力または選択してください。",
+                "Fill in this field or select an option."
+            )
         } else if state.type_mismatch {
-            "指定された形式で入力してください。"
+            crate::ui!(
+                "指定された形式で入力してください。",
+                "Use the requested format."
+            )
         } else if state.pattern_mismatch {
-            "要求された形式に一致させてください。"
+            crate::ui!(
+                "要求された形式に一致させてください。",
+                "Match the requested pattern."
+            )
         } else if state.too_short {
-            "入力が短すぎます。"
+            crate::ui!("入力が短すぎます。", "Input too short.")
         } else if state.too_long {
-            "入力が長すぎます。"
+            crate::ui!("入力が長すぎます。", "Input too long.")
         } else if state.range_underflow {
-            "最小値以上の値を入力してください。"
+            crate::ui!(
+                "最小値以上の値を入力してください。",
+                "Enter a value at or above the minimum."
+            )
         } else if state.range_overflow {
-            "最大値以下の値を入力してください。"
+            crate::ui!(
+                "最大値以下の値を入力してください。",
+                "Enter a value at or below the maximum."
+            )
         } else if state.step_mismatch {
-            "指定された刻みに合う値を入力してください。"
+            crate::ui!(
+                "指定された刻みに合う値を入力してください。",
+                "Enter a value that matches the required step."
+            )
         } else if state.bad_input {
-            "指定された形式で入力してください。"
+            crate::ui!(
+                "指定された形式で入力してください。",
+                "Use the requested format."
+            )
         } else {
             ""
         };

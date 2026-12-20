@@ -135,28 +135,63 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidAddress => f.write_str("URL が無効です。"),
-            Self::UnsupportedScheme => f.write_str("HTTP と HTTPS の URL を入力してください。"),
-            Self::UnsupportedMedia(media) => write!(f, "この形式は表示できません。{media}"),
+            Self::InvalidAddress => f.write_str(crate::ui!("URL が無効です。", "Invalid URL.")),
+            Self::UnsupportedScheme => f.write_str(crate::ui!(
+                "HTTP と HTTPS の URL を入力してください。",
+                "Enter an HTTP or HTTPS URL."
+            )),
+            Self::UnsupportedMedia(media) => crate::ui_write!(
+                f,
+                "この形式は表示できません。{media}",
+                "Unsupported format: {media}"
+            ),
             Self::InvalidXhtml(message) | Self::Extension(message) => f.write_str(message),
-            Self::Network(error) => write!(f, "接続に失敗しました。{error}"),
-            Self::HttpsOnly(_, error) => write!(f, "HTTPS で接続できません。{error}"),
-            Self::Redirect => f.write_str("リダイレクトに失敗しました。"),
-            Self::UnsupportedForm => {
-                f.write_str("このフォームの形式または送信先には対応していません。")
-            }
-            Self::MixedContent => {
-                f.write_str("HTTPS ページから安全でないリソースへの接続が要求されました。")
-            }
-            Self::BlockedFrame => f.write_str("このページはフレーム内に表示できません。"),
+            Self::Network(error) => crate::ui_write!(
+                f,
+                "接続に失敗しました。{error}",
+                "Connection failed: {error}"
+            ),
+            Self::HttpsOnly(_, error) => crate::ui_write!(
+                f,
+                "HTTPS で接続できません。{error}",
+                "HTTPS connection failed: {error}"
+            ),
+            Self::Redirect => f.write_str(crate::ui!(
+                "リダイレクトに失敗しました。",
+                "Redirect failed."
+            )),
+            Self::UnsupportedForm => f.write_str(crate::ui!(
+                "このフォームの形式または送信先には対応していません。",
+                "Unsupported form format or destination."
+            )),
+            Self::MixedContent => f.write_str(crate::ui!(
+                "HTTPS ページから安全でないリソースへの接続が要求されました。",
+                "An HTTPS page requested an insecure resource."
+            )),
+            Self::BlockedFrame => f.write_str(crate::ui!(
+                "このページはフレーム内に表示できません。",
+                "This page cannot be displayed in a frame."
+            )),
             #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
-            Self::BlockedMedia => f.write_str("ページのポリシーによって動画がブロックされました。"),
-            Self::BlockedByExtension => f.write_str("拡張機能がこの接続をブロックしました。"),
-            Self::BlockedScript => {
-                f.write_str("スクリプトの読み込みがセキュリティポリシーで拒否されました。")
+            Self::BlockedMedia => f.write_str(crate::ui!(
+                "ページのポリシーによって動画がブロックされました。",
+                "Page policy blocked the video."
+            )),
+            Self::BlockedByExtension => f.write_str(crate::ui!(
+                "拡張機能がこの接続をブロックしました。",
+                "An extension blocked this connection."
+            )),
+            Self::BlockedScript => f.write_str(crate::ui!(
+                "スクリプトの読み込みがセキュリティポリシーで拒否されました。",
+                "Security policy blocked the script."
+            )),
+            Self::Budget => f.write_str(crate::ui!(
+                "読み込みの時間またはサイズが上限に達しました。",
+                "Load time or size limit reached."
+            )),
+            Self::Cancelled => {
+                f.write_str(crate::ui!("読み込みを停止しました。", "Loading stopped."))
             }
-            Self::Budget => f.write_str("読み込みの時間またはサイズが上限に達しました。"),
-            Self::Cancelled => f.write_str("読み込みを停止しました。"),
         }
     }
 }
@@ -427,9 +462,10 @@ impl Page {
                     }
                     view.draft = Some(updated);
                     view.draft_search_url = Some(invalid_search);
-                    view.feedback = Some(
+                    view.feedback = Some(crate::ui!(
                         "カスタム検索 URL の形式を確認してください。入力した設定は未保存です。",
-                    );
+                        "Check the custom search URL. Your edits have not been saved."
+                    ));
                 } else if (updated.ui_font != settings.ui_font
                     || (submitted && url.query_pairs().any(|(k, _)| k == "ui_font")))
                     && let Err(message) = updated.ui_font.prepare()
@@ -441,22 +477,31 @@ impl Page {
                         Ok(()) => {
                             settings = updated;
                             view.feedback = Some(if reset {
-                                "設定を初期化しました。"
+                                crate::ui!("設定を初期化しました。", "Settings reset.")
                             } else {
-                                "変更を保存しました。"
+                                crate::ui!("変更を保存しました。", "Changes saved.")
                             });
                         }
                         Err(_) => {
                             if submitted {
                                 view.draft = Some(updated);
                             }
-                            view.feedback = Some("設定を保存できませんでした。");
+                            view.feedback = Some(crate::ui!(
+                                "設定を保存できませんでした。",
+                                "Could not save settings."
+                            ));
                         }
                     }
                 } else if reset {
-                    view.feedback = Some("設定はすでに既定値です。");
+                    view.feedback = Some(crate::ui!(
+                        "設定はすでに既定値です。",
+                        "Settings are already at their defaults."
+                    ));
                 } else if submitted {
-                    view.feedback = Some("保存する変更はありません。");
+                    view.feedback = Some(crate::ui!(
+                        "保存する変更はありません。",
+                        "No changes to save."
+                    ));
                 }
             }
         }
@@ -468,7 +513,10 @@ impl Page {
             && view.draft.is_none()
             && settings.setup_complete;
         if view.setup_finished && !url.query_pairs().any(|(k, v)| k == "save" && v == "1") {
-            view.feedback = Some("設定の「ブラウザー機能」からいつでもセットアップを開けます。");
+            view.feedback = Some(crate::ui!(
+                "設定の「ブラウザー機能」からいつでもセットアップを開けます。",
+                "You can reopen setup under Browser features in Settings."
+            ));
         }
         view.set_url(&mut url);
         let mut page = Self::internal(url, view.html(&settings));
@@ -482,18 +530,26 @@ impl Page {
 
     fn apply_preferences(&mut self, network: &Network, settings: &Arc<Settings>) -> bool {
         let old = std::mem::replace(&mut self.preferences, settings.clone());
-        let appearance = old.theme != settings.theme
+        let language_changed = old.ui_language != settings.ui_language;
+        let appearance = language_changed
+            || old.theme != settings.theme
             || old.appearance_style != settings.appearance_style
             || old.ui_font != settings.ui_font;
         // A store in another tab can change which module controls exist.
         // Leave unfinished edits and validation errors intact.
-        if is_settings(&self.url)
-            && self.url.query() == Some("section=tabs")
-            && (old.modules != settings.modules || old.ai_sidebar != settings.ai_sidebar)
+        if is_preferences_page(&self.url)
+            && !self.is_setup()
+            && (language_changed
+                || (self.url.query() == Some("section=tabs")
+                    && (old.modules != settings.modules || old.ai_sidebar != settings.ai_sidebar)))
             && !self.settings_changed()
         {
-            let view = internal::SettingsView::from_url(&self.url);
-            let mut page = Self::internal(self.url.clone(), view.html(settings));
+            let html = if is_module_store(&self.url) {
+                internal::module_store(settings, self.url.fragment())
+            } else {
+                internal::SettingsView::from_url(&self.url).html(settings)
+            };
+            let mut page = Self::internal(self.url.clone(), html);
             page.preferences = settings.clone();
             page.set_viewport(self.viewport);
             *self = page;
@@ -701,7 +757,10 @@ impl Page {
             .decode(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
         let mut text = text.into_owned();
         if truncated {
-            text.push_str("\n\n[プレビューはここまでです。Ctrl+S で全文を保存できます。]");
+            text.push_str(crate::ui!(
+                "\n\n[プレビューはここまでです。Ctrl+S で全文を保存できます。]",
+                "\n\n[End of preview. Press Ctrl+S to save the full text.]"
+            ));
         }
         Some(text)
     }
@@ -1499,7 +1558,11 @@ impl Network {
         if is_extensions(&url) {
             if !self.preferences().modules.extensions {
                 return Err(LoadError::UnsupportedMedia(
-                    "設定で拡張機能を有効にしてください。".into(),
+                    crate::ui!(
+                        "設定で拡張機能を有効にしてください。",
+                        "Enable extensions in Settings."
+                    )
+                    .into(),
                 ));
             }
             let profile = self
@@ -1516,7 +1579,11 @@ impl Network {
         if apps::is_manager(&url) {
             if !self.preferences().modules.site_apps {
                 return Err(LoadError::UnsupportedMedia(
-                    "設定でサイトアプリを有効にしてください。".into(),
+                    crate::ui!(
+                        "設定でサイトアプリを有効にしてください。",
+                        "Enable site apps in Settings."
+                    )
+                    .into(),
                 ));
             }
             return Ok(BrowseResult::Page(self.apps_page(
@@ -1616,7 +1683,11 @@ impl Network {
             if attachment || hint.is_some() || !opened.media.is_displayable() || pdf_download {
                 if !self.preferences().modules.downloads {
                     return Err(LoadError::UnsupportedMedia(
-                        "設定のモジュールストアでダウンロードを有効にしてください。".into(),
+                        crate::ui!(
+                            "設定のモジュールストアでダウンロードを有効にしてください。",
+                            "Enable downloads in the Module Store under Settings."
+                        )
+                        .into(),
                     ));
                 }
                 let name = download::filename(&opened.url, filename, hint);
@@ -1681,7 +1752,11 @@ impl Network {
         let (mut document, encoding) = if response.media.mime == "application/pdf" {
             if !self.preferences().modules.pdf {
                 return Err(LoadError::UnsupportedMedia(
-                    "設定で PDF ビューアを有効にしてください。".into(),
+                    crate::ui!(
+                        "設定で PDF ビューアを有効にしてください。",
+                        "Enable the PDF viewer in Settings."
+                    )
+                    .into(),
                 ));
             }
             let document = crate::pdf::open(&response.data, &mut resources)

@@ -865,9 +865,27 @@ impl Session {
                 );
                 return true;
             }
-            (None, _) => self.status = "この拡張機能ストアを認識できませんでした。".into(),
-            (_, None) => self.status = "拡張機能のインストール先がありません。".into(),
-            _ => self.status = "別の拡張機能のインストールを確認中です。".into(),
+            (None, _) => {
+                self.status = crate::ui!(
+                    "この拡張機能ストアを認識できませんでした。",
+                    "Unrecognized extension store."
+                )
+                .into()
+            }
+            (_, None) => {
+                self.status = crate::ui!(
+                    "拡張機能のインストール先がありません。",
+                    "No extension installation directory."
+                )
+                .into()
+            }
+            _ => {
+                self.status = crate::ui!(
+                    "別の拡張機能のインストールを確認中です。",
+                    "Another extension is awaiting approval."
+                )
+                .into()
+            }
         }
         self.complete_extension_request(document, Err(self.status.clone()));
         self.emit(None, None, false);
@@ -1124,7 +1142,8 @@ impl Session {
                     page.cancel_images();
                 }
                 session.restore_displayed_address();
-                session.status = "読み込みを停止しました。".to_string();
+                session.status =
+                    crate::ui!("読み込みを停止しました。", "Loading stopped.").to_string();
                 if session.page.is_some() {
                     session.render(None, true);
                 } else {
@@ -1307,7 +1326,13 @@ impl Session {
                         None => session.network.clear_web_storage(since),
                     }
                     .err()
-                    .map(|_| "Web Storage を消去できません。".to_owned())
+                    .map(|_| {
+                        crate::ui!(
+                            "Web Storage を消去できません。",
+                            "Could not clear Web Storage."
+                        )
+                        .to_owned()
+                    })
                 } else {
                     None
                 };
@@ -1412,7 +1437,11 @@ impl Session {
                             session.page.as_ref().and_then(Page::html_source_preview);
                     }
                     if session.download.is_none() && session.page_source.is_none() {
-                        session.status = "このページの HTML ソースを取得できません。".into();
+                        session.status = crate::ui!(
+                            "このページの HTML ソースを取得できません。",
+                            "Could not get HTML source for this page."
+                        )
+                        .into();
                     }
                     session.emit(None, None, false);
                 }
@@ -1737,7 +1766,11 @@ impl Session {
         };
         let modules = self.network.preferences().modules;
         if !modules.extensions || !modules.extension_store {
-            self.status = "拡張機能または拡張ストア連携がオフです。".into();
+            self.status = crate::ui!(
+                "拡張機能または拡張ストア連携がオフです。",
+                "Extensions or store integration is disabled."
+            )
+            .into();
             self.complete_extension_request(document, Err(self.status.clone()));
             self.emit(None, None, false);
             return;
@@ -1748,20 +1781,31 @@ impl Session {
         let result = outcome.as_ref().map(|_| ()).map_err(ToString::to_string);
         self.status = match outcome {
             Ok(InstallOutcome::Installed(entry)) => {
-                format!("{} {} をインストールしました。", entry.name, entry.version)
+                crate::ui_format!(
+                    "{} {} をインストールしました。",
+                    "Installed {} {}.",
+                    entry.name,
+                    entry.version
+                )
             }
-            Ok(InstallOutcome::Updated(entry)) => format!(
+            Ok(InstallOutcome::Updated(entry)) => crate::ui_format!(
                 "{} を {} に更新しました。{}",
+                "Updated {} to {}. {}",
                 entry.name,
                 entry.version,
                 if entry.enabled {
                     ""
                 } else {
-                    "拡張機能は無効です。"
+                    crate::ui!("拡張機能は無効です。", "This extension is disabled.")
                 }
             ),
             Ok(InstallOutcome::Unchanged(entry)) => {
-                format!("{} {} は登録済みです。", entry.name, entry.version)
+                crate::ui_format!(
+                    "{} {} は登録済みです。",
+                    "{} {} is already installed.",
+                    entry.name,
+                    entry.version
+                )
             }
             Err(error) => error.to_string(),
         };
@@ -1792,7 +1836,9 @@ impl Session {
         if let Some((_, _, document)) = self.pending_install.take() {
             self.complete_extension_request(
                 document,
-                Err("インストールが取り消されました。".into()),
+                Err(
+                    crate::ui!("インストールが取り消されました。", "Installation canceled.").into(),
+                ),
             );
         }
         self.pending_file_picker = None;
@@ -1820,7 +1866,11 @@ impl Session {
                 let settings = self.network.preferences();
                 match crate::browser::resolve_address(&input, |term| settings.search_url(term)) {
                     Ok((_, Some(_))) if !settings.modules.search => {
-                        self.status = "ウェブ検索はオフです。URL を入力してください。".into();
+                        self.status = crate::ui!(
+                            "ウェブ検索はオフです。URL を入力してください。",
+                            "Web search is off. Enter a URL."
+                        )
+                        .into();
                         self.emit(None, None, true);
                         return;
                     }
@@ -1924,7 +1974,11 @@ impl Session {
                 .as_ref()
                 .is_some_and(|entry| entry.document == self.document);
         if !same_entry_document && stored.as_ref().is_some_and(|entry| entry.posted) {
-            self.status = "フォームの再送信が必要です。送信元のページから送信してください。".into();
+            self.status = crate::ui!(
+                "フォームの再送信が必要です。送信元のページから送信してください。",
+                "Resubmit the form from the original page."
+            )
+            .into();
             self.emit(None, None, true);
             return;
         }
@@ -1979,7 +2033,7 @@ impl Session {
         } else {
             self.loading = matches!(url.scheme(), "http" | "https");
             if self.loading {
-                self.status = "読み込み中…".to_string();
+                self.status = crate::ui!("読み込み中…", "Loading…").to_string();
                 self.emit(None, None, false);
             }
             let network = self.network.with_viewport(self.viewport);
@@ -2118,12 +2172,16 @@ impl Session {
         use crate::extensions::registry::Registry;
         let modules = self.network.preferences().modules;
         if !modules.extensions || !modules.extension_store {
-            self.status = "拡張機能または拡張ストア連携がオフです。".into();
+            self.status = crate::ui!(
+                "拡張機能または拡張ストア連携がオフです。",
+                "Extensions or store integration is disabled."
+            )
+            .into();
             self.complete_extension_request(document, Err(self.status.clone()));
             self.emit(None, None, false);
             return;
         }
-        self.status = "拡張機能を検証中…".into();
+        self.status = crate::ui!("拡張機能を検証中…", "Verifying extension…").into();
         self.emit(None, None, false);
         match Registry::open(&profile).and_then(|mut registry| {
             self.network
@@ -2133,7 +2191,11 @@ impl Session {
                 let requires_confirmation = prepared.request.confirmation_required;
                 if requires_confirmation {
                     self.extension_permission = Some(prepared.request.clone());
-                    self.status = "拡張機能の権限を確認してください。".into();
+                    self.status = crate::ui!(
+                        "拡張機能の権限を確認してください。",
+                        "Review extension permissions."
+                    )
+                    .into();
                 }
                 self.pending_install = Some((profile, prepared, document));
                 if !requires_confirmation {
@@ -2175,7 +2237,11 @@ impl Session {
                 self.clipboard_image = Some(bitmap);
             }
         } else {
-            self.status = "画像を取得できませんでした。".into();
+            self.status = crate::ui!(
+                "画像を取得できませんでした。",
+                "Could not retrieve the image."
+            )
+            .into();
         }
         self.emit(None, None, false);
     }
@@ -2919,23 +2985,31 @@ impl Session {
         } = request;
         use agent_page::{Click, Operation, Outcome};
         if cancel.load(Ordering::Relaxed) {
-            return Outcome::Error("AI の操作は中止されました。".into());
+            return Outcome::Error(
+                crate::ui!("AI の操作は中止されました。", "AI action canceled.").into(),
+            );
         }
         if self.version != version || !top.is_finite() || top < 0.0 {
-            return Outcome::Error("タブの状態が変わりました。".into());
+            return Outcome::Error(
+                crate::ui!("タブの状態が変わりました。", "Tab state changed.").into(),
+            );
         }
         if self.loading {
             return Outcome::Busy;
         }
         let (Some(page), Some(layout)) = (&self.page, &self.layout) else {
-            return Outcome::Error("読み取れるページがありません。".into());
+            return Outcome::Error(
+                crate::ui!("読み取れるページがありません。", "No readable page.").into(),
+            );
         };
         if !agent_page::public_url(page.script_url()) {
-            return Outcome::Error("Web ページで実行してください。".into());
+            return Outcome::Error(
+                crate::ui!("Web ページで実行してください。", "Open a web page first.").into(),
+            );
         }
         if page.script_url().origin().ascii_serialization() != origin {
             self.agent_snapshot = None;
-            return Outcome::Handoff("対象ページのサイトが切り替わりました。アドレスを確認してから共有を再開してください。".into());
+            return Outcome::Handoff(crate::ui!("対象ページのサイトが切り替わりました。アドレスを確認してから共有を再開してください。", "The target site changed. Check the address before sharing again.").into());
         }
         if matches!(action, Operation::RestoreText) {
             self.translation = Default::default();
@@ -2956,7 +3030,13 @@ impl Session {
                         .translation
                         .current(self.document, page.script_url().as_str(), token)
                     {
-                        return Outcome::Error("翻訳する文書が変わりました。".into());
+                        return Outcome::Error(
+                            crate::ui!(
+                                "翻訳する文書が変わりました。",
+                                "The document being translated changed."
+                            )
+                            .into(),
+                        );
                     }
                     let changes = self.translation.apply(page.document(), layout, &reply);
                     if !changes.is_empty() {
@@ -2994,7 +3074,10 @@ impl Session {
             Operation::Article => {
                 let (mut body, truncated) = agent_page::article_text(page, layout);
                 if truncated {
-                    body.push_str("\n[本文はここまで。続きは省略されています]");
+                    body.push_str(crate::ui!(
+                        "\n[本文はここまで。続きは省略されています]",
+                        "\n[Remaining text omitted]"
+                    ));
                 }
                 Outcome::ReadOnly(body)
             }
@@ -3025,7 +3108,11 @@ impl Session {
                     .any(|(_, node)| forms::is_html(node, "iframe"))
                 {
                     return Outcome::Error(
-                        "埋め込みフレームのあるページでは撮影できません。".into(),
+                        crate::ui!(
+                            "埋め込みフレームのあるページでは撮影できません。",
+                            "Cannot capture pages containing embedded frames."
+                        )
+                        .into(),
                     );
                 }
                 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -3058,7 +3145,11 @@ impl Session {
                     })
                 else {
                     return Outcome::Error(
-                        "要素が移動したかページが変わりました。ページを読み直してください。".into(),
+                        crate::ui!(
+                            "要素が移動したかページが変わりました。ページを読み直してください。",
+                            "The element moved or the page changed. Read the page again."
+                        )
+                        .into(),
                     );
                 };
                 if matches!(action, Operation::Point { .. }) {
@@ -3090,19 +3181,38 @@ impl Session {
                 } = action
                 {
                     if !approved {
-                        return Outcome::Error("入力には確認が必要です。".into());
+                        return Outcome::Error(
+                            crate::ui!("入力には確認が必要です。", "Input requires confirmation.")
+                                .into(),
+                        );
                     }
                     if !agent_page::fillable(page.document(), node) {
-                        return Outcome::Handoff("この入力欄はページで操作してください。".into());
+                        return Outcome::Handoff(
+                            crate::ui!(
+                                "この入力欄はページで操作してください。",
+                                "Use this field on the page."
+                            )
+                            .into(),
+                        );
                     }
                     if self.editing.is_some() {
                         return Outcome::Handoff(
-                            "ページ上で編集中の入力を終えてから再開してください。".into(),
+                            crate::ui!(
+                                "ページ上で編集中の入力を終えてから再開してください。",
+                                "Finish editing the page before resuming."
+                            )
+                            .into(),
                         );
                     }
                     if let Some(page) = self.page.as_mut() {
                         if page.scripts().edit_control(node, value).is_err() {
-                            return Outcome::Error("入力欄を更新できませんでした。".into());
+                            return Outcome::Error(
+                                crate::ui!(
+                                    "入力欄を更新できませんでした。",
+                                    "Could not update the field."
+                                )
+                                .into(),
+                            );
                         }
                     }
                     self.render(None, true);
@@ -3152,7 +3262,11 @@ impl Session {
             }
         }
         value.zeroize();
-        self.status = "入力先を確認できません。対象の欄を選び、1項目ずつ入力してください。".into();
+        self.status = crate::ui!(
+            "入力先を確認できません。対象の欄を選び、1項目ずつ入力してください。",
+            "Cannot verify the input target. Select a field and enter one item at a time."
+        )
+        .into();
         self.emit(None, None, false);
     }
 

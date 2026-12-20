@@ -33,21 +33,41 @@ impl State {
         let mut groups: Vec<Vec<Item>> = Vec::new();
         if context.link.is_some() {
             groups.push(vec![
-                ("リンクを新しいタブで開く", open_link, self.modules.tabs),
-                ("リンクのアドレスをコピー", copy_link, true),
+                (
+                    crate::ui!("リンクを新しいタブで開く", "Open link in new tab"),
+                    open_link,
+                    self.modules.tabs,
+                ),
+                (
+                    crate::ui!("リンクのアドレスをコピー", "Copy link address"),
+                    copy_link,
+                    true,
+                ),
             ]);
         }
         if let Some(image) = &context.image {
             let mut items: Vec<Item> = Vec::new();
             if let Some(address) = &image.address {
                 if matches!(address.scheme(), "http" | "https") {
-                    items.push(("画像を新しいタブで開く", open_image, self.modules.tabs));
+                    items.push((
+                        crate::ui!("画像を新しいタブで開く", "Open image in new tab"),
+                        open_image,
+                        self.modules.tabs,
+                    ));
                 }
-                items.push(("画像のアドレスをコピー", copy_image_address, true));
+                items.push((
+                    crate::ui!("画像のアドレスをコピー", "Copy image address"),
+                    copy_image_address,
+                    true,
+                ));
             }
-            items.push(("画像をコピー", copy_context_image, true));
             items.push((
-                "画像をPNGで保存…",
+                crate::ui!("画像をコピー", "Copy image"),
+                copy_context_image,
+                true,
+            ));
+            items.push((
+                crate::ui!("画像をPNGで保存…", "Save image as PNG…"),
                 save_context_image,
                 self.modules.save_page,
             ));
@@ -55,10 +75,10 @@ impl State {
         }
         if editable {
             groups.push(vec![
-                ("切り取り", cut, true),
-                ("コピー", copy, true),
-                ("貼り付け", paste, true),
-                ("すべて選択", select_all, true),
+                (crate::ui!("切り取り", "Cut"), cut, true),
+                (crate::ui!("コピー", "Copy"), copy, true),
+                (crate::ui!("貼り付け", "Paste"), paste, true),
+                (crate::ui!("すべて選択", "Select all"), select_all, true),
             ]);
             groups.push(
                 alignment_actions()
@@ -67,9 +87,13 @@ impl State {
             );
         } else if context.selection && !tab.selection.text.is_empty() {
             groups.push(vec![
-                ("選択したテキストをコピー", copy, true),
                 (
-                    "選択したテキストを検索",
+                    crate::ui!("選択したテキストをコピー", "Copy selected text"),
+                    copy,
+                    true,
+                ),
+                (
+                    crate::ui!("選択したテキストを検索", "Search selected text"),
                     search_selected,
                     self.modules.search,
                 ),
@@ -77,10 +101,22 @@ impl State {
         }
         if groups.is_empty() {
             groups.push(vec![
-                ("戻る", page_back, self.modules.navigation && tab.back),
-                ("進む", page_forward, self.modules.navigation && tab.forward),
-                ("再読み込み", page_reload, self.modules.reload),
-                ("すべて選択", select_all, true),
+                (
+                    crate::ui!("戻る", "Back"),
+                    page_back,
+                    self.modules.navigation && tab.back,
+                ),
+                (
+                    crate::ui!("進む", "Forward"),
+                    page_forward,
+                    self.modules.navigation && tab.forward,
+                ),
+                (
+                    crate::ui!("再読み込み", "Reload"),
+                    page_reload,
+                    self.modules.reload,
+                ),
+                (crate::ui!("すべて選択", "Select all"), select_all, true),
             ]);
         }
         unsafe {
@@ -334,9 +370,9 @@ edit_action!(select_all, Edit::SelectAll);
 
 fn alignment_actions() -> [(&'static str, Handler); 3] {
     [
-        ("左揃え", align_left),
-        ("中央揃え", align_center),
-        ("右揃え", align_right),
+        (crate::ui!("左揃え", "Align left"), align_left),
+        (crate::ui!("中央揃え", "Center"), align_center),
+        (crate::ui!("右揃え", "Align right"), align_right),
     ]
 }
 

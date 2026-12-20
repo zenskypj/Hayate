@@ -291,7 +291,9 @@ impl Results {
     }
     fn resolve(&self, tabs: &[Tab]) -> Result<Vec<usize>, String> {
         if self.0.is_empty() {
-            return Err("先にタブを検索してください。".into());
+            return Err(
+                crate::ui!("先にタブを検索してください。", "Search for tabs first.").into(),
+            );
         }
         self.0
             .iter()
@@ -299,7 +301,11 @@ impl Results {
                 tabs.iter()
                     .position(|t| t.id == s.id && stamp(t) == *s)
                     .ok_or_else(|| {
-                        "検索結果のタブが変わりました。もう一度検索してください。".into()
+                        crate::ui!(
+                            "検索結果のタブが変わりました。もう一度検索してください。",
+                            "The matching tabs changed. Search again."
+                        )
+                        .into()
                     })
             })
             .collect()
@@ -308,16 +314,20 @@ impl Results {
 
 fn show(state: &mut State, rows: Vec<usize>) {
     let mut answer = match rows.len() {
-        0 => "該当するタブはありません。".to_owned(),
-        n if n > 30 => format!("{n}件中、先頭30件を表示します。操作の対象は表示した30件です。"),
-        n => format!("{n}件見つかりました。"),
+        0 => crate::ui!("該当するタブはありません。", "No matching tabs.").to_owned(),
+        n if n > 30 => crate::ui_format!(
+            "{n}件中、先頭30件を表示します。操作の対象は表示した30件です。",
+            "Showing the first 30 of {n}. Actions apply only to the displayed tabs."
+        ),
+        n => crate::ui_format!("{n}件見つかりました。", "Matches found — {n}"),
     };
     let mut results = Results::default();
     for (rank, i) in rows.into_iter().take(30).enumerate() {
         let t = &state.tabs[i];
         let item = stamp(t);
-        answer.push_str(&format!(
+        answer.push_str(&crate::ui_format!(
             "\n{}件目（タブ{}）　{}",
+            "\n{}. Tab {} — {}",
             rank + 1,
             i + 1,
             item.title
@@ -325,7 +335,10 @@ fn show(state: &mut State, rows: Vec<usize>) {
         results.0.push(item)
     }
     if !results.0.is_empty() {
-        answer.push_str("\n\n「その中の1件目を表示して」のように続けられます。")
+        answer.push_str(crate::ui!(
+            "\n\n「その中の1件目を表示して」のように続けられます。",
+            "\n\nTo open the first match, type “Open result 1”."
+        ))
     }
     state.agent.local_context.results = results;
     state.agent.append("Hayate", &answer)
@@ -339,7 +352,9 @@ pub(super) fn search(state: &mut State, kind: Intent, text: String) -> Result<()
         FilterTabs => {
             f.term = folded(&text);
             if f.term.is_empty() {
-                return Err("検索語を指定してください。".into());
+                return Err(
+                    crate::ui!("検索語を指定してください。", "Enter a search term.").into(),
+                );
             }
         }
         _ => unreachable!(),
@@ -348,7 +363,9 @@ pub(super) fn search(state: &mut State, kind: Intent, text: String) -> Result<()
 }
 
 pub(super) fn run(state: &mut State, request: Request) -> Result<(), String> {
-    let current = state.current().ok_or("タブがありません。")?;
+    let current = state
+        .current()
+        .ok_or(crate::ui!("タブがありません。", "No tabs are open."))?;
     let previous = &state.agent.local_context.results;
     match request {
         Request::Batch(filter, name) => {
@@ -365,7 +382,9 @@ pub(super) fn run(state: &mut State, request: Request) -> Result<(), String> {
             };
             let site = selection::host(&state.tabs[current]);
             if f.same_site && site.is_none() {
-                return Err("Web ページを開いてください。".into());
+                return Err(
+                    crate::ui!("Web ページを開いてください。", "Open a web page first.").into(),
+                );
             }
             rows.retain(|&i| {
                 let t = &state.tabs[i];
@@ -389,24 +408,35 @@ pub(super) fn run(state: &mut State, request: Request) -> Result<(), String> {
         Request::Repeat => show(state, previous.resolve(&state.tabs)?),
         Request::Pick(n) => {
             let rows = previous.resolve(&state.tabs)?;
-            state.select_tab(*rows.get(n - 1).ok_or("検索結果にその番号はありません。")?);
+            state.select_tab(*rows.get(n - 1).ok_or(crate::ui!(
+                "検索結果にその番号はありません。",
+                "No result at that position."
+            ))?);
         }
         Request::Save | Request::Group(_) => {
             let indices = previous.resolve(&state.tabs)?;
             let (group, label) = if let Request::Group(name) = request {
                 if indices.iter().any(|&i| state.tabs[i].organization.pinned) {
-                    return Err(
-                        "固定タブが含まれています。「その中で固定タブを除いて」と指定できます。"
-                            .into(),
-                    );
+                    return Err(crate::ui!(
+                        "固定タブが含まれています。「その中で固定タブを除いて」と指定できます。",
+                        "The selection includes pinned tabs. Exclude them first."
+                    )
+                    .into());
                 }
-                let label = format!("「{name}」グループに移します。以前のグループからは外れます。");
+                let label = crate::ui_format!(
+                    "「{name}」グループに移します。以前のグループからは外れます。",
+                    "Move to group “{name}”? These tabs will leave their previous groups."
+                );
                 (Some(name), label)
             } else {
                 pages(&state.tabs, &indices)?;
                 (
                     None,
-                    "ブックマークに追加します。登録済みのURLはそのままです。".to_owned(),
+                    crate::ui!(
+                        "ブックマークに追加します。登録済みのURLはそのままです。",
+                        "Add bookmarks? Existing bookmarks will be kept."
+                    )
+                    .to_owned(),
                 )
             };
             let numbers = indices
@@ -417,8 +447,9 @@ pub(super) fn run(state: &mut State, request: Request) -> Result<(), String> {
             confirm(
                 state,
                 Pending::Results(previous.clone(), group),
-                format!(
+                crate::ui_format!(
                     "検索結果の{}件を{label}\n対象のタブ番号　{numbers}",
+                    "{label}\nSelected tabs ({}) — {numbers}",
                     indices.len()
                 ),
             )
@@ -431,8 +462,13 @@ fn pages(tabs: &[Tab], indices: &[usize]) -> Result<Vec<Page>, String> {
     indices
         .iter()
         .map(|&i| {
-            Page::new(&tabs[i].committed, &tabs[i].title)
-                .ok_or_else(|| "Web ページ以外が含まれています。対象を絞り込んでください。".into())
+            Page::new(&tabs[i].committed, &tabs[i].title).ok_or_else(|| {
+                crate::ui!(
+                    "Web ページ以外が含まれています。対象を絞り込んでください。",
+                    "This includes non-web pages. Narrow the selection."
+                )
+                .into()
+            })
         })
         .collect()
 }
@@ -450,18 +486,23 @@ pub(super) fn apply(
                 .tabs
                 .iter()
                 .position(|t| t.id == item.id)
-                .ok_or("タブが変わりました。")?;
+                .ok_or(crate::ui!("タブが変わりました。", "The tabs changed."))?;
             state.organize_tab(i, organization.clone());
         }
         state.agent.local_context.results = Results::default();
-        state.agent.set_status("グループに移しました。")
+        state
+            .agent
+            .set_status(crate::ui!("グループに移しました。", "Moved to group."))
     } else {
         state
             .library
             .bookmark_pages(&pages(&state.tabs, &rows)?)
-            .map_err(|_| "保存できませんでした。")?;
+            .map_err(|_| crate::ui!("保存できませんでした。", "Could not save."))?;
         state.library_refresh();
-        state.agent.set_status("ブックマークに追加しました。")
+        state.agent.set_status(crate::ui!(
+            "ブックマークに追加しました。",
+            "Bookmark added."
+        ))
     }
     Ok(())
 }

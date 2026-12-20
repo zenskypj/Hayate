@@ -108,8 +108,14 @@ impl Dialog {
             gtk_widget_set_tooltip_text(heading, title.as_ptr());
             let dismiss = action_button(c"×");
             style_class(dismiss, c"hayate-modal-close");
-            gtk_widget_set_tooltip_text(dismiss, c"閉じる (Esc)".as_ptr());
-            atk_object_set_name(gtk_widget_get_accessible(dismiss), c"閉じる".as_ptr());
+            gtk_widget_set_tooltip_text(
+                dismiss,
+                crate::ui!(c"閉じる (Esc)", c"Close (Esc)").as_ptr(),
+            );
+            atk_object_set_name(
+                gtk_widget_get_accessible(dismiss),
+                crate::ui!(c"閉じる", c"Close").as_ptr(),
+            );
             connect(
                 dismiss,
                 c"clicked",

@@ -21,18 +21,34 @@ struct Home {
     photo: String,
 }
 
-const PRESETS: &[(&str, &str)] = &[
-    ("", "自動 · テーマに合わせる"),
-    ("white", "単色 · ホワイト"),
-    ("mint", "単色 · ミント"),
-    ("ink", "単色 · 墨色"),
-    ("dawn", "グラデーション · 朝焼け"),
-    ("ocean", "グラデーション · 深海"),
-    ("coast", "イラスト · 日の出の海岸"),
-    ("night", "イラスト · 月明かりの湖"),
-    ("color", "好きな色"),
-    ("photo", "自分の画像"),
-];
+fn presets() -> &'static [(&'static str, &'static str)] {
+    crate::ui!(
+        &[
+            ("", "自動 · テーマに合わせる"),
+            ("white", "単色 · ホワイト"),
+            ("mint", "単色 · ミント"),
+            ("ink", "単色 · 墨色"),
+            ("dawn", "グラデーション · 朝焼け"),
+            ("ocean", "グラデーション · 深海"),
+            ("coast", "イラスト · 日の出の海岸"),
+            ("night", "イラスト · 月明かりの湖"),
+            ("color", "好きな色"),
+            ("photo", "自分の画像"),
+        ],
+        &[
+            ("", "Auto · Match theme"),
+            ("white", "Solid · White"),
+            ("mint", "Solid · Mint"),
+            ("ink", "Solid · Ink"),
+            ("dawn", "Gradient · Dawn"),
+            ("ocean", "Gradient · Deep sea"),
+            ("coast", "Illustration · Sunrise coast"),
+            ("night", "Illustration · Moonlit lake"),
+            ("color", "Custom color"),
+            ("photo", "Your image"),
+        ]
+    )
+}
 
 fn color(value: &str) -> Option<&str> {
     (value.len() == 7
@@ -122,7 +138,7 @@ impl Home {
         let palette = appearance_palette(settings);
         let private = crate::desktop::is_private();
         let mut options = String::new();
-        for &(key, name) in PRESETS {
+        for &(key, name) in presets() {
             let selected = if key == self.wallpaper {
                 " selected"
             } else {
@@ -135,16 +151,22 @@ impl Home {
             .unwrap();
         }
         let sites = if private {
-            "<p class=private>プライベートウィンドウ</p>"
+            crate::ui!(
+                "<p class=private>プライベートウィンドウ</p>",
+                "<p class=private>Private window</p>"
+            )
         } else if self.hide_sites {
             ""
         } else {
-            r#"<div id="sites" aria-label="よく開くサイト"><p>よく開くサイトがここに表示されます</p></div>"#
+            crate::ui!(
+                r#"<div id="sites" aria-label="よく開くサイト"><p>よく開くサイトがここに表示されます</p></div>"#,
+                r#"<div id="sites" aria-label="Frequent sites"><p>Your frequent sites will appear here</p></div>"#
+            )
         };
         let customize = if private || !settings.modules.wallpaper || !settings.modules.frequent {
             String::new()
         } else {
-            format!(
+            crate::ui_format!(
                 r##"<details><summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7H8M12 7H21M3 17H13M17 17H21"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>カスタマイズ</summary>
 <form id="customize" action="hayate:home">
 <h2>ホームの設定</h2>
@@ -154,6 +176,16 @@ impl Home {
 <p>PNG・JPEG・WebP、8 MB まで。画像を選ぶと壁紙に設定します。</p>
 <label><input type="checkbox" name="sites"{}> よく開くサイトを表示</label>
 <div class="actions"><button class="primary" type="submit">保存</button><button name="reset" value="1">初期設定に戻す</button></div>
+</form></details>"##,
+                r##"<details><summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7H8M12 7H21M3 17H13M17 17H21"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>Customize</summary>
+<form id="customize" action="hayate:home">
+<h2>Home settings</h2>
+<label>Wallpaper　<select name="wallpaper">{options}</select></label>
+<label>Custom color　<input name="color" value="{}" maxlength="7" placeholder="#c2e6da"></label>
+<label>Choose image<input id="photo" name="photo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<p>Choose a PNG, JPEG or WebP image up to 8 MB to set it as your wallpaper.</p>
+<label><input type="checkbox" name="sites"{}> Show frequent sites</label>
+<div class="actions"><button class="primary" type="submit">Save</button><button name="reset" value="1">Restore defaults</button></div>
 </form></details>"##,
                 color(&self.color).unwrap_or("#c2e6da"),
                 if self.hide_sites { "" } else { " checked" }
@@ -198,16 +230,20 @@ impl Home {
             ""
         };
         let search_form = if settings.modules.home_search {
-            format!(
+            crate::ui_format!(
                 r#"<form id="search" action="hayate:home" method="get">
 {search}<input id="query" name="q" aria-label="検索または URL を入力" placeholder="{engine} で検索、または URL を入力" autofocus>
 <button class="primary" type="submit" aria-label="検索" title="検索">{arrow}</button></form>
+"#,
+                r#"<form id="search" action="hayate:home" method="get">
+{search}<input id="query" name="q" aria-label="Search or enter a URL" placeholder="Search {engine} or enter a URL" autofocus>
+<button class="primary" type="submit" aria-label="Search" title="Search">{arrow}</button></form>
 "#
             )
         } else {
             String::new()
         };
-        format!(
+        crate::ui_format!(
             r##"<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>新しいタブ</title>
 <style>
 html {{color:{text};font-family:{font};background:{panel}}}
@@ -252,7 +288,52 @@ input[name=color] {{width:110px}}
 </style></head><body>{image}<main>
 <h1><img id="brand" alt="">Hayate</h1>
 {search_form}
-{sites}</main><header>{customize}<a href="hayate:settings" aria-label="設定" title="設定">{gear}</a></header></body></html>"##
+{sites}</main><header>{customize}<a href="hayate:settings" aria-label="設定" title="設定">{gear}</a></header></body></html>"##,
+            r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>New tab</title>
+<style>
+html {{color:{text};font-family:{font};background:{panel}}}
+body {{margin:0;height:100vh;box-sizing:border-box;background:{bg};display:flex;flex-direction:column;align-items:center;padding:72px 16px 17vh}}
+#wallpaper {{position:absolute;top:0;left:0;width:100vw;height:100vh;object-fit:cover;pointer-events:none}}
+main {{position:relative;z-index:2;flex-shrink:0;margin:auto 0;width:648px;max-width:100%;box-sizing:border-box}}
+h1 {{display:flex;align-items:center;justify-content:center;gap:8px;color:{ink};margin:0 0 32px;font-size:64px;letter-spacing:-3px;line-height:1.2}}
+#brand {{width:90px;height:74px}}
+#search {{display:flex;align-items:center;gap:14px;border:1px solid {panel};border-radius:34px;padding:7px 8px 7px 22px;background:{panel};box-shadow:0 6px 20px #163a5726;color:{muted}}}
+#search:focus-within {{border-color:#7086df}}
+input,select,button {{font-family:inherit;color:{text};font-size:15px}}
+#query {{flex:1;min-width:0;padding:10px 0;background:transparent;border:0;font-size:17px;outline:none}}
+button {{border:0;border-radius:22px;padding:10px 17px;background:{pill};cursor:pointer}}
+.primary {{background:#394eaa;color:white}}
+.primary:hover {{background:#242965}}
+#search button {{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0}}
+svg {{display:block;width:22px;height:22px;flex-shrink:0}}
+#sites,.actions,header,summary,header a {{display:flex;align-items:center;gap:10px}}
+#sites {{margin-top:28px;flex-wrap:wrap;justify-content:center;gap:12px}}
+#sites a {{display:flex;flex-direction:column;align-items:center;gap:9px;width:96px;padding:6px 0;border-radius:16px;color:{ink}}}
+#sites a:hover {{background:#ffffff50}}
+b {{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border:1px solid #ffffff88;border-radius:16px;color:white;font-size:21px;box-shadow:0 3px 9px #17374f29}}
+span {{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;max-width:96px;font-size:13px;font-weight:500;border-radius:10px;background:{panel}dd;color:{text};padding:2px 6px}}
+a,summary {{text-decoration:none;color:{text};font-size:14px;cursor:pointer}}
+p {{font-size:14px;color:{muted};margin:10px 0}}
+#sites p,.private {{color:{ink};font-size:13px;margin:0;text-align:center}} .private {{margin-top:20px}}
+header {{position:absolute;z-index:5;top:20px;right:24px;align-items:flex-start}}
+summary,header a {{justify-content:center;background:{panel}e8;border-radius:22px;box-shadow:0 2px 8px #14294112;height:40px}}
+summary {{padding:0 16px;gap:7px;list-style:none}}
+summary svg,header a svg {{width:19px;height:19px}}
+header a {{width:40px}}
+summary:hover,header a:hover {{background:{panel}}}
+#customize {{position:absolute;top:52px;right:0;box-sizing:border-box;width:388px;max-width:92vw;background:{panel};border-radius:22px;box-shadow:0 10px 36px #09243940;padding:22px;display:flex;flex-direction:column;gap:15px;font-size:14px}}
+#customize p {{margin:0;font-size:13px}}
+#customize h2 {{margin:0;font-size:18px}}
+select,input[name=color] {{background:{pill};padding:7px;border-radius:8px;border:1px solid {border};max-width:100%}}
+input[name=color] {{width:110px}}
+#photo {{width:100%;margin-top:6px}}
+.actions {{justify-content:space-between;flex-wrap:wrap}}
+@media(max-width:700px) {{h1 {{font-size:46px;gap:8px}} #brand {{width:65px;height:54px}} #sites {{max-width:360px;margin:20px auto 0}} #sites a {{width:28%}} span {{max-width:80px}} #query {{font-size:14px}} #search {{padding-left:14px;gap:6px}} #search button {{width:36px;height:36px}} header {{top:14px;right:14px}}}}
+{photo_style}
+</style></head><body>{image}<main>
+<h1><img id="brand" alt="">Hayate</h1>
+{search_form}
+{sites}</main><header>{customize}<a href="hayate:settings" aria-label="Settings" title="Settings">{gear}</a></header></body></html>"##
         )
     }
 }
@@ -357,19 +438,30 @@ impl Page {
                     .element_by_id("photo")
                     .and_then(|id| self.forms().files(id).first())
                 {
-                    home.photo = Home::encode_photo(&file.bytes)
-                        .ok_or("画像を読み込めません。別の画像を選択してください。")?;
+                    home.photo = Home::encode_photo(&file.bytes).ok_or(crate::ui!(
+                        "画像を読み込めません。別の画像を選択してください。",
+                        "Could not load this image. Choose another."
+                    ))?;
                     home.wallpaper = "photo".into();
                 } else if home.wallpaper == "photo" {
                     home.photo = Home::load().photo;
                     if home.photo.is_empty() {
-                        return Err("画像ファイルを選択してください。");
+                        return Err(crate::ui!(
+                            "画像ファイルを選択してください。",
+                            "Choose an image file."
+                        ));
                     }
                 } else if home.wallpaper == "color" && color(&home.color).is_none() {
-                    return Err("色は # と6桁の16進数で指定してください。");
+                    return Err(crate::ui!(
+                        "色は # と6桁の16進数で指定してください。",
+                        "Enter # followed by six hexadecimal digits."
+                    ));
                 }
             }
-            let error = "ホームの設定を保存できません。";
+            let error = crate::ui!(
+                "ホームの設定を保存できません。",
+                "Could not save home settings."
+            );
             let path = Home::path().ok_or(error)?;
             let directory = path.parent().ok_or(error)?;
             std::fs::create_dir_all(directory).map_err(|_| error)?;
@@ -409,7 +501,10 @@ impl Page {
             write!(html,r#"<a href="{origin}/" title="{origin}"><b style="background:{shade}">{initial}</b><span>{label}</span></a>"#).unwrap();
         }
         if html.is_empty() {
-            html.push_str("<p>よく開くサイトがここに表示されます</p>")
+            html.push_str(crate::ui!(
+                "<p>よく開くサイトがここに表示されます</p>",
+                "<p>Your frequent sites will appear here</p>"
+            ))
         }
         let html = serde_json::to_string(&html).unwrap();
         self.scripts()

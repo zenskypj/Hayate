@@ -113,9 +113,10 @@ pub(crate) fn open(bytes: &[u8], resources: &mut Resources) -> io::Result<Script
         OUTPUT_LIMIT,
     )?;
     let images = decode_packet(&packet)?;
-    let mut html = String::from(
+    let mut html = String::from(crate::ui!(
         "<!doctype html><html lang=ja><meta charset=utf-8><title>PDF</title><style>body{margin:0;background:#e9eaec;font:16px sans-serif}header{padding:16px;background:white;position:sticky;top:0;z-index:1}nav a{margin-right:10px}section{margin:20px auto;max-width:100%;width:max-content}h2{font-size:14px;font-weight:400}img{display:block;background:white;max-width:100%;height:auto;box-shadow:0 2px 8px #999}</style><header><strong>PDF</strong> <a href=\"\" download>保存</a><nav>",
-    );
+        "<!doctype html><html lang=en><meta charset=utf-8><title>PDF</title><style>body{margin:0;background:#e9eaec;font:16px sans-serif}header{padding:16px;background:white;position:sticky;top:0;z-index:1}nav a{margin-right:10px}section{margin:20px auto;max-width:100%;width:max-content}h2{font-size:14px;font-weight:400}img{display:block;background:white;max-width:100%;height:auto;box-shadow:0 2px 8px #999}</style><header><strong>PDF</strong> <a href=\"\" download>Save</a><nav>"
+    ));
     for index in 0..images.len() {
         html.push_str(&format!(
             "<a href=\"#pdf-page-{}\">{}</a>",
@@ -125,7 +126,7 @@ pub(crate) fn open(bytes: &[u8], resources: &mut Resources) -> io::Result<Script
     }
     html.push_str("</nav></header><main>");
     for (index, image) in images.iter().enumerate() {
-        html.push_str(&format!("<section id=\"pdf-page-{}\"><h2>{} / {}</h2><img id=\"pdf-image-{}\" width=\"{}\" height=\"{}\" alt=\"PDF {}ページ\"></section>", index+1, index+1, images.len(), index+1, image.width, image.height, index+1));
+        html.push_str(&crate::ui_format!("<section id=\"pdf-page-{}\"><h2>{} / {}</h2><img id=\"pdf-image-{}\" width=\"{}\" height=\"{}\" alt=\"PDF {}ページ\"></section>", "<section id=\"pdf-page-{}\"><h2>{} / {}</h2><img id=\"pdf-image-{}\" width=\"{}\" height=\"{}\" alt=\"PDF page {}\"></section>", index+1, index+1, images.len(), index+1, image.width, image.height, index+1));
     }
     html.push_str("</main></html>");
     let document = ScriptPage::parse(&html, Limits::default());

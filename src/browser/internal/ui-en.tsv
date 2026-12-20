@@ -1,0 +1,192 @@
+HTTP または HTTPS の URL を入力し、検索パラメータの値に %s を1つ指定してください。	Enter an HTTP or HTTPS URL with exactly one %s in a query value.
+セットを選ぶとバーや AI なども切り替わります。後からストアで変更できます。	Presets also change bars and AI. You can adjust them later in the store.
+検索語の位置に %s を1つ。空欄の場合は DuckDuckGo を使います。	Use %s once for the query. Leave blank to use DuckDuckGo.
+POST · https://makingsquare.com/  本文 q=	POST · https://makingsquare.com/  Body q=
+選択した書体は試し読みまたは「次へ」で GitHub から取得します。	Preview or Next downloads the selected font from GitHub.
+タイムゾーンは Asia/Tokyo などの地域名で入力してください。	Enter a time zone such as Asia/Tokyo.
+初回保存時に Google Fonts から取得（GitHub）	Downloaded on first save from Google Fonts via GitHub
+埋め込みを許可すると、外部の SNS から投稿を読み込みます。	Allow embeds to load posts from social networks.
+言語は ja-JP や en-US の形式で入力してください。	Use a language tag such as ja-JP or en-US.
+機器や利用環境など、下のシステム要件を確認してください。	Review the hardware and system requirements below.
+Google Fonts は設定の保存時に取得します。	Google Fonts are downloaded when you save.
+一覧を取得できません。書体名を直接入力してください。	Could not load list. Enter a font name.
+書体を読み込めません。名前や接続を確認してください。	Could not load font. Check the name and connection.
+Google Fonts の候補から選んでください。	Choose a Google Fonts suggestion.
+カタログにある書体です。設定の保存時に取得します。	Font found. It will download when you save.
+保存できませんでした。設定ファイルを書き出せます。	Could not save settings. You can export them to a file.
+フォントを取得できません。接続を確認してください。	Could not download the font. Check your connection.
+言語とタイムゾーンは空欄で端末の設定を使います。	Leave language and time zone blank to use device settings.
+使い方に合わせて、ブラウザを設定しましょう。	Set up your browser the way you like it.
+表示サンプル　あいうえお 漢字 Aa 123	Sample text Aa Bb Cc 123
+書体名を入力するか、候補から選んでください。	Type a font name or select a suggestion.
+設定 › ブラウザー機能 › セットアップ	Settings › Browser features › Setup
+機能のオン・オフは上の設定で変更できます。	Use the control above to enable or disable this feature.
+風の吹くままに、新しい景色を探しに行こう。	Follow the wind and find a new horizon.
+カタログと異なるフォントは使用できません。	The font does not match the catalog.
+ここまでに選んだ項目をそのまま使います。	Use the settings you have chosen so far.
+件あります。下のリンクから設定できます。	. Use the links below to change them.
+プレビューのみ。検索語は送信されません。	Preview only. Your query stays on this device.
+Hayate　あいうえお　Aa 123	Hayate Aa Bb Cc 123
+端末にある書体名を入力してください。	Enter the name of an installed font.
+Hayate の使い方と設定ガイド	Using Hayate and its settings
+検索 URL を確認してください。	Check the search URL.
+システム要件を確認してください。	Check system requirements.
+このモックに設定を保存しました。	Settings saved in this preview.
+接続先はサイドバーで選べます。	Choose a provider in the sidebar.
+Android スマートフォン	Android phone
+オフ ・ 有効にするには　›	Off · Enable ›
+一致する書体がありません。	No matching fonts.
+週末に訪れたい場所のリスト	Places to visit this weekend
+URL または検索語を入力	Enter a URL or search
+端末内で指示を解析します。	Commands run on your device.
+の整数を入力してください。	 (enter a whole number).
+Android タブレット	Android tablet
+書体名を確認してください。	Check the font name.
+Hayate ロゴを回す	Spin the Hayate logo
+直前の構成に戻しました。	Previous selection restored.
+機能ごとに調整できます。	Customize each feature.
+外部 SNS の埋め込み	Embedded social posts
+各項目から修正できます。	Select any item to edit it.
+星空を見に、少し遠くへ。	A night under the stars
+このページの要点を教えて	Summarize this page
+書体を読み込んでいます…	Loading font…
+フォントが大きすぎます。	Font too large.
+からいつでも開けます。	is always available.
+効果音を再生できません	Cannot play sound effects
+簡易アシスト（端末内）	Simple Assist (on device)
+動画のハードウェア支援	Hardware video decoding
+HTTPS のみを使用	HTTPS only
+書体から検索できます。	fonts available.
+· モジュールストア	· Module Store
+条件を満たしています	Requirements met
+オフの親モジュールが	Disabled parent modules:
+ブラウザのプレビュー	Browser preview
+試しに入力する検索語	Sample search term
+サイトに提示する言語	Language reported to websites
+サイトに提示する端末	Device reported to websites
+右のタブを2つ閉じて	Close two tabs to the right
+表示に反映しました。	Font applied.
+案内役なしで進める	Continue without a guide
+新規タブの事前起動	Preload new tabs
+あとで設定できます	You can set this up later
+準備ができました	You’re all set
+ブラウザーを開く	Open browser
+モジュールストア	Module Store
+直前の構成に戻す	Restore previous selection
+（完了時に取得）	 (downloaded at finish)
+今日は何を探す？	What are you looking for?
+自動（この端末）	Automatic (this device)
+ページの表示倍率	Page zoom
+ブックマークバー	Bookmarks bar
+モジュールを選ぶ	Choose modules
+HTTPS のみ	HTTPS only
+HTTP も許可	Allow HTTP
+今の選択を維持	Keep my choices
+もう一つのタブ	Another tab
+横置きのタブ幅	Horizontal tab width
+縦置きのバー幅	Vertical bar width
+URL の表示	Address display
+背景タブの休止	Suspend background tabs
+端末のフォント	Local fonts
+ブラウザの外観	Browser appearance
+文字のスタイル	Text style
+タブと動画再生	Tabs and video
+言語と端末情報	Language and device information
+動きを抑える	Reduce motion
+はじめる　→	Get started →
+セットアップ	Setup
+すべての機能	All features
+おすすめ ·	Recommended ·
+案内役の名前	Guide name
+外観スタイル	Appearance style
+ウェブページ	Web page
+書体名を入力	Enter font name
+ホスト名のみ	Host only
+URL 全体	Full URL
+表示する場所	Show on
+タイトルの幅	Title width
+キャラクター	Guide
+サイドバー幅	Sidebar width
+タイムゾーン	Time zone
+案内役を使う	Use a guide
+書体名を確認	Check the font name
+システム標準	System default
+新規タブのみ	New tabs only
+案内役を選ぶ	Choose your guide
+アドレスバー	Address bar
+検索エンジン	Search engine
+プライバシー	Privacy
+<span>Hayate</span> へようこそ	Welcome to <span>Hayate</span>
+設定を保存	Save settings
+設定を開く	Open settings
+プレビュー	Preview
+新しいタブ	New tab
+端末の一覧	Local fonts
+タブの位置	Tab position
+コンパクト	Compact
+既定の検索	Default search
+表示しない	Never
+タブの上限	Tab limit
+許可しない	Block
+星空ガイド	Stargazing guide
+単一ページ	Single page
+確認に戻る	Back to review
+設定を確認	Review settings
+シマエナガ	Long-tailed tit
+設定の確認	Review settings
+案内役なし	No guide
+オン　›	On ›
+条件未達	Requirements not met
+フォント	Font
+試し読み	Preview
+表示倍率	Zoom
+表示密度	Density
+検索方式	Search method
+アシスト	Assistant
+使わない	Off
+送信キー	Send shortcut
+表示する	Show
+許可する	Allow
+カスタム	Custom
+アザラシ	Seal
+常に表示	Always
+タブ ·	tabs ·
+分で休止	 min to suspend
+休止なし	No suspension
+効果音	Sound effects
+あとで	Later
+すべて	All
+要確認	Check requirements
+案内役	Guide
+ライト	Light
+ダーク	Dark
+書体名	Font name
+15分	15 min
+30分	30 min
+60分	60 min
+コハク	Kohaku
+キツネ	Fox
+· 横	· horizontal
+/ 縦	/ vertical
+端末内	On device
+戻る	Back
+次へ	Next
+なし	None
+オフ	Off
+オン	On
+配色	Colors
+標準	Default
+従来	Classic
+短め	Short
+長め	Long
+星空	stars
+5分	5 min
+ソラ	Sora
+ミオ	Mio
+文字	 characters
+許可	Allow
+自動	Automatic
+件	results
+上	Top
+左	Left
+右	Right

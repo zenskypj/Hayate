@@ -358,7 +358,10 @@ struct Connection {
 fn unavailable() -> io::Error {
     io::Error::new(
         io::ErrorKind::BrokenPipe,
-        "ページ処理プロセスとの接続が切れました。",
+        crate::ui!(
+            "ページ処理プロセスとの接続が切れました。",
+            "Lost connection to the page process."
+        ),
     )
 }
 
@@ -635,7 +638,10 @@ impl Client {
         if wait_ready {
             if !matches!(startup.recv_timeout(Duration::from_secs(8)), Ok(Some(Reply::Ready { protocol: PROTOCOL, pid })) if pid == expected_pid)
             {
-                return Err(io::Error::other("ページ処理プロセスを起動できません。"));
+                return Err(io::Error::other(crate::ui!(
+                    "ページ処理プロセスを起動できません。",
+                    "Could not start the page process."
+                )));
             }
         } else {
             let process = Arc::downgrade(&client.process);
@@ -1295,7 +1301,12 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                             let started = timestamp();
                             let tile = frame
                                 .map(|(_, frame)| frame)
-                                .ok_or_else(|| String::from("ページの描画を準備しています。"))
+                                .ok_or_else(|| {
+                                    String::from(crate::ui!(
+                                        "ページの描画を準備しています。",
+                                        "Preparing to display the page."
+                                    ))
+                                })
                                 .and_then(|frame| {
                                     frame
                                         .tile_into(
@@ -1474,8 +1485,12 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                     .name("hayate-download-chunk".into())
                     .spawn(move || {
                         let data = (|| {
-                            let stream = stream
-                                .ok_or_else(|| String::from("ダウンロードは終了しました。"))?;
+                            let stream = stream.ok_or_else(|| {
+                                String::from(crate::ui!(
+                                    "ダウンロードは終了しました。",
+                                    "Download finished."
+                                ))
+                            })?;
                             let mut stream = stream.lock().map_err(|err| err.to_string())?;
                             let mut buffer = vec![0; bytes];
                             let count = stream.read(&mut buffer).map_err(|err| err.to_string())?;

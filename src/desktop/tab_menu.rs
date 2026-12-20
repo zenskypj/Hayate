@@ -45,40 +45,52 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
             gtk_container_add(widget, items);
             type Handler = extern "C" fn(*mut Widget, *mut c_void);
             for (title, handler, enabled) in [
-                ("再読み込み", reload as Handler, state.modules.reload),
-                ("タブを複製", duplicate as Handler, true),
                 (
-                    "新しいウィンドウへ移動",
+                    crate::ui!("再読み込み", "Reload"),
+                    reload as Handler,
+                    state.modules.reload,
+                ),
+                (
+                    crate::ui!("タブを複製", "Duplicate tab"),
+                    duplicate as Handler,
+                    true,
+                ),
+                (
+                    crate::ui!("新しいウィンドウへ移動", "Move to new window"),
                     detach as Handler,
                     state.can_detach_tab(index),
                 ),
                 (
-                    "背景タブを休止",
+                    crate::ui!("背景タブを休止", "Suspend background tab"),
                     discard as Handler,
                     state.can_request_discard(index),
                 ),
                 (
                     if tab.organization.pinned {
-                        "ピン留めを解除"
+                        crate::ui!("ピン留めを解除", "Unpin tab")
                     } else {
-                        "タブをピン留め"
+                        crate::ui!("タブをピン留め", "Pin tab")
                     },
                     pin as Handler,
                     state.modules.pin,
                 ),
                 (
-                    "グループから外す",
+                    crate::ui!("グループから外す", "Remove from group"),
                     ungroup as Handler,
                     tab.organization.group.is_some(),
                 ),
                 (
-                    "タブのアドレスをコピー",
+                    crate::ui!("タブのアドレスをコピー", "Copy tab address"),
                     copy as Handler,
                     super::library::Page::new(&tab.committed, &tab.title).is_some(),
                 ),
-                ("タブを閉じる", close as Handler, true),
                 (
-                    "他のタブを閉じる",
+                    crate::ui!("タブを閉じる", "Close tab"),
+                    close as Handler,
+                    true,
+                ),
+                (
+                    crate::ui!("他のタブを閉じる", "Close other tabs"),
                     close_others as Handler,
                     state.tabs.iter().enumerate().any(|(other, tab)| {
                         other != index
@@ -88,9 +100,9 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 ),
                 (
                     if state.tab_bar.position() == crate::browser::settings::TabBarPosition::Top {
-                        "右側のタブを閉じる"
+                        crate::ui!("右側のタブを閉じる", "Close tabs to the right")
                     } else {
-                        "下側のタブを閉じる"
+                        crate::ui!("下側のタブを閉じる", "Close tabs below")
                     },
                     close_right as Handler,
                     (index + 1..state.tabs.len()).any(|other| {
@@ -104,13 +116,13 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 connect(item, c"clicked", handler as *const c_void, data);
             }
             let group_name = gtk_entry_new();
-            entry_hint(group_name, c"グループ名");
+            entry_hint(group_name, crate::ui!(c"グループ名", c"Group name"));
             if let Some(group) = &tab.organization.group {
                 gtk_entry_set_text(group_name, super::ctext(group).as_ptr());
             }
             gtk_box_pack_start(items, group_name, 0, 0, 0);
             connect(group_name, c"activate", set_group as *const c_void, data);
-            let assign = menu_item("グループに入れる");
+            let assign = menu_item(crate::ui!("グループに入れる", "Add to group"));
             gtk_box_pack_start(items, assign, 0, 0, 0);
             connect(assign, c"clicked", set_group as *const c_void, data);
             state.tab_popup = Some(Popup {

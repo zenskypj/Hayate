@@ -202,3 +202,58 @@ unsafe extern "C" fn draw(widget: *mut Widget, cairo: *mut c_void, data: *mut c_
 unsafe extern "C" fn drop_mask(data: *mut c_void, _: *mut c_void) {
     unsafe { drop(Box::from_raw(data.cast::<Mask>())) };
 }
+
+// The toolbar outlives setup. Refresh its accessible names along with tooltips.
+pub(super) unsafe fn relabel(button: *mut Widget, label: &CStr) {
+    if !button.is_null() {
+        unsafe {
+            gtk_widget_set_tooltip_text(button, label.as_ptr());
+            atk_object_set_name(gtk_widget_get_accessible(button), label.as_ptr());
+        }
+    }
+}
+pub(super) fn tip_back() -> &'static CStr {
+    crate::ui!(c"戻る (Alt+←)", c"Back (Alt+←)")
+}
+pub(super) fn tip_forward() -> &'static CStr {
+    crate::ui!(c"進む (Alt+→)", c"Forward (Alt+→)")
+}
+pub(super) fn tip_home() -> &'static CStr {
+    crate::ui!(c"ホーム (Alt+Home)", c"Home (Alt+Home)")
+}
+pub(super) fn tip_lock() -> &'static CStr {
+    crate::ui!(c"パスワードマネージャー", c"Password manager")
+}
+pub(super) fn tip_settings() -> &'static CStr {
+    crate::ui!(c"設定 (Ctrl+,)", c"Settings (Ctrl+,)")
+}
+pub(super) fn tip_add() -> &'static CStr {
+    crate::ui!(c"新しいタブ (Ctrl+T)", c"New tab (Ctrl+T)")
+}
+pub(super) fn tip_search() -> &'static CStr {
+    crate::ui!(c"タブを検索 (Ctrl+Shift+A)", c"Search tabs (Ctrl+Shift+A)")
+}
+pub(super) fn tip_workspaces() -> &'static CStr {
+    crate::ui!(c"ワークスペースを切り替え", c"Switch workspaces")
+}
+pub(super) fn tip_split() -> &'static CStr {
+    crate::ui!(c"分割表示するタブを選択", c"Choose a tab for split view")
+}
+pub(super) fn tip_more() -> &'static CStr {
+    crate::ui!(c"ブラウザメニュー (Alt+F)", c"Browser menu (Alt+F)")
+}
+pub(super) fn tip_download() -> &'static CStr {
+    crate::ui!(c"ダウンロード (Ctrl+J)", c"Downloads (Ctrl+J)")
+}
+pub(super) fn tip_extension() -> &'static CStr {
+    crate::ui!(c"拡張機能", c"Extensions")
+}
+pub(super) fn tip_bookmarks() -> &'static CStr {
+    crate::ui!(
+        c"ブックマークと履歴 (Ctrl+Shift+O)",
+        c"Bookmarks and history (Ctrl+Shift+O)"
+    )
+}
+pub(super) fn tip_agent() -> &'static CStr {
+    crate::ui!(c"AI サイドバー", c"AI sidebar")
+}

@@ -134,7 +134,11 @@ impl Vault {
 
     pub fn unlock_device(&self, slot: DeviceSlot, secret: &[u8; 32]) -> Result<Unlocked<'_>> {
         if slot.id.is_empty() || slot.id.len() > 1024 || slot.ciphertext.len() != 48 {
-            return Err("認証器の登録情報を読み込めません。".into());
+            return Err(crate::ui!(
+                "認証器の登録情報を読み込めません。",
+                "Could not read authenticator registration."
+            )
+            .into());
         }
         let plaintext = unseal(secret, b"kaze:device:v1", slot.nonce, slot.ciphertext)?;
         let mut key = Zeroizing::new([0; 32]);
@@ -152,11 +156,20 @@ impl Vault {
 
     pub fn initialize(&self, password: &str) -> Result<Unlocked<'_>> {
         if password.chars().count() < MIN_MASTER_LENGTH {
-            return Err("マスターパスワードは12文字以上にしてください。".into());
+            return Err(crate::ui!(
+                "マスターパスワードは12文字以上にしてください。",
+                "Use at least 12 characters for your master password."
+            )
+            .into());
         }
         let salt = random::<16>()?;
         let mut key = Zeroizing::new([0; 32]);
-        getrandom::getrandom(&mut *key).map_err(|_| "暗号用乱数を取得できません。")?;
+        getrandom::getrandom(&mut *key).map_err(|_| {
+            crate::ui!(
+                "暗号用乱数を取得できません。",
+                "Secure randomness unavailable."
+            )
+        })?;
         let wrapping_key = derive(password, &salt, ITERATIONS);
         let (nonce, ciphertext) = seal(&wrapping_key, b"kaze:master:v1", &*key)?;
         self.0
@@ -189,11 +202,20 @@ impl Vault {
             || !(ITERATIONS..=2_000_000).contains(&iterations)
             || ciphertext.len() != 48
         {
-            return Err("保管庫の暗号形式を読み込めません。".into());
+            return Err(crate::ui!(
+                "保管庫の暗号形式を読み込めません。",
+                "Unrecognized vault encryption format."
+            )
+            .into());
         }
         let wrapping_key = derive(password, &salt, iterations);
-        let plaintext = unseal(&wrapping_key, b"kaze:master:v1", nonce, ciphertext)
-            .map_err(|_| "マスターパスワードで解除できませんでした。")?;
+        let plaintext =
+            unseal(&wrapping_key, b"kaze:master:v1", nonce, ciphertext).map_err(|_| {
+                crate::ui!(
+                    "マスターパスワードで解除できませんでした。",
+                    "Could not unlock with this master password."
+                )
+            })?;
         let mut key = Zeroizing::new([0; 32]);
         key.copy_from_slice(&plaintext);
         Ok(Unlocked { db: &self.0, key })
@@ -209,7 +231,11 @@ impl Unlocked<'_> {
         secret: &[u8; 32],
     ) -> Result<()> {
         if id.is_empty() || id.len() > 1024 {
-            return Err("認証器の資格情報 ID が無効です。".into());
+            return Err(crate::ui!(
+                "認証器の資格情報 ID が無効です。",
+                "Invalid authenticator credential ID."
+            )
+            .into());
         }
         let (nonce, ciphertext) = seal(secret, b"kaze:device:v1", &*self.key)?;
         self.db
@@ -239,8 +265,9 @@ impl Unlocked<'_> {
             let id: [u8; 16] = row.get(0).map_err(db_error)?;
             let nonce = row.get(1).map_err(db_error)?;
             let plaintext = unseal(&self.key, &id, nonce, row.get(2).map_err(db_error)?)?;
-            let credential =
-                serde_json::from_slice(&plaintext).map_err(|_| "保存項目を読み込めません。")?;
+            let credential = serde_json::from_slice(&plaintext).map_err(|_| {
+                crate::ui!("保存項目を読み込めません。", "Could not read saved login.")
+            })?;
             result.push(Item {
                 id,
                 nonce,
@@ -265,15 +292,22 @@ impl Unlocked<'_> {
                 .iter()
                 .any(|value| value.contains('\0'))
         {
-            return Err("HTTP または HTTPS のサイトと有効なパスワードを入力してください。".into());
+            return Err(crate::ui!(
+                "HTTP または HTTPS のサイトと有効なパスワードを入力してください。",
+                "Enter an HTTP or HTTPS site and a valid password."
+            )
+            .into());
         }
         let id = match item {
             Some(item) => item.id,
             None => random()?,
         };
-        let plaintext = Zeroizing::new(
-            serde_json::to_vec(credential).map_err(|_| "保存項目を変換できません。")?,
-        );
+        let plaintext = Zeroizing::new(serde_json::to_vec(credential).map_err(|_| {
+            crate::ui!(
+                "保存項目を変換できません。",
+                "Could not convert saved login."
+            )
+        })?);
         let (nonce, ciphertext) = seal(&self.key, &id, &plaintext)?;
         let changed = match item {
             Some(item) => self.db.execute(
@@ -358,17 +392,30 @@ fn check_changed(changed: usize) -> Result<()> {
     if changed == 1 {
         Ok(())
     } else {
-        Err("別のウィンドウで変更されました。一覧を更新してください。".into())
+        Err(crate::ui!(
+            "別のウィンドウで変更されました。一覧を更新してください。",
+            "Changed in another window. Refresh the list."
+        )
+        .into())
     }
 }
 
 fn db_error(_: rusqlite::Error) -> String {
-    "保管庫のデータベースを読み書きできません。".into()
+    crate::ui!(
+        "保管庫のデータベースを読み書きできません。",
+        "Could not access the vault database."
+    )
+    .into()
 }
 
 pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
-    getrandom::getrandom(&mut bytes).map_err(|_| "暗号用乱数を取得できません。")?;
+    getrandom::getrandom(&mut bytes).map_err(|_| {
+        crate::ui!(
+            "暗号用乱数を取得できません。",
+            "Secure randomness unavailable."
+        )
+    })?;
     Ok(bytes)
 }
 
@@ -397,7 +444,7 @@ fn seal(key: &[u8; 32], context: &[u8], plaintext: &[u8]) -> Result<([u8; 12], V
             aead::Aad::from(context),
             &mut *ciphertext,
         )
-        .map_err(|_| "保管庫を暗号化できません。")?;
+        .map_err(|_| crate::ui!("保管庫を暗号化できません。", "Could not encrypt the vault."))?;
     Ok((nonce, std::mem::take(&mut *ciphertext)))
 }
 
@@ -414,7 +461,12 @@ fn unseal(
             aead::Aad::from(context),
             &mut bytes,
         )
-        .map_err(|_| "保管庫の暗号化データを確認できません。")?
+        .map_err(|_| {
+            crate::ui!(
+                "保管庫の暗号化データを確認できません。",
+                "Could not verify the encrypted vault data."
+            )
+        })?
         .len();
     bytes.truncate(size);
     Ok(bytes)

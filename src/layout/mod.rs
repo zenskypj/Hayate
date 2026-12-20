@@ -877,7 +877,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
             NodeKind::Element { .. }
                 if forms::input(self.document.node(id)) == Some(Input::Submit) =>
             {
-                let label = self.document.node(id).attribute("value").unwrap_or("送信");
+                let label = self
+                    .document
+                    .node(id)
+                    .attribute("value")
+                    .unwrap_or(crate::ui!("送信", "Submit"));
                 let width = self.measure.measure(&style.font, label).advance.ceil();
                 Intrinsic::new(width, width)
             }
@@ -2031,11 +2035,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
             Input::Checkbox if self.forms.checked(self.document, id) => "✓".to_owned(),
             Input::Checkbox | Input::Radio | Input::Hidden => String::new(),
             Input::Password if !value.is_empty() => "•".repeat(value.chars().take(2048).count()),
-            Input::Submit => node.attribute("value").unwrap_or("送信").to_owned(),
+            Input::Submit => node
+                .attribute("value")
+                .unwrap_or(crate::ui!("送信", "Submit"))
+                .to_owned(),
             Input::File => {
                 let files = self.forms.files(id);
                 let label = if files.is_empty() {
-                    "選択されていません".into()
+                    crate::ui!("選択されていません", "No file selected").into()
                 } else {
                     files
                         .iter()
@@ -2043,7 +2050,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                format!("ファイルを選択  {label}")
+                crate::ui_format!("ファイルを選択  {label}", "Choose file  {label}")
             }
             _ if value.is_empty() => node.attribute("placeholder").unwrap_or("").to_owned(),
             _ => value.chars().take(2048).collect(),

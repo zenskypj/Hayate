@@ -64,7 +64,48 @@ fn generate(
             };
         choices.push((score, s.to_owned()));
     };
-    if local {
+    if crate::ui::english() {
+        let examples: &[&str] = if local {
+            &[
+                "Open 3 tabs",
+                "Show tabs by site",
+                "Select tab 2",
+                "Next tab",
+                "Open settings",
+                "Bookmark this page",
+                "Find on page Rust",
+                "Restore tab",
+                "Zoom in",
+                "Summarize: ",
+                "/time",
+                "/count ",
+            ]
+        } else if task {
+            &[
+                "Summarize this page",
+                "List open tabs",
+                "Show me the page title",
+                "Find the main points",
+                "Compare these tabs",
+                "Read the current page",
+                "Show the page URL",
+            ]
+        } else {
+            &[
+                "Summarize this text",
+                "Explain this in simple terms",
+                "Draft an email",
+                "Make a checklist",
+                "Compare the options",
+                "Translate into English",
+                "Suggest a title",
+                "Plan a trip",
+            ]
+        };
+        for example in examples {
+            add(example, 0);
+        }
+    } else if local {
         if ctx.waiting.is_some() {
             return vec!["キャンセル".into()];
         }
@@ -338,8 +379,15 @@ fn generate(
 impl Suggestions {
     pub(in super::super) fn new(composer: *mut Widget) -> Self {
         unsafe {
-            let toggle = action_button(c"候補");
-            gtk_widget_set_tooltip_text(toggle, c"入力と会話に合わせて端末内で候補を作成".as_ptr());
+            let toggle = action_button(crate::ui!(c"候補", c"Suggestions"));
+            gtk_widget_set_tooltip_text(
+                toggle,
+                crate::ui!(
+                    c"入力と会話に合わせて端末内で候補を作成",
+                    c"Suggest prompts on this device"
+                )
+                .as_ptr(),
+            );
             gtk_widget_set_valign(toggle, ALIGN_CENTER);
             style_class(toggle, c"hayate-agent-mode");
             gtk_box_pack_start(composer, toggle, 0, 0, 0);
@@ -347,7 +395,13 @@ impl Suggestions {
             gtk_popover_set_position(popup, 2);
             let list = gtk_box_new(BOX_VERTICAL, 3);
             gtk_container_add(popup, list);
-            let title = gtk_label_new(c"選ぶと入力欄を置き換えます".as_ptr());
+            let title = gtk_label_new(
+                crate::ui!(
+                    c"選ぶと入力欄を置き換えます",
+                    c"Selecting a suggestion replaces your draft"
+                )
+                .as_ptr(),
+            );
             style_class(title, c"hayate-agent-hint");
             gtk_box_pack_start(list, title, 0, 0, 4);
             let rows = std::array::from_fn(|_| {
@@ -359,7 +413,7 @@ impl Suggestions {
                 gtk_box_pack_start(list, b, 0, 0, 0);
                 b
             });
-            let next = action_button(c"次の候補");
+            let next = action_button(crate::ui!(c"次の候補", c"More suggestions"));
             gtk_box_pack_start(list, next, 0, 0, 0);
             gtk_widget_show_all(list);
             Self {

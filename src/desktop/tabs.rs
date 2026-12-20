@@ -33,8 +33,9 @@ impl PageWidgets {
             let selector = gtk_button_new();
             let resize_handle = tab_bar::resize_handle();
             tab_bar::connect_resize(resize_handle, callbacks);
-            let closer = Icon::Close.button(c"タブを閉じる (Ctrl+W)");
-            let label = gtk_label_new(c"新しいタブ".as_ptr());
+            let closer =
+                Icon::Close.button(crate::ui!(c"タブを閉じる (Ctrl+W)", c"Close tab (Ctrl+W)"));
+            let label = gtk_label_new(crate::ui!(c"新しいタブ", c"New tab").as_ptr());
             style_class(header, c"hayate-tab");
             style_class(selector, c"hayate-tab-button");
             style_class(closer, c"hayate-tab-close");

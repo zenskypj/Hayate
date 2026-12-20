@@ -89,14 +89,23 @@ impl Store {
         let Some(bytes) = load_protected(&Self::path()?)? else {
             return Ok(Self::default());
         };
-        serde_json::from_slice(&bytes).map_err(|_| "ChatGPT の認証情報が無効です。".into())
+        serde_json::from_slice(&bytes).map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報が無効です。",
+                "Invalid ChatGPT credentials."
+            )
+            .into()
+        })
     }
 
     fn save(&self) -> Result<(), String> {
         let path = Self::path()?;
-        let bytes = zeroize::Zeroizing::new(
-            serde_json::to_vec(self).map_err(|_| "ChatGPT の認証情報を作成できません。")?,
-        );
+        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(self).map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を作成できません。",
+                "Could not create ChatGPT credentials."
+            )
+        })?);
         save_protected(&path, &bytes)
     }
 }
@@ -116,31 +125,51 @@ pub(super) fn credentials_directory() -> Result<std::path::PathBuf, String> {
         })
         // Keep credentials in the pre-rename directory.
         .map(|path| path.join("kaze"));
-    directory.ok_or_else(|| "Hayate のプロファイルが見つかりません。".into())
+    directory.ok_or_else(|| {
+        crate::ui!(
+            "Hayate のプロファイルが見つかりません。",
+            "Hayate profile not found."
+        )
+        .into()
+    })
 }
 
 pub(super) fn load_protected(path: &Path) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) if info.is_file() && info.len() <= 1024 * 1024 => info,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        _ => return Err("認証情報ファイルを確認できません。".into()),
+        _ => {
+            return Err(crate::ui!(
+                "認証情報ファイルを確認できません。",
+                "Could not verify the credentials file."
+            )
+            .into());
+        }
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if info.permissions().mode() & 0o077 != 0 {
-            return Err("認証情報ファイルのアクセス権限を 0600 にしてください。".into());
+            return Err(crate::ui!(
+                "認証情報ファイルのアクセス権限を 0600 にしてください。",
+                "Set credentials file permissions to 0600."
+            )
+            .into());
         }
     }
     #[cfg(not(unix))]
     let _ = info;
-    let file = zeroize::Zeroizing::new(fs::read(path).map_err(|_| "認証情報を読み込めません。")?);
+    let file =
+        zeroize::Zeroizing::new(fs::read(path).map_err(|_| {
+            crate::ui!("認証情報を読み込めません。", "Could not read credentials.")
+        })?);
     protect(&file, false).map(zeroize::Zeroizing::new).map(Some)
 }
 
 pub(super) fn save_protected(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let bytes = zeroize::Zeroizing::new(protect(bytes, true)?);
-    save_private(path, &bytes).map_err(|_| "認証情報を保存できません。".into())
+    save_private(path, &bytes)
+        .map_err(|_| crate::ui!("認証情報を保存できません。", "Could not save credentials.").into())
 }
 
 pub(super) fn save_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -198,7 +227,11 @@ fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
         }
     };
     if result == 0 || output.pbData.is_null() {
-        return Err("Windows で認証情報を保護または復号できません。".into());
+        return Err(crate::ui!(
+            "Windows で認証情報を保護または復号できません。",
+            "Windows could not protect or decrypt credentials."
+        )
+        .into());
     }
     let storage = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
     let bytes = storage.to_vec();
@@ -239,14 +272,17 @@ impl Session {
     }
 
     pub fn select(client: &str) -> Result<Option<Self>, String> {
-        let _guard = OAUTH_STORE
-            .try_lock()
-            .map_err(|_| "ChatGPT の認証情報を更新中です。少し待ってから再試行してください。")?;
+        let _guard = OAUTH_STORE.try_lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を更新中です。少し待ってから再試行してください。",
+                "Refreshing ChatGPT credentials. Try again shortly."
+            )
+        })?;
         let mut store = Store::load()?;
-        let account = store
-            .accounts
-            .get(client)
-            .ok_or("ChatGPT アカウントが見つかりません。")?;
+        let account = store.accounts.get(client).ok_or(crate::ui!(
+            "ChatGPT アカウントが見つかりません。",
+            "ChatGPT account not found."
+        ))?;
         let connected = !account.refresh_token.is_empty();
         store.active = client.to_owned();
         store.save()?;
@@ -267,21 +303,28 @@ impl Session {
     }
 
     fn access(&self) -> Result<zeroize::Zeroizing<String>, String> {
-        let mut store = self
-            .0
-            .lock()
-            .map_err(|_| "ChatGPT の認証情報を開けません。")?;
+        let mut store = self.0.lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を開けません。",
+                "Could not open ChatGPT credentials."
+            )
+        })?;
         let client = store.active.clone();
-        let _guard = OAUTH_STORE
-            .lock()
-            .map_err(|_| "ChatGPT の認証情報を開けません。")?;
+        let _guard = OAUTH_STORE.lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を開けません。",
+                "Could not open ChatGPT credentials."
+            )
+        })?;
         let mut current = Store::load()?;
-        let account = current
-            .accounts
-            .get_mut(&client)
-            .ok_or("ChatGPT にサインインしてください。")?;
+        let account = current.accounts.get_mut(&client).ok_or(crate::ui!(
+            "ChatGPT にサインインしてください。",
+            "Sign in to ChatGPT."
+        ))?;
         if account.refresh_token.is_empty() {
-            return Err("ChatGPT にサインインしてください。".into());
+            return Err(
+                crate::ui!("ChatGPT にサインインしてください。", "Sign in to ChatGPT.").into(),
+            );
         }
         if account.expires > now() + 60 && !account.access_token.is_empty() {
             return Ok(zeroize::Zeroizing::new(account.access_token.clone()));
@@ -302,19 +345,24 @@ impl Session {
     }
 
     pub fn sign_out(self) -> Result<(), String> {
-        let session = self
-            .0
-            .lock()
-            .map_err(|_| "ChatGPT の認証情報を開けません。")?;
+        let session = self.0.lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を開けません。",
+                "Could not open ChatGPT credentials."
+            )
+        })?;
         let client = session.active.clone();
-        let _guard = OAUTH_STORE
-            .lock()
-            .map_err(|_| "ChatGPT の認証情報を開けません。")?;
+        let _guard = OAUTH_STORE.lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を開けません。",
+                "Could not open ChatGPT credentials."
+            )
+        })?;
         let mut store = Store::load()?;
-        let account = store
-            .accounts
-            .get_mut(&client)
-            .ok_or("ChatGPT にサインインしていません。")?;
+        let account = store.accounts.get_mut(&client).ok_or(crate::ui!(
+            "ChatGPT にサインインしていません。",
+            "Not signed in to ChatGPT."
+        ))?;
         let revoked = (|| {
             let metadata = metadata()?;
             let url = auth_url(&metadata["revocation_endpoint"])?;
@@ -327,9 +375,17 @@ impl Session {
                 .post(url.as_str())
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .send(body.as_bytes())
-                .map_err(|_| "ChatGPT でセッションを失効できませんでした。")?;
+                .map_err(|_| {
+                    crate::ui!(
+                        "ChatGPT でセッションを失効できませんでした。",
+                        "Could not revoke the ChatGPT session."
+                    )
+                })?;
             if !response.status().is_success() {
-                return Err("ChatGPT でセッションを失効できませんでした。");
+                return Err(crate::ui!(
+                    "ChatGPT でセッションを失効できませんでした。",
+                    "Could not revoke the ChatGPT session."
+                ));
             }
             Ok(())
         })();
@@ -350,10 +406,13 @@ impl Session {
                 .header("Authorization", format!("Bearer {}", *access))
                 .call(),
         )?;
-        response["models"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| "ChatGPT のモデル一覧を読み取れませんでした。".into())
+        response["models"].as_array().cloned().ok_or_else(|| {
+            crate::ui!(
+                "ChatGPT のモデル一覧を読み取れませんでした。",
+                "Could not read the ChatGPT model list."
+            )
+            .into()
+        })
     }
 
     pub fn models(&self) -> Result<Vec<String>, String> {
@@ -414,12 +473,16 @@ pub(super) fn responses(
     } else {
         request.header("Authorization", format!("Bearer {access}"))
     };
-    let mut reply = request
-        .send(body.to_string().as_bytes())
-        .map_err(|_| format!("{name} に接続できませんでした。"))?;
+    let mut reply = request.send(body.to_string().as_bytes()).map_err(|_| {
+        crate::ui_format!(
+            "{name} に接続できませんでした。",
+            "Could not connect to {name}."
+        )
+    })?;
     if !reply.status().is_success() {
-        return Err(format!(
+        return Err(crate::ui_format!(
             "{name} が HTTP {} を返しました。",
+            "{name} returned HTTP {}.",
             reply.status().as_u16()
         ));
     }
@@ -436,7 +499,11 @@ impl Account {
             || !tokens.token_type.eq_ignore_ascii_case("Bearer")
             || tokens.access_token.is_empty()
         {
-            return Err("ChatGPT プランの利用が承認されていません。".into());
+            return Err(crate::ui!(
+                "ChatGPT プランの利用が承認されていません。",
+                "Access to the ChatGPT plan was not authorized."
+            )
+            .into());
         }
         self.access_token.zeroize();
         self.access_token = std::mem::take(&mut tokens.access_token);
@@ -463,13 +530,21 @@ pub(super) struct Attempt {
 
 impl Attempt {
     pub fn start(switch: bool) -> Result<Self, String> {
-        let _guard = OAUTH_STORE
-            .try_lock()
-            .map_err(|_| "ChatGPT の認証情報を更新中です。少し待ってから再試行してください。")?;
+        let _guard = OAUTH_STORE.try_lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を更新中です。少し待ってから再試行してください。",
+                "Refreshing ChatGPT credentials. Try again shortly."
+            )
+        })?;
         let mut store = Store::load()?;
         if store.host.is_empty() {
             let mut bytes = [0u8; 16];
-            getrandom::getrandom(&mut bytes).map_err(|_| "認証の乱数を生成できません。")?;
+            getrandom::getrandom(&mut bytes).map_err(|_| {
+                crate::ui!(
+                    "認証の乱数を生成できません。",
+                    "Could not generate authentication randomness."
+                )
+            })?;
             bytes[6] = (bytes[6] & 15) | 64;
             bytes[8] = (bytes[8] & 63) | 128;
             let hex = bytes
@@ -488,14 +563,23 @@ impl Attempt {
         }
         let prior =
             (!switch && store.accounts.contains_key(&store.active)).then(|| store.active.clone());
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .map_err(|_| "サインインの受信ポートを開けません。")?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| "サインインを準備できません。")?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| {
+            crate::ui!(
+                "サインインの受信ポートを開けません。",
+                "Could not open the sign-in port."
+            )
+        })?;
+        listener.set_nonblocking(true).map_err(|_| {
+            crate::ui!("サインインを準備できません。", "Could not prepare sign-in.")
+        })?;
         let port = listener
             .local_addr()
-            .map_err(|_| "サインインの受信ポートを確認できません。")?
+            .map_err(|_| {
+                crate::ui!(
+                    "サインインの受信ポートを確認できません。",
+                    "Could not determine the sign-in port."
+                )
+            })?
             .port();
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK}");
         let state = random()?;
@@ -549,22 +633,29 @@ impl Attempt {
             ("redirect_uri", &self.redirect),
             ("resource", RESOURCE),
         ])?;
-        let id = tokens
-            .id_token
-            .take()
-            .ok_or("ChatGPT の ID トークンがありません。")?;
+        let id = tokens.id_token.take().ok_or(crate::ui!(
+            "ChatGPT の ID トークンがありません。",
+            "Missing ChatGPT ID token."
+        ))?;
         let claims = verify_id(&id, &client, &self.nonce, &tokens.access_token)?;
         let subject = claims["sub"]
             .as_str()
             .filter(|value| !value.is_empty())
-            .ok_or("ChatGPT のアカウント ID がありません。")?;
+            .ok_or(crate::ui!(
+                "ChatGPT のアカウント ID がありません。",
+                "Missing ChatGPT account ID."
+            ))?;
         if self
             .store
             .accounts
             .get(&client)
             .is_some_and(|account| account.subject != subject)
         {
-            return Err("サインインした ChatGPT アカウントが一致しません。".into());
+            return Err(crate::ui!(
+                "サインインした ChatGPT アカウントが一致しません。",
+                "The signed-in ChatGPT account does not match."
+            )
+            .into());
         }
         let mut account = Account {
             subject: subject.into(),
@@ -577,19 +668,32 @@ impl Attempt {
         };
         account.apply(tokens)?;
         if account.refresh_token.is_empty() {
-            return Err("ChatGPT の更新トークンがありません。".into());
+            return Err(crate::ui!(
+                "ChatGPT の更新トークンがありません。",
+                "Missing ChatGPT refresh token."
+            )
+            .into());
         }
         if cancel.load(Ordering::Acquire) {
-            return Err("ChatGPT サインインを取り消しました。".into());
+            return Err(crate::ui!(
+                "ChatGPT サインインを取り消しました。",
+                "ChatGPT sign-in canceled."
+            )
+            .into());
         }
-        let _guard = OAUTH_STORE
-            .lock()
-            .map_err(|_| "ChatGPT の認証情報を開けません。")?;
+        let _guard = OAUTH_STORE.lock().map_err(|_| {
+            crate::ui!(
+                "ChatGPT の認証情報を開けません。",
+                "Could not open ChatGPT credentials."
+            )
+        })?;
         let mut current = Store::load()?;
         if current.host != self.store.host {
-            return Err(
-                "ChatGPT の認証設定が変更されました。もう一度サインインしてください。".into(),
-            );
+            return Err(crate::ui!(
+                "ChatGPT の認証設定が変更されました。もう一度サインインしてください。",
+                "ChatGPT authentication settings changed. Sign in again."
+            )
+            .into());
         }
         current.accounts.insert(client.clone(), account);
         current.active = client;
@@ -611,13 +715,25 @@ impl Attempt {
                     let (http, text) = match &decision {
                         Some(Ok(_)) => (
                             "200 OK",
-                            "認証情報を受け取りました。Hayate に戻ってください。",
+                            crate::ui!(
+                                "認証情報を受け取りました。Hayate に戻ってください。",
+                                "Credentials received. Return to Hayate."
+                            ),
                         ),
                         Some(Err(_)) => (
                             "400 Bad Request",
-                            "サインインを完了できませんでした。Hayate に戻ってください。",
+                            crate::ui!(
+                                "サインインを完了できませんでした。Hayate に戻ってください。",
+                                "Sign-in failed. Return to Hayate."
+                            ),
                         ),
-                        None => ("400 Bad Request", "このサインイン要求は無効です。"),
+                        None => (
+                            "400 Bad Request",
+                            crate::ui!(
+                                "このサインイン要求は無効です。",
+                                "Invalid sign-in request."
+                            ),
+                        ),
                     };
                     let reply = format!(
                         "HTTP/1.1 {http}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",
@@ -632,11 +748,21 @@ impl Attempt {
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(80))
                 }
-                Err(_) => return Err("サインインの受信に失敗しました。".into()),
+                Err(_) => {
+                    return Err(crate::ui!(
+                        "サインインの受信に失敗しました。",
+                        "Could not receive the sign-in response."
+                    )
+                    .into());
+                }
                 _ => {}
             }
         }
-        Err("ChatGPT サインインが取り消されたか時間切れになりました。".into())
+        Err(crate::ui!(
+            "ChatGPT サインインが取り消されたか時間切れになりました。",
+            "ChatGPT sign-in canceled or timed out."
+        )
+        .into())
     }
 }
 
@@ -678,14 +804,24 @@ fn callback_values(
         return None;
     }
     if values.contains_key("error") {
-        return Some(Err("ChatGPT の認証が承認されませんでした。".into()));
+        return Some(Err(crate::ui!(
+            "ChatGPT の認証が承認されませんでした。",
+            "ChatGPT authorization denied."
+        )
+        .into()));
     }
     let received = values.get("client_id").map(|id| id.as_ref());
     let client = match (prior, received) {
         (Some(prior), None) => prior,
         (Some(prior), Some(client)) if prior == client => prior,
         (None, Some(client)) if client.starts_with("oaiapp_") && client.len() <= 256 => client,
-        _ => return Some(Err("ChatGPT のクライアント ID が一致しません。".into())),
+        _ => {
+            return Some(Err(crate::ui!(
+                "ChatGPT のクライアント ID が一致しません。",
+                "ChatGPT client ID mismatch."
+            )
+            .into()));
+        }
     };
     values
         .get("code")
@@ -695,7 +831,12 @@ fn callback_values(
 
 fn random() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|_| "認証の乱数を生成できません。")?;
+    getrandom::getrandom(&mut bytes).map_err(|_| {
+        crate::ui!(
+            "認証の乱数を生成できません。",
+            "Could not generate authentication randomness."
+        )
+    })?;
     Ok(BASE64.encode(bytes))
 }
 
@@ -709,7 +850,7 @@ fn form(values: &[(&str, &str)]) -> zeroize::Zeroizing<String> {
 
 fn exchange(values: &[(&str, &str)]) -> Result<Tokens, String> {
     decode(
-        "ChatGPT 認証",
+        crate::ui!("ChatGPT 認証", "ChatGPT authentication"),
         agent(20)
             .post(TOKEN)
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -725,10 +866,21 @@ fn now() -> u64 {
 }
 
 fn metadata() -> Result<Value, &'static str> {
-    let document: Value = decode("ChatGPT 認証", agent(10).get(DISCOVERY).call())
-        .map_err(|_| "OpenAI の認証設定を取得できませんでした。")?;
+    let document: Value = decode(
+        crate::ui!("ChatGPT 認証", "ChatGPT authentication"),
+        agent(10).get(DISCOVERY).call(),
+    )
+    .map_err(|_| {
+        crate::ui!(
+            "OpenAI の認証設定を取得できませんでした。",
+            "Could not get OpenAI authentication settings."
+        )
+    })?;
     if document["issuer"] != AUTH {
-        return Err("OpenAI の認証発行元が一致しません。");
+        return Err(crate::ui!(
+            "OpenAI の認証発行元が一致しません。",
+            "OpenAI authentication issuer mismatch."
+        ));
     }
     Ok(document)
 }
@@ -737,18 +889,27 @@ fn auth_url(value: &Value) -> Result<Url, &'static str> {
     let url = value
         .as_str()
         .and_then(|value| Url::parse(value).ok())
-        .ok_or("OpenAI の認証 URL が無効です。")?;
+        .ok_or(crate::ui!(
+            "OpenAI の認証 URL が無効です。",
+            "Invalid OpenAI authentication URL."
+        ))?;
     if url.origin().ascii_serialization() != AUTH
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("OpenAI の認証 URL が無効です。");
+        return Err(crate::ui!(
+            "OpenAI の認証 URL が無効です。",
+            "Invalid OpenAI authentication URL."
+        ));
     }
     Ok(url)
 }
 
 fn verify_id(token: &str, client: &str, nonce: &str, access: &str) -> Result<Value, String> {
-    let invalid = "ChatGPT の ID トークンを検証できませんでした。";
+    let invalid = crate::ui!(
+        "ChatGPT の ID トークンを検証できませんでした。",
+        "Could not verify the ChatGPT ID token."
+    );
     let (signed, sig) = token.rsplit_once('.').ok_or(invalid)?;
     let (header, claims) = signed.split_once('.').ok_or(invalid)?;
     let header: Value = serde_json::from_slice(&BASE64.decode(header).map_err(|_| invalid)?)
@@ -854,15 +1015,24 @@ fn response_body(model: &str, messages: &[Value], tools: &[Value]) -> Value {
 
 fn parse_stream(stream: impl BufRead, output: &Stream) -> Result<ModelMessage, String> {
     for line in stream.lines() {
-        let line = line.map_err(|_| "ChatGPT の応答が中断されました。")?;
+        let line = line.map_err(|_| {
+            crate::ui!(
+                "ChatGPT の応答が中断されました。",
+                "ChatGPT response interrupted."
+            )
+        })?;
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
         if data.trim() == "[DONE]" {
             break;
         }
-        let event: Value =
-            serde_json::from_str(data.trim()).map_err(|_| "ChatGPT の応答形式が無効です。")?;
+        let event: Value = serde_json::from_str(data.trim()).map_err(|_| {
+            crate::ui!(
+                "ChatGPT の応答形式が無効です。",
+                "Invalid ChatGPT response format."
+            )
+        })?;
         match event["type"].as_str() {
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 if let Some(delta) = event["delta"].as_str() {
@@ -882,14 +1052,21 @@ fn parse_stream(stream: impl BufRead, output: &Stream) -> Result<ModelMessage, S
                             .as_str()
                             .is_some_and(|name| name != NAMESPACE)
                         {
-                            return Err("ChatGPT の操作名前空間が無効です。".into());
+                            return Err(crate::ui!(
+                                "ChatGPT の操作名前空間が無効です。",
+                                "Invalid ChatGPT action namespace."
+                            )
+                            .into());
                         }
                         calls.push(ToolCall::new(
                             &item["call_id"],
                             &item["name"],
                             item["arguments"]
                                 .as_str()
-                                .ok_or("ChatGPT の操作引数が無効です。")?
+                                .ok_or(crate::ui!(
+                                    "ChatGPT の操作引数が無効です。",
+                                    "Invalid ChatGPT action arguments."
+                                ))?
                                 .into(),
                         )?);
                     }
@@ -901,12 +1078,20 @@ fn parse_stream(stream: impl BufRead, output: &Stream) -> Result<ModelMessage, S
                 });
             }
             Some("response.failed" | "response.incomplete" | "error") => {
-                return Err("ChatGPT の応答が完了しませんでした。".into());
+                return Err(crate::ui!(
+                    "ChatGPT の応答が完了しませんでした。",
+                    "Incomplete ChatGPT response."
+                )
+                .into());
             }
             _ => {}
         }
     }
-    Err("ChatGPT の応答が途中で終了しました。".into())
+    Err(crate::ui!(
+        "ChatGPT の応答が途中で終了しました。",
+        "ChatGPT response ended early."
+    )
+    .into())
 }
 
 #[cfg(test)]

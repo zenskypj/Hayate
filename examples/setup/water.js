@@ -153,12 +153,12 @@ function hideCursor() {
   last = null;
 }
 document.addEventListener('pointermove',e=>{
-  if (e.pointerType !== 'mouse' || e.target.closest('input:not([type=range]),textarea')) return hideCursor();
+  if (e.pointerType !== 'mouse' || (e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('input:not([type=range]),textarea')) return hideCursor();
   const x=e.clientX,y=e.clientY;
   cursor.hidden = false;
   root.classList.add('pointer');
   cursor.style.transform = `translate(${x-3}px,${y-3}px)`;
-  cursor.classList.toggle('hover',!!e.target.closest('button,select,input,a,[role=slider]'));
+  cursor.classList.toggle('hover',!!(e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('button,select,input,a,[role=slider]'));
   if (press && e.pointerId === press.id) {
     const dx = Math.tanh((x-press.x)/80),dy = Math.tanh((y-press.y)/80);
     cursor.firstElementChild.style.transform = builtin ? builtin.tilt(dx*43,-dy*43) :
@@ -188,7 +188,7 @@ document.addEventListener('pointerup',resetPress);
 document.addEventListener('pointercancel',resetPress);
 window.addEventListener('blur',resetPress);
 document.addEventListener('click',e=>{
-  const button = e.target.closest('button');
+  const button = (e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('button');
   if (!button) return;
   if (!button.matches('#audio,#start,#save')) playTouch();
   if (!e.detail) {

@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) fn request(input: &str) -> Option<&str> {
     for prefix in [
+        "/summarize ",
+        "Summarize:",
+        "summarize:",
         "/要約 ",
         "要約して\n",
         "要約して：",
@@ -49,7 +52,11 @@ pub(super) fn summarize(body: &str) -> String {
         })
         .collect();
     if sentences.is_empty() {
-        return "「要約：」の後に文章を入れてください。".into();
+        return crate::ui!(
+            "「要約：」の後に文章を入れてください。",
+            "Enter text after Summarize:."
+        )
+        .into();
     }
     // Prefer recurring terms and penalize covering the same information twice.
     let mut chosen = Vec::new();
@@ -79,7 +86,7 @@ pub(super) fn summarize(body: &str) -> String {
         }
     }
     chosen.sort_unstable();
-    let mut answer = String::from("要点（原文から抜粋）");
+    let mut answer = String::from(crate::ui!("要点（原文から抜粋）", "Key points (excerpts)"));
     for i in chosen {
         answer.push_str("\n・");
         answer.push_str(sentences[i].0)
@@ -266,9 +273,12 @@ pub(in crate::desktop) fn page_summary(body: &str, truncated: bool) -> String {
         }
     }
     let mut result = if selected.is_empty() {
-        String::from("要約できる本文が見つかりません。")
+        String::from(crate::ui!(
+            "要約できる本文が見つかりません。",
+            "No text found to summarize."
+        ))
     } else {
-        String::from("要点（原文から抜粋）")
+        String::from(crate::ui!("要点（原文から抜粋）", "Key points (excerpts)"))
     };
     for (i, line) in lines.iter().enumerate() {
         if selected.contains(&i) {
@@ -277,7 +287,10 @@ pub(in crate::desktop) fn page_summary(body: &str, truncated: bool) -> String {
         }
     }
     if omitted {
-        result.push_str("\n\n長い文または本文の続きは省略しました。");
+        result.push_str(crate::ui!(
+            "\n\n長い文または本文の続きは省略しました。",
+            "\n\nLong passages have been shortened."
+        ));
     }
     result
 }

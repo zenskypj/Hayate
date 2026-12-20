@@ -154,30 +154,50 @@ impl Network {
                 if let Some(requested) = parameter("install").filter(|_| initiator.is_none()) {
                     notice = match self.site_app(&requested, cancel) {
                         Some(app) if save(&database, &app).is_ok() => {
-                            "サイトアプリを追加しました。"
+                            crate::ui!("サイトアプリを追加しました。", "Site app added.")
                         }
-                        Some(_) => "サイトアプリを保存できませんでした。",
+                        Some(_) => crate::ui!(
+                            "サイトアプリを保存できませんでした。",
+                            "Could not save the site app."
+                        ),
                         None => {
-                            "このページから利用できるウェブアプリ マニフェストが見つかりませんでした。"
+                            crate::ui!(
+                                "このページから利用できるウェブアプリ マニフェストが見つかりませんでした。",
+                                "No usable web app manifest was found on this page."
+                            )
                         }
                     };
                 }
                 let trusted = initiator.is_some_and(is_manager);
                 if let Some(id) = parameter("remove").filter(|_| trusted) {
                     notice = match database.execute("DELETE FROM apps WHERE id=?1", [id]) {
-                        Ok(_) => "サイトアプリを削除しました。",
-                        Err(_) => "サイトアプリを削除できませんでした。",
+                        Ok(_) => crate::ui!("サイトアプリを削除しました。", "Site app removed."),
+                        Err(_) => crate::ui!(
+                            "サイトアプリを削除できませんでした。",
+                            "Could not remove the site app."
+                        ),
                     };
                 }
                 let confirmation = parameter("confirm").filter(|_| trusted);
                 if list(&database, confirmation.as_deref(), &mut entries).is_err() {
-                    notice = "サイトアプリの一覧を読み込めませんでした。";
+                    notice = crate::ui!(
+                        "サイトアプリの一覧を読み込めませんでした。",
+                        "Could not load site apps."
+                    );
                 }
             }
-            None => notice = "サイトアプリのプロファイルを開けませんでした。",
+            None => {
+                notice = crate::ui!(
+                    "サイトアプリのプロファイルを開けませんでした。",
+                    "Could not open the site app profile."
+                )
+            }
         }
         if entries.is_empty() {
-            entries.push_str("<p>追加されたサイトアプリはありません。</p>");
+            entries.push_str(crate::ui!(
+                "<p>追加されたサイトアプリはありません。</p>",
+                "<p>No site apps installed.</p>"
+            ));
         }
         let notice = if notice.is_empty() {
             String::new()
@@ -238,25 +258,28 @@ fn list(database: &Connection, confirm: Option<&str>, output: &mut String) -> ru
             continue;
         }
         let name = escape(&name);
-        let _ = write!(
+        let _ = crate::ui_write!(
             output,
             "<section><p><strong>{name}</strong></p><p>{}</p><p>範囲 {}</p>",
+            "<section><p><strong>{name}</strong></p><p>{}</p><p>Scope: {}</p>",
             escape(start.as_str()),
             escape(&scope)
         );
         let mut action = Url::parse(MANAGER).unwrap();
         if confirm == Some(&id) {
             action.query_pairs_mut().append_pair("remove", &id);
-            let _ = write!(
+            let _ = crate::ui_write!(
                 output,
                 r#"<p><a href="{}">削除する</a> · <a href="{MANAGER}">キャンセル</a></p>"#,
+                r#"<p><a href="{}">Remove</a> · <a href="{MANAGER}">Cancel</a></p>"#,
                 escape(action.as_str())
             );
         } else {
             action.query_pairs_mut().append_pair("confirm", &id);
-            let _ = write!(
+            let _ = crate::ui_write!(
                 output,
                 r#"<p><a href="{}">開く</a> · <a href="{}">削除…</a></p>"#,
+                r#"<p><a href="{}">Open</a> · <a href="{}">Remove…</a></p>"#,
                 escape(start.as_str()),
                 escape(action.as_str())
             );

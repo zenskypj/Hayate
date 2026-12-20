@@ -357,7 +357,10 @@ impl Library {
             .take_if(|p| force || p.changed.elapsed() >= Duration::from_millis(350))
             && let Err(error) = self.set_site_zoom(&pending.origin, pending.zoom)
         {
-            eprintln!("サイトの倍率を保存できません: {error}");
+            crate::ui_eprintln!(
+                "サイトの倍率を保存できません: {error}",
+                "Could not save site zoom: {error}"
+            );
         }
     }
 

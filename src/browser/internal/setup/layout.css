@@ -67,3 +67,13 @@ datalist {display:none}
 #sets span {display:block;margin-top:4px;font-size:13px;color:var(--sub);line-height:1.5}
 #sets button:hover,#sets button[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
 @media (max-width:550px) {#sets {grid-template-columns:1fr}}
+
+#welcome .mark {width:clamp(72px,17vh,165px);margin-bottom:3vh}
+#welcome h1 {font-size:clamp(25px,5vw,48px)}
+.languages {display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:18px auto 0}
+.languages a {color:var(--sub);padding:8px 13px;border-radius:22px;text-decoration:none;font-size:14px}
+.languages a:hover {background:var(--panel)}
+.languages a[aria-current="true"] {background:#295cef;color:white}
+#welcome #start {margin-top:18px}
+#done .primary {padding:0 10px}
+#setup .primary {letter-spacing:0}

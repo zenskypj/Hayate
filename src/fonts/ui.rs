@@ -104,19 +104,32 @@ impl UiFont {
                 let name = super::web::installed_names()
                     .iter()
                     .find(|name| name.eq_ignore_ascii_case(&self.family))
-                    .ok_or("指定したフォントが端末に見つかりません。候補から選んでください。")?;
+                    .ok_or(crate::ui!(
+                        "指定したフォントが端末に見つかりません。候補から選んでください。",
+                        "Font not found on this device. Choose a suggestion."
+                    ))?;
                 self.family.clone_from(name);
             }
             "google" => {
                 let (name, file, id) = google_faces()
                     .find(|face| face.0.eq_ignore_ascii_case(&self.family))
-                    .ok_or("Google Fonts の一覧にない書体です。候補から選んでください。")?;
+                    .ok_or(crate::ui!(
+                        "Google Fonts の一覧にない書体です。候補から選んでください。",
+                        "Font not listed in Google Fonts. Choose a suggestion."
+                    ))?;
                 self.family = name.into();
-                let path = cache_path(id).ok_or("フォントを保存する場所がありません。")?;
+                let path = cache_path(id).ok_or(crate::ui!(
+                    "フォントを保存する場所がありません。",
+                    "No font save location."
+                ))?;
                 if cached(&path, id).is_none() {
-                    let bytes = download(file, id)
-                        .ok_or("フォントを取得できません。接続を確認して再度保存してください。")?;
-                    store(&path, &bytes).map_err(|_| "フォントを保存できませんでした。")?;
+                    let bytes = download(file, id).ok_or(crate::ui!(
+                        "フォントを取得できません。接続を確認して再度保存してください。",
+                        "Could not download font. Check your connection and save again."
+                    ))?;
+                    store(&path, &bytes).map_err(|_| {
+                        crate::ui!("フォントを保存できませんでした。", "Could not save font.")
+                    })?;
                 }
             }
             _ => {}

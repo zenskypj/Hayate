@@ -55,7 +55,7 @@
   }
 
   document.addEventListener("click", event => {
-    const link = event.target.closest("a[href]");
+    const link = (event.target.nodeType === 1 ? event.target : event.target.parentElement)?.closest("a[href]");
     if (link && link !== leave && !event.ctrlKey && !event.metaKey && hasChanges()) {
       confirmLeaving(event, link.getAttribute("href"));
     }

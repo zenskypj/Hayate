@@ -370,18 +370,25 @@ fn local_reply(prompt: &str) -> Option<String> {
     let command = prompt.split_whitespace().next()?;
     let text = prompt[command.len()..].trim();
     match command {
-        "/時刻" if text.is_empty() => Some(
+        "/時刻" | "/time" if text.is_empty() => Some(
             jiff::Zoned::now()
                 .strftime("%Y-%m-%d %H:%M:%S %:z")
                 .to_string(),
         ),
-        "/文字数" if !text.is_empty() => Some(format!(
+        "/文字数" | "/count" if !text.is_empty() => Some(crate::ui_format!(
             "文字数 {}　単語数（空白区切り） {}　UTF-8 {} バイト",
+            "Characters: {}  Words (space-separated): {}  UTF-8 bytes: {}",
             text.chars().count(),
             text.split_whitespace().count(),
             text.len()
         )),
-        "/文字数" => Some("「/文字数」の後に、数えたい文章を入力してください。".into()),
+        "/文字数" | "/count" => Some(
+            crate::ui!(
+                "「/文字数」の後に、数えたい文章を入力してください。",
+                "Enter the text to count after /count."
+            )
+            .into(),
+        ),
         _ => None,
     }
 }
@@ -425,10 +432,13 @@ extern "C" fn prompt_changed(buffer: *mut Widget, hint: *mut c_void) {
 impl Sidebar {
     pub unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
-            let button = Icon::Agent.button(c"AI サイドバー");
+            let button = Icon::Agent.button(crate::desktop::icon::tip_agent());
             gtk_widget_set_no_show_all(button, 1);
             style_class(button, c"hayate-tool-button");
-            gtk_widget_set_tooltip_text(button, c"AI サイドバー".as_ptr());
+            gtk_widget_set_tooltip_text(
+                button,
+                crate::ui!(c"AI サイドバー", c"AI sidebar").as_ptr(),
+            );
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
             let container = gtk_box_new(BOX_HORIZONTAL, 0);
             gtk_widget_set_hexpand(container, 0);
@@ -443,11 +453,15 @@ impl Sidebar {
             );
             atk_object_set_name(
                 gtk_widget_get_accessible(resize_handle),
-                c"AI サイドバーの幅".as_ptr(),
+                crate::ui!(c"AI サイドバーの幅", c"AI sidebar width").as_ptr(),
             );
             gtk_widget_set_tooltip_text(
                 resize_handle,
-                c"ドラッグして AI サイドバーの幅を変更".as_ptr(),
+                crate::ui!(
+                    c"ドラッグして AI サイドバーの幅を変更",
+                    c"Drag to resize the AI sidebar"
+                )
+                .as_ptr(),
             );
             let root = gtk_box_new(BOX_VERTICAL, 8);
             gtk_widget_set_name(root, c"hayate-agent-sidebar".as_ptr());
@@ -463,7 +477,7 @@ impl Sidebar {
             style_class(title, c"hayate-agent-title");
             let connection_toggle = gtk_button_new();
             let picker = gtk_box_new(BOX_HORIZONTAL, 4);
-            let model_name = gtk_label_new(c"モデル".as_ptr());
+            let model_name = gtk_label_new(crate::ui!(c"モデル", c"Model").as_ptr());
             gtk_label_set_ellipsize(model_name, 3);
             gtk_label_set_max_width_chars(model_name, 16);
             gtk_label_set_xalign(model_name, 0.);
@@ -472,17 +486,23 @@ impl Sidebar {
             gtk_box_pack_start(picker, Icon::Next.image(18), 0, 0, 0);
             gtk_container_add(connection_toggle, picker);
             gtk_widget_set_halign(connection_toggle, ALIGN_START);
-            gtk_widget_set_tooltip_text(connection_toggle, c"モデルと接続設定".as_ptr());
-            let close = Icon::Close.button(c"AI サイドバーを閉じる");
-            let new_chat = Icon::Compose.button(c"新しい会話");
+            gtk_widget_set_tooltip_text(
+                connection_toggle,
+                crate::ui!(c"モデルと接続設定", c"Models and connections").as_ptr(),
+            );
+            let close =
+                Icon::Close.button(crate::ui!(c"AI サイドバーを閉じる", c"Close AI sidebar"));
+            let new_chat = Icon::Compose.button(crate::ui!(c"新しい会話", c"New chat"));
             for button in [new_chat, connection_toggle, close] {
                 style_class(button, c"hayate-agent-tool");
             }
-            let back = action_button(c"←　戻る");
+            let back = action_button(crate::ui!(c"←　戻る", c"← Back"));
             style_class(back, c"hayate-agent-tool");
             gtk_widget_set_halign(back, ALIGN_START);
             gtk_box_pack_start(title_bar, back, 1, 1, 0);
-            let local_title = gtk_label_new(c"簡易アシスト  ·  端末内".as_ptr());
+            let local_title = gtk_label_new(
+                crate::ui!(c"簡易アシスト  ·  端末内", c"Simple Assist · On device").as_ptr(),
+            );
             style_class(local_title, c"hayate-agent-title");
             gtk_box_pack_start(title_bar, local_title, 1, 1, 0);
             gtk_box_pack_start(title_bar, connection_toggle, 1, 1, 0);
@@ -497,29 +517,51 @@ impl Sidebar {
             let chat_page = gtk_box_new(BOX_VERTICAL, 8);
             gtk_stack_add_named(stack, chat_page, c"chat".as_ptr());
             let panels = Panels::new(stack, back);
-            let settings = panels::page(stack, c"models", c"モデル設定");
+            let settings = panels::page(
+                stack,
+                c"models",
+                crate::ui!(c"モデル設定", c"Model settings"),
+            );
             let connection_panel = panels::card(settings);
-            panels::label(connection_panel, c"接続先", c"ai-caption");
-            let provider_control = Picker::new(stack, c"providers", c"接続先");
-            let refresh = action_button(c"モデル更新");
+            panels::label(
+                connection_panel,
+                crate::ui!(c"接続先", c"Provider"),
+                c"ai-caption",
+            );
+            let provider_control =
+                Picker::new(stack, c"providers", crate::ui!(c"接続先", c"Provider"));
+            let refresh = action_button(crate::ui!(c"モデル更新", c"Refresh models"));
             gtk_box_pack_start(connection_panel, provider_control.root, 0, 0, 0);
             let endpoint = gtk_entry_new();
             let executable = gtk_entry_new();
             let key = gtk_entry_new();
-            gtk_widget_set_tooltip_text(endpoint, c"API の接続先 URL".as_ptr());
-            gtk_widget_set_tooltip_text(executable, c"実行ファイルのパス".as_ptr());
+            gtk_widget_set_tooltip_text(
+                endpoint,
+                crate::ui!(c"API の接続先 URL", c"API endpoint URL").as_ptr(),
+            );
+            gtk_widget_set_tooltip_text(
+                executable,
+                crate::ui!(c"実行ファイルのパス", c"Executable path").as_ptr(),
+            );
             gtk_entry_set_max_length(endpoint, 2048);
             gtk_entry_set_max_length(executable, 1024);
             gtk_entry_set_max_length(key, 4096);
             gtk_entry_set_visibility(key, 0);
-            entry_hint(key, c"API キー（接続設定に保存）");
+            entry_hint(
+                key,
+                crate::ui!(
+                    c"API キー（接続設定に保存）",
+                    c"API key (saved in connection settings)"
+                ),
+            );
             for entry in [endpoint, executable, key] {
                 gtk_box_pack_start(connection_panel, entry, 0, 0, 0);
             }
-            let account_picker = Picker::new(stack, c"accounts", c"アカウント");
+            let account_picker =
+                Picker::new(stack, c"accounts", crate::ui!(c"アカウント", c"Account"));
             gtk_widget_set_tooltip_text(
                 account_picker.button,
-                c"登録済み ChatGPT アカウント".as_ptr(),
+                crate::ui!(c"登録済み ChatGPT アカウント", c"Saved ChatGPT account").as_ptr(),
             );
             gtk_box_pack_start(connection_panel, account_picker.root, 0, 0, 0);
             let account = gtk_label_new(c"".as_ptr());
@@ -527,37 +569,48 @@ impl Sidebar {
             gtk_label_set_line_wrap(account, 1);
             gtk_box_pack_start(connection_panel, account, 0, 0, 0);
             let authentication = gtk_box_new(BOX_VERTICAL, 4);
-            let login = action_button(c"ChatGPT で続行");
-            let login_other = action_button(c"別のアカウント");
-            let logout = action_button(c"サインアウト");
+            let login = action_button(crate::ui!(c"ChatGPT で続行", c"Continue with ChatGPT"));
+            let login_other = action_button(crate::ui!(c"別のアカウント", c"Another account"));
+            let logout = action_button(crate::ui!(c"サインアウト", c"Sign out"));
             for widget in [login, login_other, logout] {
                 gtk_box_pack_start(authentication, widget, 0, 0, 0);
             }
             gtk_box_pack_start(connection_panel, authentication, 0, 0, 0);
-            let apply_connection = action_button(c"接続設定を保存");
+            let apply_connection = action_button(crate::ui!(c"接続設定を保存", c"Save connection"));
 
-            let model_control = Picker::new(stack, c"model-list", c"モデル");
+            let model_control = Picker::new(stack, c"model-list", crate::ui!(c"モデル", c"Model"));
             let model_card = panels::card(settings);
             let model_bar = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_box_pack_start(model_card, model_bar, 0, 0, 0);
-            panels::label(model_bar, c"モデル", c"ai-caption");
+            panels::label(model_bar, crate::ui!(c"モデル", c"Model"), c"ai-caption");
             gtk_box_pack_start(model_bar, gtk_box_new(BOX_HORIZONTAL, 0), 1, 1, 0);
             style_class(refresh, c"ai-link");
             gtk_box_pack_start(model_bar, refresh, 0, 0, 0);
             gtk_box_pack_start(model_card, model_control.root, 0, 0, 0);
             let manual_model = gtk_entry_new();
             gtk_entry_set_max_length(manual_model, 256);
-            entry_hint(manual_model, c"モデル ID を手入力（任意）");
+            entry_hint(
+                manual_model,
+                crate::ui!(c"モデル ID を手入力（任意）", c"Custom model ID (optional)"),
+            );
             gtk_box_pack_start(model_card, manual_model, 0, 0, 0);
             style_class(apply_connection, c"ai-primary");
             gtk_box_pack_start(settings, apply_connection, 0, 0, 4);
-            let tools = Icon::Add.button(c"ツールとショートカット");
-            let menu = panels::card(panels::page(stack, c"tools", c"ツール"));
-            let page_find = action_button(c"ページ内を検索");
-            let copy_address = action_button(c"URL をコピー");
-            let prompt_summary = action_button(c"このページを要約");
-            let prompt_translation = action_button(c"翻訳…");
-            let copy_chat = action_button(c"会話をコピー");
+            let tools = Icon::Add.button(crate::ui!(
+                c"ツールとショートカット",
+                c"Tools and shortcuts"
+            ));
+            let menu = panels::card(panels::page(
+                stack,
+                c"tools",
+                crate::ui!(c"ツール", c"Tools"),
+            ));
+            let page_find = action_button(crate::ui!(c"ページ内を検索", c"Find on page"));
+            let copy_address = action_button(crate::ui!(c"URL をコピー", c"Copy URL"));
+            let prompt_summary =
+                action_button(crate::ui!(c"このページを要約", c"Summarize this page"));
+            let prompt_translation = action_button(crate::ui!(c"翻訳…", c"Translate…"));
+            let copy_chat = action_button(crate::ui!(c"会話をコピー", c"Copy chat"));
             for item in [
                 prompt_summary,
                 prompt_translation,
@@ -568,14 +621,19 @@ impl Sidebar {
                 style_class(item, c"hayate-agent-tool");
                 gtk_box_pack_start(menu, item, 0, 0, 0);
             }
-            let commands = gtk_label_new(c"/時刻   ·   /文字数".as_ptr());
+            let commands =
+                gtk_label_new(crate::ui!(c"/時刻   ·   /文字数", c"/time   ·   /count").as_ptr());
             style_class(commands, c"hayate-agent-hint");
             gtk_box_pack_start(menu, commands, 0, 0, 6);
             gtk_widget_show_all(menu);
-            let access_button = action_button(c"権限");
+            let access_button = action_button(crate::ui!(c"権限", c"Permissions"));
             gtk_widget_set_tooltip_text(
                 access_button,
-                c"タスクで許可する操作と共有データ".as_ptr(),
+                crate::ui!(
+                    c"タスクで許可する操作と共有データ",
+                    c"Allowed actions and shared data for tasks"
+                )
+                .as_ptr(),
             );
             let transcript = gtk_box_new(BOX_VERTICAL, 12);
             style_class(transcript, c"hayate-agent-transcript");
@@ -596,7 +654,11 @@ impl Sidebar {
             gtk_box_pack_start(empty, mark, 0, 0, 9);
             gtk_box_pack_start(empty, avatar, 0, 0, 4);
             gtk_box_pack_start(empty, nickname, 0, 0, 6);
-            let greeting = [c"今日は何を", c"話そうか？"].map(|line| {
+            let greeting = [
+                crate::ui!(c"今日は何を", c"What shall we"),
+                crate::ui!(c"話そうか？", c"talk about today?"),
+            ]
+            .map(|line| {
                 let label = gtk_label_new(line.as_ptr());
                 style_class(label, c"hayate-agent-welcome");
                 gtk_box_pack_start(empty, label, 0, 0, 0);
@@ -604,8 +666,8 @@ impl Sidebar {
             });
             let actions = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_widget_set_halign(actions, ALIGN_CENTER);
-            let quick_summary = action_button(c"ページを要約");
-            let quick_translation = action_button(c"翻訳…");
+            let quick_summary = action_button(crate::ui!(c"ページを要約", c"Summarize page"));
+            let quick_translation = action_button(crate::ui!(c"翻訳…", c"Translate…"));
             for button in [quick_summary, quick_translation] {
                 style_class(button, c"hayate-agent-mode");
                 style_class(button, c"selected");
@@ -640,13 +702,14 @@ impl Sidebar {
             gtk_container_add(review_scroll, review);
             gtk_box_pack_start(approval, review_scroll, 0, 0, 0);
             let approval_buttons = gtk_box_new(BOX_HORIZONTAL, 6);
-            let approve = action_button(c"実行");
-            let reject = action_button(c"取り消し");
+            let approve = action_button(crate::ui!(c"実行", c"Run"));
+            let reject = action_button(crate::ui!(c"取り消し", c"Cancel"));
             style_class(approve, c"allow-once");
             gtk_box_pack_start(approval_buttons, reject, 1, 1, 0);
             gtk_box_pack_start(approval_buttons, approve, 1, 1, 0);
             gtk_box_pack_start(approval, approval_buttons, 0, 0, 0);
-            let session_button = action_button(c"このセッションでは許可");
+            let session_button =
+                action_button(crate::ui!(c"このセッションでは許可", c"Allow this session"));
             let session_hint = gtk_label_new(c"".as_ptr());
             style_class(session_hint, c"hayate-agent-hint");
             gtk_label_set_line_wrap(session_hint, 1);
@@ -664,10 +727,20 @@ impl Sidebar {
             gtk_box_pack_start(root, status, 0, 0, 0);
             let modes = gtk_box_new(BOX_HORIZONTAL, 4);
             gtk_widget_set_halign(modes, ALIGN_CENTER);
-            let chat = action_button(c"チャット");
-            let task = action_button(c"タスク");
-            gtk_widget_set_tooltip_text(chat, c"ページを共有せずに会話".as_ptr());
-            gtk_widget_set_tooltip_text(task, c"許可した範囲でブラウザを操作".as_ptr());
+            let chat = action_button(crate::ui!(c"チャット", c"Chat"));
+            let task = action_button(crate::ui!(c"タスク", c"Task"));
+            gtk_widget_set_tooltip_text(
+                chat,
+                crate::ui!(c"ページを共有せずに会話", c"Chat without sharing the page").as_ptr(),
+            );
+            gtk_widget_set_tooltip_text(
+                task,
+                crate::ui!(
+                    c"許可した範囲でブラウザを操作",
+                    c"Control Hayate with your permission"
+                )
+                .as_ptr(),
+            );
             for button in [chat, task] {
                 style_class(button, c"hayate-agent-mode");
                 gtk_box_pack_start(modes, button, 0, 0, 0);
@@ -677,7 +750,14 @@ impl Sidebar {
             let composer = gtk_box_new(BOX_HORIZONTAL, 3);
             style_class(composer, c"hayate-agent-composer");
             let prompt = gtk_text_view_new();
-            gtk_widget_set_tooltip_text(prompt, c"Enter で送信、Shift+Enter で改行".as_ptr());
+            gtk_widget_set_tooltip_text(
+                prompt,
+                crate::ui!(
+                    c"Enter で送信、Shift+Enter で改行",
+                    c"Enter to send, Shift+Enter for a new line"
+                )
+                .as_ptr(),
+            );
             gtk_text_view_set_wrap_mode(prompt, 3);
             let input_scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(input_scroll, POLICY_NEVER, POLICY_AUTOMATIC);
@@ -688,7 +768,7 @@ impl Sidebar {
             gtk_container_add(input_scroll, prompt);
             let input = gtk_overlay_new();
             gtk_container_add(input, input_scroll);
-            let placeholder = gtk_label_new(c"Hayate に質問".as_ptr());
+            let placeholder = gtk_label_new(crate::ui!(c"Hayate に質問", c"Ask Hayate").as_ptr());
             gtk_label_set_xalign(placeholder, 0.);
             gtk_label_set_ellipsize(placeholder, 3);
             style_class(placeholder, c"hayate-agent-placeholder");
@@ -700,8 +780,8 @@ impl Sidebar {
                 prompt_changed as *const c_void,
                 placeholder.cast(),
             );
-            let send = Icon::SendUp.button(c"送信（Enter）");
-            let stop = Icon::Stop.button(c"応答を停止");
+            let send = Icon::SendUp.button(crate::ui!(c"送信（Enter）", c"Send (Enter)"));
+            let stop = Icon::Stop.button(crate::ui!(c"応答を停止", c"Stop response"));
             style_class(stop, c"hayate-agent-send");
             for button in [tools, access_button, stop, send] {
                 style_class(button, c"hayate-agent-tool");
@@ -715,7 +795,8 @@ impl Sidebar {
             gtk_box_pack_start(composer, access_button, 0, 0, 0);
             gtk_box_pack_start(composer, stop, 0, 0, 0);
             gtk_box_pack_start(composer, send, 0, 0, 0);
-            let local_button = action_button(c"このページを要約");
+            let local_button =
+                action_button(crate::ui!(c"このページを要約", c"Summarize this page"));
             style_class(local_button, c"hayate-agent-mode");
             gtk_box_pack_start(chat_page, local_button, 0, 0, 0);
             gtk_box_pack_start(chat_page, composer, 0, 0, 0);
@@ -1012,9 +1093,15 @@ impl Sidebar {
         self.ctrl_enter = settings.assistant_ctrl_enter;
         unsafe {
             let hint = if self.ctrl_enter {
-                c"Ctrl+Enter で送信、Enter で改行"
+                crate::ui!(
+                    c"Ctrl+Enter で送信、Enter で改行",
+                    c"Ctrl+Enter to send, Enter for a new line"
+                )
             } else {
-                c"Enter で送信、Shift+Enter で改行"
+                crate::ui!(
+                    c"Enter で送信、Shift+Enter で改行",
+                    c"Enter to send, Shift+Enter for a new line"
+                )
             };
             gtk_widget_set_tooltip_text(self.prompt, hint.as_ptr());
             gtk_widget_set_tooltip_text(self.send, hint.as_ptr());
@@ -1126,20 +1213,23 @@ impl Sidebar {
         let connection = self.connection();
         if connection.provider == Provider::ChatGpt && connection.session.is_none() {
             self.navigate(c"models");
-            self.set_status("外部ブラウザで ChatGPT にサインイン");
+            self.set_status(crate::ui!(
+                "外部ブラウザで ChatGPT にサインイン",
+                "Sign in to ChatGPT in another browser"
+            ));
             self.sync_buttons();
             return;
         }
         if connection.provider == Provider::Compatible && connection.options.base.is_empty() {
             self.navigate(c"models");
-            self.set_status("接続先が未入力です。");
+            self.set_status(crate::ui!("接続先が未入力です。", "Enter a provider."));
             self.sync_buttons();
             return;
         }
         match background("hayate-models", move || connection.models()) {
             Ok(receiver) => {
                 self.catalog = Some(receiver);
-                self.set_status("モデルを取得中…");
+                self.set_status(crate::ui!("モデルを取得中…", "Loading models…"));
             }
             Err(error) => self.set_status(&error),
         }
@@ -1164,9 +1254,9 @@ impl Sidebar {
             set_action_label(
                 self.login,
                 if self.signing_in.is_some() {
-                    c"サインインを取り消す"
+                    crate::ui!(c"サインインを取り消す", c"Cancel sign-in")
                 } else {
-                    c"ChatGPT で続行"
+                    crate::ui!(c"ChatGPT で続行", c"Continue with ChatGPT")
                 }
                 .as_ptr(),
             );
@@ -1185,18 +1275,18 @@ impl Sidebar {
             set_action_label(
                 self.quick_summary,
                 if self.local {
-                    c"新しいタブ"
+                    crate::ui!(c"新しいタブ", c"New tab")
                 } else {
-                    c"ページを要約"
+                    crate::ui!(c"ページを要約", c"Summarize page")
                 }
                 .as_ptr(),
             );
             set_action_label(
                 self.quick_translation,
                 if self.local {
-                    c"使い方"
+                    crate::ui!(c"使い方", c"How to use")
                 } else {
-                    c"翻訳…"
+                    crate::ui!(c"翻訳…", c"Translate…")
                 }
                 .as_ptr(),
             );
@@ -1237,7 +1327,7 @@ impl Sidebar {
                 self.models
                     .get(index as usize)
                     .map(String::as_str)
-                    .unwrap_or("モデル設定")
+                    .unwrap_or(crate::ui!("モデル設定", "Model settings"))
             } else {
                 manual.trim()
             };
@@ -1259,11 +1349,20 @@ impl Sidebar {
                 }
             }
             let lines = if self.local {
-                [c"こんにちは", c"何を手伝おうか？"]
+                [
+                    crate::ui!(c"こんにちは", c"Hello"),
+                    crate::ui!(c"何を手伝おうか？", c"How can I help?"),
+                ]
             } else if task {
-                [c"何を", c"手伝おうか？"]
+                [
+                    crate::ui!(c"何を", c"How can"),
+                    crate::ui!(c"手伝おうか？", c"I help?"),
+                ]
             } else {
-                [c"今日は何を", c"話そうか？"]
+                [
+                    crate::ui!(c"今日は何を", c"What shall we"),
+                    crate::ui!(c"話そうか？", c"talk about today?"),
+                ]
             };
             for (label, line) in self.greeting.into_iter().zip(lines) {
                 gtk_label_set_text(label, line.as_ptr());
@@ -1271,11 +1370,11 @@ impl Sidebar {
             gtk_label_set_text(
                 self.placeholder,
                 if self.local {
-                    c"操作や相談を入力"
+                    crate::ui!(c"操作や相談を入力", c"Enter a command or question")
                 } else if task {
-                    c"タスクを依頼"
+                    crate::ui!(c"タスクを依頼", c"Request a task")
                 } else {
-                    c"Hayate に質問"
+                    crate::ui!(c"Hayate に質問", c"Ask Hayate")
                 }
                 .as_ptr(),
             );
@@ -1292,11 +1391,14 @@ impl Sidebar {
             return;
         }
         if prompt.chars().count() > MAX_PROMPT {
-            self.set_status("メッセージは4,000文字まで。");
+            self.set_status(crate::ui!(
+                "メッセージは4,000文字まで。",
+                "Messages can contain up to 4,000 characters."
+            ));
             return;
         }
         if let Some(reply) = local_reply(prompt) {
-            self.append("あなた", prompt);
+            self.append(crate::ui!("あなた", "You"), prompt);
             self.append("Hayate", &reply);
             self.set_prompt("");
             return;
@@ -1319,14 +1421,17 @@ impl Sidebar {
                 .cloned()
             else {
                 self.navigate(c"models");
-                self.set_status("モデルを選択、または ID を入力");
+                self.set_status(crate::ui!(
+                    "モデルを選択、または ID を入力",
+                    "Select a model or enter an ID"
+                ));
                 return;
             };
             model
         } else if manual.len() <= 256 && !manual.chars().any(char::is_control) {
             manual.to_owned()
         } else {
-            self.set_status("モデル ID が無効です。");
+            self.set_status(crate::ui!("モデル ID が無効です。", "Invalid model ID."));
             return;
         };
         let connection = self.connection();
@@ -1412,7 +1517,7 @@ impl Sidebar {
             run.dispatch(String::new(), Action::Read, false);
         }
         self.run = Some(run);
-        self.append("あなた", prompt);
+        self.append(crate::ui!("あなた", "You"), prompt);
         if shortcut.is_none() {
             self.set_prompt("");
         }
@@ -1515,11 +1620,13 @@ impl Sidebar {
         }
         if let Some(result) = ready(&self.signing_out, |receiver| receiver) {
             self.signing_out = None;
-            self.set_status(
-                &result
-                    .err()
-                    .unwrap_or_else(|| "ChatGPT からサインアウトしました。".into()),
-            );
+            self.set_status(&result.err().unwrap_or_else(|| {
+                crate::ui!(
+                    "ChatGPT からサインアウトしました。",
+                    "Signed out of ChatGPT."
+                )
+                .into()
+            }));
             self.sync_buttons();
         }
         if let Some(result) = ready(&self.catalog, |receiver| receiver) {
@@ -1561,7 +1668,10 @@ impl Sidebar {
                     Ok(Ok(reply)) if run.inline => {
                         preview.finish(self, "");
                         if reply.call.is_some() || reply.text.is_empty() {
-                            self.set_status("翻訳結果を読み取れません。原文を残しました。");
+                            self.set_status(crate::ui!(
+                                "翻訳結果を読み取れません。原文を残しました。",
+                                "Could not read the translation. The original is unchanged."
+                            ));
                             false
                         } else {
                             run.translation = Some((run.observation.unwrap(), reply.text));
@@ -1588,7 +1698,10 @@ impl Sidebar {
                         }
                         match result {
                             Ok(Err(error)) => self.set_status(&error),
-                            _ => self.set_status("AI の処理が終了しました。"),
+                            _ => self.set_status(crate::ui!(
+                                "AI の処理が終了しました。",
+                                "AI processing finished."
+                            )),
                         }
                         false
                     }
@@ -1646,12 +1759,12 @@ impl Sidebar {
                             .contains(&(target.origin.clone(), grant));
                         match action {
                             Action::Fill(_,ref value) if !allowed=>{
-                                let message=format!("入力していい？\n{}\n入力欄　{}\n入力内容　{}",target.origin,json!(label),json!(value));
+                                let message=crate::ui_format!("入力していい？\n{}\n入力欄　{}\n入力内容　{}", "Allow this input?\n{}\nField: {}\nText: {}",target.origin,json!(label),json!(value));
                                 self.show_review(&message,false,Some(Grant::Fill));
                                 run.phase=Phase::Review{call,action};
                             }
                             Action::Click(_)|Action::Fill(..)=>{
-                                self.set_status("対象を確認中…");
+                                self.set_status(crate::ui!("対象を確認中…", "Checking target…"));
                                 run.phase=Phase::Dispatch{call,action,approved:allowed,after:Instant::now()+Duration::from_millis(600),deadline};
                             }
                             _=>run.result(call,"Target indicated with the browser cursor. No interaction was performed."),
@@ -1679,11 +1792,12 @@ impl Sidebar {
                             run.translation = None;
 
                             if spans.is_empty() {
-                                let mut summary = format!(
-                                    "ページ内で {applied} 箇所を翻訳しました。原文のまま {skipped} 箇所。"
+                                let mut summary = crate::ui_format!(
+                                    "ページ内で {applied} 箇所を翻訳しました。原文のまま {skipped} 箇所。",
+                                    "Translated {applied} sections. Left {skipped} unchanged."
                                 );
                                 if more > 0 {
-                                    summary.push_str(&format!("残り約 {more} 文字。もう一度「ページ内で読む」を選ぶと未翻訳の本文を最大24,000文字追加で送ります。"));
+                                    summary.push_str(&crate::ui_format!("残り約 {more} 文字。もう一度「ページ内で読む」を選ぶと未翻訳の本文を最大24,000文字追加で送ります。", "About {more} characters remain. Choose Read on page again to send up to 24,000 more characters of untranslated text."));
                                 }
                                 self.append("Hayate", &summary);
                                 self.set_status("");
@@ -1696,7 +1810,10 @@ impl Sidebar {
                                 json!({"role":"user","content":run.prompt}),
                                 json!({"role":"user","content":serde_json::to_string(&spans).unwrap()}),
                             ];
-                            self.set_status(&format!("ページ内を翻訳中… {applied} 件反映済み"));
+                            self.set_status(&crate::ui_format!(
+                                "ページ内を翻訳中… {applied} 件反映済み",
+                                "Translating… {applied} sections updated"
+                            ));
                             Phase::Ready
                         }
                         Outcome::ReadOnly(text) if current && !text.trim().is_empty() => {
@@ -1704,9 +1821,13 @@ impl Sidebar {
                             Phase::Ready
                         }
                         Outcome::Error(e) | Outcome::Handoff(e) => Phase::Failed(e),
-                        _ => {
-                            Phase::Failed("ページが変わったか、本文を取得できませんでした。".into())
-                        }
+                        _ => Phase::Failed(
+                            crate::ui!(
+                                "ページが変わったか、本文を取得できませんでした。",
+                                "The page changed or the text was unavailable."
+                            )
+                            .into(),
+                        ),
                     };
                 } else {
                     self.page_result(&mut run, request, call, action, outcome, deadline);
@@ -1726,9 +1847,10 @@ impl Sidebar {
                     }) {
                         tab.commands.cancel_agent(request);
                     }
-                    self.set_status(
+                    self.set_status(crate::ui!(
                         "ページから応答がありません。実行結果をページで確認してください。",
-                    );
+                        "No response from the page. Check the result on the page."
+                    ));
                     false
                 } else {
                     run.phase = Phase::Worker {
@@ -1775,10 +1897,13 @@ impl Sidebar {
                     let spinner = gtk_spinner_new();
                     gtk_widget_set_size_request(spinner, super::dpi::px(20), super::dpi::px(20));
                     gtk_widget_set_halign(spinner, ALIGN_START);
-                    gtk_widget_set_tooltip_text(spinner, c"回答を生成中".as_ptr());
+                    gtk_widget_set_tooltip_text(
+                        spinner,
+                        crate::ui!(c"回答を生成中", c"Generating a response").as_ptr(),
+                    );
                     atk_object_set_name(
                         gtk_widget_get_accessible(spinner),
-                        c"回答を生成中".as_ptr(),
+                        crate::ui!(c"回答を生成中", c"Generating a response").as_ptr(),
                     );
                     gtk_box_pack_start(bubble, spinner, 0, 0, 0);
                     gtk_widget_set_visible(body, 0);
@@ -1817,7 +1942,10 @@ impl Sidebar {
             return false;
         };
         if run.steps >= MAX_STEPS {
-            self.set_status("この依頼の操作回数の上限に達しました。");
+            self.set_status(crate::ui!(
+                "この依頼の操作回数の上限に達しました。",
+                "Action limit reached for this request."
+            ));
             return false;
         }
         run.steps += 1;
@@ -1891,7 +2019,7 @@ impl Sidebar {
                     after: Instant::now() + Duration::from_millis(180),
                     deadline,
                 };
-                self.set_status("タブを読み込み中…");
+                self.set_status(crate::ui!("タブを読み込み中…", "Loading tab…"));
             } else {
                 run.result(
                     call,
@@ -1974,7 +2102,7 @@ impl Sidebar {
             action,
             deadline,
         };
-        self.set_status("ページを処理中…");
+        self.set_status(crate::ui!("ページを処理中…", "Processing page…"));
     }
 
     fn page_result(
@@ -2036,7 +2164,10 @@ impl Sidebar {
                     .as_ref()
                     .map_or("", |target| target.origin.as_str());
                 self.show_review(
-                    &format!("操作していい？\n{origin}\n{message}"),
+                    &crate::ui_format!(
+                        "操作していい？\n{origin}\n{message}",
+                        "Allow this action?\n{origin}\n{message}"
+                    ),
                     false,
                     Some(Grant::Toggle),
                 );
@@ -2058,9 +2189,9 @@ impl Sidebar {
             gtk_label_set_text(
                 self.session_hint,
                 if grant == Some(Grant::Fill) {
-                    c"このサイトの通常入力のみ。新規会話・サイドバー終了で解除。"
+                    crate::ui!(c"このサイトの通常入力のみ。新規会話・サイドバー終了で解除。", c"Regular text fields on this site only. Ends with a new chat or when the sidebar closes.")
                 } else {
-                    c"このサイトの選択・開閉のみ。新規会話・サイドバー終了で解除。"
+                    crate::ui!(c"このサイトの選択・開閉のみ。新規会話・サイドバー終了で解除。", c"Selection and toggles on this site only. Ends with a new chat or when the sidebar closes.")
                 }
                 .as_ptr(),
             );
@@ -2068,9 +2199,9 @@ impl Sidebar {
             set_action_label(
                 self.approve,
                 if handoff {
-                    c"対象タブを確認"
+                    crate::ui!(c"対象タブを確認", c"Review target tab")
                 } else {
-                    c"今回のみ許可"
+                    crate::ui!(c"今回のみ許可", c"Allow once")
                 }
                 .as_ptr(),
             );
@@ -2092,7 +2223,11 @@ impl Sidebar {
             let current = self.connections.entry(self.provider).or_default();
             let entry = saved.entry(self.provider).or_default();
             if current.base != entry.base || current.executable != entry.executable {
-                return Err("接続設定が別のウィンドウで変更されました。".into());
+                return Err(crate::ui!(
+                    "接続設定が別のウィンドウで変更されました。",
+                    "Connection settings changed in another window."
+                )
+                .into());
             }
             entry.manual_model.clone_from(&current.manual_model);
             entry.selected_model.clone_from(&current.selected_model);
@@ -2125,7 +2260,10 @@ impl Sidebar {
             .fill(models.iter().map(String::as_str), selected.unwrap_or(0));
         self.models = models;
         self.set_status(if self.models.is_empty() {
-            "モデルなし。接続先を確認するか ID を入力。"
+            crate::ui!(
+                "モデルなし。接続先を確認するか ID を入力。",
+                "No models. Check provider or enter ID."
+            )
         } else {
             ""
         });
@@ -2158,9 +2296,9 @@ impl Sidebar {
                 }
             }
             self.set_status(if run.inline {
-                "翻訳を停止しました。反映済みの訳文を残し、続きは原文で表示します。"
+                crate::ui!("翻訳を停止しました。反映済みの訳文を残し、続きは原文で表示します。", "Translation stopped. Translated text remains, with the rest in the original language.")
             } else {
-                "停止しました。"
+                crate::ui!("停止しました。", "Stopped.")
             });
         }
         self.hide_review();
@@ -2205,7 +2343,7 @@ impl Sidebar {
             }
             let bubble = gtk_box_new(BOX_VERTICAL, 4);
             style_class(bubble, c"hayate-agent-message");
-            if who == "あなた" {
+            if who == crate::ui!("あなた", "You") {
                 style_class(bubble, c"hayate-agent-user")
             };
             let title = gtk_label_new(
@@ -2289,13 +2427,16 @@ impl Sidebar {
             gtk_entry_set_text(self.executable, ctext(&options.executable).as_ptr());
             gtk_entry_set_text(self.key, ctext(&options.key).as_ptr());
             let placeholder = if self.provider.endpoint().is_empty() {
-                "API ベース URL"
+                crate::ui!("API ベース URL", "API base URL")
             } else {
                 self.provider.endpoint()
             };
             gtk_entry_set_placeholder_text(self.endpoint, ctext(placeholder).as_ptr());
             let executable = if oauth {
-                "外部ブラウザの実行ファイル（空欄で OS 既定）"
+                crate::ui!(
+                    "外部ブラウザの実行ファイル（空欄で OS 既定）",
+                    "External browser executable (blank for system default)"
+                )
             } else {
                 cli.unwrap_or_default()
             };
@@ -2321,9 +2462,9 @@ impl Sidebar {
                 .filter(|email| !email.is_empty())
                 .unwrap_or_else(|| {
                     if self.session.is_some() {
-                        "サインイン済み".into()
+                        crate::ui!("サインイン済み", "Signed in").into()
                     } else {
-                        "外部ブラウザで認証".into()
+                        crate::ui!("外部ブラウザで認証", "Sign in externally").into()
                     }
                 });
             gtk_label_set_text(self.account, ctext(&label).as_ptr());
@@ -2364,9 +2505,11 @@ impl Sidebar {
         {
             options.key.clear();
             unsafe { gtk_entry_set_text(self.key, c"".as_ptr()) };
-            return Err(
-                "接続先が変わりました。使用する API キーを入力して保存してください。".into(),
-            );
+            return Err(crate::ui!(
+                "接続先が変わりました。使用する API キーを入力して保存してください。",
+                "Provider changed. Enter your API key and save."
+            )
+            .into());
         }
         Connection {
             provider: self.provider,
@@ -2397,7 +2540,10 @@ impl Sidebar {
     fn sign_in(&mut self, another: bool) -> Result<(), String> {
         if let Some((_, cancel)) = self.signing_in.take() {
             cancel.store(true, Ordering::Release);
-            self.set_status("ChatGPT サインインを取り消しました。");
+            self.set_status(crate::ui!(
+                "ChatGPT サインインを取り消しました。",
+                "ChatGPT sign-in canceled."
+            ));
             self.sync_buttons();
             return Ok(());
         }
@@ -2407,7 +2553,7 @@ impl Sidebar {
         if executable.is_empty() {
             let launched = open_external_uri(attempt.address.as_str());
             if launched == 0 {
-                return Err("外部ブラウザを開けませんでした。接続設定でブラウザ実行ファイルを指定してください。".into());
+                return Err(crate::ui!("外部ブラウザを開けませんでした。接続設定でブラウザ実行ファイルを指定してください。", "Could not open an external browser. Specify an executable in connection settings.").into());
             }
         } else {
             let mut browser = std::process::Command::new(executable);
@@ -2422,9 +2568,12 @@ impl Sidebar {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            let mut child = browser
-                .spawn()
-                .map_err(|_| "指定した外部ブラウザを起動できませんでした。")?;
+            let mut child = browser.spawn().map_err(|_| {
+                crate::ui!(
+                    "指定した外部ブラウザを起動できませんでした。",
+                    "Could not start the selected external browser."
+                )
+            })?;
             let _ = thread::Builder::new()
                 .name("hayate-oauth-browser".into())
                 .spawn(move || {
@@ -2436,7 +2585,10 @@ impl Sidebar {
         let receiver = background("hayate-oauth", move || attempt.complete(&attempt_cancel))?;
         self.signing_in = Some((receiver, cancel));
         self.catalog = None;
-        self.set_status("外部ブラウザでの認証待ち…");
+        self.set_status(crate::ui!(
+            "外部ブラウザでの認証待ち…",
+            "Waiting for external sign-in…"
+        ));
         self.sync_buttons();
         Ok(())
     }
@@ -2467,7 +2619,12 @@ fn background<T: Send + 'static>(
         .spawn(move || {
             let _ = tx.send(task());
         })
-        .map_err(|_| "AI の処理を開始できませんでした。")?;
+        .map_err(|_| {
+            crate::ui!(
+                "AI の処理を開始できませんでした。",
+                "Could not start AI processing."
+            )
+        })?;
     Ok(rx)
 }
 
@@ -2478,7 +2635,11 @@ fn ready<T, R>(
     match receiver(pending.as_ref()?).try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err("AI の処理が途中で終了しました。".into())),
+        Err(TryRecvError::Disconnected) => Some(Err(crate::ui!(
+            "AI の処理が途中で終了しました。",
+            "AI processing ended early."
+        )
+        .into())),
     }
 }
 
@@ -2567,8 +2728,12 @@ struct SavedConnections {
 
 fn load_connection_settings() -> Result<(Provider, HashMap<Provider, ConnectionOptions>), String> {
     if let Some(bytes) = agent_oauth::load_protected(&connection_settings_path()?)? {
-        let settings: SavedConnections =
-            serde_json::from_slice(&bytes).map_err(|_| "保存されたAI接続設定を読み取れません。")?;
+        let settings: SavedConnections = serde_json::from_slice(&bytes).map_err(|_| {
+            crate::ui!(
+                "保存されたAI接続設定を読み取れません。",
+                "Could not read saved AI connection settings."
+            )
+        })?;
         let connections = settings
             .providers
             .into_iter()
@@ -2606,7 +2771,12 @@ fn save_connection_settings(
     let path = connection_settings_path()?;
     if let Some(bytes) = agent_oauth::load_protected(&path)? {
         for entry in serde_json::from_slice::<SavedConnections>(&bytes)
-            .map_err(|_| "保存済みのAI接続設定を保護するため、上書きを中止しました。")?
+            .map_err(|_| {
+                crate::ui!(
+                    "保存済みのAI接続設定を保護するため、上書きを中止しました。",
+                    "Stopped to avoid overwriting saved AI connection settings."
+                )
+            })?
             .providers
             .into_values()
         {
@@ -2626,8 +2796,12 @@ fn save_connection_settings(
         })
         .collect();
     let bytes = zeroize::Zeroizing::new(
-        serde_json::to_vec(&Settings { active, providers })
-            .map_err(|_| "接続設定を作成できません。")?,
+        serde_json::to_vec(&Settings { active, providers }).map_err(|_| {
+            crate::ui!(
+                "接続設定を作成できません。",
+                "Could not create connection settings."
+            )
+        })?,
     );
     agent_oauth::save_protected(&path, &bytes)
 }
@@ -2719,7 +2893,10 @@ extern "C" fn logout(_: *mut Widget, data: *mut c_void) {
                     sidebar.catalog = None;
                     sidebar.set_models(Vec::new());
                     sidebar.show_connection();
-                    sidebar.set_status("ChatGPT からサインアウトしています…");
+                    sidebar.set_status(crate::ui!(
+                        "ChatGPT からサインアウトしています…",
+                        "Signing out of ChatGPT…"
+                    ));
                     sidebar.sync_buttons();
                 }
                 Err(error) => sidebar.set_status(&error),
@@ -2826,7 +3003,9 @@ extern "C" fn copy_chat(widget: *mut Widget, data: *mut c_void) {
             );
         if !text.is_empty() {
             super::context_menu::copy_text(widget, &text);
-            state.agent.set_status("会話をコピーしました。");
+            state
+                .agent
+                .set_status(crate::ui!("会話をコピーしました。", "Chat copied."));
         }
         0
     });
@@ -2847,7 +3026,10 @@ extern "C" fn copy_address(widget: *mut Widget, data: *mut c_void) {
             let address = &state.tabs[index].committed;
             if !address.is_empty() {
                 super::context_menu::copy_text(widget, address);
-                state.agent.set_status("ページの URL をコピーしました。");
+                state.agent.set_status(crate::ui!(
+                    "ページの URL をコピーしました。",
+                    "Page URL copied."
+                ));
             }
         }
         0
@@ -2867,7 +3049,7 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
             } else if widget == state.agent.quick_summary && state.modules.tabs {
                 state.create(String::new());
             } else {
-                state.agent.append("Hayate", local::HELP);
+                state.agent.append("Hayate", local::help());
             }
             return 0;
         }
@@ -2885,9 +3067,9 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
                 gtk_label_set_text(
                     sidebar.panels.source,
                     if draft.trim().is_empty() {
-                        c"このページを翻訳"
+                        crate::ui!(c"このページを翻訳", c"Translate this page")
                     } else {
-                        c"入力中の文章を翻訳"
+                        crate::ui!(c"入力中の文章を翻訳", c"Translate typed text")
                     }
                     .as_ptr(),
                 );
@@ -2908,10 +3090,10 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
         let prompt = if translate {
             let custom = unsafe { read_c_string(gtk_entry_get_text(sidebar.panels.custom)) };
             let language = if custom.trim().is_empty() {
-                panels::LANGUAGES
+                panels::languages()
                     .get(sidebar.panels.language.index() as usize)
                     .copied()
-                    .unwrap_or("日本語")
+                    .unwrap_or(crate::ui!("日本語", "Japanese"))
             } else {
                 custom.trim()
             };
@@ -2919,22 +3101,35 @@ extern "C" fn shortcut_prompt(widget: *mut Widget, data: *mut c_void) {
                 || language.chars().any(char::is_control)
                 || text.is_some_and(|t| t.chars().count() > MAX_PROMPT)
             {
-                sidebar.set_status("言語名は80文字、入力文は4,000文字まで。");
+                sidebar.set_status(crate::ui!(
+                    "言語名は80文字、入力文は4,000文字まで。",
+                    "Up to 80 characters for the language and 4,000 for the text."
+                ));
                 return 0;
             }
             let target = if text.is_some() {
-                "入力文"
+                crate::ui!("入力文", "the entered text")
             } else {
-                "このページ"
+                crate::ui!("このページ", "this page")
             };
-            format!("{target}を「{language}」に翻訳して")
+            crate::ui_format!(
+                "{target}を「{language}」に翻訳して",
+                "Translate {target} into {language}"
+            )
         } else {
-            "このページを日本語で短く要約して".into()
+            crate::ui!(
+                "このページを日本語で短く要約して",
+                "Briefly summarize this page in English"
+            )
+            .into()
         };
         if text.is_none() {
             let Some(origin) = active.and_then(|tab| super::library::site_origin(&tab.committed))
             else {
-                sidebar.set_status("Web ページを開いてね。");
+                sidebar.set_status(crate::ui!(
+                    "Web ページを開いてね。",
+                    "Open a web page first."
+                ));
                 return 0;
             };
             if !sidebar.access.page
@@ -3002,7 +3197,7 @@ extern "C" fn restore_text(_: *mut Widget, data: *mut c_void) {
             .is_ok()
         {
             if let Some(panel) = state.agent.get() {
-                panel.set_status("原文に戻しました。");
+                panel.set_status(crate::ui!("原文に戻しました。", "Original restored."));
             }
         }
         0
@@ -3024,7 +3219,10 @@ extern "C" fn share(widget: *mut Widget, data: *mut c_void) {
                 && tab.cancel.is_none()
                 && super::library::site_origin(&tab.committed).as_ref() == Some(&target.origin)
         }) {
-            sidebar.set_status("対象のページが変わりました。もう一度操作してください。");
+            sidebar.set_status(crate::ui!(
+                "対象のページが変わりました。もう一度操作してください。",
+                "The target page changed. Try again."
+            ));
             return 0;
         }
         sidebar.set_task_mode(true);
@@ -3052,7 +3250,10 @@ extern "C" fn share(widget: *mut Widget, data: *mut c_void) {
 extern "C" fn revoke(_: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.agent.session_grants.clear();
-        state.agent.set_status("セッションの許可を解除しました。");
+        state.agent.set_status(crate::ui!(
+            "セッションの許可を解除しました。",
+            "Session permissions revoked."
+        ));
         unsafe {
             gtk_widget_set_visible(state.agent.panels.revoke, 0);
         }
@@ -3118,9 +3319,9 @@ extern "C" fn apply_access(widget: *mut Widget, data: *mut c_void) {
             sidebar.set_task_mode(true);
         }
         let title = match count {
-            0 => "権限".to_owned(),
-            6 => "全許可".to_owned(),
-            _ => format!("権限 {count}"),
+            0 => crate::ui!("権限", "Permissions").to_owned(),
+            6 => crate::ui!("全許可", "Allow all").to_owned(),
+            _ => crate::ui_format!("権限 {count}", "Permissions: {count}"),
         };
         gtk_button_set_label(sidebar.access_button, ctext(&title).as_ptr());
         sidebar.navigate(c"chat");
@@ -3190,9 +3391,10 @@ extern "C" fn approve(widget: *mut Widget, data: *mut c_void) {
                     .insert((target.origin.clone(), grant));
             } else {
                 state.agent.hide_review();
-                state
-                    .agent
-                    .set_status("対象を確認できないため、許可しませんでした。");
+                state.agent.set_status(crate::ui!(
+                    "対象を確認できないため、許可しませんでした。",
+                    "Access denied because the target could not be verified."
+                ));
                 state.agent.sync_buttons();
                 return 0;
             }
@@ -3217,7 +3419,11 @@ extern "C" fn approve(widget: *mut Widget, data: *mut c_void) {
                     if !shown {
                         state.select_tab(index);
                         unsafe {
-                            set_action_label(state.agent.approve, c"手動操作後に再開".as_ptr());
+                            set_action_label(
+                                state.agent.approve,
+                                crate::ui!(c"手動操作後に再開", c"Resume after manual action")
+                                    .as_ptr(),
+                            );
                         }
                         run.phase = Phase::Handoff { call, shown: true };
                         state.agent.run = Some(run);

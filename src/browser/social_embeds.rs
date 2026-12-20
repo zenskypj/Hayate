@@ -165,8 +165,10 @@ pub(super) fn frame_preview(loading: &mut Load<'_>, url: &Url) -> Option<String>
     let id = url.query_pairs().find(|(key, _)| key == "id")?.1;
     let post = Url::parse(&format!("https://x.com/i/web/status/{id}")).ok()?;
     let preview = post_preview(loading, &post)?;
-    Some(format!(
+    Some(crate::ui_format!(
         r#"<!doctype html><meta charset="utf-8"><title>X の投稿</title>
+      <body style="font:16px system-ui;color:#17232e;background:white;overflow-wrap:anywhere"><article>{preview}</article></body>"#,
+        r#"<!doctype html><meta charset="utf-8"><title>Post on X</title>
       <body style="font:16px system-ui;color:#17232e;background:white;overflow-wrap:anywhere"><article>{preview}</article></body>"#
     ))
 }
@@ -235,8 +237,9 @@ fn post_preview(loading: &mut Load<'_>, post: &Url) -> Option<String> {
 }
 
 fn post_link(post: &Url, date: &str) -> String {
-    format!(
+    crate::ui_format!(
         "<a href=\"{}\">X で投稿を開く {}</a>",
+        "<a href=\"{}\">Open post on X {}</a>",
         escape_markup(post.as_str()),
         escape_markup(date)
     )

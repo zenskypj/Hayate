@@ -51,7 +51,7 @@ pub(super) struct Widgets {
 impl Widgets {
     pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
-            let button = Icon::More.button(c"ブラウザメニュー (Alt+F)");
+            let button = Icon::More.button(crate::desktop::icon::tip_more());
             style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
 
@@ -89,38 +89,42 @@ impl Widgets {
             let first_main = add_action(
                 main,
                 Icon::Add,
-                "新しいタブ",
+                crate::ui!("新しいタブ", "New tab"),
                 "Ctrl+T",
                 menu_new_tab as Handler,
             );
             add_action(
                 main,
                 Icon::Add,
-                "新しいウィンドウ",
+                crate::ui!("新しいウィンドウ", "New window"),
                 "Ctrl+N",
                 menu_new_window as Handler,
             );
             add_action(
                 main,
                 Icon::Tab,
-                "新しいプライベートウィンドウ",
+                crate::ui!("新しいプライベートウィンドウ", "New private window"),
                 "Ctrl+Shift+N",
                 menu_private_window as Handler,
             );
-            let tabs = branch(main, Icon::Tab, "タブの管理");
+            let tabs = branch(main, Icon::Tab, crate::ui!("タブの管理", "Manage tabs"));
             divider(main);
             add_action(
                 main,
                 Icon::History,
-                "履歴",
+                crate::ui!("履歴", "History"),
                 "Ctrl+H",
                 menu_history as Handler,
             );
-            let bookmarks = branch(main, Icon::Bookmarks, "ブックマーク");
+            let bookmarks = branch(
+                main,
+                Icon::Bookmarks,
+                crate::ui!("ブックマーク", "Bookmarks"),
+            );
             add_action(
                 main,
                 Icon::Download,
-                "ダウンロード",
+                crate::ui!("ダウンロード", "Downloads"),
                 "Ctrl+J",
                 menu_downloads as Handler,
             );
@@ -128,70 +132,86 @@ impl Widgets {
 
             let zoom = gtk_box_new(BOX_HORIZONTAL, 3);
             style_class(zoom, c"hayate-menu-zoom");
-            let zoom_label = gtk_label_new(c"ズーム".as_ptr());
+            let zoom_label = gtk_label_new(crate::ui!(c"ズーム", c"Zoom").as_ptr());
             gtk_label_set_xalign(zoom_label, 0.0);
             gtk_box_pack_start(zoom, zoom_label, 1, 1, 0);
-            let zoom_out = Icon::Remove.button(c"ページを縮小 (Ctrl+-)");
+            let zoom_out =
+                Icon::Remove.button(crate::ui!(c"ページを縮小 (Ctrl+-)", c"Zoom out (Ctrl+-)"));
             let zoom_reset = gtk_button_new_with_label(c"100%".as_ptr());
             gtk_widget_set_size_request(zoom_reset, crate::desktop::dpi::px(54), -1);
             gtk_widget_set_tooltip_text(
                 zoom_reset,
-                c"サイトの倍率を既定値に戻す (Ctrl+0)".as_ptr(),
+                crate::ui!(
+                    c"サイトの倍率を既定値に戻す (Ctrl+0)",
+                    c"Reset site zoom (Ctrl+0)"
+                )
+                .as_ptr(),
             );
-            let zoom_in = Icon::Add.button(c"ページを拡大 (Ctrl++)");
-            let fullscreen = Icon::Fullscreen.button(c"全画面表示を切り替え (F11)");
+            let zoom_in =
+                Icon::Add.button(crate::ui!(c"ページを拡大 (Ctrl++)", c"Zoom in (Ctrl++)"));
+            let fullscreen = Icon::Fullscreen.button(crate::ui!(
+                c"全画面表示を切り替え (F11)",
+                c"Toggle full screen (F11)"
+            ));
             gtk_box_pack_start(main, zoom, 0, 0, 0);
             add_action(
                 main,
                 Icon::Tab,
-                "外部ブラウザで開く…",
+                crate::ui!("外部ブラウザで開く…", "Open in another browser…"),
                 "",
                 menu_external as Handler,
             );
-            let tools = branch(main, Icon::Find, "ページの操作");
+            let tools = branch(main, Icon::Find, crate::ui!("ページの操作", "Page actions"));
             divider(main);
             add_action(
                 main,
                 Icon::History,
-                "閲覧データを消去",
+                crate::ui!("閲覧データを消去", "Clear browsing data"),
                 "Ctrl+Shift+Delete",
                 menu_clear_data as Handler,
             );
             add_action(
                 main,
                 Icon::Extension,
-                "拡張機能",
+                crate::ui!("拡張機能", "Extensions"),
                 "",
                 super::extension_ui::open as Handler,
             );
-            add_action(main, Icon::Settings, "設定", "", menu_settings as Handler);
+            add_action(
+                main,
+                Icon::Settings,
+                crate::ui!("設定", "Settings"),
+                "",
+                menu_settings as Handler,
+            );
             add_action(
                 main,
                 Icon::Info,
-                "ソフトウェア情報",
+                crate::ui!("ソフトウェア情報", "About Hayate"),
                 "",
                 menu_software_info as Handler,
             );
             add_action(
                 main,
                 Icon::Logout,
-                "ウィンドウを閉じる",
+                crate::ui!("ウィンドウを閉じる", "Close window"),
                 "",
                 menu_close_window as Handler,
             );
 
-            let (tab_panel, tab_back) = subpanel(stack, Panel::Tabs, "タブの管理");
+            let (tab_panel, tab_back) =
+                subpanel(stack, Panel::Tabs, crate::ui!("タブの管理", "Manage tabs"));
             add_action(
                 tab_panel,
                 Icon::Tab,
-                "タブを検索",
+                crate::ui!("タブを検索", "Search tabs"),
                 "Ctrl+Shift+A",
                 menu_tab_search as Handler,
             );
             add_action(
                 tab_panel,
                 Icon::History,
-                "閉じたタブを開き直す",
+                crate::ui!("閉じたタブを開き直す", "Reopen closed tab"),
                 "Ctrl+Shift+T",
                 menu_reopen_tab as Handler,
             );
@@ -199,16 +219,20 @@ impl Widgets {
             let task_row = add_action(
                 tab_panel,
                 Icon::Tab,
-                "タスクマネージャー",
+                crate::ui!("タスクマネージャー", "Task manager"),
                 "",
                 menu_task_manager as Handler,
             );
 
-            let (bookmark_panel, bookmark_back) = subpanel(stack, Panel::Bookmarks, "ブックマーク");
+            let (bookmark_panel, bookmark_back) = subpanel(
+                stack,
+                Panel::Bookmarks,
+                crate::ui!("ブックマーク", "Bookmarks"),
+            );
             add_action(
                 bookmark_panel,
                 Icon::Bookmarks,
-                "ブックマークを管理",
+                crate::ui!("ブックマークを管理", "Manage bookmarks"),
                 "Ctrl+Shift+O",
                 menu_library as Handler,
             );
@@ -216,23 +240,27 @@ impl Widgets {
             add_action(
                 bookmark_panel,
                 Icon::BookmarkAdded,
-                "すべてのタブを登録",
+                crate::ui!("すべてのタブを登録", "Bookmark all tabs"),
                 "Ctrl+Shift+D",
                 menu_bookmark_tabs as Handler,
             );
 
-            let (tools_panel, tools_back) = subpanel(stack, Panel::Tools, "ページの操作");
+            let (tools_panel, tools_back) = subpanel(
+                stack,
+                Panel::Tools,
+                crate::ui!("ページの操作", "Page actions"),
+            );
             add_action(
                 tools_panel,
                 Icon::Find,
-                "ページ内検索",
+                crate::ui!("ページ内検索", "Find in page"),
                 "Ctrl+F",
                 menu_find as Handler,
             );
             add_action(
                 tools_panel,
                 Icon::Link,
-                "アドレスをコピー",
+                crate::ui!("アドレスをコピー", "Copy address"),
                 "",
                 menu_copy_address as Handler,
             );
@@ -240,27 +268,27 @@ impl Widgets {
             add_action(
                 tools_panel,
                 Icon::Install,
-                "このサイトをアプリに追加",
+                crate::ui!("このサイトをアプリに追加", "Add site as app"),
                 "",
                 menu_install_app as Handler,
             );
             add_action(
                 tools_panel,
                 Icon::Extension,
-                "サイトアプリを管理",
+                crate::ui!("サイトアプリを管理", "Manage site apps"),
                 "",
                 menu_apps as Handler,
             );
             add_action(
                 tools_panel,
                 Icon::Settings,
-                "開発者コンソール",
+                crate::ui!("開発者コンソール", "Developer console"),
                 "F12",
                 menu_developer_console as Handler,
             );
             let (bookmarks_bar_row, bookmarks_bar_label) = menu_row(
                 Icon::Bookmark,
-                "ブックマークバーを表示",
+                crate::ui!("ブックマークバーを表示", "Show bookmarks bar"),
                 "Ctrl+Shift+B",
                 false,
             );
@@ -302,11 +330,8 @@ impl Widgets {
         }
     }
 
-    pub(super) fn configure(&mut self, m: crate::browser::settings::Modules) {
-        if self.popover.is_null() {
-            return;
-        }
-        if !m.menu {
+    pub(super) fn invalidate(&mut self) {
+        if !self.popover.is_null() {
             unsafe {
                 gtk_widget_destroy(self.popover);
             }
@@ -314,6 +339,15 @@ impl Widgets {
                 button: self.button,
                 ..Self::default()
             };
+        }
+    }
+
+    pub(super) fn configure(&mut self, m: crate::browser::settings::Modules) {
+        if self.popover.is_null() {
+            return;
+        }
+        if !m.menu {
+            self.invalidate();
             return;
         }
         let actions = [
@@ -412,9 +446,9 @@ impl Widgets {
     pub(super) fn show(&self, window: *mut Widget, bookmarks_bar_visible: bool) {
         unsafe {
             let label = if bookmarks_bar_visible {
-                c"ブックマークバーを非表示"
+                crate::ui!(c"ブックマークバーを非表示", c"Hide bookmarks bar")
             } else {
-                c"ブックマークバーを表示"
+                crate::ui!(c"ブックマークバーを表示", c"Show bookmarks bar")
             };
             gtk_label_set_text(self.bookmarks_bar_label, label.as_ptr());
             gtk_widget_set_tooltip_text(self.bookmarks_bar_row, label.as_ptr());
@@ -543,7 +577,10 @@ unsafe fn subpanel(stack: *mut Widget, panel: Panel, title: &str) -> (*mut Widge
         let list = gtk_box_new(BOX_VERTICAL, 2);
         let (back, _) = menu_row(Icon::Back, title, "", false);
         style_class(back, c"hayate-menu-back");
-        let hint = ctext(&format!("{title}からメインメニューに戻る"));
+        let hint = ctext(&crate::ui_format!(
+            "{title}からメインメニューに戻る",
+            "Back to main menu from {title}"
+        ));
         gtk_widget_set_tooltip_text(back, hint.as_ptr());
         atk_object_set_name(gtk_widget_get_accessible(back), hint.as_ptr());
         gtk_box_pack_start(list, back, 0, 0, 0);
@@ -684,27 +721,34 @@ extern "C" fn menu_external(_item: *mut Widget, data: *mut c_void) {
         };
         let Some(url) = external_page(&state.tabs[index].displayed_address) else {
             state.show_text_dialog(
-                c"外部ブラウザ",
-                "ユーザー情報を含まない HTTP / HTTPS ページで利用できます。",
+                crate::ui!(c"外部ブラウザ", c"External browser"),
+                crate::ui!(
+                    "ユーザー情報を含まない HTTP / HTTPS ページで利用できます。",
+                    "Available for HTTP and HTTPS URLs without user information."
+                ),
             );
             return 0;
         };
         let Some(path) = external_browser() else {
             state.show_text_dialog(
-                c"外部ブラウザ",
-                "Chrome、Edge、Chromium または Firefox が標準のインストール先に見つかりません。",
+                crate::ui!(c"外部ブラウザ", c"External browser"),
+                crate::ui!("Chrome、Edge、Chromium または Firefox が標準のインストール先に見つかりません。", "Chrome, Edge, Chromium and Firefox were not found in their default locations."),
             );
             return 0;
         };
-        let message = format!(
+        let message = crate::ui_format!(
             "{} の通常ウィンドウに次の URL を渡します。\nプライベート閲覧中でも外部に履歴が残る場合があります。\nCookie や入力内容は引き継がれません。\n\n{}",
+            "Send this URL to a regular {} window.\nThe other browser may record history even when you browse privately.\nCookies and form entries stay here.\n\n{}",
             path.display(),
             url
         );
         unsafe {
-            let dialog = super::modal::Dialog::new(state.window, c"外部ブラウザで開きますか？");
-            dialog.button(c"キャンセル", -6);
-            dialog.button(c"開く", -3);
+            let dialog = super::modal::Dialog::new(
+                state.window,
+                crate::ui!(c"外部ブラウザで開きますか？", c"Open in another browser?"),
+            );
+            dialog.button(crate::ui!(c"キャンセル", c"Cancel"), -6);
+            dialog.button(crate::ui!(c"開く", c"Open"), -3);
             dialog.default(-6);
             let label = gtk_label_new(ctext(&message).as_ptr());
             gtk_label_set_line_wrap(label, 1);
@@ -731,9 +775,13 @@ extern "C" fn menu_external(_item: *mut Widget, data: *mut c_void) {
                         let _ = child.wait();
                     });
             }
-            Err(error) => {
-                state.show_text_dialog(c"外部ブラウザを起動できません", &error.to_string())
-            }
+            Err(error) => state.show_text_dialog(
+                crate::ui!(
+                    c"外部ブラウザを起動できません",
+                    c"Could not start the external browser"
+                ),
+                &error.to_string(),
+            ),
         }
         0
     });

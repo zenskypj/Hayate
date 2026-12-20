@@ -174,27 +174,40 @@ impl State {
                 .iter()
                 .any(|tab| tab.settings_changed || tab.rtc_host.is_some() || tab.editor.is_some());
         let (response, keep) = unsafe {
-            let dialog = super::modal::Dialog::new(self.window, c"単一ページへの切り替え");
-            dialog.button(c"タブをオンに戻す", -6);
-            dialog.button(c"自分で整理する", 1);
+            let dialog = super::modal::Dialog::new(
+                self.window,
+                crate::ui!(c"単一ページへの切り替え", c"Switch to single-page mode"),
+            );
+            dialog.button(crate::ui!(c"タブをオンに戻す", c"Turn tabs back on"), -6);
+            dialog.button(crate::ui!(c"自分で整理する", c"Manage manually"), 1);
             if !protected {
-                dialog.destructive(c"ほかのページを閉じる", 2);
+                dialog.destructive(crate::ui!(c"ほかのページを閉じる", c"Close other pages"), 2);
             }
             dialog.default(1);
             let note = if protected {
-                "入力や通話、転送などを保護するため、一括では閉じません。作業を終えてから、不要なページを個別に閉じてください。"
+                crate::ui!(
+                    "入力や通話、転送などを保護するため、一括では閉じません。作業を終えてから、不要なページを個別に閉じてください。",
+                    "To protect edits, calls and transfers, finish your work and close unneeded pages individually."
+                )
             } else {
-                "ほかのページを閉じると未保存の入力や通話が失われることがあります。「自分で整理する」なら、残り1ページになるまでタブを維持します。"
+                crate::ui!(
+                    "ほかのページを閉じると未保存の入力や通話が失われることがあります。「自分で整理する」なら、残り1ページになるまでタブを維持します。",
+                    "Closing other pages may discard edits or end calls. Choose Manage manually to keep tabs until only one page remains."
+                )
             };
-            let text = format!(
-                "タブの設定は同じプロファイルの全ウィンドウに反映されます（このプロセスで{windows}件）。ここで閉じる対象はこのウィンドウだけです。\n{note}\n\n残すページ"
+            let text = crate::ui_format!(
+                "タブの設定は同じプロファイルの全ウィンドウに反映されます（このプロセスで{windows}件）。ここで閉じる対象はこのウィンドウだけです。\n{note}\n\n残すページ",
+                "Tab settings affect all windows in this profile ({windows} in this process). Only pages in this window will close.\n{note}\n\nPage to keep"
             );
             let message = gtk_label_new(super::ctext(&text).as_ptr());
             gtk_label_set_line_wrap(message, 1);
             gtk_label_set_max_width_chars(message, 46);
             gtk_label_set_xalign(message, 0.);
             let picker = gtk_combo_box_text_new();
-            gtk_widget_set_tooltip_text(picker, c"残すページ".as_ptr());
+            gtk_widget_set_tooltip_text(
+                picker,
+                crate::ui!(c"残すページ", c"Page to keep").as_ptr(),
+            );
             for (index, tab) in self.tabs.iter().enumerate() {
                 let title = if tab.title.is_empty() {
                     &tab.committed
@@ -230,7 +243,13 @@ impl State {
         if !matches!(response, 1 | 2) || keep >= self.tabs.len() {
             settings.modules.tabs = true;
             if let Err(error) = settings.try_save() {
-                self.show_text_dialog(c"タブの設定を保存できません", &error.to_string());
+                self.show_text_dialog(
+                    crate::ui!(
+                        c"タブの設定を保存できません",
+                        c"Could not save tab settings"
+                    ),
+                    &error.to_string(),
+                );
             }
             return;
         }

@@ -45,7 +45,11 @@ impl Import {
                 && !origins.contains(&origin)
             {
                 if self.entries.len() + origins.len() >= MAX_RECORDS {
-                    return Err("一度に取り込めるログインは最大20,000件です。".into());
+                    return Err(crate::ui!(
+                        "一度に取り込めるログインは最大20,000件です。",
+                        "Import up to 20,000 logins at once."
+                    )
+                    .into());
                 }
                 origins.push(origin);
             }
@@ -66,20 +70,36 @@ impl Import {
 
 pub(super) fn file(path: &Path) -> Result<Import> {
     if !path.is_file() {
-        return Err("通常のローカルファイルを選んでください。".into());
+        return Err(crate::ui!(
+            "通常のローカルファイルを選んでください。",
+            "Choose a regular local file."
+        )
+        .into());
     }
-    let file = std::fs::File::open(path).map_err(|_| "ファイルを開けませんでした。")?;
+    let file = std::fs::File::open(path)
+        .map_err(|_| crate::ui!("ファイルを開けませんでした。", "Could not open file."))?;
     let raw = limited(file)?;
     if raw.starts_with(b"PK\x03\x04") {
-        let mut archive = zip::ZipArchive::new(Cursor::new(&*raw))
-            .map_err(|_| "1Password のアーカイブを読み込めませんでした。")?;
-        let entry = archive
-            .by_name("export.data")
-            .map_err(|_| "1Password の 1PUX に export.data が見つかりません。")?;
+        let mut archive = zip::ZipArchive::new(Cursor::new(&*raw)).map_err(|_| {
+            crate::ui!(
+                "1Password のアーカイブを読み込めませんでした。",
+                "Could not read 1Password archive."
+            )
+        })?;
+        let entry = archive.by_name("export.data").map_err(|_| {
+            crate::ui!(
+                "1Password の 1PUX に export.data が見つかりません。",
+                "Missing export.data in 1Password 1PUX archive."
+            )
+        })?;
         let content = limited(entry)?;
         let export = parse(&decode(&content)?)?;
         if export.format != "1Password" {
-            return Err("このアーカイブは 1Password の 1PUX 形式ではありません。".into());
+            return Err(crate::ui!(
+                "このアーカイブは 1Password の 1PUX 形式ではありません。",
+                "This is not a 1Password 1PUX archive."
+            )
+            .into());
         }
         Ok(export)
     } else {
@@ -92,9 +112,13 @@ fn limited(source: impl Read) -> Result<Zeroizing<Vec<u8>>> {
     source
         .take(LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "ファイルを読み込めませんでした。")?;
+        .map_err(|_| crate::ui!("ファイルを読み込めませんでした。", "Could not read file."))?;
     if bytes.len() > LIMIT {
-        return Err("取り込みファイルは16 MiB以下にしてください。".into());
+        return Err(crate::ui!(
+            "取り込みファイルは16 MiB以下にしてください。",
+            "Import files must be 16 MiB or smaller."
+        )
+        .into());
     }
     Ok(bytes)
 }
@@ -109,7 +133,7 @@ fn decode(bytes: &[u8]) -> Result<Zeroizing<String>> {
     let text = Zeroizing::new(text.into_owned());
     if invalid {
         Err(
-            "文字コードを読み取れません。UTF-8 または BOM 付き UTF-16 のファイルを使用してください。"
+            crate::ui!("文字コードを読み取れません。UTF-8 または BOM 付き UTF-16 のファイルを使用してください。", "Unknown encoding. Use UTF-8 or UTF-16 with a BOM.")
                 .into(),
         )
     } else {
@@ -119,13 +143,17 @@ fn decode(bytes: &[u8]) -> Result<Zeroizing<String>> {
 
 pub(super) fn parse(input: &str) -> Result<Import> {
     if input.len() > LIMIT {
-        return Err("取り込みテキストは16 MiB以下にしてください。".into());
+        return Err(crate::ui!(
+            "取り込みテキストは16 MiB以下にしてください。",
+            "Import text must be 16 MiB or smaller."
+        )
+        .into());
     }
     let input = input.trim_start_matches('\u{feff}').trim_start();
     match input.trim_start().chars().next() {
         Some('{' | '[') => json(input),
         Some('<') => keepass(input),
-        None => Err("取り込む内容が空です。".into()),
+        None => Err(crate::ui!("取り込む内容が空です。", "Nothing to import.").into()),
         _ => table(input),
     }
 }
@@ -145,7 +173,11 @@ impl Table<'_> {
         let mut row = Vec::new();
         loop {
             if row.len() >= 128 {
-                return Err("CSV / TSV の列数が上限を超えています。".into());
+                return Err(crate::ui!(
+                    "CSV / TSV の列数が上限を超えています。",
+                    "Too many CSV / TSV columns."
+                )
+                .into());
             }
             let mut field = Zeroizing::new(String::new());
             if self.chars.next_if_eq(&'"').is_some() {
@@ -154,7 +186,13 @@ impl Table<'_> {
                         Some('"') if self.chars.next_if_eq(&'"').is_some() => field.push('"'),
                         Some('"') => break,
                         Some(ch) => field.push(ch),
-                        None => return Err("CSV / TSV に閉じられていない引用符があります。".into()),
+                        None => {
+                            return Err(crate::ui!(
+                                "CSV / TSV に閉じられていない引用符があります。",
+                                "Unclosed quote in CSV / TSV."
+                            )
+                            .into());
+                        }
                     }
                 }
             } else {
@@ -173,7 +211,13 @@ impl Table<'_> {
                     break;
                 }
                 Some('\n') | None => break,
-                _ => return Err("CSV / TSV の項目区切りを読み取れません。".into()),
+                _ => {
+                    return Err(crate::ui!(
+                        "CSV / TSV の項目区切りを読み取れません。",
+                        "Unknown CSV / TSV delimiter."
+                    )
+                    .into());
+                }
             }
         }
         Ok(Some(row))
@@ -220,7 +264,14 @@ fn table(input: &str) -> Result<Import> {
             "パスワード",
         ]);
         if let (Some(url), Some(password)) = (url, password) {
-            let name = find(&["name", "title", "label", "displayname", "名前", "タイトル"]);
+            let name = find(&[
+                "name",
+                "title",
+                "label",
+                "displayname",
+                crate::ui!("名前", "Name"),
+                "タイトル",
+            ]);
             let login = find(&[
                 "username",
                 "loginusername",
@@ -245,7 +296,11 @@ fn table(input: &str) -> Result<Import> {
         }
     }
     let Some((mut reader, url, password, name, login, type_column)) = columns else {
-        return Err("URL とパスワードの列を含む CSV / TSV を選んでください。".into());
+        return Err(crate::ui!(
+            "URL とパスワードの列を含む CSV / TSV を選んでください。",
+            "Choose a CSV / TSV with URL and password columns."
+        )
+        .into());
     };
     let mut output = Import {
         format: "CSV / TSV",
@@ -258,7 +313,11 @@ fn table(input: &str) -> Result<Import> {
         }
         records += 1;
         if records > MAX_RECORDS {
-            return Err("一度に取り込める行は最大20,000件です。".into());
+            return Err(crate::ui!(
+                "一度に取り込める行は最大20,000件です。",
+                "Import up to 20,000 rows at once."
+            )
+            .into());
         }
         let value = |index: usize| row.get(index).map_or("", |cell| cell.as_str());
         if type_column.is_some_and(|index| !value(index).trim().eq_ignore_ascii_case("login")) {
@@ -314,12 +373,15 @@ fn values<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 fn json(input: &str) -> Result<Import> {
-    let parsed = SecretJson(
-        serde_json::from_str(input).map_err(|_| "JSON ファイルの形式が正しくありません。")?,
-    );
+    let parsed = SecretJson(serde_json::from_str(input).map_err(|_| {
+        crate::ui!(
+            "JSON ファイルの形式が正しくありません。",
+            "Invalid JSON file."
+        )
+    })?);
     let root = &parsed.0;
     if root.get("encrypted").and_then(Value::as_bool) == Some(true) {
-        return Err("暗号化されたエクスポートです。元のアプリから暗号化されていない書き出しファイルを作成してください。".into());
+        return Err(crate::ui!("暗号化されたエクスポートです。元のアプリから暗号化されていない書き出しファイルを作成してください。", "Encrypted export. Create an unencrypted export in the original app.").into());
     }
     let mut out = Import::default();
     if root.get("accounts").is_some_and(Value::is_array) {
@@ -375,19 +437,27 @@ fn json(input: &str) -> Result<Import> {
         }
     } else {
         let Some(rows) = root.as_array().or_else(|| root.get("logins")?.as_array()) else {
-            return Err("対応しているパスワード書き出し JSON 形式ではありません。".into());
+            return Err(crate::ui!(
+                "対応しているパスワード書き出し JSON 形式ではありません。",
+                "Unsupported password export JSON format."
+            )
+            .into());
         };
         if !rows.is_empty()
             && rows
                 .iter()
                 .all(|entry| entry.get("encryptedPassword").is_some())
         {
-            return Err("ブラウザ内部の暗号化ファイルです。ブラウザのパスワード管理画面から CSV に書き出してください。".into());
+            return Err(crate::ui!("ブラウザ内部の暗号化ファイルです。ブラウザのパスワード管理画面から CSV に書き出してください。", "Encrypted browser database. Export a CSV from the password manager instead.").into());
         }
         if !rows.is_empty() && !rows.iter().any(|entry| entry.get("password").is_some()) {
-            return Err("JSON に書き出されたパスワードが見つかりません。".into());
+            return Err(crate::ui!(
+                "JSON に書き出されたパスワードが見つかりません。",
+                "No passwords found in JSON."
+            )
+            .into());
         }
-        out.format = "ログイン JSON";
+        out.format = crate::ui!("ログイン JSON", "Login JSON");
         for item in rows {
             let address = ["url", "origin", "hostname", "website"]
                 .iter()
@@ -414,11 +484,19 @@ fn keepass(input: &str) -> Result<Import> {
         nodes_limit: 250_000,
         ..Default::default()
     };
-    let doc = roxmltree::Document::parse_with_options(input, options)
-        .map_err(|_| "XML ファイルの形式が不正か、項目が多すぎます。")?;
+    let doc = roxmltree::Document::parse_with_options(input, options).map_err(|_| {
+        crate::ui!(
+            "XML ファイルの形式が不正か、項目が多すぎます。",
+            "Invalid XML or too many items."
+        )
+    })?;
     let root = doc.root_element();
     if !root.has_tag_name("KeePassFile") {
-        return Err("KeePass 2 の XML エクスポートを選んでください。".into());
+        return Err(crate::ui!(
+            "KeePass 2 の XML エクスポートを選んでください。",
+            "Choose a KeePass 2 XML export."
+        )
+        .into());
     }
     let mut out = Import {
         format: "KeePass XML",

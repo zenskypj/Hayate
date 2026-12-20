@@ -22,7 +22,10 @@ impl State {
             return;
         }
         self.dismiss_popovers();
-        let dialog = Dialog::new(self.window, c"タスクマネージャー");
+        let dialog = Dialog::new(
+            self.window,
+            crate::ui!(c"タスクマネージャー", c"Task manager"),
+        );
         unsafe {
             gtk_window_set_default_size(
                 dialog.widget,
@@ -46,13 +49,17 @@ impl State {
                 let status = if let Some(engine) = tab.engine.as_ref().filter(|_| live) {
                     let pid = engine.pid();
                     let rss = resident_memory(pid).map_or_else(String::new, |size| {
-                        format!(" · メモリ {:.1} MiB", size as f64 / 1024.0)
+                        crate::ui_format!(
+                            " · メモリ {:.1} MiB",
+                            " · Memory: {:.1} MiB",
+                            size as f64 / 1024.0
+                        )
                     });
                     format!("PID {pid}{rss}")
                 } else if tab.discarded {
-                    "休止中".into()
+                    crate::ui!("休止中", "Suspended").into()
                 } else {
-                    "ページ処理プロセスなし".into()
+                    crate::ui!("ページ処理プロセスなし", "No page process").into()
                 };
                 let status = gtk_label_new(ctext(&status).as_ptr());
                 gtk_label_set_xalign(status, 0.0);
@@ -60,9 +67,13 @@ impl State {
                 gtk_box_pack_start(details, status, 0, 0, 0);
                 gtk_box_pack_start(row, details, 1, 1, 0);
                 for (text, action, sensitive) in [
-                    (c"再読み込み", ActionKind::Reload, true),
                     (
-                        c"休止",
+                        crate::ui!(c"再読み込み", c"Reload"),
+                        ActionKind::Reload,
+                        true,
+                    ),
+                    (
+                        crate::ui!(c"休止", c"Suspend"),
                         ActionKind::Suspend,
                         self.can_request_discard(index),
                     ),
@@ -86,7 +97,7 @@ impl State {
                 }
                 gtk_box_pack_start(rows, row, 0, 0, 4);
             }
-            dialog.button(c"閉じる", -6);
+            dialog.button(crate::ui!(c"閉じる", c"Close"), -6);
             dialog.on_response(close, ptr::null_mut());
             gtk_window_set_destroy_with_parent(dialog.widget, 1);
             gtk_widget_show_all(dialog.widget);

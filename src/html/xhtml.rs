@@ -20,9 +20,19 @@ pub(crate) enum XhtmlError {
 impl fmt::Display for XhtmlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidEncoding => f.write_str("XHTML の文字エンコーディングが無効です。"),
-            Self::InternalDtd => f.write_str("XHTML の内部 DTD には対応していません。"),
-            Self::Syntax(error) => write!(f, "XHTML の構文エラーです。{error}"),
+            Self::InvalidEncoding => f.write_str(crate::ui!(
+                "XHTML の文字エンコーディングが無効です。",
+                "Invalid XHTML character encoding."
+            )),
+            Self::InternalDtd => f.write_str(crate::ui!(
+                "XHTML の内部 DTD には対応していません。",
+                "Internal DTDs in XHTML are unsupported."
+            )),
+            Self::Syntax(error) => crate::ui_write!(
+                f,
+                "XHTML の構文エラーです。{error}",
+                "XHTML syntax error: {error}"
+            ),
         }
     }
 }

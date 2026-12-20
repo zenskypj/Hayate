@@ -96,7 +96,9 @@ fn rules() -> &'static [Rule] {
         let mut rules: Vec<_> = concat!(
             include_str!("local_phrases.tsv"),
             "\n",
-            include_str!("local/queries.tsv")
+            include_str!("local/queries.tsv"),
+            "\n",
+            include_str!("local/english.tsv")
         )
         .lines()
         .filter_map(|line| {
@@ -317,18 +319,32 @@ fn confirm(state: &mut State, plan: Pending, message: String) {
 
 fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
     use super::super::{library::Page, restore::Organization};
-    let index = state.current().ok_or("タブがありません。")?;
+    let index = state
+        .current()
+        .ok_or(crate::ui!("タブがありません。", "No tabs are open."))?;
     let len = state.tabs.len();
     let n = cmd.count.unwrap_or(1);
-    let range_error = "指定した位置にタブがありません。";
+    let range_error = crate::ui!(
+        "指定した位置にタブがありません。",
+        "There is no tab at that position."
+    );
     let named = || {
         let term = folded(&cmd.text);
         let mut matches = state.tabs.iter().enumerate().filter(|(_, tab)| {
             folded(&tab.title).contains(&term) || folded(&tab.committed).contains(&term)
         });
-        let first = matches.next().ok_or("該当するタブがありません。")?.0;
+        let first = matches
+            .next()
+            .ok_or(crate::ui!(
+                "該当するタブがありません。",
+                "No matching tabs."
+            ))?
+            .0;
         if matches.next().is_some() {
-            return Err("候補が複数あります。タブ名をもう少し詳しく。");
+            return Err(crate::ui!(
+                "候補が複数あります。タブ名をもう少し詳しく。",
+                "Multiple matches. Enter more of the tab title."
+            ));
         }
         Ok(first)
     };
@@ -336,7 +352,11 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         Top | Bottom | Up | Down => {
             let tab = &state.tabs[index];
             if n > 50 {
-                return Err("一度に50画面まで指定できます。".into());
+                return Err(crate::ui!(
+                    "一度に50画面まで指定できます。",
+                    "You can scroll up to 50 screens at once."
+                )
+                .into());
             }
             let height = unsafe { gtk_adjustment_get_page_size(tab.adjustment) };
             let offset = match cmd.kind {
@@ -349,12 +369,16 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         }
         Zoom => {
             let zoom=u16::try_from(n).ok().filter(|z|super::super::ZOOM_LEVELS.contains(z))
-                .ok_or("指定できる倍率は 50、67、80、90、100、110、125、150、175、200、250、300% です。")?;
+                .ok_or(crate::ui!("指定できる倍率は 50、67、80、90、100、110、125、150、175、200、250、300% です。", "Choose 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250 or 300%."))?;
             state.set_zoom(index, zoom, false);
         }
         ZoomInfo => state.agent.append(
             "Hayate",
-            &format!("このページの倍率は {}% です。", state.tabs[index].zoom),
+            &crate::ui_format!(
+                "このページの倍率は {}% です。",
+                "Page zoom is {}%.",
+                state.tabs[index].zoom
+            ),
         ),
         CopyUrl => state.copy_page_address(),
         SiteInfo => state.show_site_panel(),
@@ -375,27 +399,38 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
                         .map(|name| format!("「{name}」"))
                         .unwrap_or_else(|| {
                             if t.organization.pinned {
-                                "固定".into()
+                                crate::ui!("固定", "Pinned").into()
                             } else {
-                                "グループなし".into()
+                                crate::ui!("グループなし", "Ungrouped").into()
                             }
                         })
                 } else {
-                    selection::host(t).unwrap_or_else(|| "その他".into())
+                    selection::host(t).unwrap_or_else(|| crate::ui!("その他", "Other").into())
                 };
                 sites.entry(host).or_default().push((i + 1).to_string());
             }
             let category = if cmd.kind == Groups {
-                "グループ"
+                crate::ui!("グループ", "group")
             } else {
-                "サイト"
+                crate::ui!("サイト", "site")
             };
-            let mut answer = format!("{category}別のタブ番号（全{len}件）");
+            let mut answer = crate::ui_format!(
+                "{category}別のタブ番号（全{len}件）",
+                "Tab numbers by {category} ({len} total)"
+            );
             for (host, ids) in sites.iter().take(30) {
-                answer.push_str(&format!("\n{host}　{}件　{}", ids.len(), ids.join("、")));
+                answer.push_str(&crate::ui_format!(
+                    "\n{host}　{}件　{}",
+                    "\n{host}  ({})  {}",
+                    ids.len(),
+                    ids.join("、")
+                ));
             }
             if sites.len() > 30 {
-                answer.push_str("\n先頭30グループを表示中");
+                answer.push_str(crate::ui!(
+                    "\n先頭30グループを表示中",
+                    "\nShowing the first 30 groups"
+                ));
             }
             state.agent.append("Hayate", &answer);
         }
@@ -413,34 +448,46 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
             let matches = groups
                 .values()
                 .filter(|ids| ids.len() > 1)
-                .map(|ids| format!("{} 番目", ids.join("、")))
+                .map(|ids| crate::ui_format!("{} 番目", "Tabs {}", ids.join("、")))
                 .collect::<Vec<_>>();
             let answer = if matches.is_empty() {
-                "同じ URL のタブはありません。".into()
+                crate::ui!("同じ URL のタブはありません。", "No duplicate URLs.").into()
             } else {
-                format!("同じ URL のタブ\n{}", matches.join("\n"))
+                crate::ui_format!(
+                    "同じ URL のタブ\n{}",
+                    "Tabs with matching URLs\n{}",
+                    matches.join("\n")
+                )
             };
             state.agent.append("Hayate", &answer);
         }
         Clock => state.agent.append(
             "Hayate",
             &jiff::Zoned::now()
-                .strftime("%Y年%m月%d日 %H時%M分")
+                .strftime(crate::ui!("%Y年%m月%d日 %H時%M分", "%Y-%m-%d %H:%M"))
                 .to_string(),
         ),
         List => {
-            let mut answer = format!("今は {len} 個。左から {} 番目を表示中です。", index + 1);
+            let mut answer = crate::ui_format!(
+                "今は {len} 個。左から {} 番目を表示中です。",
+                "{len} open. Current tab is number {} from the left.",
+                index + 1
+            );
             for (i, tab) in state.tabs.iter().enumerate().take(30) {
                 answer.push_str(&format!("\n{}　{}", i + 1, short_title(tab)));
             }
             if len > 30 {
-                answer.push_str("\n先頭30件を表示中");
+                answer.push_str(crate::ui!("\n先頭30件を表示中", "\nShowing the first 30"));
             }
             state.agent.append("Hayate", &answer);
         }
         Open => {
             if n > state.tab_limit.saturating_sub(len) {
-                return Err("タブの上限を超えます。".into());
+                return Err(crate::ui!(
+                    "タブの上限を超えます。",
+                    "This would exceed the tab limit."
+                )
+                .into());
             }
             for _ in 0..n {
                 state.create(String::new());
@@ -451,7 +498,10 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
             if targets.is_empty() {
                 state.agent.append(
                     "Hayate",
-                    "今のタブと固定タブを除くと、閉じる対象はありません。",
+                    crate::ui!(
+                        "今のタブと固定タブを除くと、閉じる対象はありません。",
+                        "No other unpinned tabs to close."
+                    ),
                 );
                 return Ok(());
             }
@@ -471,15 +521,19 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
                 .collect::<Vec<_>>()
                 .join("\n");
             let note = if cmd.kind == Dedup {
-                "同じURLのタブを整理します。入力内容が異なる場合があります。"
+                crate::ui!(
+                    "同じURLのタブを整理します。入力内容が異なる場合があります。",
+                    "Tabs with matching URLs may have different form data."
+                )
             } else {
-                "ほかのタブを閉じます。"
+                crate::ui!("ほかのタブを閉じます。", "Closing other tabs.")
             };
-            let preview = format!(
+            let preview = crate::ui_format!(
                 "{note}今のタブと固定タブは残します。\n{}件閉じますか？\n{titles}{}",
+                "{note} The current tab and pinned tabs will stay open.\nClose {}?\n{titles}{}",
                 targets.len(),
                 if targets.len() > 10 {
-                    "\nほかの対象は省略"
+                    crate::ui!("\nほかの対象は省略", "\nAdditional tabs omitted")
                 } else {
                     ""
                 }
@@ -540,8 +594,9 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
                 confirm(
                     state,
                     Pending::Tabs(tabs),
-                    format!(
+                    crate::ui_format!(
                         "タブを{}個閉じる？\n左から {numbers}{} 番目",
+                        "Close {}?\nPositions from the left — {numbers}{}",
                         targets.len(),
                         if targets.len() > 8 { " …" } else { "" }
                     ),
@@ -570,13 +625,21 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
                 let old = state.current();
                 state.move_tab(right);
                 if old == state.current() {
-                    return Err("グループや固定タブの境界です。".into());
+                    return Err(crate::ui!(
+                        "グループや固定タブの境界です。",
+                        "Cannot move beyond a group or pinned tab boundary."
+                    )
+                    .into());
                 }
             }
         }
         Group => {
             if cmd.text.chars().count() > 40 || state.tabs[index].organization.pinned {
-                return Err("固定を解除し、40文字以内のグループ名を指定してください。".into());
+                return Err(crate::ui!(
+                    "固定を解除し、40文字以内のグループ名を指定してください。",
+                    "Unpin this tab and specify a group name of up to 40 characters."
+                )
+                .into());
             }
             state.organize_tab(index, Organization::new(false, &cmd.text));
         }
@@ -588,39 +651,54 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
             state,
             Pending::Exit(cmd.kind == Quit),
             if cmd.kind == Quit {
-                "このプロセスの全ウィンドウを閉じて終了する？"
+                crate::ui!(
+                    "このプロセスの全ウィンドウを閉じて終了する？",
+                    "Close all windows in this process and quit?"
+                )
             } else {
-                "このウィンドウを閉じる？"
+                crate::ui!("このウィンドウを閉じる？", "Close this window?")
             }
             .into(),
         ),
         Bookmark => {
             let tab = &state.tabs[index];
-            let page = Page::new(&tab.committed, &tab.title).ok_or("Web ページを開いてね。")?;
+            let page = Page::new(&tab.committed, &tab.title).ok_or(crate::ui!(
+                "Web ページを開いてね。",
+                "Open a web page first."
+            ))?;
             state
                 .library
                 .bookmark_pages(&[page])
-                .map_err(|_| "保存できませんでした。")?;
+                .map_err(|_| crate::ui!("保存できませんでした。", "Could not save."))?;
             state.library_refresh();
-            state.agent.set_status("ブックマークに追加しました。");
+            state.agent.set_status(crate::ui!(
+                "ブックマークに追加しました。",
+                "Bookmark added."
+            ));
         }
         Saved => {
             let pages = state
                 .library
                 .search_agent_entries(true, &cmd.text)
-                .map_err(|_| "検索できませんでした。")?;
+                .map_err(|_| crate::ui!("検索できませんでした。", "Search failed."))?;
             let [(page, _)] = pages.as_slice() else {
                 return Err(if pages.is_empty() {
-                    "該当するブックマークがありません。"
+                    crate::ui!(
+                        "該当するブックマークがありません。",
+                        "No matching bookmarks."
+                    )
                 } else {
-                    "候補が複数あります。名前をもう少し詳しく。"
+                    crate::ui!(
+                        "候補が複数あります。名前をもう少し詳しく。",
+                        "Multiple matches. Enter more of the name."
+                    )
                 }
                 .into());
             };
             confirm(
                 state,
                 Pending::Visit(page.url.clone()),
-                format!("ブックマークを開く？\n{}", page.url),
+                crate::ui_format!("ブックマークを開く？\n{}", "Open bookmark?\n{}", page.url),
             );
         }
         Bookmarks | History => state.open_library(cmd.kind == History),
@@ -631,7 +709,9 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         Forward => state.navigate(BrowserAction::Forward),
         In | Out | Reset => {
             if n > 10 {
-                return Err("一度に10段階まで指定できます。".into());
+                return Err(
+                    crate::ui!("一度に10段階まで指定できます。", "Choose up to 10 steps.").into(),
+                );
             }
             for _ in 0..n {
                 state.change_zoom(match cmd.kind {
@@ -645,7 +725,7 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         Tabs => state.open_tab_search(),
         Find => {
             if !state.modules.find {
-                return Err("ページ内検索がオフです。".into());
+                return Err(crate::ui!("ページ内検索がオフです。", "Find in page is off.").into());
             }
             unsafe { gtk_entry_set_text(state.ensure_find().entry, ctext(&cmd.text).as_ptr()) };
             state.find_changed();
@@ -654,13 +734,24 @@ fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {
         Web => confirm(
             state,
             Pending::Search(cmd.text.clone()),
-            format!("検索エンジンに送信する？\n{}", cmd.text),
+            crate::ui_format!(
+                "検索エンジンに送信する？\n{}",
+                "Send this query to the search engine?\n{}",
+                cmd.text
+            ),
         ),
     }
     Ok(())
 }
 
 pub(super) const HELP: &str = "「候補」から例文を選んで編集できます。\n\n会話と相談\nこんにちは\nタブが多すぎて困ってる\nもっと詳しく\n90分で英語と数学と読書の予定を組んで\n数学を優先して\n来週の金曜は何日？\n(120+30)×4は？\n田中さんに「資料の確認」の依頼メールを書いて\nタブバーの位置を変える方法は？\n要約：ここに文章を貼り付けてください\n\n連続操作（最大6件）\n文字を大きくしてからページの一番下へ\n\nタブを調べる\nサイト別にタブを一覧表示して\n今のサイトのタブを見せて\nグループ別にタブを見せて\n右側で「資料」を含むタブを見せて\nその中で固定タブを除いて\nその結果をブックマークして\n今のタブと固定タブを残して重複を閉じて\n固定タブを見せて\n「Rust」を含むタブを探して\n\n操作の例\nページの一番下へ\n上に2画面スクロール\n倍率を125%にして\n同じタブを探して\nURLをコピー\nサイト情報を見せて\n次の検索結果へ\nページを印刷\nタブを3つ開いて\n右から2番目のタブへ\nタブ一覧\n右のタブを2つ閉じて\n3番目のタブへ\nこのページをお気に入りに追加\n設定を開いて\nウィンドウを閉じて";
+pub(super) fn help() -> &'static str {
+    crate::ui!(
+        HELP,
+        "Choose Suggestions to edit an example. Commands run on this device.\n\nOpen 3 tabs\nNext tab\nSelect tab 2\nShow tabs by site\nBookmark this page\nOpen settings\nFind on page Rust\nSearch the web for Hayate\nZoom in\nRestore tab\n/time\n/count your text\nSummarize: paste text here"
+    )
+}
+
 enum Response {
     Results(results::Request),
     Action(Vec<Command>),
@@ -671,6 +762,32 @@ enum Response {
 
 impl Context {
     fn respond(&mut self, text: &str, tab_count: usize) -> Response {
+        // Keep Japanese conversation available for Japanese input. English
+        // commands use exact patterns, never fuzzy matches or page content.
+        if crate::ui::english() {
+            if let Some(body) = extract::request(text) {
+                return Response::Answer(extract::summarize(body));
+            }
+            if let Some(reply) = local_reply(text) {
+                return Response::Answer(reply);
+            }
+            if let Some(n) = text
+                .to_ascii_lowercase()
+                .strip_prefix("open result ")
+                .and_then(number)
+            {
+                return Response::Results(results::Request::Pick(n));
+            }
+            if let Some(command) = parse(text) {
+                return Response::Action(vec![command]);
+            }
+            if !text
+                .chars()
+                .any(|ch| ('ぁ'..='ヿ').contains(&ch) || ('一'..='龯').contains(&ch))
+            {
+                return Response::Answer(help().into());
+            }
+        }
         let pending = std::mem::take(&mut self.proposals);
         if !pending.is_empty() {
             let k = folded(text.trim_end_matches(['。', '！', '!']));
@@ -696,7 +813,7 @@ impl Context {
             return Response::Answer(reply);
         }
         if matches!(text, "ヘルプ" | "使い方" | "help" | "？" | "?") {
-            return Response::Answer(HELP.into());
+            return Response::Answer(help().into());
         }
         let key = folded(text.trim_end_matches(['。', '！', '!', '？', '?']));
         if matches!(
@@ -818,16 +935,22 @@ pub(super) fn submit(state: &mut State) {
     }
     let extract = extract::request(text);
     if extract.is_some() && text.chars().count() > MAX_PROMPT {
-        sidebar.set_status("要約は指示を含めて4,000文字まで。");
+        sidebar.set_status(crate::ui!(
+            "要約は指示を含めて4,000文字まで。",
+            "Summaries are limited to 4,000 characters including the command."
+        ));
         return;
     }
     if extract.is_none() && text.chars().count() > 512 {
-        sidebar.set_status("指示は512文字まで。");
+        sidebar.set_status(crate::ui!(
+            "指示は512文字まで。",
+            "Commands are limited to 512 characters."
+        ));
         return;
     }
     sidebar.set_prompt("");
     sidebar.set_status("");
-    sidebar.append("あなた", text);
+    sidebar.append(crate::ui!("あなた", "You"), text);
     let commands = match sidebar.local_context.respond(text, tab_count) {
         Response::Results(request) => {
             if let Err(error) = results::run(state, request) {
@@ -838,7 +961,10 @@ pub(super) fn submit(state: &mut State) {
         Response::Action(commands) => commands,
         Response::Draft(phrase) => {
             sidebar.set_prompt(phrase);
-            sidebar.set_status("選んだ候補を入力しました。まだ操作していません。");
+            sidebar.set_status(crate::ui!(
+                "選んだ候補を入力しました。まだ操作していません。",
+                "Suggestion inserted. No action taken."
+            ));
             unsafe { gtk_widget_grab_focus(sidebar.prompt) }
             return;
         }
@@ -856,7 +982,11 @@ pub(super) fn submit(state: &mut State) {
         let kind = command.kind;
         if let Err(error) = run(state, command, total > 1) {
             let message = if total > 1 {
-                format!("{}件目で停止しました。実行済み {i} 件。{error}", i + 1)
+                crate::ui_format!(
+                    "{}件目で停止しました。実行済み {i} 件。{error}",
+                    "Stopped at action {}. Completed {i}. {error}",
+                    i + 1
+                )
             } else {
                 error
             };
@@ -865,9 +995,10 @@ pub(super) fn submit(state: &mut State) {
         }
         if state.agent.pending_local.is_some() {
             if i > 0 {
-                state
-                    .agent
-                    .set_status(&format!("{i}件実行しました。最後の操作は確認待ちです。"));
+                state.agent.set_status(&crate::ui_format!(
+                    "{i}件実行しました。最後の操作は確認待ちです。",
+                    "Completed {i}. The final action needs confirmation."
+                ));
             }
             return;
         }
@@ -889,13 +1020,16 @@ pub(super) fn submit(state: &mut State) {
             )
             && unsafe { gtk_widget_get_visible(state.agent.status) } == 0
         {
-            state.agent.set_status("操作を実行しました。")
+            state
+                .agent
+                .set_status(crate::ui!("操作を実行しました。", "Action complete."))
         }
     }
     if total > 1 {
-        state
-            .agent
-            .set_status(&format!("{total}件の操作を実行しました。"));
+        state.agent.set_status(&crate::ui_format!(
+            "{total}件の操作を実行しました。",
+            "Completed all {total} actions."
+        ));
     }
 }
 
@@ -929,9 +1063,10 @@ pub(super) fn approve(data: *mut c_void) -> bool {
                         .current()
                         .is_some_and(|i| selection::targets(&state.tabs, i, kind) == targets)
                 {
-                    state
-                        .agent
-                        .set_status("タブが変わりました。もう一度指定してください。");
+                    state.agent.set_status(crate::ui!(
+                        "タブが変わりました。もう一度指定してください。",
+                        "Tabs changed. Try again."
+                    ));
                     return 0;
                 }
                 for i in targets.into_iter().rev() {
@@ -941,9 +1076,10 @@ pub(super) fn approve(data: *mut c_void) -> bool {
                         .is_none_or(|t| t.id != snapshot[i].0 || t.organization.pinned)
                         || state.current() == Some(i)
                     {
-                        state
-                            .agent
-                            .set_status("タブが変わったため、ここで停止しました。");
+                        state.agent.set_status(crate::ui!(
+                            "タブが変わったため、ここで停止しました。",
+                            "Stopped because the tabs changed."
+                        ));
                         break;
                     }
                     state.close_at(i);
@@ -957,9 +1093,10 @@ pub(super) fn approve(data: *mut c_void) -> bool {
                     .iter()
                     .all(|&(id, v)| state.tabs.iter().any(|t| t.id == id && t.version == v))
                 {
-                    state
-                        .agent
-                        .set_status("タブが変わりました。もう一度指定してね。");
+                    state.agent.set_status(crate::ui!(
+                        "タブが変わりました。もう一度指定してね。",
+                        "Tabs changed. Try again."
+                    ));
                     return 0;
                 }
                 for (id, _) in tabs {
@@ -1002,6 +1139,23 @@ pub(super) fn approve(data: *mut c_void) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn english_commands_preserve_search_terms() {
+        for line in include_str!("local/english.tsv").lines() {
+            let (id, pattern) = line.split_once('\t').unwrap();
+            let sample = pattern
+                .replace("{n}", "3")
+                .replace("{text}", "Hayate Browser");
+            let command = parse(&sample).unwrap_or_else(|| panic!("{sample}"));
+            assert_eq!(Some(command.kind), intent(id), "{sample}");
+            if pattern.contains("{text}") {
+                assert_eq!(command.text, "Hayate Browser");
+            }
+        }
+        assert!(parse("do not close tab").is_none());
+        assert!(parse("Summarize: close tab").is_none());
+    }
+
     #[test]
     fn successive_requests() {
         let mut c = Context::default();
@@ -1060,7 +1214,9 @@ mod tests {
         let phrases = concat!(
             include_str!("local_phrases.tsv"),
             "\n",
-            include_str!("local/queries.tsv")
+            include_str!("local/queries.tsv"),
+            "\n",
+            include_str!("local/english.tsv")
         );
         assert!(phrases.lines().count() > 1000);
         let mut bad = Vec::new();

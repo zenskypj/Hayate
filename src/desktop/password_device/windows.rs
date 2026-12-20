@@ -95,10 +95,17 @@ fn authenticate<T: Send + 'static>(
     parent: *mut Widget,
     operation: impl FnOnce(&Api, HWND, &mut GUID) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let api = supported_api().ok_or("この端末では Windows Hello の PRF を利用できません。")?;
+    let api = supported_api().ok_or(crate::ui!(
+        "この端末では Windows Hello の PRF を利用できません。",
+        "Windows Hello PRF is unavailable on this device."
+    ))?;
     let mut request = GUID::default();
     if unsafe { (api.cancellation_id)(&mut request) } < 0 {
-        return Err("Windows Hello の認証を開始できませんでした。".into());
+        return Err(crate::ui!(
+            "Windows Hello の認証を開始できませんでした。",
+            "Could not start Windows Hello verification."
+        )
+        .into());
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
@@ -107,18 +114,27 @@ fn authenticate<T: Send + 'static>(
         |window| {
             let owner = window_handle(window) as usize;
             if owner == 0 {
-                return Err("Windows Hello の確認画面を開けませんでした。".into());
+                return Err(crate::ui!(
+                    "Windows Hello の確認画面を開けませんでした。",
+                    "Could not open the Windows Hello prompt."
+                )
+                .into());
             }
             Ok(move || {
                 let mut available = 0;
                 if unsafe { (api.platform_authenticator)(&mut available) } < 0 || available == 0 {
-                    return Err(
-                        "Windows のサインイン オプションで Windows Hello を設定してください。"
-                            .into(),
-                    );
+                    return Err(crate::ui!(
+                        "Windows のサインイン オプションで Windows Hello を設定してください。",
+                        "Set up Windows Hello under Windows sign-in options."
+                    )
+                    .into());
                 }
                 if cancelled.load(Ordering::Acquire) {
-                    return Err("本人確認をキャンセルしました。".into());
+                    return Err(crate::ui!(
+                        "本人確認をキャンセルしました。",
+                        "Verification canceled."
+                    )
+                    .into());
                 }
                 operation(api, owner as HWND, &mut request)
             })
@@ -220,8 +236,9 @@ fn make_credential(api: &Api, owner: HWND, request: &mut GUID) -> Result<Vec<u8>
             &mut result,
         );
         if status < 0 || result.is_null() {
-            return Err(format!(
-                "Windows Hello の登録が完了しませんでした（0x{status:08X}）。"
+            return Err(crate::ui_format!(
+                "Windows Hello の登録が完了しませんでした（0x{status:08X}）。",
+                "Windows Hello registration incomplete (0x{status:08X})."
             ));
         }
         let response = &*result;
@@ -242,14 +259,22 @@ fn make_credential(api: &Api, owner: HWND, request: &mut GUID) -> Result<Vec<u8>
         };
         (api.free_attestation)(result);
         id.ok_or_else(|| {
-            "この Windows Hello の認証器は鍵の復号に必要な PRF に対応していません。".into()
+            crate::ui!(
+                "この Windows Hello の認証器は鍵の復号に必要な PRF に対応していません。",
+                "This Windows Hello authenticator lacks the PRF required to decrypt the key."
+            )
+            .into()
         })
     }
 }
 
 pub(super) fn secret(window: *mut Widget, id: &[u8], salt: &[u8; 32], _: &str) -> Result<Secret> {
     if !(1..=1024).contains(&id.len()) {
-        return Err("Windows Hello の資格情報 ID が無効です。".into());
+        return Err(crate::ui!(
+            "Windows Hello の資格情報 ID が無効です。",
+            "Invalid Windows Hello credential ID."
+        )
+        .into());
     }
     let id = id.to_vec();
     let salt = *salt;
@@ -311,8 +336,9 @@ fn get_assertion(
     unsafe {
         let status = (api.get_assertion)(owner, RP_WIDE, &client(&mut json), &options, &mut result);
         if status < 0 || result.is_null() {
-            return Err(format!(
-                "Windows Hello で解除できませんでした（0x{status:08X}）。マスターパスワードで解除できます。"
+            return Err(crate::ui_format!(
+                "Windows Hello で解除できませんでした（0x{status:08X}）。マスターパスワードで解除できます。",
+                "Windows Hello unlock failed (0x{status:08X}). Use your master password instead."
             ));
         }
         let response = &*result;
@@ -335,7 +361,11 @@ fn get_assertion(
         if valid {
             Ok(output)
         } else {
-            Err("本人確認済みの PRF 出力を取得できませんでした。".into())
+            Err(crate::ui!(
+                "本人確認済みの PRF 出力を取得できませんでした。",
+                "Could not retrieve verified PRF output."
+            )
+            .into())
         }
     }
 }

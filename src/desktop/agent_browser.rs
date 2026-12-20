@@ -74,22 +74,24 @@ pub(super) enum TabOperation {
 impl TabOperation {
     fn label(self) -> &'static str {
         match self {
-            Self::Select => "タブを選択",
-            Self::Close => "タブを閉じる",
-            Self::Duplicate => "タブを複製",
-            Self::Pin => "タブをピン留め",
-            Self::Unpin => "ピン留めを解除",
-            Self::Detach => "タブを別ウィンドウへ移動",
-            Self::Suspend => "背景タブを休止",
-            Self::Back => "前のページへ移動",
-            Self::Forward => "次のページへ移動",
-            Self::Reload => "ページを再読み込み",
-            Self::ReloadUncached => "キャッシュを使わず再読み込み",
-            Self::ZoomIn => "ページを拡大",
-            Self::ZoomOut => "ページを縮小",
-            Self::ResetZoom => "ページの倍率をリセット",
-            Self::MoveLeft => "タブを前へ移動",
-            Self::MoveRight => "タブを後ろへ移動",
+            Self::Select => crate::ui!("タブを選択", "Select tab"),
+            Self::Close => crate::ui!("タブを閉じる", "Close tab"),
+            Self::Duplicate => crate::ui!("タブを複製", "Duplicate tab"),
+            Self::Pin => crate::ui!("タブをピン留め", "Pin tab"),
+            Self::Unpin => crate::ui!("ピン留めを解除", "Unpin tab"),
+            Self::Detach => crate::ui!("タブを別ウィンドウへ移動", "Move tab to another window"),
+            Self::Suspend => crate::ui!("背景タブを休止", "Suspend background tab"),
+            Self::Back => crate::ui!("前のページへ移動", "Go back"),
+            Self::Forward => crate::ui!("次のページへ移動", "Go forward"),
+            Self::Reload => crate::ui!("ページを再読み込み", "Reload page"),
+            Self::ReloadUncached => {
+                crate::ui!("キャッシュを使わず再読み込み", "Reload without cache")
+            }
+            Self::ZoomIn => crate::ui!("ページを拡大", "Zoom in"),
+            Self::ZoomOut => crate::ui!("ページを縮小", "Zoom out"),
+            Self::ResetZoom => crate::ui!("ページの倍率をリセット", "Reset zoom"),
+            Self::MoveLeft => crate::ui!("タブを前へ移動", "Move tab earlier"),
+            Self::MoveRight => crate::ui!("タブを後ろへ移動", "Move tab later"),
         }
     }
 }
@@ -125,29 +127,45 @@ pub(super) enum Panel {
 impl Panel {
     fn label(self) -> &'static str {
         match self {
-            Self::Settings => "設定を開く",
-            Self::Downloads => "ダウンロードを表示",
-            Self::History => "履歴画面を開く",
-            Self::Bookmarks => "ブックマーク画面を開く",
-            Self::Extensions => "拡張機能の管理画面を開く",
-            Self::ClearData => "閲覧データ消去の設定を開く",
-            Self::SearchTabs => "タブ検索を開く",
-            Self::NewWindow => "新しいウィンドウを開く",
-            Self::PrivateWindow => "プライベートウィンドウを開く",
-            Self::BookmarkBar => "ブックマークバーの表示を切り替え",
-            Self::Fullscreen => "全画面表示を切り替え",
-            Self::NewTab => "空のタブを開く",
-            Self::RestoreTab => "閉じたタブを復元",
-            Self::SiteInfo => "現在のサイト情報と権限を表示",
-            Self::Find => "ページ内検索を開く",
-            Self::PageSource => "ページのソースを表示",
-            Self::Print => "ページの印刷画面を開く",
-            Self::SoftwareInfo => "ソフトウェア情報を開く",
-            Self::BookmarkAllTabs => "開いているタブをブックマークに追加",
-            Self::TaskManager => "タスクマネージャーを表示",
-            Self::DeveloperConsole => "開発者コンソールを表示",
-            Self::SiteApps => "サイトアプリの管理画面を開く",
-            Self::CopyAddress => "ページのアドレスをクリップボードにコピー",
+            Self::Settings => crate::ui!("設定を開く", "Open settings"),
+            Self::Downloads => crate::ui!("ダウンロードを表示", "Show downloads"),
+            Self::History => crate::ui!("履歴画面を開く", "Open history"),
+            Self::Bookmarks => crate::ui!("ブックマーク画面を開く", "Open bookmarks"),
+            Self::Extensions => crate::ui!("拡張機能の管理画面を開く", "Manage extensions"),
+            Self::ClearData => {
+                crate::ui!("閲覧データ消去の設定を開く", "Open browsing data settings")
+            }
+            Self::SearchTabs => crate::ui!("タブ検索を開く", "Search tabs"),
+            Self::NewWindow => crate::ui!("新しいウィンドウを開く", "Open a new window"),
+            Self::PrivateWindow => {
+                crate::ui!("プライベートウィンドウを開く", "Open a private window")
+            }
+            Self::BookmarkBar => {
+                crate::ui!("ブックマークバーの表示を切り替え", "Toggle bookmarks bar")
+            }
+            Self::Fullscreen => crate::ui!("全画面表示を切り替え", "Toggle full screen"),
+            Self::NewTab => crate::ui!("空のタブを開く", "Open a blank tab"),
+            Self::RestoreTab => crate::ui!("閉じたタブを復元", "Reopen closed tab"),
+            Self::SiteInfo => crate::ui!(
+                "現在のサイト情報と権限を表示",
+                "Show site information and permissions"
+            ),
+            Self::Find => crate::ui!("ページ内検索を開く", "Find in page"),
+            Self::PageSource => crate::ui!("ページのソースを表示", "View page source"),
+            Self::Print => crate::ui!("ページの印刷画面を開く", "Open print dialog"),
+            Self::SoftwareInfo => crate::ui!("ソフトウェア情報を開く", "About Hayate"),
+            Self::BookmarkAllTabs => {
+                crate::ui!("開いているタブをブックマークに追加", "Bookmark open tabs")
+            }
+            Self::TaskManager => crate::ui!("タスクマネージャーを表示", "Show task manager"),
+            Self::DeveloperConsole => {
+                crate::ui!("開発者コンソールを表示", "Show developer console")
+            }
+            Self::SiteApps => crate::ui!("サイトアプリの管理画面を開く", "Manage site apps"),
+            Self::CopyAddress => crate::ui!(
+                "ページのアドレスをクリップボードにコピー",
+                "Copy page address"
+            ),
         }
     }
 }
@@ -471,30 +489,44 @@ impl BrowserTool {
             }
             | Self::Group { .. }
             | Self::Panel(Panel::NewTab) => return None,
-            Self::Tab { id, operation } => format!("{}\nタブ {id}", operation.label()),
-            Self::Navigate { id, url } => format!(
+            Self::Tab { id, operation } => {
+                crate::ui_format!("{}\nタブ {id}", "{}\nTab {id}", operation.label())
+            }
+            Self::Navigate { id, url } => crate::ui_format!(
                 "タブ {id} で開く\n{}",
+                "Open in tab {id}\n{}",
                 url.as_str().chars().take(512).collect::<String>()
             ),
-            Self::OpenSaved { collection, id } => {
-                entry_review(context, *collection, *id, "保存されたページを開く")
-            }
+            Self::OpenSaved { collection, id } => entry_review(
+                context,
+                *collection,
+                *id,
+                crate::ui!("保存されたページを開く", "Open saved page"),
+            ),
             Self::RemoveSaved { collection, id } => {
                 let label = if collection.bookmarks() {
-                    "ブックマークを削除"
+                    crate::ui!("ブックマークを削除", "Remove bookmark")
                 } else {
-                    "履歴の項目を削除"
+                    crate::ui!("履歴の項目を削除", "Remove history entry")
                 };
                 entry_review(context, *collection, *id, label)
             }
-            Self::SaveBookmark { id } => format!("ブックマークに追加\nタブ {id}"),
+            Self::SaveBookmark { id } => {
+                crate::ui_format!("ブックマークに追加\nタブ {id}", "Add bookmark\nTab {id}")
+            }
             Self::RenameBookmark { id, title } => entry_review(
                 context,
                 Collection::Bookmarks,
                 *id,
-                &format!("ブックマークの名前を「{title}」に変更"),
+                &crate::ui_format!(
+                    "ブックマークの名前を「{title}」に変更",
+                    "Rename bookmark to “{title}”"
+                ),
             ),
-            Self::SearchWeb(query) => format!("既定の検索エンジンで検索\n{query}"),
+            Self::SearchWeb(query) => crate::ui_format!(
+                "既定の検索エンジンで検索\n{query}",
+                "Search with the default engine\n{query}"
+            ),
             Self::MoveBookmark {
                 source,
                 target,
@@ -505,16 +537,16 @@ impl BrowserTool {
                     context,
                     Collection::Bookmarks,
                     *source,
-                    "ブックマークを移動"
+                    crate::ui!("ブックマークを移動", "Move bookmark")
                 ),
                 entry_review(
                     context,
                     Collection::Bookmarks,
                     *target,
                     if *after {
-                        "この項目の後ろへ"
+                        crate::ui!("この項目の後ろへ", "After this item")
                     } else {
-                        "この項目の前へ"
+                        crate::ui!("この項目の前へ", "Before this item")
                     }
                 ),
             ),
@@ -542,7 +574,7 @@ fn entry_review(context: &Context, collection: Collection, id: u64, label: &str)
     if let Some(entry) = entry {
         format!("{label}\n{}\n{}", entry.title, display_page(entry))
     } else {
-        format!("{label}\n項目 {id}")
+        crate::ui_format!("{label}\n項目 {id}", "{label}\nItem {id}")
     }
 }
 
@@ -597,16 +629,22 @@ pub(super) fn execute(
                 )
         )
     {
-        return Err("単一ページではタブ操作を利用できません。".into());
+        return Err(crate::ui!(
+            "単一ページではタブ操作を利用できません。",
+            "Tab actions are unavailable in single-page mode."
+        )
+        .into());
     }
     let mut retarget = false;
     match tool {
         BrowserTool::Preferences => return Ok((preferences::describe(), false)),
         BrowserTool::ChangeSetting(edit) => {
             if state.tabs.iter().any(|tab| tab.settings_changed) {
-                return Err(
-                    "設定画面に未保存の変更があります。先に保存または破棄してください。".into(),
-                );
+                return Err(crate::ui!(
+                    "設定画面に未保存の変更があります。先に保存または破棄してください。",
+                    "Save or discard your pending settings changes first."
+                )
+                .into());
             }
             let result = edit.apply()?;
             state.sync_settings();

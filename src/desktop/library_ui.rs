@@ -90,13 +90,23 @@ enum RowAction {
 }
 
 impl LibraryWidgets {
+    pub(super) fn relabel(&self) {
+        self.displayed_star.set(None);
+        unsafe {
+            crate::desktop::icon::relabel(self.menu, crate::desktop::icon::tip_bookmarks());
+        }
+    }
+
     pub(super) unsafe fn new(
         entry: *mut Widget,
         omnibox: *mut Widget,
         anchor: *mut Widget,
     ) -> Self {
         unsafe {
-            let star = Icon::Bookmark.button(c"ブックマークに追加 (Ctrl+D)");
+            let star = Icon::Bookmark.button(crate::ui!(
+                c"ブックマークに追加 (Ctrl+D)",
+                c"Bookmark page (Ctrl+D)"
+            ));
             gtk_widget_set_sensitive(star, 0);
             gtk_widget_set_name(star, c"hayate-address-bookmark".as_ptr());
             style_class(star, c"hayate-tool-button");
@@ -226,7 +236,7 @@ impl LibraryWidgets {
             let bookmark_strip = gtk_box_new(BOX_HORIZONTAL, 4);
             gtk_container_add(scroll, bookmark_strip);
             gtk_box_pack_start(bookmarks_bar, scroll, 1, 1, 0);
-            let menu = Icon::Bookmarks.button(c"ブックマークと履歴 (Ctrl+Shift+O)");
+            let menu = Icon::Bookmarks.button(crate::desktop::icon::tip_bookmarks());
             style_class(menu, c"hayate-tool-button");
             gtk_box_pack_start(bookmarks_bar, menu, 0, 0, 0);
             gtk_widget_show_all(scroll);
@@ -365,7 +375,10 @@ impl LibraryWidgets {
         self.candidates = match library.address_candidates() {
             Ok(candidates) => candidates,
             Err(error) => {
-                eprintln!("アドレス候補を読み取れません: {error}");
+                crate::ui_eprintln!(
+                    "アドレス候補を読み取れません: {error}",
+                    "Could not read address suggestions: {error}"
+                );
                 Vec::new()
             }
         };
@@ -375,9 +388,13 @@ impl LibraryWidgets {
     pub(super) fn set_search_engine(&mut self, engine: crate::browser::settings::SearchEngine) {
         self.engine = engine;
         let hint = if self.modules.search {
-            ctext(&format!("{} で検索、または URL を入力", engine.label()))
+            ctext(&crate::ui_format!(
+                "{} で検索、または URL を入力",
+                "Search {} or enter a URL",
+                engine.label()
+            ))
         } else {
-            ctext("URL を入力")
+            ctext(crate::ui!("URL を入力", "Enter a URL"))
         };
         unsafe { gtk_entry_set_placeholder_text(self.entry, hint.as_ptr()) };
     }
@@ -424,9 +441,9 @@ impl LibraryWidgets {
         matches.sort_by_key(|(tier, _)| *tier);
         choices.extend(matches.into_iter().take(8).map(|(_, page)| {
             let kind = if self.bookmark_urls.contains(&page.url) {
-                "★ ブックマーク"
+                crate::ui!("★ ブックマーク", "★ Bookmarks")
             } else {
-                "履歴"
+                crate::ui!("履歴", "History")
             };
             (
                 kind.to_string(),
@@ -467,9 +484,15 @@ impl LibraryWidgets {
             return;
         }
         let (symbol, tooltip) = if saved == Some(true) {
-            (Icon::BookmarkFilled, c"ブックマークを解除 (Ctrl+D)")
+            (
+                Icon::BookmarkFilled,
+                crate::ui!(c"ブックマークを解除 (Ctrl+D)", c"Remove bookmark (Ctrl+D)"),
+            )
         } else {
-            (Icon::Bookmark, c"ブックマークに追加 (Ctrl+D)")
+            (
+                Icon::Bookmark,
+                crate::ui!(c"ブックマークに追加 (Ctrl+D)", c"Bookmark page (Ctrl+D)"),
+            )
         };
         unsafe {
             gtk_widget_set_sensitive(self.star, page.is_some().into());
@@ -520,17 +543,22 @@ impl LibraryWidgets {
                 gtk_widget_set_margin_top(panel, 10);
                 gtk_widget_set_margin_bottom(panel, 10);
             }
-            let search_label = gtk_label_new(c"履歴とブックマークを検索".as_ptr());
+            let search_label = gtk_label_new(
+                crate::ui!(c"履歴とブックマークを検索", c"Search history and bookmarks").as_ptr(),
+            );
             gtk_label_set_xalign(search_label, 0.0);
             style_class(search_label, c"hayate-search-title");
             gtk_box_pack_start(panel, search_label, 0, 0, 0);
             let search = gtk_entry_new();
-            entry_hint(search, c"履歴とブックマークを検索");
+            entry_hint(
+                search,
+                crate::ui!(c"履歴とブックマークを検索", c"Search history and bookmarks"),
+            );
             gtk_entry_set_text(search, ctext(query).as_ptr());
             gtk_entry_set_width_chars(search, 18);
             atk_object_set_name(
                 gtk_widget_get_accessible(search),
-                c"履歴とブックマークを検索".as_ptr(),
+                crate::ui!(c"履歴とブックマークを検索", c"Search history and bookmarks").as_ptr(),
             );
             gtk_box_pack_start(panel, search, 0, 0, 0);
             let stack = gtk_notebook_new();
@@ -547,10 +575,15 @@ impl LibraryWidgets {
                 (
                     false,
                     bookmarks,
-                    c"ブックマーク",
-                    c"ブックマークはありません",
+                    crate::ui!(c"ブックマーク", c"Bookmarks"),
+                    crate::ui!(c"ブックマークはありません", c"No bookmarks"),
                 ),
-                (true, history, c"履歴", c"履歴はありません"),
+                (
+                    true,
+                    history,
+                    crate::ui!(c"履歴", c"History"),
+                    crate::ui!(c"履歴はありません", c"No history"),
+                ),
             ] {
                 let pane = gtk_box_new(BOX_VERTICAL, 4);
                 if !(if is_history {
@@ -578,13 +611,13 @@ impl LibraryWidgets {
                 let message = gtk_label_new(if entries.is_empty() {
                     empty.as_ptr()
                 } else {
-                    c"一致する項目はありません。".as_ptr()
+                    crate::ui!(c"一致する項目はありません。", c"No matching items.").as_ptr()
                 });
                 style_class(message, c"hayate-library-empty");
                 gtk_box_pack_start(list, message, 0, 0, 0);
                 let pager = gtk_box_new(BOX_HORIZONTAL, 4);
-                let previous = action_button(c"前へ");
-                let next = action_button(c"次へ");
+                let previous = action_button(crate::ui!(c"前へ", c"Previous"));
+                let next = action_button(crate::ui!(c"次へ", c"Next"));
                 let count = gtk_label_new(c"".as_ptr());
                 for button in [previous, next] {
                     gtk_widget_set_no_show_all(button, 1);
@@ -636,18 +669,18 @@ impl LibraryWidgets {
                     gtk_box_pack_start(row, open, 1, 1, 0);
                     self.add_action(open, RowAction::Navigate(slot), data);
                     if !is_history {
-                        let edit = action_button(c"名前を編集");
+                        let edit = action_button(crate::ui!(c"名前を編集", c"Edit name"));
                         gtk_box_pack_start(row, edit, 0, 0, 0);
                         let editor = gtk_box_new(BOX_HORIZONTAL, 3);
                         let input = gtk_entry_new();
-                        entry_hint(input, c"ブックマーク名");
+                        entry_hint(input, crate::ui!(c"ブックマーク名", c"Bookmark name"));
                         gtk_entry_set_max_length(input, 256);
                         gtk_entry_set_width_chars(input, 12);
                         editor_widgets = Some((editor, input));
-                        let save = action_button(c"保存");
+                        let save = action_button(crate::ui!(c"保存", c"Save"));
                         gtk_box_pack_start(editor, input, 1, 1, 0);
                         gtk_box_pack_start(editor, save, 0, 0, 0);
-                        let cancel = action_button(c"取消");
+                        let cancel = action_button(crate::ui!(c"取消", c"Cancel"));
                         gtk_box_pack_start(editor, cancel, 0, 0, 0);
                         self.add_action(cancel, RowAction::CancelEdit(slot, edit), data);
                         gtk_widget_show_all(editor);
@@ -658,9 +691,9 @@ impl LibraryWidgets {
                         gtk_box_pack_start(item, editor, 0, 0, 0);
                     }
                     let tooltip = if is_history {
-                        c"この履歴を削除"
+                        crate::ui!(c"この履歴を削除", c"Delete history entry")
                     } else {
-                        c"ブックマークを解除"
+                        crate::ui!(c"ブックマークを解除", c"Remove bookmark")
                     };
                     let remove = Icon::Delete.button(tooltip);
                     style_class(remove, c"hayate-tab-close");
@@ -678,17 +711,18 @@ impl LibraryWidgets {
                     });
                 }
                 if is_history && !entries.is_empty() {
-                    let clear = action_button(c"閲覧履歴を消去…");
+                    let clear =
+                        action_button(crate::ui!(c"閲覧履歴を消去…", c"Clear browsing history…"));
                     gtk_box_pack_start(pane, clear, 0, 0, 0);
                     let confirmation = gtk_box_new(BOX_VERTICAL, 6);
                     let warning = gtk_label_new(
-                        c"すべての閲覧履歴と、閉じたタブの復元履歴を消去します。".as_ptr(),
+                        crate::ui!(c"すべての閲覧履歴と、閉じたタブの復元履歴を消去します。", c"This clears all browsing history and the list of recently closed tabs.").as_ptr(),
                     );
                     gtk_label_set_line_wrap(warning, 1);
                     gtk_box_pack_start(confirmation, warning, 0, 0, 0);
                     let buttons = gtk_box_new(BOX_HORIZONTAL, 4);
-                    let cancel = action_button(c"キャンセル");
-                    let confirm = action_button(c"すべて消去");
+                    let cancel = action_button(crate::ui!(c"キャンセル", c"Cancel"));
+                    let confirm = action_button(crate::ui!(c"すべて消去", c"Clear all"));
                     style_class(confirm, c"destructive-action");
                     gtk_box_pack_start(buttons, cancel, 1, 1, 0);
                     gtk_box_pack_start(buttons, confirm, 1, 1, 0);
@@ -710,7 +744,8 @@ impl LibraryWidgets {
                     self.add_action(confirm, RowAction::ClearHistory, data);
                 }
                 if !is_history && self.removed_bookmark.is_some() {
-                    let undo = action_button(c"削除しました · 元に戻す");
+                    let undo =
+                        action_button(crate::ui!(c"削除しました · 元に戻す", c"Removed · Undo"));
                     gtk_box_pack_start(pane, undo, 0, 0, 0);
                     self.add_action(undo, RowAction::RestoreBookmark, data);
                 }
@@ -723,9 +758,10 @@ impl LibraryWidgets {
                         },
                         4,
                     );
-                    for (export, label) in
-                        [(false, c"HTML から取り込む…"), (true, c"HTML に書き出す…")]
-                    {
+                    for (export, label) in [
+                        (false, crate::ui!(c"HTML から取り込む…", c"Import HTML…")),
+                        (true, crate::ui!(c"HTML に書き出す…", c"Export HTML…")),
+                    ] {
                         let button = action_button(label);
                         gtk_box_pack_start(transfer, button, 1, 1, 0);
                         self.add_action(button, RowAction::TransferBookmarks { export }, data);
@@ -741,7 +777,8 @@ impl LibraryWidgets {
             if expanded {
                 gtk_box_pack_start(self.manager_content, panel, 1, 1, 0);
             } else {
-                let manager = action_button(c"管理ウィンドウで開く…");
+                let manager =
+                    action_button(crate::ui!(c"管理ウィンドウで開く…", c"Open in manager…"));
                 gtk_box_pack_start(panel, manager, 0, 0, 0);
                 self.add_action(manager, RowAction::OpenManager, data);
                 gtk_container_add(self.popover, panel);
@@ -793,9 +830,13 @@ impl LibraryWidgets {
         let total = pane.matches.len();
         let end = (pane.offset + PAGE_SIZE).min(total);
         let count = if total > PAGE_SIZE {
-            format!("{}–{end} / {total} 件", pane.offset + 1)
+            crate::ui_format!(
+                "{}–{end} / {total} 件",
+                "{}–{end} of {total}",
+                pane.offset + 1
+            )
         } else {
-            format!("{total} 件")
+            crate::ui_format!("{total} 件", "{total} total")
         };
         unsafe {
             gtk_label_set_text(pane.count, ctext(&count).as_ptr());
@@ -878,7 +919,10 @@ impl State {
                 self.library_widgets
                     .refresh(&self.library, &bookmarks, self.callbacks)
             }
-            Err(error) => eprintln!("閲覧データを読み取れません: {error}"),
+            Err(error) => crate::ui_eprintln!(
+                "閲覧データを読み取れません: {error}",
+                "Could not read browsing data: {error}"
+            ),
         }
     }
 
@@ -922,9 +966,9 @@ impl State {
         }
         self.dismiss_popovers();
         let title = if export {
-            c"ブックマークを書き出す"
+            crate::ui!(c"ブックマークを書き出す", c"Export bookmarks")
         } else {
-            c"ブックマークを取り込む"
+            crate::ui!(c"ブックマークを取り込む", c"Import bookmarks")
         };
         let path = unsafe {
             let chooser = gtk_file_chooser_native_new(
@@ -932,12 +976,12 @@ impl State {
                 self.window,
                 i32::from(export),
                 if export {
-                    c"書き出す"
+                    crate::ui!(c"書き出す", c"Export")
                 } else {
-                    c"取り込む"
+                    crate::ui!(c"取り込む", c"Import")
                 }
                 .as_ptr(),
-                c"キャンセル".as_ptr(),
+                crate::ui!(c"キャンセル", c"Cancel").as_ptr(),
             );
             if export {
                 gtk_file_chooser_set_current_name(chooser, c"bookmarks.html".as_ptr());
@@ -989,7 +1033,10 @@ impl State {
         }
         unsafe {
             gtk_popover_popdown(self.library_widgets.popover);
-            let shell = super::modal::Dialog::new(self.window, c"履歴とブックマーク");
+            let shell = super::modal::Dialog::new(
+                self.window,
+                crate::ui!(c"履歴とブックマーク", c"History and bookmarks"),
+            );
             let dialog = shell.widget;
             gtk_window_set_modal(dialog, 0);
             gtk_widget_set_name(dialog, c"hayate-library".as_ptr());
@@ -998,7 +1045,7 @@ impl State {
                 .clamp(super::dpi::px(295), super::dpi::px(710));
             let height = gtk_widget_get_allocated_height(self.window).clamp(285, 550);
             gtk_window_set_default_size(dialog, width, height);
-            shell.button(c"閉じる", -6);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
             shell.on_response(close_manager, self.callbacks);
             self.library_widgets.manager_content = shell.content;
             self.library_widgets.manager = dialog;
@@ -1059,7 +1106,11 @@ impl State {
     fn library_error(&mut self, error: &impl std::fmt::Display) {
         eprintln!("Hayate: {error}");
         if let Some(index) = self.current() {
-            self.tabs[index].status = "閲覧データを更新できませんでした。".into();
+            self.tabs[index].status = crate::ui!(
+                "閲覧データを更新できませんでした。",
+                "Could not update browsing data."
+            )
+            .into();
         }
         self.update_chrome();
     }
@@ -1100,18 +1151,20 @@ fn import_bookmarks(path: &Path) -> std::io::Result<Vec<Page>> {
     const MAX_ENTRIES: usize = 10_000;
     let metadata = path.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return Err(std::io::Error::other(
+        return Err(std::io::Error::other(crate::ui!(
             "8 MiB 以下の HTML ファイルを選んでください。",
-        ));
+            "Choose an HTML file up to 8 MiB."
+        )));
     }
     let mut input = String::new();
     std::fs::File::open(path)?
         .take(MAX_BYTES + 1)
         .read_to_string(&mut input)?;
     if input.len() as u64 > MAX_BYTES {
-        return Err(std::io::Error::other(
+        return Err(std::io::Error::other(crate::ui!(
             "HTML ファイルが 8 MiB を超えています。",
-        ));
+            "HTML file exceeds 8 MiB."
+        )));
     }
     let document = crate::html::parse(&input);
     let mut seen = HashSet::new();
@@ -1123,17 +1176,18 @@ fn import_bookmarks(path: &Path) -> std::io::Result<Vec<Page>> {
         .take(MAX_ENTRIES + 1)
         .collect();
     if pages.is_empty() || pages.len() > MAX_ENTRIES {
-        return Err(std::io::Error::other(
+        return Err(std::io::Error::other(crate::ui!(
             "1～10,000 件の HTTP(S) ブックマークが必要です。",
-        ));
+            "Expected 1 to 10,000 HTTP(S) bookmarks."
+        )));
     }
     Ok(pages)
 }
 
 fn export_bookmarks(path: &Path, pages: &[Page]) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("保存先がありません。"))?;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::other(crate::ui!("保存先がありません。", "No destination."))
+    })?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     writeln!(
         file,
@@ -1174,11 +1228,19 @@ fn address_actions(
     if input.starts_with('@') {
         let (prefix, query) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         return [
-            ("@history", "履歴", modules.history_list),
-            ("@bookmarks", "ブックマーク", modules.bookmarks),
+            (
+                "@history",
+                crate::ui!("履歴", "History"),
+                modules.history_list,
+            ),
+            (
+                "@bookmarks",
+                crate::ui!("ブックマーク", "Bookmarks"),
+                modules.bookmarks,
+            ),
             (
                 "@tabs",
-                "開いているタブ",
+                crate::ui!("開いているタブ", "Open tabs"),
                 modules.tabs && modules.tab_search,
             ),
         ]
@@ -1186,7 +1248,7 @@ fn address_actions(
         .filter(|(key, _, enabled)| *enabled && key.starts_with(prefix))
         .map(|(key, name, _)| {
             (
-                format!("{name}を検索"),
+                crate::ui_format!("{name}を検索", "Search {name}"),
                 format!("{key} {query}"),
                 format!("{key} {query}"),
             )
@@ -1197,8 +1259,12 @@ fn address_actions(
         crate::browser::settings::Settings::default().search_url(term)
     }) {
         Ok((_, Some(_))) if !modules.search => vec![],
-        Ok((_, Some(_))) => vec![(format!("{engine} で検索"), input.into(), input.into())],
-        Ok((_, None)) => vec![("移動".into(), input.into(), input.into())],
+        Ok((_, Some(_))) => vec![(
+            crate::ui_format!("{engine} で検索", "Search with {engine}"),
+            input.into(),
+            input.into(),
+        )],
+        Ok((_, None)) => vec![(crate::ui!("移動", "Go").into(), input.into(), input.into())],
         Err(_) => vec![],
     }
 }

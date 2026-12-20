@@ -17,7 +17,7 @@ pub(super) fn available(window: *mut Widget) -> Result<Vec<Monitor>, &'static st
     if !std::fs::metadata("/usr/bin/ffmpeg")
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     {
-        return Err("FFmpeg が見つかりません。");
+        return Err(crate::ui!("FFmpeg が見つかりません。", "FFmpeg not found."));
     }
     let display = unsafe { gtk_widget_get_display(window) };
     let name = unsafe { std::ffi::CStr::from_ptr(gdk_display_get_name(display)) }.to_string_lossy();
@@ -25,7 +25,10 @@ pub(super) fn available(window: *mut Widget) -> Result<Vec<Monitor>, &'static st
         || !name.starts_with(':')
         || !name[1..].bytes().all(|c| c.is_ascii_digit() || c == b'.')
     {
-        return Err("ローカルの X11 セッションが必要です。Wayland は未対応です。");
+        return Err(crate::ui!(
+            "ローカルの X11 セッションが必要です。Wayland は未対応です。",
+            "A local X11 session is required. Wayland is unsupported."
+        ));
     }
     let mut screens = Vec::new();
     for index in 0..unsafe { gdk_display_get_n_monitors(display) } {
@@ -46,13 +49,21 @@ pub(super) fn available(window: *mut Widget) -> Result<Vec<Monitor>, &'static st
         }
         let size = format!("{}x{}", rect.width * scale, rect.height * scale);
         screens.push(Monitor {
-            label: format!("画面 {}（{}）を共有", index + 1, size),
+            label: crate::ui_format!(
+                "画面 {}（{}）を共有",
+                "Share screen {} ({})",
+                index + 1,
+                size
+            ),
             input: format!("{name}+{},{}", rect.x * scale, rect.y * scale),
             size,
         });
     }
     if screens.is_empty() {
-        return Err("共有可能な画面がありません。");
+        return Err(crate::ui!(
+            "共有可能な画面がありません。",
+            "No screens available to share."
+        ));
     }
     Ok(screens)
 }
@@ -62,10 +73,13 @@ pub(super) fn available(_: *mut Widget) -> Result<Vec<Monitor>, &'static str> {
     if !std::env::current_exe()
         .is_ok_and(|exe| exe.with_file_name("hayate-media-capture.exe").is_file())
     {
-        return Err("共有ヘルパーが見つかりません。");
+        return Err(crate::ui!(
+            "共有ヘルパーが見つかりません。",
+            "Sharing helper not found."
+        ));
     }
     Ok(vec![Monitor {
-        label: "メイン画面を共有".into(),
+        label: crate::ui!("メイン画面を共有", "Share main screen").into(),
     }])
 }
 
@@ -84,7 +98,10 @@ impl State {
             return;
         };
         unsafe {
-            let shell = super::super::modal::Dialog::new(self.window, c"画面共有");
+            let shell = super::super::modal::Dialog::new(
+                self.window,
+                crate::ui!(c"画面共有", c"Screen sharing"),
+            );
             let dialog = shell.widget;
             gtk_window_set_default_size(
                 dialog,
@@ -93,8 +110,9 @@ impl State {
             );
             gtk_widget_set_margin_start(shell.content, 18);
             gtk_widget_set_margin_end(shell.content, 18);
-            let text = format!(
+            let text = crate::ui_format!(
                 "共有先　{}\n\n選んだ画面全体がこのサイトに送られます。\n通知、パスワード、他のアプリも映ります。\n音声は共有しません。タブを切り替えると終了します。",
+                "Share with {}\n\nThis site will receive the entire selected screen.\nNotifications, passwords and other apps will be visible.\nNo audio. Switching tabs ends sharing.",
                 target.origin
             );
             let question = gtk_label_new(ctext(&text).as_ptr());
@@ -102,7 +120,7 @@ impl State {
             gtk_label_set_line_wrap(question, 1);
             gtk_label_set_line_wrap_mode(question, 2);
             gtk_box_pack_start(shell.content, question, 0, 0, 12);
-            shell.button(c"キャンセル", -6);
+            shell.button(crate::ui!(c"キャンセル", c"Cancel"), -6);
             for (i, monitor) in monitors.iter().enumerate() {
                 shell.button(&ctext(&monitor.label), i as i32 + 1);
             }

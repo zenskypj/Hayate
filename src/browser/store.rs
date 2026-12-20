@@ -229,8 +229,15 @@ impl Network {
         const LIMIT: u64 = 1024 * 1024;
         let url = Url::parse(&format!("https://{AMO_HOST}/api/v5/addons/addon/{slug}/"))
             .expect("validated Firefox add-on slug");
-        let invalid =
-            || LoadError::Extension("Firefox Add-ons の拡張 ID を確認できませんでした。".into());
+        let invalid = || {
+            LoadError::Extension(
+                crate::ui!(
+                    "Firefox Add-ons の拡張 ID を確認できませんでした。",
+                    "Could not verify the Firefox Add-ons extension ID."
+                )
+                .into(),
+            )
+        };
         let response = self
             .agent(&url)
             .get(url.as_str())
@@ -308,8 +315,9 @@ impl Network {
             }
             let status = response.status().as_u16();
             if status != 200 {
-                return Err(LoadError::Extension(format!(
-                    "ストアから拡張機能を取得できませんでした (HTTP {status})。"
+                return Err(LoadError::Extension(crate::ui_format!(
+                    "ストアから拡張機能を取得できませんでした (HTTP {status})。",
+                    "Could not download the extension (HTTP {status})."
                 )));
             }
             let media = response
@@ -320,7 +328,11 @@ impl Network {
                 .unwrap_or_default();
             if !media.eq_ignore_ascii_case(listing.store.media()) {
                 return Err(LoadError::Extension(
-                    "ストアが拡張機能パッケージを返しませんでした。".into(),
+                    crate::ui!(
+                        "ストアが拡張機能パッケージを返しませんでした。",
+                        "The store did not return an extension package."
+                    )
+                    .into(),
                 ));
             }
             if cancel.load(Ordering::Relaxed) {
@@ -375,7 +387,11 @@ impl Network {
 
 fn listing_required() -> LoadError {
     LoadError::Extension(
-        "Firefox Add-ons または Chrome Web Store の拡張機能の詳細 URL を指定してください。".into(),
+        crate::ui!(
+            "Firefox Add-ons または Chrome Web Store の拡張機能の詳細 URL を指定してください。",
+            "Enter a Firefox Add-ons or Chrome Web Store listing URL."
+        )
+        .into(),
     )
 }
 

@@ -246,7 +246,7 @@ impl Tab {
     fn update_tab_label(&self) {
         let Some(ui) = &self.ui else { return };
         let title = if self.address.is_empty() {
-            "新しいタブ"
+            crate::ui!("新しいタブ", "New tab")
         } else {
             &self.title
         };
@@ -258,16 +258,19 @@ impl Tab {
             }
             (heading(&shortened), heading(group))
         } else if self.organization.pinned {
-            (format!("📌 {title}"), format!("ピン留め · {title}"))
+            (
+                format!("📌 {title}"),
+                crate::ui_format!("ピン留め · {title}", "Pinned · {title}"),
+            )
         } else {
             (title.to_owned(), title.to_owned())
         };
         if self.queued_open {
-            label.insert_str(0, "待機 · ");
+            label.insert_str(0, crate::ui!("待機 · ", "Waiting · "));
         }
         if self.discarded {
-            label.insert_str(0, "休止 · ");
-            tooltip.push_str(" · 休止中");
+            label.insert_str(0, crate::ui!("休止 · ", "Suspended · "));
+            tooltip.push_str(crate::ui!(" · 休止中", " · Suspended"));
         }
         if !self.address.is_empty() {
             tooltip.push('\n');
@@ -379,7 +382,7 @@ impl Tab {
             .is_err()
         {
             self.cancel();
-            self.status = "タブの処理が終了しました。".to_owned();
+            self.status = crate::ui!("タブの処理が終了しました。", "Tab process ended.").to_owned();
         }
     }
 
@@ -951,7 +954,8 @@ impl Tab {
             self.stop_autoscroll();
             self.pending_destination = false;
             self.cancel.take();
-            self.status = "ページ処理プロセスが終了しました。".to_owned();
+            self.status =
+                crate::ui!("ページ処理プロセスが終了しました。", "Page process ended.").to_owned();
         }
     }
 
@@ -1126,6 +1130,7 @@ struct State {
     bookmarks_bar: BookmarksBar,
     bookmarks_dirty: bool,
     settings_path: Option<std::path::PathBuf>,
+    english_ui: bool,
     settings_stamp: Option<std::time::SystemTime>,
     next_settings_check: Instant,
     next_drag_layout: Instant,
@@ -1182,7 +1187,10 @@ thread_local! {
 impl Drop for State {
     fn drop(&mut self) {
         if let Err(error) = self.cookies.flush() {
-            eprintln!("Cookie を保存できません: {error}");
+            crate::ui_eprintln!(
+                "Cookie を保存できません: {error}",
+                "Could not save cookies: {error}"
+            );
         }
     }
 }
@@ -1413,7 +1421,10 @@ impl State {
         }
         if self.tabs.len() >= self.tab_limit {
             unsafe {
-                gtk_label_set_text(self.status, c"タブ数が上限に達しました。".as_ptr())
+                gtk_label_set_text(
+                    self.status,
+                    crate::ui!(c"タブ数が上限に達しました。", c"Tab limit reached.").as_ptr(),
+                )
             };
             return;
         }
@@ -1443,7 +1454,10 @@ impl State {
             .as_deref()
             .and_then(|site| {
                 self.library.site_zoom(site).unwrap_or_else(|error| {
-                    eprintln!("サイトの倍率を読み込めません: {error}");
+                    crate::ui_eprintln!(
+                        "サイトの倍率を読み込めません: {error}",
+                        "Could not load site zoom: {error}"
+                    );
                     None
                 })
             })
@@ -1708,7 +1722,10 @@ impl State {
             && !closed.address.is_empty()
             && let Err(error) = self.library.remember_closed(&closed)
         {
-            eprintln!("閉じたタブを保存できません: {error}");
+            crate::ui_eprintln!(
+                "閉じたタブを保存できません: {error}",
+                "Could not save closed tabs: {error}"
+            );
         }
         unsafe {
             gtk_widget_destroy(tab.tab_ui().header);
@@ -1757,7 +1774,10 @@ impl State {
         self.dismiss_context_menus();
         if self.tabs.len() >= self.tab_limit {
             unsafe {
-                gtk_label_set_text(self.status, c"タブ数が上限に達しました。".as_ptr())
+                gtk_label_set_text(
+                    self.status,
+                    crate::ui!(c"タブ数が上限に達しました。", c"Tab limit reached.").as_ptr(),
+                )
             };
             return;
         }
@@ -1768,16 +1788,24 @@ impl State {
                 if self.tabs.len() > before {
                     self.save_session();
                 } else if let Err(error) = self.library.return_closed(id, &tab) {
-                    eprintln!("閉じたタブを保存し直せません: {error}");
+                    crate::ui_eprintln!(
+                        "閉じたタブを保存し直せません: {error}",
+                        "Could not update closed tabs: {error}"
+                    );
                 }
             }
             Ok(None) => {
                 if let Some(index) = self.current() {
-                    self.tabs[index].status = "復元できるタブがありません。".to_owned();
+                    self.tabs[index].status =
+                        crate::ui!("復元できるタブがありません。", "No tabs to restore.")
+                            .to_owned();
                     self.update_chrome();
                 }
             }
-            Err(error) => eprintln!("閉じたタブを取得できません: {error}"),
+            Err(error) => crate::ui_eprintln!(
+                "閉じたタブを取得できません: {error}",
+                "Could not retrieve closed tabs: {error}"
+            ),
         }
     }
 
@@ -1969,12 +1997,24 @@ impl State {
 
     fn confirm_discard_settings(&self) -> bool {
         unsafe {
-            let shell = modal::Dialog::new(self.window, c"設定の変更を破棄しますか？");
+            let shell = modal::Dialog::new(
+                self.window,
+                crate::ui!(
+                    c"設定の変更を破棄しますか？",
+                    c"Discard changes to settings?"
+                ),
+            );
             let dialog = shell.widget;
-            shell.button(c"編集を続ける", -6);
-            shell.destructive(c"変更を破棄", -3);
+            shell.button(crate::ui!(c"編集を続ける", c"Keep editing"), -6);
+            shell.destructive(crate::ui!(c"変更を破棄", c"Discard changes"), -3);
             shell.default(-6);
-            let message = gtk_label_new(c"まだ保存していない設定の変更があります。".as_ptr());
+            let message = gtk_label_new(
+                crate::ui!(
+                    c"まだ保存していない設定の変更があります。",
+                    c"You have unsaved settings."
+                )
+                .as_ptr(),
+            );
             gtk_label_set_line_wrap(message, 1);
             gtk_widget_set_margin_start(message, 16);
             gtk_widget_set_margin_end(message, 16);
@@ -2209,7 +2249,11 @@ impl State {
         tab.tile = None;
         tab.slow_script = 0;
         tab.page_height = None;
-        tab.status = "休止中 — 選択すると復元します。".into();
+        tab.status = crate::ui!(
+            "休止中 — 選択すると復元します。",
+            "Suspended — Select to restore."
+        )
+        .into();
         unsafe {
             gtk_style_context_add_class(
                 gtk_widget_get_style_context(tab.tab_ui().header),
@@ -2441,7 +2485,7 @@ impl State {
             tab.version += 1;
             tab.address.clone_from(&tab.displayed_address);
             let _ = tab.commands.send(Command::Stop(tab.version));
-            tab.status = "読み込みを停止しました。".to_string();
+            tab.status = crate::ui!("読み込みを停止しました。", "Loading stopped.").to_string();
         }
         self.update_chrome();
     }
@@ -2787,7 +2831,10 @@ impl State {
                     if tab.site != site {
                         let stored_zoom = site.as_deref().and_then(|site| {
                             self.library.site_zoom(site).unwrap_or_else(|error| {
-                                eprintln!("サイトの倍率を読み込めません: {error}");
+                                crate::ui_eprintln!(
+                                    "サイトの倍率を読み込めません: {error}",
+                                    "Could not load site zoom: {error}"
+                                );
                                 None
                             })
                         });
@@ -3020,14 +3067,17 @@ impl State {
             self.run_site_permission(target, request, true);
         }
         if let Some(source) = page_source {
-            self.show_text_dialog(c"ページのソース", &source);
+            self.show_text_dialog(crate::ui!(c"ページのソース", c"Page source"), &source);
         }
         for index in discard_tabs {
             self.discard_tab(index);
         }
         if discard_denied && let Some(index) = self.current() {
-            self.tabs[index].status =
-                "入力中の内容や通信を保護するため、タブを休止できません。".into();
+            self.tabs[index].status = crate::ui!(
+                "入力中の内容や通信を保護するため、タブを休止できません。",
+                "Cannot suspend this tab while it has pending input or active connections."
+            )
+            .into();
         }
         // A large URL batch can otherwise start hundreds of independent
         // network, parser and image pools before the first page is shown.
@@ -3086,7 +3136,14 @@ impl State {
                         }
                     }
                     SinglePageLinks::Window => unsafe {
-                        gtk_label_set_text(self.status, c"追加ウィンドウがオフです。".as_ptr());
+                        gtk_label_set_text(
+                            self.status,
+                            crate::ui!(
+                                c"追加ウィンドウがオフです。",
+                                c"Additional windows are disabled."
+                            )
+                            .as_ptr(),
+                        );
                     },
                     SinglePageLinks::Block => {}
                 }
@@ -3106,7 +3163,10 @@ impl State {
         if self.modules.history && !visits.is_empty() {
             for page in visits {
                 if let Err(error) = self.library.visit(&page) {
-                    eprintln!("閲覧履歴に保存できません: {error}");
+                    crate::ui_eprintln!(
+                        "閲覧履歴に保存できません: {error}",
+                        "Could not save history: {error}"
+                    );
                 }
             }
             self.library_refresh();
@@ -3198,7 +3258,10 @@ impl State {
         match store.save(restore::Snapshot { tabs, selected }) {
             Ok(true) => {}
             Ok(false) => self.restore = None,
-            Err(error) => eprintln!("タブの状態を保存できません: {error}"),
+            Err(error) => crate::ui_eprintln!(
+                "タブの状態を保存できません: {error}",
+                "Could not save tab state: {error}"
+            ),
         }
     }
 
@@ -3227,9 +3290,16 @@ impl State {
             gtk_entry_set_text(self.address, ctext(&display).as_ptr());
             emphasize_address_domain(self.address, &display, editing);
             let tooltip = if address.1.is_empty() {
-                ctext("アドレスバーで検索 (Ctrl+L)")
+                ctext(crate::ui!(
+                    "アドレスバーで検索 (Ctrl+L)",
+                    "Search in address bar (Ctrl+L)"
+                ))
             } else {
-                ctext(&format!("アドレスバー (Ctrl+L)\n{}", address.1))
+                ctext(&crate::ui_format!(
+                    "アドレスバー (Ctrl+L)\n{}",
+                    "Address bar (Ctrl+L)\n{}",
+                    address.1
+                ))
             };
             gtk_widget_set_tooltip_text(self.address, tooltip.as_ptr());
         }
@@ -3283,9 +3353,19 @@ impl State {
         unsafe {
             if self.shown_connection != (tab.connection_security, tab.home) {
                 let (icon, description, _) = connection_indicator(tab.connection_security);
-                let tooltip = ctext(&format!("サイト情報 · {}", description.to_string_lossy()));
+                let tooltip = ctext(&crate::ui_format!(
+                    "サイト情報 · {}",
+                    "Site information · {}",
+                    description.to_string_lossy()
+                ));
                 if tab.home {
-                    Icon::Search.set_button(self.connection_button, c"アドレスバーで検索 (Ctrl+L)");
+                    Icon::Search.set_button(
+                        self.connection_button,
+                        crate::ui!(
+                            c"アドレスバーで検索 (Ctrl+L)",
+                            c"Search in address bar (Ctrl+L)"
+                        ),
+                    );
                 } else {
                     icon.set_button(self.connection_button, &tooltip);
                 }
@@ -3297,7 +3377,7 @@ impl State {
                     "{} — {}Hayate",
                     tab.title,
                     if is_private() {
-                        "プライベート · "
+                        crate::ui!("プライベート · ", "Private · ")
                     } else {
                         ""
                     }
@@ -3305,7 +3385,10 @@ impl State {
                 .as_ptr(),
             );
             let status = if tab.slow_script != 0 {
-                "スクリプトの実行に時間がかかっています。Esc で停止できます。"
+                crate::ui!(
+                    "スクリプトの実行に時間がかかっています。Esc で停止できます。",
+                    "Script running slowly. Press Esc to stop."
+                )
             } else if tab.loading {
                 &tab.status
             } else {
@@ -3337,11 +3420,17 @@ impl State {
             let loading = tab.loading;
             if loading != self.loading {
                 let (icon, tooltip) = if loading {
-                    (Icon::Close, c"読み込みを停止 (Esc)")
+                    (
+                        Icon::Close,
+                        crate::ui!(c"読み込みを停止 (Esc)", c"Stop loading (Esc)"),
+                    )
                 } else {
                     (
                         Icon::Refresh,
-                        c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)",
+                        crate::ui!(
+                            c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)",
+                            c"Reload (Ctrl+R / F5), bypass cache (Ctrl+Shift+R / Ctrl+F5)"
+                        ),
                     )
                 };
                 icon.set_button(self.reload, tooltip);
@@ -3447,7 +3536,7 @@ impl State {
                 crate::desktop::dpi::px(900),
                 crate::desktop::dpi::px(640),
             );
-            shell.button(c"閉じる", -6);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             let view = gtk_text_view_new();
             gtk_text_view_set_editable(view, 0);
@@ -3524,6 +3613,30 @@ impl State {
         }
         self.settings_stamp = stamp;
         let mut settings = Settings::load();
+        if self.english_ui != crate::ui::english() {
+            self.english_ui = crate::ui::english();
+            self.menu_widgets.invalidate();
+            self.library_widgets.relabel();
+            self.tab_bar.relabel();
+            self.shown_address = None;
+            if let Some(index) = self.current() {
+                self.loading = !self.tabs[index].loading;
+                self.shown_connection.1 = !self.tabs[index].home;
+            }
+            unsafe {
+                icon::relabel(self.back, icon::tip_back());
+                icon::relabel(self.forward, icon::tip_forward());
+                icon::relabel(self.home_button, icon::tip_home());
+                icon::relabel(self.password_button, icon::tip_lock());
+                icon::relabel(self.settings_button, icon::tip_settings());
+                icon::relabel(self.menu_widgets.button, icon::tip_more());
+                icon::relabel(self.downloads.button, icon::tip_download());
+                icon::relabel(self.extension_widgets.button, icon::tip_extension());
+                if let Some(panel) = self.agent.get() {
+                    icon::relabel(panel.button, icon::tip_agent());
+                }
+            }
+        }
         self.choose_single_page(&mut settings);
         if self.modules.extensions != settings.modules.extensions {
             self.spare_engine.take();
@@ -3755,7 +3868,10 @@ fn callback(data: *mut c_void, action: impl FnOnce(&mut State) -> c_int) -> c_in
     })) {
         Ok(result) => result,
         Err(_) => {
-            eprintln!("GTK のコールバックを続行できませんでした。");
+            crate::ui_eprintln!(
+                "GTK のコールバックを続行できませんでした。",
+                "Could not continue GTK callback."
+            );
             unsafe {
                 gtk_main_quit();
             }
@@ -4840,14 +4956,27 @@ fn connection_indicator(security: ConnectionSecurity) -> (Icon, &'static CStr, &
     match security {
         ConnectionSecurity::Encrypted => (
             Icon::Lock,
-            c"HTTPS（暗号化）",
-            c"証明書: 有効（TLS で検証済み）",
+            crate::ui!(c"HTTPS（暗号化）", c"HTTPS (encrypted)"),
+            crate::ui!(
+                c"証明書: 有効（TLS で検証済み）",
+                c"Certificate: valid (verified by TLS)"
+            ),
         ),
-        ConnectionSecurity::Unencrypted => {
-            (Icon::LockOpen, c"保護されていない通信", c"証明書: なし")
-        }
-        ConnectionSecurity::Internal => (Icon::Tab, c"Hayate 内部ページ", c"証明書: 対象外"),
-        ConnectionSecurity::Unconfirmed => (Icon::Link, c"接続未確認", c"証明書: 未確認"),
+        ConnectionSecurity::Unencrypted => (
+            Icon::LockOpen,
+            crate::ui!(c"保護されていない通信", c"Insecure connection"),
+            crate::ui!(c"証明書: なし", c"Certificate: none"),
+        ),
+        ConnectionSecurity::Internal => (
+            Icon::Tab,
+            crate::ui!(c"Hayate 内部ページ", c"Internal Hayate page"),
+            crate::ui!(c"証明書: 対象外", c"Certificate: not applicable"),
+        ),
+        ConnectionSecurity::Unconfirmed => (
+            Icon::Link,
+            crate::ui!(c"接続未確認", c"Unverified connection"),
+            crate::ui!(c"証明書: 未確認", c"Certificate: unverified"),
+        ),
     }
 }
 
@@ -4900,12 +5029,16 @@ fn open_library(profile: Option<&std::path::Path>) -> rusqlite::Result<library::
             .as_deref(),
     )
     .or_else(|error| {
-        eprintln!("閲覧データを開けません: {error}");
+        crate::ui_eprintln!(
+            "閲覧データを開けません: {error}",
+            "Could not open browsing data: {error}"
+        );
         library::Library::open(None)
     })
 }
 
 pub fn run(addresses: Vec<String>) -> Result<(), String> {
+    let _ = Settings::load();
     #[cfg(windows)]
     let gtk_share = configure_bundled_gtk();
     let profile = profile_directory();
@@ -4923,7 +5056,11 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
         crate::fonts::register_ui_font();
         g_set_application_name(c"Hayate".as_ptr());
         if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == 0 {
-            return Err("ディスプレイに接続できません。".to_string());
+            return Err(crate::ui!(
+                "ディスプレイに接続できません。",
+                "Could not connect to the display."
+            )
+            .to_string());
         }
         #[cfg(windows)]
         if let Some(icons) = gtk_share
@@ -4944,7 +5081,10 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
             match restore::Store::open(&directory.join("session.sqlite3")) {
                 Ok((store, snapshot)) => (Some(store), snapshot),
                 Err(error) => {
-                    eprintln!("タブの状態を読み取れません: {error}");
+                    crate::ui_eprintln!(
+                        "タブの状態を読み取れません: {error}",
+                        "Could not read tab state: {error}"
+                    );
                     (None, restore::Snapshot::default())
                 }
             }
@@ -5084,10 +5224,12 @@ unsafe fn make_window(
 
         let toolbar = gtk_box_new(BOX_HORIZONTAL, 4);
         gtk_widget_set_name(toolbar, c"hayate-toolbar".as_ptr());
-        let back_button = Icon::Back.button(c"戻る (Alt+←)");
-        let forward_button = Icon::Forward.button(c"進む (Alt+→)");
-        let reload_button = Icon::Refresh
-            .button(c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)");
+        let back_button = Icon::Back.button(icon::tip_back());
+        let forward_button = Icon::Forward.button(icon::tip_forward());
+        let reload_button = Icon::Refresh.button(crate::ui!(
+            c"再読み込み (Ctrl+R / F5、キャッシュを消去: Ctrl+Shift+R / Ctrl+F5)",
+            c"Reload (Ctrl+R / F5), bypass cache (Ctrl+Shift+R / Ctrl+F5)"
+        ));
         let omnibox = gtk_overlay_new();
         let entry = gtk_entry_new();
         gtk_widget_set_name(entry, c"hayate-address".as_ptr());
@@ -5100,12 +5242,16 @@ unsafe fn make_window(
             gtk_box_pack_start(navigation, widget, 0, 0, 0);
         }
         gtk_box_pack_start(toolbar, navigation, 0, 0, 0);
-        let home_button = Icon::Home.button(c"ホーム (Alt+Home)");
+        let home_button = Icon::Home.button(icon::tip_home());
         style_class(home_button, c"hayate-tool-button");
         gtk_box_pack_start(toolbar, home_button, 0, 0, 0);
         let shown_connection = ConnectionSecurity::Unconfirmed;
         let (connection_icon, description, _) = connection_indicator(shown_connection);
-        let site_tooltip = ctext(&format!("サイト情報 · {}", description.to_string_lossy()));
+        let site_tooltip = ctext(&crate::ui_format!(
+            "サイト情報 · {}",
+            "Site information · {}",
+            description.to_string_lossy()
+        ));
         let connection_button = connection_icon.button(&site_tooltip);
         gtk_widget_set_name(connection_button, c"hayate-connection".as_ptr());
         style_class(connection_button, c"flat");
@@ -5125,11 +5271,11 @@ unsafe fn make_window(
             gtk_box_pack_start(site_box, label, 0, 0, 0);
         }
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
-        let capture_button = action_button(c"キャプチャを停止");
+        let capture_button = action_button(crate::ui!(c"キャプチャを停止", c"Stop capture"));
         style_class(capture_button, c"hayate-tool-button");
         style_class(capture_button, c"hayate-capture-active");
         gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
-        let display_button = action_button(c"画面共有を停止");
+        let display_button = action_button(crate::ui!(c"画面共有を停止", c"Stop screen sharing"));
         style_class(display_button, c"hayate-tool-button");
         style_class(display_button, c"hayate-capture-active");
         gtk_widget_set_no_show_all(display_button, 1);
@@ -5142,11 +5288,12 @@ unsafe fn make_window(
             display_button,
         );
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
-        let site_data_heading = gtk_label_new(c"サイトデータ".as_ptr());
+        let site_data_heading = gtk_label_new(crate::ui!(c"サイトデータ", c"Site data").as_ptr());
         gtk_widget_set_name(site_data_heading, c"hayate-permissions-title".as_ptr());
         gtk_label_set_xalign(site_data_heading, 0.0);
         gtk_box_pack_start(site_box, site_data_heading, 0, 0, 2);
-        let site_data_button = action_button(c"サイトデータを消去…");
+        let site_data_button =
+            action_button(crate::ui!(c"サイトデータを消去…", c"Clear site data…"));
         gtk_box_pack_start(site_box, site_data_button, 0, 0, 0);
         gtk_container_add(site_popover, site_box);
         gtk_widget_show_all(site_box);
@@ -5159,11 +5306,11 @@ unsafe fn make_window(
         gtk_box_pack_start(toolbar, tools, 0, 0, 0);
         let extension_widgets = Default::default();
         let downloads = Default::default();
-        let password_button = Icon::Lock.button(c"パスワードマネージャー");
+        let password_button = Icon::Lock.button(icon::tip_lock());
         style_class(password_button, c"hayate-tool-button");
         gtk_box_pack_start(tools, password_button, 0, 0, 0);
         let menu_widgets = menu_ui::Widgets::new(toolbar);
-        let settings_button = Icon::Settings.button(c"設定 (Ctrl+,)");
+        let settings_button = Icon::Settings.button(icon::tip_settings());
         style_class(settings_button, c"hayate-tool-button");
         gtk_box_pack_start(toolbar, settings_button, 0, 0, 0);
         let library_widgets = library_ui::LibraryWidgets::new(entry, omnibox, menu_widgets.button);
@@ -5270,6 +5417,7 @@ unsafe fn make_window(
             default_zoom: settings.zoom,
             bookmarks_bar: settings.bookmarks_bar,
             bookmarks_dirty: false,
+            english_ui: crate::ui::english(),
             settings_stamp: settings_stamp(settings_path.as_deref()),
             settings_path,
             next_settings_check: Instant::now() + Duration::from_millis(400),

@@ -103,7 +103,12 @@ impl Download {
         let parent = path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
-            .ok_or_else(|| io::Error::other("保存先のフォルダーが指定されていません。"))?;
+            .ok_or_else(|| {
+                io::Error::other(crate::ui!(
+                    "保存先のフォルダーが指定されていません。",
+                    "Choose a destination folder."
+                ))
+            })?;
         let (staged, _) = self.receive(parent, cancelled, progress)?;
         if replace {
             staged.persist(path)?;
@@ -120,8 +125,9 @@ impl Download {
         mut progress: impl FnMut(u64),
     ) -> io::Result<(tempfile::NamedTempFile, Option<StoreSignature>)> {
         let error = || {
-            io::Error::other(format!(
+            io::Error::other(crate::ui_format!(
                 "ファイルが {} MiB の上限を超えています。",
+                "The file exceeds the {} MiB limit.",
                 self.limit / (1024 * 1024)
             ))
         };
@@ -139,7 +145,7 @@ impl Download {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "ダウンロードを中止しました。",
+                    crate::ui!("ダウンロードを中止しました。", "Download canceled."),
                 ));
             }
             let read = reader.read(&mut buffer)?;
@@ -168,7 +174,10 @@ impl Download {
             result.map_err(|error| {
                 io::Error::new(
                     error.kind(),
-                    format!("{name} の署名検証に失敗しました。{error}"),
+                    crate::ui_format!(
+                        "{name} の署名検証に失敗しました。{error}",
+                        "Could not verify the signature for {name}. {error}"
+                    ),
                 )
             })?;
         }
@@ -176,7 +185,7 @@ impl Download {
         if cancelled.load(Ordering::Relaxed) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "ダウンロードを中止しました。",
+                crate::ui!("ダウンロードを中止しました。", "Download canceled."),
             ));
         }
         Ok((staged, self.store_signature))

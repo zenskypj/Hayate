@@ -104,9 +104,12 @@ pub(super) fn update_button(state: &mut State) {
     state.password_save_ready = ready;
     unsafe {
         let caption = if ready {
-            c"パスワードマネージャー · 入力したパスワードを保存できます"
+            crate::ui!(
+                c"パスワードマネージャー · 入力したパスワードを保存できます",
+                c"Password manager · Save the password you entered"
+            )
         } else {
-            c"パスワードマネージャー"
+            crate::ui!(c"パスワードマネージャー", c"Password manager")
         };
         gtk_widget_set_tooltip_text(state.password_button, caption.as_ptr());
         atk_object_set_name(
@@ -248,7 +251,10 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
             if !sent {
                 message(
                     window,
-                    "入力先が変わりました。入力欄を選んでやり直してください。",
+                    crate::ui!(
+                        "入力先が変わりました。入力欄を選んでやり直してください。",
+                        "Input target changed. Select the field and try again."
+                    ),
                 );
             }
         }
@@ -258,7 +264,10 @@ pub(super) extern "C" fn open(_button: *mut Widget, data: *mut c_void) {
 
 fn run(parent: *mut Widget, context: Option<&Context>) -> Result<Outcome> {
     let path = profile_directory()
-        .ok_or("プロファイルフォルダーが見つかりません。")?
+        .ok_or(crate::ui!(
+            "プロファイルフォルダーが見つかりません。",
+            "Profile directory not found."
+        ))?
         .join("credentials.sqlite3");
     let vault = Vault::open(&path)?;
     let unlocked = loop {
@@ -296,21 +305,48 @@ fn prompt_master(parent: *mut Widget, initialized: bool, allow_device: bool) -> 
     let dialog = Dialog::new(
         parent,
         if initialized {
-            c"保管庫のロックを解除"
+            crate::ui!(c"保管庫のロックを解除", c"Unlock vault")
         } else {
-            c"マスターパスワードを設定"
+            crate::ui!(c"マスターパスワードを設定", c"Set master password")
         },
     );
     if !initialized {
-        dialog.label("12文字以上で設定してください。復旧にはマスターパスワードが必要です。");
+        dialog.label(crate::ui!(
+            "12文字以上で設定してください。復旧にはマスターパスワードが必要です。",
+            "Use at least 12 characters. Recovery requires your master password."
+        ));
     }
-    let password = dialog.entry(c"マスターパスワード", "", true);
-    let confirm = (!initialized).then(|| dialog.entry(c"マスターパスワード（確認）", "", true));
-    dialog.button(c"キャンセル", CLOSE);
+    let password = dialog.entry(
+        crate::ui!(c"マスターパスワード", c"Master password"),
+        "",
+        true,
+    );
+    let confirm = (!initialized).then(|| {
+        dialog.entry(
+            crate::ui!(c"マスターパスワード（確認）", c"Confirm master password"),
+            "",
+            true,
+        )
+    });
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
     if allow_device {
-        dialog.button(&ctext(&format!("{} で解除", device::LABEL)), DEVICE);
+        dialog.button(
+            &ctext(&crate::ui_format!(
+                "{} で解除",
+                "Unlock with {}",
+                device::label()
+            )),
+            DEVICE,
+        );
     }
-    dialog.button(if initialized { c"解除" } else { c"設定" }, OK);
+    dialog.button(
+        if initialized {
+            crate::ui!(c"解除", c"Unlock")
+        } else {
+            crate::ui!(c"設定", c"Settings")
+        },
+        OK,
+    );
     dialog.default(OK);
     loop {
         match dialog.run() {
@@ -322,7 +358,13 @@ fn prompt_master(parent: *mut Widget, initialized: bool, allow_device: bool) -> 
         if let Some(confirm) = confirm {
             let again = Zeroizing::new(text(confirm));
             if *entered != *again {
-                message(dialog.widget, "マスターパスワードが一致しません。");
+                message(
+                    dialog.widget,
+                    crate::ui!(
+                        "マスターパスワードが一致しません。",
+                        "Master passwords do not match."
+                    ),
+                );
                 continue;
             }
         }
@@ -336,7 +378,10 @@ fn manager(
     vault: &Unlocked<'_>,
     context: Option<&Context>,
 ) -> Result<Outcome> {
-    let dialog = Dialog::new(parent, c"パスワードマネージャー");
+    let dialog = Dialog::new(
+        parent,
+        crate::ui!(c"パスワードマネージャー", c"Password manager"),
+    );
     unsafe {
         gtk_window_set_default_size(
             dialog.widget,
@@ -344,7 +389,11 @@ fn manager(
             crate::desktop::dpi::px(425),
         )
     };
-    let search = dialog.entry(c"サイト・ID・表示名で検索", "", false);
+    let search = dialog.entry(
+        crate::ui!(c"サイト・ID・表示名で検索", c"Search by site, ID or name"),
+        "",
+        false,
+    );
     let scroll = unsafe { gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut()) };
     unsafe {
         gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
@@ -353,17 +402,23 @@ fn manager(
     let list_holder = unsafe { gtk_box_new(BOX_VERTICAL, 0) };
     unsafe { gtk_container_add(scroll, list_holder) };
     let mut list: *mut Widget = ptr::null_mut();
-    dialog.button(c"閉じてロック", CLOSE);
+    dialog.button(crate::ui!(c"閉じてロック", c"Close and lock"), CLOSE);
     if device::available(parent) || locked.device(device::PLATFORM)?.is_some() {
-        dialog.button(c"端末認証", MANAGE_DEVICE);
+        dialog.button(
+            crate::ui!(c"端末認証", c"Device authentication"),
+            MANAGE_DEVICE,
+        );
     }
     if context.and_then(|ctx| ctx.draft.as_ref()).is_some() {
-        dialog.button(c"入力したパスワードを保存", SAVE_CAPTURE);
+        dialog.button(
+            crate::ui!(c"入力したパスワードを保存", c"Save entered password"),
+            SAVE_CAPTURE,
+        );
     }
-    dialog.button(c"インポート", IMPORT);
-    dialog.button(c"新規追加", ADD);
-    let open_item = dialog.button(c"選んだ項目を開く", EDIT);
-    dialog.button(c"検索", SEARCH);
+    dialog.button(crate::ui!(c"インポート", c"Import"), IMPORT);
+    dialog.button(crate::ui!(c"新規追加", c"Add new"), ADD);
+    let open_item = dialog.button(crate::ui!(c"選んだ項目を開く", c"Open selected item"), EDIT);
+    dialog.button(crate::ui!(c"検索", c"Search"), SEARCH);
     dialog.default(SEARCH);
     loop {
         let mut items = vault.items()?;
@@ -389,9 +444,12 @@ fn manager(
             gtk_widget_set_sensitive(open_item, (!items.is_empty()).into());
             if items.is_empty() {
                 let message = if query.is_empty() {
-                    c"保存済みのログイン情報はありません。"
+                    crate::ui!(c"保存済みのログイン情報はありません。", c"No saved logins.")
                 } else {
-                    c"検索に一致するログイン情報はありません。"
+                    crate::ui!(
+                        c"検索に一致するログイン情報はありません。",
+                        c"No matching logins."
+                    )
                 };
                 let label = gtk_label_new(message.as_ptr());
                 gtk_widget_set_margin_top(label, 18);
@@ -409,7 +467,7 @@ fn manager(
                     &credential.name
                 };
                 let login = if credential.login.is_empty() {
-                    "ID 未登録"
+                    crate::ui!("ID 未登録", "No ID")
                 } else {
                     &credential.login
                 };
@@ -476,27 +534,42 @@ fn manager(
 }
 
 fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
-    let dialog = Dialog::new(parent.widget, c"ログイン情報をインポート");
-    dialog
-        .label("Chrome・Edge・Firefox・Safari などから書き出した CSV、または TSV を読み込めます。");
-    dialog.label("Bitwarden JSON、1Password 1PUX、KeePass 2 XML にも対応しています。表形式や JSON/XML はクリップボードからも取り込めます。");
-    dialog.button(c"キャンセル", CLOSE);
-    dialog.button(c"クリップボードから", IMPORT_PASTE);
-    dialog.button(c"ファイルを選ぶ", IMPORT_FILE);
+    let dialog = Dialog::new(
+        parent.widget,
+        crate::ui!(c"ログイン情報をインポート", c"Import logins"),
+    );
+    dialog.label(crate::ui!(
+        "Chrome・Edge・Firefox・Safari などから書き出した CSV、または TSV を読み込めます。",
+        "Import CSV or TSV files from Chrome, Edge, Firefox, Safari and other browsers."
+    ));
+    dialog.label(crate::ui!("Bitwarden JSON、1Password 1PUX、KeePass 2 XML にも対応しています。表形式や JSON/XML はクリップボードからも取り込めます。", "Also supports Bitwarden JSON, 1Password 1PUX and KeePass 2 XML. Paste tabular text, JSON or XML from the clipboard."));
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
+    dialog.button(
+        crate::ui!(c"クリップボードから", c"From clipboard"),
+        IMPORT_PASTE,
+    );
+    dialog.button(crate::ui!(c"ファイルを選ぶ", c"Choose file"), IMPORT_FILE);
     let imported = match dialog.run() {
         IMPORT_FILE => {
             let path = unsafe {
                 let chooser = gtk_file_chooser_native_new(
-                    c"ログインの書き出しファイルを選択".as_ptr(),
+                    crate::ui!(
+                        c"ログインの書き出しファイルを選択",
+                        c"Choose a login export"
+                    )
+                    .as_ptr(),
                     dialog.widget,
                     0,
-                    c"開く".as_ptr(),
-                    c"キャンセル".as_ptr(),
+                    crate::ui!(c"開く", c"Open").as_ptr(),
+                    crate::ui!(c"キャンセル", c"Cancel").as_ptr(),
                 );
                 let path = if gtk_native_dialog_run(chooser) == -3 {
                     super::download_ui::selected_path(chooser)
                         .map(Some)
-                        .ok_or("ローカルファイルを選んでください。")
+                        .ok_or(crate::ui!(
+                            "ローカルファイルを選んでください。",
+                            "Choose a local file."
+                        ))
                 } else {
                     Ok(None)
                 };
@@ -515,12 +588,19 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
     };
     drop(dialog);
     let report = vault.preview_import(&imported.entries)?;
-    let confirm = Dialog::new(parent.widget, c"取り込むログインを確認");
-    confirm.label(&format!("形式: {}\n新規: {} 件\n同一の重複: {} 件\n同じサイト・IDで異なるパスワード: {} 件\n未対応・不完全: {} 件",
+    let confirm = Dialog::new(
+        parent.widget,
+        crate::ui!(c"取り込むログインを確認", c"Review logins to import"),
+    );
+    confirm.label(&crate::ui_format!("形式: {}\n新規: {} 件\n同一の重複: {} 件\n同じサイト・IDで異なるパスワード: {} 件\n未対応・不完全: {} 件", "Format: {}\nNew: {}\nExact duplicates: {}\nSame site and ID with different passwords: {}\nUnsupported or incomplete: {}",
         imported.format, report.added, report.duplicates, report.conflicts, imported.skipped));
     let conflicts = if report.conflicts > 0 {
-        let check =
-            unsafe { check_button(c"異なるパスワードも別の項目として追加") };
+        let check = unsafe {
+            check_button(crate::ui!(
+                c"異なるパスワードも別の項目として追加",
+                c"Add different passwords as separate entries"
+            ))
+        };
         unsafe {
             gtk_box_pack_start(confirm.content, check, 0, 0, 4);
         }
@@ -528,10 +608,13 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
     } else {
         None
     };
-    confirm.label("保存済みのログイン情報は上書きされません。");
-    confirm.button(c"キャンセル", CLOSE);
+    confirm.label(crate::ui!(
+        "保存済みのログイン情報は上書きされません。",
+        "Existing logins will not be overwritten."
+    ));
+    confirm.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
     if report.added > 0 || conflicts.is_some() {
-        confirm.button(c"暗号化して取り込む", OK);
+        confirm.button(crate::ui!(c"暗号化して取り込む", c"Encrypt and import"), OK);
     }
     if confirm.run() == OK {
         let keep =
@@ -539,7 +622,11 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
         let applied = vault.import(&imported.entries, keep)?;
         message(
             parent.widget,
-            &format!("{} 件のログイン情報を取り込みました。", applied.added),
+            &crate::ui_format!(
+                "{} 件のログイン情報を取り込みました。",
+                "Imported {} logins.",
+                applied.added
+            ),
         );
     }
     Ok(())
@@ -553,20 +640,34 @@ fn read_import_clipboard(window: *mut Widget) -> Result<Zeroizing<String>> {
             gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
         );
         if clipboard.is_null() {
-            return Err("クリップボードを利用できません。".into());
+            return Err(
+                crate::ui!("クリップボードを利用できません。", "Clipboard unavailable.").into(),
+            );
         }
         let raw = gtk_clipboard_wait_for_text(clipboard);
         if raw.is_null() {
-            return Err("クリップボードに読み込めるテキストがありません。".into());
+            return Err(crate::ui!(
+                "クリップボードに読み込めるテキストがありません。",
+                "No readable text on the clipboard."
+            )
+            .into());
         }
         let text = CStr::from_ptr(raw);
         let len = text.to_bytes().len();
         let result = if len <= password_import::LIMIT {
             text.to_str()
                 .map(|value| Zeroizing::new(value.to_owned()))
-                .map_err(|_| "クリップボードの文字コードを読み取れません。")
+                .map_err(|_| {
+                    crate::ui!(
+                        "クリップボードの文字コードを読み取れません。",
+                        "Unknown clipboard encoding."
+                    )
+                })
         } else {
-            Err("クリップボードのテキストは16 MiB以下にしてください。")
+            Err(crate::ui!(
+                "クリップボードのテキストは16 MiB以下にしてください。",
+                "Clipboard text must be 16 MiB or smaller."
+            ))
         };
         std::slice::from_raw_parts_mut(raw.cast::<u8>(), len).zeroize();
         g_free(raw.cast());
@@ -579,45 +680,51 @@ extern "C" fn activate_row(_list: *mut Widget, _row: *mut Widget, dialog: *mut W
 }
 
 fn prompt_device(parent: *mut Widget, registering: bool) -> Option<Zeroizing<String>> {
-    let dialog = Dialog::new(parent, &ctext(device::LABEL));
+    let dialog = Dialog::new(parent, &ctext(device::label()));
     if device::NEEDS_PIN {
         dialog.label(if registering {
-            "FIDO2 キーを1本接続してください。登録と確認で2回、キーへのタッチを求められることがあります。"
+            crate::ui!("FIDO2 キーを1本接続してください。登録と確認で2回、キーへのタッチを求められることがあります。", "Connect one FIDO2 key. You may need to touch it twice to register and verify.")
         } else {
-            "登録済みの FIDO2 キーを接続し、認証時にキーにタッチしてください。"
+            crate::ui!("登録済みの FIDO2 キーを接続し、認証時にキーにタッチしてください。", "Connect your registered FIDO2 key and touch it when prompted.")
         });
     } else {
         dialog.label(if registering {
-            "登録と解除の確認で Windows Hello を2回使用します。両方に成功すると登録が完了します。"
+            crate::ui!("登録と解除の確認で Windows Hello を2回使用します。両方に成功すると登録が完了します。", "Windows Hello will verify registration and unlocking. Both checks must succeed.")
         } else {
-            "Windows Hello で本人確認します。"
+            crate::ui!("Windows Hello で本人確認します。", "Verify your identity with Windows Hello.")
         });
     }
-    let pin = device::NEEDS_PIN.then(|| dialog.entry(c"セキュリティキーの PIN", "", true));
-    dialog.button(c"キャンセル", CLOSE);
-    dialog.button(c"続ける", OK);
+    let pin = device::NEEDS_PIN.then(|| {
+        dialog.entry(
+            crate::ui!(c"セキュリティキーの PIN", c"Security key PIN"),
+            "",
+            true,
+        )
+    });
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
+    dialog.button(crate::ui!(c"続ける", c"Continue"), OK);
     dialog.default(OK);
     (dialog.run() == OK).then(|| Zeroizing::new(pin.map_or_else(String::new, text)))
 }
 
 fn manage_device(parent: *mut Widget, vault: &Vault) -> Result<()> {
     let registered = vault.device(device::PLATFORM)?.is_some();
-    let dialog = Dialog::new(parent, c"端末認証");
+    let dialog = Dialog::new(parent, crate::ui!(c"端末認証", c"Device authentication"));
     dialog.label(&format!(
         "{} {}",
-        device::LABEL,
+        device::label(),
         if registered {
-            "は登録済みです。"
+            crate::ui!("は登録済みです。", " is registered.")
         } else {
-            "を登録します。"
+            crate::ui!("を登録します。", " will be registered.")
         }
     ));
-    dialog.button(c"キャンセル", CLOSE);
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
     dialog.button(
         if registered {
-            c"登録を解除"
+            crate::ui!(c"登録を解除", c"Unregister")
         } else {
-            c"登録"
+            crate::ui!(c"登録", c"Register")
         },
         OK,
     );
@@ -640,9 +747,15 @@ fn manage_device(parent: *mut Widget, vault: &Vault) -> Result<()> {
     message(
         parent,
         if registered {
-            "端末認証の登録を解除しました。"
+            crate::ui!(
+                "端末認証の登録を解除しました。",
+                "Device authentication removed."
+            )
         } else {
-            "端末認証を登録しました。"
+            crate::ui!(
+                "端末認証を登録しました。",
+                "Device authentication registered."
+            )
         },
     );
     Ok(())
@@ -657,13 +770,19 @@ fn capture(parent: &Dialog, vault: &Unlocked<'_>, draft: &Credential) -> Result<
     if existing.is_empty() {
         return Ok(edit_and_save(parent, vault, None, draft));
     }
-    let dialog = Dialog::new(parent.widget, c"保存先を選ぶ");
-    dialog.label("既存の項目を更新する場合は、アカウントを選んでください。");
+    let dialog = Dialog::new(
+        parent.widget,
+        crate::ui!(c"保存先を選ぶ", c"Choose where to save"),
+    );
+    dialog.label(crate::ui!(
+        "既存の項目を更新する場合は、アカウントを選んでください。",
+        "Select an account to update an existing login."
+    ));
     let list = unsafe { gtk_list_box_new() };
     unsafe { gtk_box_pack_start(dialog.content, list, 1, 1, 0) };
     for item in &existing {
         let login = if item.credential.login.is_empty() {
-            "ID 未登録"
+            crate::ui!("ID 未登録", "No ID")
         } else {
             &item.credential.login
         };
@@ -674,9 +793,9 @@ fn capture(parent: &Dialog, vault: &Unlocked<'_>, draft: &Credential) -> Result<
         };
         unsafe { gtk_list_box_insert(list, gtk_label_new(ctext(&label).as_ptr()), -1) };
     }
-    dialog.button(c"キャンセル", CLOSE);
-    dialog.button(c"新規として保存", ADD);
-    dialog.button(c"選んだ項目を更新", EDIT);
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
+    dialog.button(crate::ui!(c"新規として保存", c"Save as new"), ADD);
+    dialog.button(crate::ui!(c"選んだ項目を更新", c"Update selection"), EDIT);
     match dialog.run() {
         ADD => Ok(edit_and_save(parent, vault, None, draft)),
         EDIT => {
@@ -707,23 +826,29 @@ fn item_actions(
     context: Option<&Context>,
 ) -> Option<Outcome> {
     let credential = &item.credential;
-    let dialog = Dialog::new(parent.widget, c"保存済みのログイン");
+    let dialog = Dialog::new(
+        parent.widget,
+        crate::ui!(c"保存済みのログイン", c"Saved logins"),
+    );
     dialog.label(&credential.origin);
     if !credential.name.is_empty() {
         dialog.label(&credential.name);
     }
     dialog.label(if credential.login.is_empty() {
-        "ID 未登録"
+        crate::ui!("ID 未登録", "No ID")
     } else {
         &credential.login
     });
-    dialog.button(c"戻る", CLOSE);
-    dialog.destructive(c"削除", DELETE);
-    dialog.button(c"編集・表示", EDIT);
+    dialog.button(crate::ui!(c"戻る", c"Back"), CLOSE);
+    dialog.destructive(crate::ui!(c"削除", c"Delete"), DELETE);
+    dialog.button(crate::ui!(c"編集・表示", c"View or edit"), EDIT);
     if !credential.login.is_empty() {
-        dialog.button(c"ID をコピー", COPY_LOGIN);
+        dialog.button(crate::ui!(c"ID をコピー", c"Copy ID"), COPY_LOGIN);
     }
-    dialog.button(c"パスワードをコピー", COPY_PASSWORD);
+    dialog.button(
+        crate::ui!(c"パスワードをコピー", c"Copy password"),
+        COPY_PASSWORD,
+    );
     let fill = context
         .filter(|ctx| ctx.origin == credential.origin)
         .and_then(|ctx| match ctx.field {
@@ -740,9 +865,9 @@ fn item_actions(
     if let Some((field, _)) = fill {
         dialog.button(
             if field == CredentialField::Password {
-                c"パスワードを入力"
+                crate::ui!(c"パスワードを入力", c"Fill password")
             } else {
-                c"ID を入力"
+                crate::ui!(c"ID を入力", c"Fill ID")
             },
             FILL,
         );
@@ -751,17 +876,26 @@ fn item_actions(
         && context.is_some_and(|context| context.has_login)
         && !credential.login.is_empty();
     if can_fill_both {
-        dialog.button(c"ID とパスワードを入力", FILL_BOTH);
+        dialog.button(
+            crate::ui!(c"ID とパスワードを入力", c"Fill ID and password"),
+            FILL_BOTH,
+        );
     }
     match dialog.run() {
         EDIT => {
             edit_and_save(parent, vault, Some(item), credential);
         }
         DELETE => {
-            let confirm = Dialog::new(parent.widget, c"保存項目を削除");
-            confirm.label("このログイン情報を保管庫から削除します。");
-            confirm.button(c"キャンセル", CLOSE);
-            confirm.destructive(c"削除", OK);
+            let confirm = Dialog::new(
+                parent.widget,
+                crate::ui!(c"保存項目を削除", c"Delete saved login"),
+            );
+            confirm.label(crate::ui!(
+                "このログイン情報を保管庫から削除します。",
+                "This will remove the login from the vault."
+            ));
+            confirm.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
+            confirm.destructive(crate::ui!(c"削除", c"Delete"), OK);
             if confirm.run() == OK
                 && let Err(error) = vault.delete(item)
             {
@@ -794,16 +928,32 @@ fn edit_and_save(
     let dialog = Dialog::new(
         parent.widget,
         if item.is_some() {
-            c"ログイン情報を編集"
+            crate::ui!(c"ログイン情報を編集", c"Edit login")
         } else {
-            c"ログイン情報を保存"
+            crate::ui!(c"ログイン情報を保存", c"Save login")
         },
     );
-    let site = dialog.entry(c"サイトの URL（HTTP / HTTPS）", &credential.origin, false);
-    let name = dialog.entry(c"表示名（任意）", &credential.name, false);
-    let login = dialog.entry(c"ログイン ID（任意）", &credential.login, false);
-    let password = dialog.entry(c"パスワード", &credential.password, true);
-    let toggle = unsafe { check_button(c"パスワードを表示") };
+    let site = dialog.entry(
+        crate::ui!(c"サイトの URL（HTTP / HTTPS）", c"Site URL (HTTP or HTTPS)"),
+        &credential.origin,
+        false,
+    );
+    let name = dialog.entry(
+        crate::ui!(c"表示名（任意）", c"Display name (optional)"),
+        &credential.name,
+        false,
+    );
+    let login = dialog.entry(
+        crate::ui!(c"ログイン ID（任意）", c"Login ID (optional)"),
+        &credential.login,
+        false,
+    );
+    let password = dialog.entry(
+        crate::ui!(c"パスワード", c"Password"),
+        &credential.password,
+        true,
+    );
+    let toggle = unsafe { check_button(crate::ui!(c"パスワードを表示", c"Show password")) };
     unsafe { gtk_box_pack_start(dialog.content, toggle, 0, 0, 0) };
     unsafe {
         connect(
@@ -813,13 +963,16 @@ fn edit_and_save(
             password.cast(),
         )
     };
-    dialog.button(c"キャンセル", CLOSE);
-    dialog.button(c"保存", OK);
+    dialog.button(crate::ui!(c"キャンセル", c"Cancel"), CLOSE);
+    dialog.button(crate::ui!(c"保存", c"Save"), OK);
     while dialog.run() == OK {
         let Some(origin) = storage_origin(text(site).trim()) else {
             message(
                 dialog.widget,
-                "サイトの HTTP または HTTPS URL を入力してください。",
+                crate::ui!(
+                    "サイトの HTTP または HTTPS URL を入力してください。",
+                    "Enter an HTTP or HTTPS site URL."
+                ),
             );
             continue;
         };
@@ -859,9 +1012,12 @@ fn text(entry: *mut Widget) -> String {
 }
 
 fn message(parent: *mut Widget, message: &str) {
-    let dialog = Dialog::new(parent, c"パスワードマネージャー");
+    let dialog = Dialog::new(
+        parent,
+        crate::ui!(c"パスワードマネージャー", c"Password manager"),
+    );
     dialog.label(message);
-    dialog.button(c"閉じる", CLOSE);
+    dialog.button(crate::ui!(c"閉じる", c"Close"), CLOSE);
     dialog.run();
 }
 

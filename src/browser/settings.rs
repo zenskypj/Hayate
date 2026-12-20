@@ -1,7 +1,7 @@
 //! Browser settings stored in the profile directory.
 
 mod modules;
-pub(crate) use modules::PRESETS;
+pub(crate) use modules::presets;
 pub use modules::{ModuleSelection, Modules};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +33,62 @@ pub enum AppearanceStyle {
     Classic,
 }
 
+/// The interface language is separate from the optional web content override.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiLanguage {
+    #[default]
+    System,
+    Ja,
+    En,
+}
+
+impl UiLanguage {
+    fn parse(key: &str) -> Option<Self> {
+        match key {
+            "system" => Some(Self::System),
+            "ja" => Some(Self::Ja),
+            "en" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    fn english(self, device: Option<&str>) -> bool {
+        match self {
+            Self::Ja => false,
+            Self::En => true,
+            Self::System => !device.is_some_and(|tag| {
+                tag.split('-')
+                    .next()
+                    .is_some_and(|code| code.eq_ignore_ascii_case("ja"))
+            }),
+        }
+    }
+
+    fn use_english(self) -> bool {
+        // Unit tests use a deterministic device locale, including on CI.
+        if cfg!(test) {
+            return self.english(Some("ja-JP"));
+        }
+        static DEVICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let device = DEVICE.get_or_init(|| {
+            #[cfg(windows)]
+            {
+                system_language().or_else(|| environment_language(|key| std::env::var(key).ok()))
+            }
+            #[cfg(not(windows))]
+            {
+                environment_language(|key| std::env::var(key).ok()).or_else(system_language)
+            }
+        });
+        self.english(device.as_deref())
+    }
+
+    pub(crate) fn activate(self) {
+        crate::ui::set_english(self.use_english());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -49,6 +105,7 @@ pub struct Settings {
     pub vertical_tab_width: u16,
     pub assistant_width: u16,
     pub zoom: u16,
+    pub ui_language: UiLanguage,
     pub language: Option<String>,
     pub time_zone: Option<String>,
     pub platform: Platform,
@@ -84,11 +141,20 @@ pub enum TabBarPosition {
 }
 
 impl TabBarPosition {
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 3] = [
-        (Self::Top, "top", "上（横置き）"),
-        (Self::Left, "left", "左（縦置き）"),
-        (Self::Right, "right", "右（縦置き）"),
-    ];
+    pub(crate) fn options() -> [(Self, &'static str, &'static str); 3] {
+        crate::ui!(
+            [
+                (Self::Top, "top", "上（横置き）"),
+                (Self::Left, "left", "左（縦置き）"),
+                (Self::Right, "right", "右（縦置き）"),
+            ],
+            [
+                (Self::Top, "top", "Top (horizontal)"),
+                (Self::Left, "left", "Left (vertical)"),
+                (Self::Right, "right", "Right (vertical)"),
+            ]
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -101,11 +167,20 @@ pub enum BookmarksBar {
 }
 
 impl BookmarksBar {
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 3] = [
-        (Self::Home, "home", "新規タブのみ"),
-        (Self::Always, "always", "常に表示"),
-        (Self::Never, "never", "表示しない"),
-    ];
+    pub(crate) fn options() -> [(Self, &'static str, &'static str); 3] {
+        crate::ui!(
+            [
+                (Self::Home, "home", "新規タブのみ"),
+                (Self::Always, "always", "常に表示"),
+                (Self::Never, "never", "表示しない"),
+            ],
+            [
+                (Self::Home, "home", "New tabs only"),
+                (Self::Always, "always", "Always"),
+                (Self::Never, "never", "Never"),
+            ]
+        )
+    }
 
     pub(crate) fn visible(self, home: bool) -> bool {
         self == Self::Always || self == Self::Home && home
@@ -115,7 +190,7 @@ impl BookmarksBar {
         match value {
             "1" => Some(Self::Always),
             "0" => Some(Self::Never),
-            _ => Self::OPTIONS
+            _ => Self::options()
                 .iter()
                 .find(|(_, key, _)| *key == value)
                 .map(|(mode, _, _)| *mode),
@@ -156,24 +231,39 @@ pub enum SearchEngine {
 
 impl SearchEngine {
     pub(crate) fn label(self) -> &'static str {
-        Self::OPTIONS
+        Self::options()
             .iter()
             .find(|option| option.0 == self)
             .unwrap()
             .2
     }
 
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 9] = [
-        (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
-        (Self::Google, "google", "Google"),
-        (Self::Bing, "bing", "Bing"),
-        (Self::YahooJapan, "yahoojapan", "Yahoo! JAPAN"),
-        (Self::Brave, "brave", "Brave Search"),
-        (Self::Ecosia, "ecosia", "Ecosia"),
-        (Self::Wikipedia, "wikipedia", "Wikipedia（日本語）"),
-        (Self::HeSearch, "hesearch", "HeSearch"),
-        (Self::Custom, "custom", "カスタム"),
-    ];
+    pub(crate) fn options() -> [(Self, &'static str, &'static str); 9] {
+        crate::ui!(
+            [
+                (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
+                (Self::Google, "google", "Google"),
+                (Self::Bing, "bing", "Bing"),
+                (Self::YahooJapan, "yahoojapan", "Yahoo! JAPAN"),
+                (Self::Brave, "brave", "Brave Search"),
+                (Self::Ecosia, "ecosia", "Ecosia"),
+                (Self::Wikipedia, "wikipedia", "Wikipedia（日本語）"),
+                (Self::HeSearch, "hesearch", "HeSearch"),
+                (Self::Custom, "custom", "カスタム"),
+            ],
+            [
+                (Self::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
+                (Self::Google, "google", "Google"),
+                (Self::Bing, "bing", "Bing"),
+                (Self::YahooJapan, "yahoojapan", "Yahoo! JAPAN"),
+                (Self::Brave, "brave", "Brave Search"),
+                (Self::Ecosia, "ecosia", "Ecosia"),
+                (Self::Wikipedia, "wikipedia", "Wikipedia (Japanese)"),
+                (Self::HeSearch, "hesearch", "HeSearch"),
+                (Self::Custom, "custom", "Custom"),
+            ]
+        )
+    }
 
     fn search(self, query: &str) -> url::Url {
         let (endpoint, key) = match self {
@@ -282,16 +372,30 @@ impl DeviceIdentity {
 }
 
 impl Platform {
-    pub(crate) const OPTIONS: [(Self, &'static str, &'static str); 8] = [
-        (Self::System, "system", "自動（この端末）"),
-        (Self::Windows, "windows", "Windows"),
-        (Self::Mac, "mac", "macOS"),
-        (Self::Linux, "linux", "Linux"),
-        (Self::Android, "android", "Android スマートフォン"),
-        (Self::AndroidTablet, "android-tablet", "Android タブレット"),
-        (Self::IPhone, "iphone", "iPhone"),
-        (Self::IPad, "ipad", "iPad"),
-    ];
+    pub(crate) fn options() -> [(Self, &'static str, &'static str); 8] {
+        crate::ui!(
+            [
+                (Self::System, "system", "自動（この端末）"),
+                (Self::Windows, "windows", "Windows"),
+                (Self::Mac, "mac", "macOS"),
+                (Self::Linux, "linux", "Linux"),
+                (Self::Android, "android", "Android スマートフォン"),
+                (Self::AndroidTablet, "android-tablet", "Android タブレット"),
+                (Self::IPhone, "iphone", "iPhone"),
+                (Self::IPad, "ipad", "iPad"),
+            ],
+            [
+                (Self::System, "system", "Automatic (this device)"),
+                (Self::Windows, "windows", "Windows"),
+                (Self::Mac, "mac", "macOS"),
+                (Self::Linux, "linux", "Linux"),
+                (Self::Android, "android", "Android phone"),
+                (Self::AndroidTablet, "android-tablet", "Android tablet"),
+                (Self::IPhone, "iphone", "iPhone"),
+                (Self::IPad, "ipad", "iPad"),
+            ]
+        )
+    }
 
     fn system() -> Self {
         if cfg!(windows) {
@@ -391,6 +495,7 @@ impl Default for Settings {
             vertical_tab_width: 240,
             assistant_width: 380,
             zoom: 100,
+            ui_language: UiLanguage::System,
             language: None,
             time_zone: None,
             platform: Platform::System,
@@ -408,7 +513,7 @@ impl Default for Settings {
             assistant_ctrl_enter: false,
             setup_character: true,
             assistant_character: true,
-            assistant_name: "ソラ".into(),
+            assistant_name: crate::ui!("ソラ", "Sora").into(),
             assistant_avatar: 0,
             bookmarks_bar: BookmarksBar::Home,
             bookmark_bar_compact: false,
@@ -430,7 +535,11 @@ impl Settings {
         let mut settings: Self = Self::path()
             .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| Self {
+                assistant_name: String::new(),
+                ..Self::default()
+            });
+        settings.ui_language.activate();
         settings.normalize();
         if crate::desktop::is_private() {
             settings.theme = Theme::Dark;
@@ -456,6 +565,7 @@ impl Settings {
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
         std::io::Write::write_all(&mut temporary, &bytes)?;
         temporary.persist(path).map_err(|error| error.error)?;
+        self.ui_language.activate();
         Ok(())
     }
 
@@ -477,6 +587,7 @@ impl Settings {
                 "vertical_tab_width" => value
                     .parse()
                     .is_ok_and(|n| VERTICAL_TAB_WIDTHS.contains(&n)),
+                "ui_language" => UiLanguage::parse(value).is_some(),
                 "language" => value.is_empty() || language(value).is_some(),
                 "time_zone" => value.is_empty() || time_zone(value).is_some(),
                 "custom_search_url" => value.is_empty() || custom_search_template(value).is_some(),
@@ -491,20 +602,26 @@ impl Settings {
                 _ => true,
             };
             if !valid {
-                return Err("入力内容を確認してください。変更は未保存です。");
+                return Err(crate::ui!(
+                    "入力内容を確認してください。変更は未保存です。",
+                    "Check your input. Changes have not been saved."
+                ));
             }
         }
         let changed = settings.apply_query(query);
         if custom && settings.custom_search_url.is_none() {
-            return Err("検索 URL に %s を含めてください。");
+            return Err(crate::ui!(
+                "検索 URL に %s を含めてください。",
+                "Include %s in the search URL."
+            ));
         }
         if font {
             settings.ui_font.prepare()?;
         }
         if changed {
-            settings
-                .try_save()
-                .map_err(|_| "設定を保存できませんでした。")?;
+            settings.try_save().map_err(|_| {
+                crate::ui!("設定を保存できませんでした。", "Could not save settings.")
+            })?;
         }
         Ok(settings.previous_modules)
     }
@@ -550,7 +667,7 @@ impl Settings {
                     };
                 }
                 "tab_bar_position" => {
-                    if let Some((position, _, _)) = TabBarPosition::OPTIONS
+                    if let Some((position, _, _)) = TabBarPosition::options()
                         .iter()
                         .find(|(_, key, _)| *key == value)
                     {
@@ -580,6 +697,11 @@ impl Settings {
                     }
                     self.zoom = zoom;
                 }
+                "ui_language" => {
+                    if let Some(language) = UiLanguage::parse(&value) {
+                        self.ui_language = language;
+                    }
+                }
                 "language" => {
                     let value = value.trim();
                     let next = language(value);
@@ -596,7 +718,7 @@ impl Settings {
                 }
                 "platform" => {
                     if let Some((platform, _, _)) =
-                        Platform::OPTIONS.iter().find(|(_, key, _)| *key == value)
+                        Platform::options().iter().find(|(_, key, _)| *key == value)
                     {
                         self.platform = *platform;
                     }
@@ -669,7 +791,7 @@ impl Settings {
                 }
                 "setup_done" if value == "1" => self.setup_complete = true,
                 "search_engine" => {
-                    if let Some((engine, _, _)) = SearchEngine::OPTIONS
+                    if let Some((engine, _, _)) = SearchEngine::options()
                         .iter()
                         .find(|(_, key, _)| *key == value)
                     {
@@ -702,6 +824,18 @@ impl Settings {
         // Validate the pair after reading every field: form order must not
         // affect whether a newly configured custom provider can be selected.
         self.normalize();
+        if !previous.setup_complete
+            && previous.ui_language != self.ui_language
+            && matches!(self.assistant_name.as_str(), "Sora" | "ソラ")
+            && !url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k == "assistant_name")
+        {
+            self.assistant_name = if self.ui_language.use_english() {
+                "Sora"
+            } else {
+                "ソラ"
+            }
+            .into();
+        }
         if self.module_selection() != previous.module_selection()
             && !url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "reset" && v == "1")
         {
@@ -730,7 +864,7 @@ impl Settings {
             .take(16)
             .collect();
         if self.assistant_name.is_empty() {
-            self.assistant_name = "ソラ".into();
+            self.assistant_name = crate::ui!("ソラ", "Sora").into();
         }
         if !matches!(self.ui_font.key(), "local" | "google") {
             self.ui_font.family.clear();
@@ -889,6 +1023,29 @@ fn time_zone(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn interface_language_preserves_web_preferences_and_profile_data() {
+        let mut prefs: Settings =
+            serde_json::from_str(r#"{"language":"fr-FR","assistant_name":"そら"}"#).unwrap();
+        assert_eq!(prefs.ui_language, UiLanguage::System);
+        assert!(!UiLanguage::System.english(Some("ja-JP")));
+        assert!(!UiLanguage::System.english(Some("JA")));
+        assert!(UiLanguage::System.english(Some("en-US")));
+        assert!(UiLanguage::System.english(Some("fr-FR")));
+        assert!(UiLanguage::System.english(None));
+        assert!(!UiLanguage::Ja.english(Some("en-GB")));
+        assert!(UiLanguage::En.english(Some("ja-JP")));
+        assert!(prefs.apply_query("ui_language=en"));
+        assert_eq!(prefs.ui_language, UiLanguage::En);
+        assert_eq!(prefs.preferred_language(), "fr-FR");
+        assert_eq!(prefs.assistant_name, "そら");
+        assert!(!prefs.apply_query("ui_language=unexpected"));
+        assert_eq!(
+            serde_json::from_str::<Settings>(&serde_json::to_string(&prefs).unwrap()).unwrap(),
+            prefs
+        );
+    }
+
+    #[test]
     fn video_acceleration_persists_and_supports_old_profiles() {
         let mut s: Settings = serde_json::from_str("{}").unwrap();
         assert!(s.video_acceleration);
@@ -1021,7 +1178,7 @@ mod tests {
     fn tab_bar_position_defaults_to_top_and_persists_both_sides() {
         let mut settings: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(settings.tab_bar_position, TabBarPosition::Top);
-        for (position, value, _) in TabBarPosition::OPTIONS.into_iter().skip(1) {
+        for (position, value, _) in TabBarPosition::options().into_iter().skip(1) {
             assert!(settings.apply_query(&format!("tab_bar_position={value}")));
             let saved = serde_json::to_string(&settings).unwrap();
             let restored: Settings = serde_json::from_str(&saved).unwrap();

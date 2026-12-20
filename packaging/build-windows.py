@@ -133,7 +133,7 @@ Target amd64-unicode
 Unicode true
 SilentInstall silent
 Name "Hayate Browser"
-Caption "Hayate Browser セットアップ"
+Caption "Hayate Browser Setup"
 BrandingText "Hayate Browser {version}"
 OutFile "{output}"
 InstallDir "$LOCALAPPDATA\\Programs\\Kaze Browser"
@@ -144,7 +144,7 @@ UninstallIcon "{ROOT / 'packaging' / 'hayate-icon.ico'}"
 VIProductVersion "{file_version}"
 VIAddVersionKey "ProductName" "Hayate Browser"
 VIAddVersionKey "ProductVersion" "{version}"
-VIAddVersionKey "FileDescription" "Hayate Browser セットアップ"
+VIAddVersionKey "FileDescription" "Hayate Browser Setup"
 VIAddVersionKey "FileVersion" "{version}"
 VIAddVersionKey "LegalCopyright" "Hayate Browser"
 SetCompressor /SOLID lzma
@@ -159,12 +159,22 @@ ShowUninstDetails hide
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "{ROOT / 'packaging' / 'hayate-header.bmp'}"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Hayate Browser をこの PC から削除します。$\\r$\\n$\\r$\\nブックマークや閲覧履歴などのユーザーデータは削除されません。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(RemoveMessage)"
 
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Japanese"
+LangString RemoveMessage ${{LANG_ENGLISH}} "Remove Hayate Browser from this PC?$\\r$\\n$\\r$\\nBookmarks, history and other user data will be kept."
+LangString RemoveMessage ${{LANG_JAPANESE}} "Hayate Browser をこの PC から削除します。$\\r$\\n$\\r$\\nブックマークや閲覧履歴などのユーザーデータは削除されません。"
+LangString CheckSandbox ${{LANG_ENGLISH}} "Checking the CSS sandbox..."
+LangString CheckSandbox ${{LANG_JAPANESE}} "CSS サンドボックスを確認しています..."
+LangString SandboxFailure ${{LANG_ENGLISH}} "Sandbox setup failed (exit code $0)."
+LangString SandboxFailure ${{LANG_JAPANESE}} "サンドボックスの準備に失敗しました (終了コード $0)。"
+LangString CheckFailure ${{LANG_ENGLISH}} "Could not start the setup check."
+LangString CheckFailure ${{LANG_JAPANESE}} "セットアップ確認プログラムを起動できませんでした。"
+
 
 Function .onInit
   SetShellVarContext current
@@ -180,7 +190,7 @@ Section "Install"
 {sections}
   IfErrors install_failed
   SetOutPath "$INSTDIR\\bin"
-  DetailPrint "CSS サンドボックスを確認しています..."
+  DetailPrint "$(CheckSandbox)"
   Delete "$INSTDIR\\css-sandbox-install.log"
   StrCpy $2 0
 sandbox_attempt:
@@ -190,7 +200,7 @@ sandbox_attempt:
   StrCmp $0 0 sandbox_ready
   IntOp $2 $2 + 1
   StrCmp $2 1 sandbox_attempt
-  DetailPrint "サンドボックスの準備に失敗しました (終了コード $0)。"
+  DetailPrint "$(SandboxFailure)"
   ClearErrors
   FileOpen $3 "$INSTDIR\\css-sandbox-install.log" r
   IfErrors sandbox_ready
@@ -199,7 +209,7 @@ sandbox_attempt:
   DetailPrint "$4"
   Goto sandbox_ready
 sandbox_launch_failed:
-  DetailPrint "セットアップ確認プログラムを起動できませんでした。"
+  DetailPrint "$(CheckFailure)"
 sandbox_ready:
   ClearErrors
   Delete "$SMPROGRAMS\\Kaze Browser.lnk"
@@ -257,7 +267,7 @@ Icon "{ROOT / 'packaging' / 'hayate-icon.ico'}"
 VIProductVersion "{file_version}"
 VIAddVersionKey "ProductName" "Hayate Browser"
 VIAddVersionKey "ProductVersion" "{version}"
-VIAddVersionKey "FileDescription" "Hayate Browser セットアップ"
+VIAddVersionKey "FileDescription" "Hayate Browser Setup"
 VIAddVersionKey "FileVersion" "{version}"
 VIAddVersionKey "LegalCopyright" "Hayate Browser"
 SetCompress off

@@ -1655,14 +1655,24 @@ pub(crate) fn page_pdf(page: &LayoutPage) -> Result<Vec<u8>, RasterError> {
         || !page.container.height.is_finite()
         || page.container.height < 0.0
     {
-        return Err(RasterError("印刷するページの寸法が無効です。".into()));
+        return Err(RasterError(
+            crate::ui!(
+                "印刷するページの寸法が無効です。",
+                "Invalid print dimensions."
+            )
+            .into(),
+        ));
     }
     let scale = (content_width / page.container.width).min(0.75);
     let slice_height = content_height / scale;
     let pages = (page.container.height / slice_height).ceil().max(1.0);
     if pages > 64.0 {
         return Err(RasterError(
-            "PDF 出力のページ数が上限の64ページを超えています。".into(),
+            crate::ui!(
+                "PDF 出力のページ数が上限の64ページを超えています。",
+                "PDF output exceeds the 64-page limit."
+            )
+            .into(),
         ));
     }
 

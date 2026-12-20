@@ -44,8 +44,12 @@ pub enum InstallOutcome {
 
 impl Registry {
     pub fn open_default() -> Result<Self, Box<dyn std::error::Error>> {
-        let profile = crate::desktop::page_profile_directory()
-            .ok_or_else(|| io::Error::other("Hayate のプロファイルを特定できません。"))?;
+        let profile = crate::desktop::page_profile_directory().ok_or_else(|| {
+            io::Error::other(crate::ui!(
+                "Hayate のプロファイルを特定できません。",
+                "Could not locate the Hayate profile."
+            ))
+        })?;
         Self::open(&profile)
     }
 
@@ -283,7 +287,10 @@ impl Registry {
         if prepared.request.confirmation_required && !approved {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "拡張機能のインストールをキャンセルしました。",
+                crate::ui!(
+                    "拡張機能のインストールをキャンセルしました。",
+                    "Extension installation canceled."
+                ),
             )
             .into());
         }

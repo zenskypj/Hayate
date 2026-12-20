@@ -21,13 +21,17 @@ struct Cli {
 impl Cli {
     fn start(connection: &Connection, arguments: &[&str], seconds: u64) -> Result<Self, String> {
         connection.validate()?;
-        let directory =
-            tempfile::tempdir().map_err(|_| "CLI の作業ディレクトリを作成できません。")?;
+        let directory = tempfile::tempdir().map_err(|_| {
+            crate::ui!(
+                "CLI の作業ディレクトリを作成できません。",
+                "Could not create the CLI working directory."
+            )
+        })?;
         let executable = if connection.options.executable.is_empty() {
-            connection
-                .provider
-                .executable()
-                .ok_or("CLI が指定されていません。")?
+            connection.provider.executable().ok_or(crate::ui!(
+                "CLI が指定されていません。",
+                "No CLI specified."
+            ))?
         } else {
             &connection.options.executable
         };
@@ -67,7 +71,7 @@ impl Cli {
             ]);
             if !connection.options.base.is_empty() {
                 let base = serde_json::to_string(&connection.options.base)
-                    .map_err(|_| "接続先が無効です。")?;
+                    .map_err(|_| crate::ui!("接続先が無効です。", "Invalid endpoint."))?;
                 command.args([
                     "-c",
                     "model_provider=\"hayate_custom\"",
@@ -116,8 +120,9 @@ impl Cli {
         }
         command.args(arguments);
         let mut child = command.spawn().map_err(|_| {
-            format!(
+            crate::ui_format!(
                 "{} を起動できません。実行ファイルを確認してください。",
+                "Could not start {}. Check the executable.",
                 connection.provider.name()
             )
         })?;
@@ -150,7 +155,11 @@ impl Cli {
         if thread.is_err() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("CLI の応答を監視できません。".into());
+            return Err(crate::ui!(
+                "CLI の応答を監視できません。",
+                "Could not monitor the CLI response."
+            )
+            .into());
         }
         Ok(Self {
             child,
@@ -164,9 +173,14 @@ impl Cli {
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.input
             .as_mut()
-            .ok_or("CLI の入力が閉じています。")?
+            .ok_or(crate::ui!(
+                "CLI の入力が閉じています。",
+                "CLI input is closed."
+            ))?
             .write_all(bytes)
-            .map_err(|_| "CLI に送信できませんでした。".into())
+            .map_err(|_| {
+                crate::ui!("CLI に送信できませんでした。", "Could not send to the CLI.").into()
+            })
     }
 
     fn send(&mut self, message: Value) -> Result<(), String> {
@@ -177,7 +191,11 @@ impl Cli {
         self.output
             .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| {
-                "CLI の応答が終了または時間切れになりました。認証と設定を確認してください。".into()
+                crate::ui!(
+                    "CLI の応答が終了または時間切れになりました。認証と設定を確認してください。",
+                    "CLI stopped or timed out. Check authentication and settings."
+                )
+                .into()
             })
     }
 
@@ -190,7 +208,11 @@ impl Cli {
                 Err(_) => break,
             }
         }
-        Err("CLI の応答が終了または時間切れになりました。".into())
+        Err(crate::ui!(
+            "CLI の応答が終了または時間切れになりました。",
+            "CLI stopped or timed out."
+        )
+        .into())
     }
 
     fn until(&self, filter: impl Fn(&Value) -> bool) -> Result<Value, String> {
@@ -219,7 +241,11 @@ pub(super) fn models(connection: &Connection) -> Result<Vec<String>, String> {
             .get("error")
             .is_some()
         {
-            return Err("Codex の初期化に失敗しました。".into());
+            return Err(crate::ui!(
+                "Codex の初期化に失敗しました。",
+                "Could not initialize Codex."
+            )
+            .into());
         }
         cli.send(json!({"method":"initialized"}))?;
         cli.send(
@@ -248,9 +274,10 @@ pub(super) fn models(connection: &Connection) -> Result<Vec<String>, String> {
 }
 
 fn model_ids(entries: &Value, key: &str) -> Result<Vec<String>, String> {
-    let models = entries
-        .as_array()
-        .ok_or("CLI がモデル一覧を返しませんでした。")?;
+    let models = entries.as_array().ok_or(crate::ui!(
+        "CLI がモデル一覧を返しませんでした。",
+        "The CLI did not return a model list."
+    ))?;
     Ok(models
         .iter()
         .filter_map(|entry| entry[key].as_str().or_else(|| entry["id"].as_str()))
@@ -273,7 +300,11 @@ pub(super) fn chat(
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:[]".contains(&byte))
     {
-        return Err("CLI 用のモデル ID に使えない文字が含まれています。".into());
+        return Err(crate::ui!(
+            "CLI 用のモデル ID に使えない文字が含まれています。",
+            "Invalid characters in the CLI model ID."
+        )
+        .into());
     }
     // A CLI has no browser tool handles. It can return a proposal for Hayate to validate.
     let instruction = if tools.is_empty() {
@@ -317,13 +348,16 @@ pub(super) fn chat(
             100,
         )?
     };
-    let mut input = cli.input.take().ok_or("CLI の入力が閉じています。")?;
+    let mut input = cli.input.take().ok_or(crate::ui!(
+        "CLI の入力が閉じています。",
+        "CLI input is closed."
+    ))?;
     std::thread::Builder::new()
         .name("hayate-cli-input".into())
         .spawn(move || {
             let _ = input.write_all(prompt.to_string().as_bytes());
         })
-        .map_err(|_| "CLI に送信できませんでした。")?;
+        .map_err(|_| crate::ui!("CLI に送信できませんでした。", "Could not send to the CLI."))?;
     let text = if connection.provider == Provider::Codex {
         let mut text = String::new();
         loop {
@@ -343,9 +377,11 @@ pub(super) fn chat(
                 }
                 Some("turn.completed") => break text,
                 Some("turn.failed" | "error") => {
-                    return Err(
-                        "Codex の応答が失敗しました。認証と接続先を確認してください。".into(),
-                    );
+                    return Err(crate::ui!(
+                        "Codex の応答が失敗しました。認証と接続先を確認してください。",
+                        "Codex failed to respond. Check authentication and endpoint."
+                    )
+                    .into());
                 }
                 _ => {}
             }
@@ -365,9 +401,11 @@ pub(super) fn chat(
             }
         };
         if event["is_error"] == true {
-            return Err(
-                "Claude Code の応答が失敗しました。認証と接続先を確認してください。".into(),
-            );
+            return Err(crate::ui!(
+                "Claude Code の応答が失敗しました。認証と接続先を確認してください。",
+                "Claude Code failed to respond. Check authentication and endpoint."
+            )
+            .into());
         }
         event["result"].as_str().unwrap_or_default().to_owned()
     };

@@ -46,9 +46,12 @@ impl Updates {
             next_check: Instant::now() + Duration::from_secs(3),
             job: None,
             status: if distribution.is_some() {
-                "更新を確認できます。"
+                crate::ui!("更新を確認できます。", "You can check for updates.")
             } else {
-                "この実行環境の配布形式を確認できません。"
+                crate::ui!(
+                    "この実行環境の配布形式を確認できません。",
+                    "Could not identify the package format."
+                )
             }
             .into(),
             update: None,
@@ -73,7 +76,11 @@ impl Updates {
             Ok(_) => {
                 self.job = Some(receiver);
                 if manual {
-                    self.status = "GitHub で更新を確認しています…".into();
+                    self.status = crate::ui!(
+                        "GitHub で更新を確認しています…",
+                        "Checking GitHub for updates…"
+                    )
+                    .into();
                 }
             }
             Err(error) => self.set_error(error),
@@ -100,15 +107,27 @@ impl Updates {
                 self.job = None;
                 match result {
                     Ok(Outcome::Skipped(wait)) => self.next_check = Instant::now() + wait,
-                    Ok(Outcome::Busy) => self.status = "別のウィンドウで更新を確認中です。".into(),
+                    Ok(Outcome::Busy) => {
+                        self.status = crate::ui!(
+                            "別のウィンドウで更新を確認中です。",
+                            "Another window is checking for updates."
+                        )
+                        .into()
+                    }
                     Ok(Outcome::Checked { update, notify }) => {
                         self.next_check = Instant::now() + releases::DAILY_INTERVAL;
                         self.status = match &update {
-                            Some(update) => format!(
+                            Some(update) => crate::ui_format!(
                                 "Hayate {} を入手できます。\n{}",
-                                update.version, update.filename
+                                "Hayate {} is available.\n{}",
+                                update.version,
+                                update.filename
                             ),
-                            None => "現在の配布形式に対応する新しい版はありません。".into(),
+                            None => crate::ui!(
+                                "現在の配布形式に対応する新しい版はありません。",
+                                "No newer version for this package format."
+                            )
+                            .into(),
                         };
                         self.update = update;
                         if notifications && notify && self.dialog.is_none() {
@@ -132,7 +151,11 @@ impl Updates {
 
     fn set_error(&mut self, error: io::Error) {
         eprintln!("Hayate release check: {error}");
-        self.status = "更新を確認できませんでした。時間をおいて再試行してください。".into();
+        self.status = crate::ui!(
+            "更新を確認できませんでした。時間をおいて再試行してください。",
+            "Update check failed. Try again later."
+        )
+        .into();
     }
 
     fn refresh(&self) {
@@ -154,11 +177,13 @@ impl Updates {
             return;
         }
         unsafe {
-            let shell = modal::Dialog::new(parent, c"ソフトウェア情報");
+            let shell =
+                modal::Dialog::new(parent, crate::ui!(c"ソフトウェア情報", c"About Hayate"));
             gtk_window_set_modal(shell.widget, 0);
-            let distribution = self
-                .distribution
-                .map_or("配布形式不明", Distribution::label);
+            let distribution = self.distribution.map_or(
+                crate::ui!("配布形式不明", "Unknown package format"),
+                Distribution::label,
+            );
             let build = format!("Hayate {}\n{distribution}", releases::VERSION);
             let heading = gtk_label_new(ctext(&build).as_ptr());
             gtk_label_set_xalign(heading, 0.0);
@@ -168,9 +193,9 @@ impl Updates {
             gtk_label_set_max_width_chars(status, 46);
             gtk_label_set_xalign(status, 0.0);
             gtk_box_pack_start(shell.content, status, 0, 0, 6);
-            shell.button(c"閉じる", -6);
-            let check = shell.button(c"更新を確認", CHECK);
-            let download = shell.button(c"ダウンロード", DOWNLOAD);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
+            let check = shell.button(crate::ui!(c"更新を確認", c"Check for updates"), CHECK);
+            let download = shell.button(crate::ui!(c"ダウンロード", c"Downloads"), DOWNLOAD);
             shell.on_response(response, callbacks);
             self.dialog = Some(Dialog {
                 widget: shell.widget,

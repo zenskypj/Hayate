@@ -723,6 +723,7 @@ fn run_extension_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let _ = hayate::browser::settings::Settings::load();
     use hayate::extensions::registry::{InstallOutcome, Registry};
     use serde_json::json;
 
@@ -731,7 +732,11 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
             use std::io::{IsTerminal, Write};
             let yes = arguments.get(2).is_some_and(|flag| flag == "--yes");
             if arguments.len() == 3 && !yes {
-                return Err("確認を省略するには --yes を指定してください。".into());
+                return Err(hayate::ui!(
+                    "確認を省略するには --yes を指定してください。",
+                    "Use --yes to skip confirmation."
+                )
+                .into());
             }
             let listing = url::Url::parse(&listing.to_string_lossy())?;
             let mut registry = Registry::open_default()?;
@@ -745,10 +750,11 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
             let mut approved = yes;
             if prepared.request.confirmation_required && !yes {
                 if !std::io::stdin().is_terminal() {
-                    return Err(
-                        "権限の許可が必要です。対話端末で確認するか --yes を明示してください。"
-                            .into(),
-                    );
+                    return Err(hayate::ui!(
+                        "権限の許可が必要です。対話端末で確認するか --yes を明示してください。",
+                        "Permission required. Confirm in a terminal or explicitly pass --yes."
+                    )
+                    .into());
                 }
                 let confirm = |question: &str| -> std::io::Result<bool> {
                     eprint!("{question} [yes/no]: ");
@@ -757,9 +763,15 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
                     std::io::stdin().read_line(&mut answer)?;
                     Ok(answer.trim().eq_ignore_ascii_case("yes"))
                 };
-                approved = confirm("これらの権限を許可してインストールしますか？")?;
+                approved = confirm(hayate::ui!(
+                    "これらの権限を許可してインストールしますか？",
+                    "Grant these permissions and install?"
+                ))?;
                 if approved && prepared.request.permissions.powerful() {
-                    approved = confirm("強い権限を要求しています。本当にインストールしますか？")?;
+                    approved = confirm(hayate::ui!(
+                        "強い権限を要求しています。本当にインストールしますか？",
+                        "Powerful permissions requested. Install anyway?"
+                    ))?;
                 }
             }
             let outcome = registry.confirm_install(prepared, approved, &cancel)?;
@@ -789,7 +801,11 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
                 &id.to_string_lossy(),
                 flag == "--enable-extension",
             )? {
-                return Err("拡張機能が登録されていません。".into());
+                return Err(hayate::ui!(
+                    "拡張機能が登録されていません。",
+                    "Extension not installed."
+                )
+                .into());
             }
         }
         [flag, store, id]
@@ -797,10 +813,20 @@ fn manage_extensions(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn std
         {
             let mut registry = Registry::open_default()?;
             if !registry.remove(&store.to_string_lossy(), &id.to_string_lossy())? {
-                return Err("拡張機能が登録されていません。".into());
+                return Err(hayate::ui!(
+                    "拡張機能が登録されていません。",
+                    "Extension not installed."
+                )
+                .into());
             }
         }
-        _ => return Err("拡張機能の操作に必要な引数を指定してください。".into()),
+        _ => {
+            return Err(hayate::ui!(
+                "拡張機能の操作に必要な引数を指定してください。",
+                "Specify the arguments for the extension action."
+            )
+            .into());
+        }
     }
     Ok(())
 }

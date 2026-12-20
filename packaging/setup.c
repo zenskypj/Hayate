@@ -11,6 +11,13 @@
 enum { INSTALL_TIMER = 1, ART_TIMER, SLIDE_TIMER, SLIDE_INTERVAL = 5500,
        SANDBOX_WARNING = 10, HERO_HEIGHT = 94 };
 
+static BOOL use_japanese(void)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE;
+}
+
+#define LOCAL(ja, en) (use_japanese() ? (ja) : (en))
+
 static const struct {
     const WCHAR *title, *body;
 } slides[] = {
@@ -20,6 +27,13 @@ static const struct {
       L"Hayate は独自の Rust 製エンジンを開発しています。ページの表示からブラウザの操作感まで、自分たちで作っています。" },
     { L"あなたの情報は、あなたのもの",
       L"Hayate は広告目的であなたの閲覧を追跡したり、個人情報を販売したりしません。閲覧履歴は端末内のプロファイルに保存します。" },
+}, english_slides[] = {
+    { L"Quickly return to your pages",
+      L"Search open tabs or reopen closed ones. Hayate also remembers zoom levels for each site." },
+    { L"Hayate, an independent browser",
+      L"We build Hayate from the ground up, from our own Rust rendering engine to browser controls." },
+    { L"Your data belongs to you",
+      L"Hayate does not track your browsing for advertising or sell personal information. History stays in your local profile." },
 };
 
 typedef struct {
@@ -58,8 +72,8 @@ static void show_slide(HWND dialog, const Setup *setup)
 {
     WCHAR count[24];
     StringCchPrintfW(count, ARRAYSIZE(count), L"%u / %u", setup->slide + 1, (unsigned)ARRAYSIZE(slides));
-    SetDlgItemTextW(dialog, IDC_SLIDE_TITLE, slides[setup->slide].title);
-    SetDlgItemTextW(dialog, IDC_SLIDE_BODY, slides[setup->slide].body);
+    SetDlgItemTextW(dialog, IDC_SLIDE_TITLE, LOCAL(slides, english_slides)[setup->slide].title);
+    SetDlgItemTextW(dialog, IDC_SLIDE_BODY, LOCAL(slides, english_slides)[setup->slide].body);
     SetDlgItemTextW(dialog, IDC_SLIDE_COUNT, count);
     InvalidateRect(GetDlgItem(dialog, IDC_SLIDE_ART), NULL, FALSE);
 }
@@ -69,7 +83,7 @@ static void play_slides(HWND dialog, Setup *setup, BOOL play)
     KillTimer(dialog, SLIDE_TIMER);
     setup->slide_playing = play && (setup->installer || setup->installed)
         && SetTimer(dialog, SLIDE_TIMER, SLIDE_INTERVAL, NULL) != 0;
-    SetDlgItemTextW(dialog, IDC_SLIDE_PLAY, setup->slide_playing ? L"一時停止" : L"再生");
+    SetDlgItemTextW(dialog, IDC_SLIDE_PLAY, setup->slide_playing ? LOCAL(L"一時停止", L"Pause") : LOCAL(L"再生", L"Play"));
 }
 
 static void step_slide(HWND dialog, Setup *setup, BOOL backwards)
@@ -124,7 +138,7 @@ static void start_install(HWND dialog, Setup *setup)
     const WCHAR *root = length && length < ARRAYSIZE(directory) ? PathSkipRootW(directory) : NULL;
     if (!PathSkipRootW(input) || wcspbrk(input, L"\"\r\n") || !root || !*root) {
         setup->exit_code = 2;
-        show_result(dialog, L"インストール先には、ドライブ直下を除くフォルダーの絶対パスを指定してください。");
+        show_result(dialog, LOCAL(L"インストール先には、ドライブ直下を除くフォルダーの絶対パスを指定してください。", L"Choose an absolute folder path other than a drive root."));
         SetFocus(destination);
         return;
     }
@@ -138,28 +152,28 @@ static void start_install(HWND dialog, Setup *setup)
         || FAILED(StringCchPrintfW(command, ARRAYSIZE(command), L"\"%ls\" /S /D=%ls", payload, directory))
         || !SetTimer(dialog, INSTALL_TIMER, 100, NULL)) {
         setup->exit_code = 2;
-        show_result(dialog, L"インストール処理を準備できませんでした。");
+        show_result(dialog, LOCAL(L"インストール処理を準備できませんでした。", L"Could not prepare installation."));
         return;
     }
     setup->installer = start_process(payload, command, source);
     if (!setup->installer) {
         KillTimer(dialog, INSTALL_TIMER);
         setup->exit_code = 2;
-        show_result(dialog, L"インストール処理を起動できませんでした。");
+        show_result(dialog, LOCAL(L"インストール処理を起動できませんでした。", L"Could not start installation."));
         return;
     }
     StringCchCopyW(setup->directory, ARRAYSIZE(setup->directory), directory);
     setup->exit_code = 0;
     setup->slide = 0;
-    SetDlgItemTextW(dialog, IDC_HEADING, L"インストール中");
-    SetDlgItemTextW(dialog, IDC_DESCRIPTION, L"インストールを待つ間に、Hayate の特徴をご紹介します。");
+    SetDlgItemTextW(dialog, IDC_HEADING, LOCAL(L"インストール中", L"Installing"));
+    SetDlgItemTextW(dialog, IDC_DESCRIPTION, LOCAL(L"インストールを待つ間に、Hayate の特徴をご紹介します。", L"Discover Hayate while you wait."));
     show_slide(dialog, setup);
     show_slide_screen(dialog, TRUE);
     set_busy(dialog, setup, TRUE);
     SetFocus(GetDlgItem(dialog, IDC_SLIDE_NEXT));
     play_slides(dialog, setup, setup->motion);
     refresh_art(dialog, setup);
-    show_result(dialog, L"インストールしています…");
+    show_result(dialog, LOCAL(L"インストールしています…", L"Installing…"));
 }
 
 static void poll_install(HWND dialog, Setup *setup)
@@ -181,24 +195,24 @@ static void poll_install(HWND dialog, Setup *setup)
     if (!setup->installed)
         play_slides(dialog, setup, FALSE);
     show_slide_screen(dialog, setup->installed);
-    SetDlgItemTextW(dialog, IDC_HEADING, setup->installed ? L"準備完了！" : L"Hayate Browser");
+    SetDlgItemTextW(dialog, IDC_HEADING, setup->installed ? LOCAL(L"準備完了！", L"Ready!") : L"Hayate Browser");
     SetDlgItemTextW(dialog, IDC_DESCRIPTION, setup->installed
-        ? L"Hayate Browser を起動できます。"
-        : L"現在のユーザーにインストールします。管理者権限は不要です。");
+        ? LOCAL(L"Hayate Browser を起動できます。", L"Hayate Browser is ready to launch.")
+        : LOCAL(L"現在のユーザーにインストールします。管理者権限は不要です。", L"Installs for the current user. No administrator rights needed."));
     if (setup->installed)
-        SetDlgItemTextW(dialog, IDOK, L"Hayate Browser を起動");
+        SetDlgItemTextW(dialog, IDOK, LOCAL(L"Hayate Browser を起動", L"Launch Hayate Browser"));
     set_busy(dialog, setup, FALSE);
     refresh_art(dialog, setup);
     if (setup->installed)
         EnableWindow(GetDlgItem(dialog, IDC_DESTINATION), FALSE);
 
     if (code == 0) {
-        show_result(dialog, L"インストールが完了しました。");
+        show_result(dialog, LOCAL(L"インストールが完了しました。", L"Installation complete."));
     } else if (code == SANDBOX_WARNING) {
-        show_result(dialog, L"インストールは完了しました。Windows サンドボックスの確認に失敗しました。詳細はインストール先の css-sandbox-install.log にあります。");
+        show_result(dialog, LOCAL(L"インストールは完了しました。Windows サンドボックスの確認に失敗しました。詳細はインストール先の css-sandbox-install.log にあります。", L"Installed, but the Windows sandbox check failed. See css-sandbox-install.log in the installation folder."));
     } else {
         WCHAR message[96];
-        StringCchPrintfW(message, ARRAYSIZE(message), L"インストールに失敗しました (終了コード %lu)。", code);
+        StringCchPrintfW(message, ARRAYSIZE(message), LOCAL(L"インストールに失敗しました (終了コード %lu)。", L"Installation failed (exit code %lu)."), code);
         show_result(dialog, message);
     }
 }
@@ -216,7 +230,7 @@ static void launch_browser(HWND dialog, Setup *setup)
             return;
         }
     }
-    show_result(dialog, L"Hayate Browser を起動できませんでした。");
+    show_result(dialog, LOCAL(L"Hayate Browser を起動できませんでした。", L"Could not launch Hayate Browser."));
 }
 
 static POINT art_point(int width, int height, int x, int y)
@@ -504,6 +518,16 @@ static INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wparam, LP
     if (message == WM_INITDIALOG) {
         setup = (Setup *)lparam;
         SetWindowLongPtrW(dialog, DWLP_USER, (LONG_PTR)setup);
+        if (!use_japanese()) {
+            SetWindowTextW(dialog, L"Hayate Browser Setup");
+            SetDlgItemTextW(dialog, IDC_DESCRIPTION, L"Installs for the current user. No administrator rights needed.");
+            SetDlgItemTextW(dialog, IDC_DESTINATION_LABEL, L"&Destination");
+            SetDlgItemTextW(dialog, IDC_SLIDE_PLAY, L"Pause");
+            SetDlgItemTextW(dialog, IDC_SLIDE_PREVIOUS, L"Back");
+            SetDlgItemTextW(dialog, IDC_SLIDE_NEXT, L"Next");
+            SetDlgItemTextW(dialog, IDCANCEL, L"Close");
+            SetDlgItemTextW(dialog, IDOK, L"Install");
+        }
         init_dialog(dialog, setup);
         return TRUE;
     }
@@ -616,8 +640,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
     if (arguments)
         LocalFree(arguments);
     if (!length || length >= ARRAYSIZE(setup.directory)) {
-        MessageBoxW(NULL, L"配布用の Hayate Browser インストーラーから起動してください。",
-                    L"Hayate Browser セットアップ", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, LOCAL(L"配布用の Hayate Browser インストーラーから起動してください。", L"Launch from the Hayate Browser installer."),
+                    LOCAL(L"Hayate Browser セットアップ", L"Hayate Browser Setup"), MB_OK | MB_ICONERROR);
         return 2;
     }
     INT_PTR result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_SETUP), NULL, dialog_proc, (LPARAM)&setup);

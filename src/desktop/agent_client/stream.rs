@@ -33,7 +33,7 @@ impl Stream {
 
     pub fn check(&self) -> Result<(), String> {
         if self.stopped.load(Ordering::Acquire) {
-            Err("停止しました。".into())
+            Err(crate::ui!("停止しました。", "Stopped.").into())
         } else {
             Ok(())
         }
@@ -70,26 +70,27 @@ pub(super) fn read(
         line.clear();
         if reader
             .read_line(&mut line)
-            .map_err(|_| "応答が中断されました。")?
+            .map_err(|_| crate::ui!("応答が中断されました。", "Response interrupted."))?
             == 0
         {
             if finished {
                 break;
             }
-            return Err("応答が途中で終了しました。".into());
+            return Err(crate::ui!("応答が途中で終了しました。", "Response ended early.").into());
         }
         // Some compatible servers accept stream=true but return a single JSON body.
         if line.trim_start().starts_with('{') {
             reader
                 .read_to_string(&mut line)
-                .map_err(|_| "応答が中断されました。")?;
-            let mut value: Value =
-                serde_json::from_str(&line).map_err(|_| "応答形式が無効です。")?;
+                .map_err(|_| crate::ui!("応答が中断されました。", "Response interrupted."))?;
+            let mut value: Value = serde_json::from_str(&line)
+                .map_err(|_| crate::ui!("応答形式が無効です。", "Invalid response format."))?;
             return if anthropic {
                 super::anthropic_message(value)
             } else {
-                serde_json::from_value(value["choices"][0]["message"].take())
-                    .map_err(|_| "応答形式が無効です。".into())
+                serde_json::from_value(value["choices"][0]["message"].take()).map_err(|_| {
+                    crate::ui!("応答形式が無効です。", "Invalid response format.").into()
+                })
             };
         }
         let Some(data) = line.strip_prefix("data:") else {
@@ -98,9 +99,14 @@ pub(super) fn read(
         if data.trim() == "[DONE]" && !anthropic {
             break;
         }
-        let event: Value = serde_json::from_str(data.trim()).map_err(|_| "応答形式が無効です。")?;
+        let event: Value = serde_json::from_str(data.trim())
+            .map_err(|_| crate::ui!("応答形式が無効です。", "Invalid response format."))?;
         if !event["error"].is_null() || event["type"] == "error" {
-            return Err("モデルが応答中にエラーを返しました。".into());
+            return Err(crate::ui!(
+                "モデルが応答中にエラーを返しました。",
+                "The model returned an error while responding."
+            )
+            .into());
         }
         let part = if anthropic {
             match event["type"].as_str() {
@@ -113,7 +119,11 @@ pub(super) fn read(
                     let block = &event["content_block"];
                     if block["type"] == "tool_use" {
                         if tool.is_some() {
-                            return Err("複数の操作は実行できません。".into());
+                            return Err(crate::ui!(
+                                "複数の操作は実行できません。",
+                                "Only one action can run at a time."
+                            )
+                            .into());
                         }
                         tool = Some(ToolCall::new(&block["id"], &block["name"], String::new())?);
                     }
@@ -123,7 +133,7 @@ pub(super) fn read(
                     let delta = &event["delta"];
                     if let Some(json) = delta["partial_json"].as_str() {
                         tool.as_mut()
-                            .ok_or("操作名がありません。")?
+                            .ok_or(crate::ui!("操作名がありません。", "Missing action name."))?
                             .function
                             .arguments
                             .push_str(json);
@@ -145,7 +155,11 @@ pub(super) fn read(
                 if call["index"].as_u64().unwrap_or(0) != 0
                     || call["type"].as_str().is_some_and(|t| t != "function")
                 {
-                    return Err("操作の種類または件数が無効です。".into());
+                    return Err(crate::ui!(
+                        "操作の種類または件数が無効です。",
+                        "Invalid action type or count."
+                    )
+                    .into());
                 }
                 let target = tool.get_or_insert_with(|| ToolCall {
                     id: String::new(),
@@ -177,7 +191,11 @@ pub(super) fn read(
         }
     }
     if tool.is_some() && !tool_complete {
-        return Err("操作の応答が完了しませんでした。".into());
+        return Err(crate::ui!(
+            "操作の応答が完了しませんでした。",
+            "Action response incomplete."
+        )
+        .into());
     }
     if anthropic
         && let Some(call) = &mut tool

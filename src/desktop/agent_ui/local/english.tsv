@@ -1,0 +1,46 @@
+open_tabs	open {n} tabs
+open_tabs	open a new tab
+open_tabs	new tab
+close_tabs	close tab
+close_tabs	close {n} tabs
+close_left	close {n} tabs to the left
+close_right	close {n} tabs to the right
+close_others	close other tabs
+select_tab	select tab {n}
+next_tab	next tab
+prev_tab	previous tab
+move_left	move tab left
+move_right	move tab right
+duplicate	duplicate tab
+pin	pin tab
+unpin	unpin tab
+restore	restore tab
+restore	reopen closed tab
+new_window	new window
+private_window	new private window
+close_window	close window
+quit	quit Hayate
+bookmark	bookmark this page
+bookmarks	open bookmarks
+history	open history
+downloads	open downloads
+settings	open settings
+reload	reload page
+back	go back
+forward	go forward
+zoom_in	zoom in
+zoom_out	zoom out
+zoom_reset	reset zoom
+fullscreen	full screen
+search_tabs	search tabs
+find	find on page {text}
+search_web	search the web for {text}
+open_bookmark	open bookmark {text}
+select_named	switch to tab {text}
+group_named	group tab under {text}
+inventory	show tabs by site
+groups	show tabs by group
+dedup	close duplicate tabs
+pinned	show pinned tabs
+same_site	show tabs from this site
+filter_tabs	show tabs containing {text}

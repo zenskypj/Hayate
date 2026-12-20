@@ -73,7 +73,7 @@ impl Downloads {
 
     pub(super) unsafe fn new(toolbar: *mut Widget) -> Self {
         unsafe {
-            let button = Icon::Download.button(c"ダウンロード (Ctrl+J)");
+            let button = Icon::Download.button(crate::desktop::icon::tip_download());
             style_class(button, c"hayate-tool-button");
             gtk_box_pack_start(toolbar, button, 0, 0, 0);
 
@@ -81,7 +81,9 @@ impl Downloads {
             gtk_popover_set_modal(panel, 0);
             gtk_widget_set_name(panel, c"hayate-downloads".as_ptr());
             let content = gtk_box_new(BOX_VERTICAL, 6);
-            let notice = gtk_label_new(c"ダウンロードはまだありません".as_ptr());
+            let notice = gtk_label_new(
+                crate::ui!(c"ダウンロードはまだありません", c"No downloads yet").as_ptr(),
+            );
             gtk_box_pack_start(content, notice, 0, 0, 0);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_scrolled_window_set_policy(scroll, POLICY_NEVER, POLICY_AUTOMATIC);
@@ -145,7 +147,14 @@ impl Downloads {
             .count();
         if active + self.pending.len() + usize::from(self.choosing.is_some()) >= MAX_ACTIVE {
             unsafe {
-                gtk_label_set_text(self.notice, c"同時ダウンロードの上限に達しました".as_ptr())
+                gtk_label_set_text(
+                    self.notice,
+                    crate::ui!(
+                        c"同時ダウンロードの上限に達しました",
+                        c"Concurrent download limit reached"
+                    )
+                    .as_ptr(),
+                )
             };
             self.show();
         } else {
@@ -163,15 +172,15 @@ impl Downloads {
         unsafe {
             let dialog = gtk_file_chooser_native_new(
                 if super::is_private() {
-                    c"ファイルを保存 — プライベートウィンドウを閉じても保存したファイルは残ります"
+                    crate::ui!(c"ファイルを保存 — プライベートウィンドウを閉じても保存したファイルは残ります", c"Save file — Saved files remain after you close private windows")
                         .as_ptr()
                 } else {
-                    c"ファイルを保存".as_ptr()
+                    crate::ui!(c"ファイルを保存", c"Save file").as_ptr()
                 },
                 parent,
                 SAVE,
-                c"保存".as_ptr(),
-                c"キャンセル".as_ptr(),
+                crate::ui!(c"保存", c"Save").as_ptr(),
+                crate::ui!(c"キャンセル", c"Cancel").as_ptr(),
             );
             const USER_DOWNLOAD_DIRECTORY: c_int = 2;
             let directory = g_get_user_special_dir(USER_DOWNLOAD_DIRECTORY);
@@ -225,7 +234,10 @@ impl Downloads {
                     }
                 }
             }
-            Err(error) => eprintln!("ダウンロード履歴を読み込めません: {error}"),
+            Err(error) => crate::ui_eprintln!(
+                "ダウンロード履歴を読み込めません: {error}",
+                "Could not read download history: {error}"
+            ),
         }
     }
 
@@ -244,15 +256,18 @@ impl Downloads {
             );
             let status = gtk_label_new(
                 if completed_at.is_some() {
-                    c"保存済み"
+                    crate::ui!(c"保存済み", c"Saved")
                 } else {
-                    c"保存中…"
+                    crate::ui!(c"保存中…", c"Saving…")
                 }
                 .as_ptr(),
             );
-            let cancel = action_button(c"中止");
-            let reveal = action_button(c"フォルダー");
-            let forget = Icon::Delete.button(c"このダウンロード履歴を消去");
+            let cancel = action_button(crate::ui!(c"中止", c"Cancel"));
+            let reveal = action_button(crate::ui!(c"フォルダー", c"Folder"));
+            let forget = Icon::Delete.button(crate::ui!(
+                c"このダウンロード履歴を消去",
+                c"Remove from download history"
+            ));
             gtk_label_set_xalign(name, 0.0);
             gtk_label_set_xalign(status, 0.0);
             gtk_label_set_ellipsize(name, 3);
@@ -272,7 +287,10 @@ impl Downloads {
             connect(reveal, c"clicked", reveal_item as *const c_void, data);
             connect(forget, c"clicked", forget_item as *const c_void, data);
             gtk_widget_show_all(row);
-            gtk_label_set_text(self.notice, c"ダウンロード".as_ptr());
+            gtk_label_set_text(
+                self.notice,
+                crate::ui!(c"ダウンロード", c"Downloads").as_ptr(),
+            );
             let item = Item {
                 row,
                 status,
@@ -317,7 +335,10 @@ impl Downloads {
                     worker,
                 })
             }
-            Err(error) => item.status(&format!("保存できません: {error}")),
+            Err(error) => item.status(&crate::ui_format!(
+                "保存できません: {error}",
+                "Could not save: {error}"
+            )),
         }
         item.show_controls();
         self.items.push_front(item);
@@ -379,7 +400,10 @@ impl Downloads {
         {
             return;
         }
-        item.status("保存先フォルダーを開けませんでした。");
+        item.status(crate::ui!(
+            "保存先フォルダーを開けませんでした。",
+            "Could not open the destination folder."
+        ));
     }
 
     fn forget(&mut self, button: *mut Widget, library: &Library) {
@@ -395,7 +419,10 @@ impl Downloads {
             && let Ok(url) = url::Url::from_file_path(&self.items[index].path)
             && let Err(error) = library.forget_download(url.as_str())
         {
-            self.items[index].status(&format!("履歴を消去できません: {error}"));
+            self.items[index].status(&crate::ui_format!(
+                "履歴を消去できません: {error}",
+                "Could not clear history: {error}"
+            ));
             return;
         }
         let item = self.items.remove(index).unwrap();
@@ -420,7 +447,10 @@ impl Downloads {
     fn update_notice(&self) {
         if !self.notice.is_null() && self.items.is_empty() {
             unsafe {
-                gtk_label_set_text(self.notice, c"ダウンロードはまだありません".as_ptr())
+                gtk_label_set_text(
+                    self.notice,
+                    crate::ui!(c"ダウンロードはまだありません", c"No downloads yet").as_ptr(),
+                )
             };
         }
     }
@@ -479,7 +509,10 @@ impl Item {
             && let Ok(url) = url::Url::from_file_path(&self.path)
             && let Err(error) = library.remember_download(url.as_str(), completed_at, MAX_RECENT)
         {
-            eprintln!("ダウンロード履歴を保存できません: {error}");
+            crate::ui_eprintln!(
+                "ダウンロード履歴を保存できません: {error}",
+                "Could not save download history: {error}"
+            );
         }
     }
 
@@ -503,11 +536,13 @@ impl Item {
                     .is_ok()
                     .then(|| time::OffsetDateTime::now_utc().unix_timestamp());
                 let text = match result {
-                    Ok(()) => "保存しました".into(),
+                    Ok(()) => crate::ui!("保存しました", "Saved").into(),
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                        "中止しました".into()
+                        crate::ui!("中止しました", "Canceled").into()
                     }
-                    Err(error) => format!("保存できません: {error}"),
+                    Err(error) => {
+                        crate::ui_format!("保存できません: {error}", "Could not save: {error}")
+                    }
                 };
                 self.status(&text);
                 self.show_controls();
@@ -518,16 +553,23 @@ impl Item {
                 if bytes != self.last_progress {
                     self.last_progress = bytes;
                     let text = if let Some(total) = self.total.filter(|&size| size > 0) {
-                        format!("保存中… {}%", (bytes.saturating_mul(100) / total).min(100))
+                        crate::ui_format!(
+                            "保存中… {}%",
+                            "Saving… {}%",
+                            (bytes.saturating_mul(100) / total).min(100)
+                        )
                     } else {
-                        format!("保存中… {} KiB", bytes / 1024)
+                        crate::ui_format!("保存中… {} KiB", "Saving… {} KiB", bytes / 1024)
                     };
                     self.status(&text);
                 }
             }
             Err(TryRecvError::Disconnected) => {
                 let _ = self.transfer.take().unwrap().worker.join();
-                self.status("ダウンロードが終了しました");
+                self.status(crate::ui!(
+                    "ダウンロードが終了しました",
+                    "Download finished"
+                ));
                 self.show_controls();
             }
         }

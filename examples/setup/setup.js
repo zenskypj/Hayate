@@ -252,7 +252,7 @@ async function go(to,flying=false) {
 }
 
 slide.addEventListener('click',async e=>{
-  const button = e.target.closest('button');
+  const button = (e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('button');
   if (!button) return;
   message();
   if (button.dataset.edit) {

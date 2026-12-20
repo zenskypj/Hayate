@@ -114,14 +114,14 @@ function (sets, initialItem, previous) {
     window.scrollTo(0,entry?0:listY);
   }
   function open(event) {
-    const toggle=event.target.closest('.switch');
+    const toggle=(event.target.nodeType === 1 ? event.target : event.target.parentElement)?.closest('.switch');
     if (toggle) {
       const select=toggle.previousElementSibling;
       select.value=select.value==='1'?'0':'1';
       select.dispatchEvent(new Event('change',{bubbles:true}));
       return;
     }
-    const link=event.target.closest('a');
+    const link=(event.target.nodeType === 1 ? event.target : event.target.parentElement)?.closest('a');
     if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const hash=link.getAttribute('href');
     if (!hash.startsWith('#')) return;

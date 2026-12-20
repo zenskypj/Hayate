@@ -35,7 +35,7 @@ const fontList = '';
     if (rect.width) adjust(dragging,min+(max-min)*(e.clientX-rect.left)/rect.width);
   }
   document.addEventListener('pointerdown',e=>{
-    dragging=e.target.closest('.rail');
+    dragging=(e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('.rail');
     move(e);
   });
   document.addEventListener('pointermove',move);
@@ -45,7 +45,7 @@ const fontList = '';
   });
   window.addEventListener('blur',()=>{dragging=null});
   document.addEventListener('keydown',e=>{
-    const rail=e.target.closest('.rail');
+    const rail=(e.target.nodeType === 1 ? e.target : e.target.parentElement)?.closest('.rail');
     if (!rail) return;
     const [min,max]=widths[rail.id];
     const value=host.settings[rail.id];

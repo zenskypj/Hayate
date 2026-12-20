@@ -29,7 +29,7 @@ pub(super) fn display_requirements(window: *mut Widget) -> Result<(), String> {
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = window;
-        Err("この OS は未対応です。".into())
+        Err(crate::ui!("この OS は未対応です。", "Unsupported operating system.").into())
     }
 }
 #[cfg(target_os = "linux")]
@@ -132,7 +132,11 @@ impl Book {
 
     fn set(&mut self, origin: &str, kind: Kind, decision: Decision) -> Result<(), String> {
         match self {
-            Self::Unavailable => Err("権限設定を開けません。".into()),
+            Self::Unavailable => Err(crate::ui!(
+                "権限設定を開けません。",
+                "Could not open permission settings."
+            )
+            .into()),
             Self::Memory(store) => {
                 if decision == Decision::Ask {
                     store.remove(&(origin.to_owned(), kind));
@@ -224,13 +228,13 @@ pub(super) struct Widgets {
 
 fn label(kind: Kind) -> &'static std::ffi::CStr {
     match kind {
-        Kind::Notifications => c"通知",
-        Kind::Location => c"位置情報",
-        Kind::Display => c"画面共有",
-        Kind::Camera => c"カメラ",
-        Kind::Microphone => c"マイク",
-        Kind::ClipboardRead => c"クリップボードの読み取り",
-        Kind::ClipboardWrite => c"クリップボードへの書き込み",
+        Kind::Notifications => crate::ui!(c"通知", c"Notifications"),
+        Kind::Location => crate::ui!(c"位置情報", c"Location"),
+        Kind::Display => crate::ui!(c"画面共有", c"Screen sharing"),
+        Kind::Camera => crate::ui!(c"カメラ", c"Camera"),
+        Kind::Microphone => crate::ui!(c"マイク", c"Microphone"),
+        Kind::ClipboardRead => crate::ui!(c"クリップボードの読み取り", c"Read clipboard"),
+        Kind::ClipboardWrite => crate::ui!(c"クリップボードへの書き込み", c"Write to clipboard"),
     }
 }
 
@@ -243,7 +247,7 @@ impl Widgets {
         display_button: *mut Widget,
     ) -> Self {
         unsafe {
-            let title = gtk_label_new(c"サイトの権限".as_ptr());
+            let title = gtk_label_new(crate::ui!(c"サイトの権限", c"Site permissions").as_ptr());
             gtk_widget_set_name(title, c"hayate-permissions-title".as_ptr());
             gtk_label_set_xalign(title, 0.0);
             gtk_box_pack_start(container, title, 0, 0, 4);
@@ -256,11 +260,15 @@ impl Widgets {
                     let combo = gtk_combo_box_text_new();
                     gtk_widget_set_tooltip_text(combo, label(kind).as_ptr());
                     atk_object_set_name(gtk_widget_get_accessible(combo), label(kind).as_ptr());
-                    for option in [c"確認する", c"許可", c"ブロック", c"このページだけ許可"]
-                    {
+                    for option in [
+                        crate::ui!(c"確認する", c"Ask"),
+                        crate::ui!(c"許可", c"Allow"),
+                        crate::ui!(c"ブロック", c"Block"),
+                        crate::ui!(c"このページだけ許可", c"Allow on this page only"),
+                    ] {
                         gtk_combo_box_text_append_text(combo, option.as_ptr());
                     }
-                    let unavailable = gtk_label_new(c"未対応".as_ptr());
+                    let unavailable = gtk_label_new(crate::ui!(c"未対応", c"Unsupported").as_ptr());
                     style_class(unavailable, c"hayate-permission-unavailable");
                     gtk_box_pack_start(row, name, 1, 1, 0);
                     gtk_box_pack_start(row, combo, 0, 0, 0);
@@ -693,7 +701,7 @@ impl State {
                 let title = title.chars().take(160).collect::<String>();
                 let body = body.chars().take(400).collect::<String>();
                 // The browser owns the origin label and displays page strings as plain text.
-                let site = format!("{} · 通知", target.origin);
+                let site = crate::ui_format!("{} · 通知", "{} · Notification", target.origin);
                 let message = if body.is_empty() {
                     title
                 } else {
@@ -764,7 +772,10 @@ impl State {
     fn show_permission_prompt(&mut self, target: Target, request: Request) {
         unsafe {
             gtk_popover_popdown(self.site_popover);
-            let shell = super::modal::Dialog::new(self.window, c"サイトの権限");
+            let shell = super::modal::Dialog::new(
+                self.window,
+                crate::ui!(c"サイトの権限", c"Site permissions"),
+            );
             let dialog = shell.widget;
             gtk_window_set_default_size(
                 dialog,
@@ -790,21 +801,27 @@ impl State {
                     .kinds()
                     .map(|kind| label(kind).to_string_lossy())
                     .collect::<Vec<_>>()
-                    .join("と"),
+                    .join(crate::ui!("と", " and ")),
                 _ => label(request.operation.kind())
                     .to_string_lossy()
                     .into_owned(),
             };
-            let question = format!("このサイトに「{requested}」を許可しますか？");
+            let question = crate::ui_format!(
+                "このサイトに「{requested}」を許可しますか？",
+                "Allow this site to use {requested}?"
+            );
             let question = gtk_label_new(ctext(&question).as_ptr());
             gtk_label_set_xalign(question, 0.0);
             gtk_label_set_line_wrap(question, 1);
             gtk_box_pack_start(content, origin, 0, 0, 4);
             gtk_box_pack_start(content, question, 0, 0, 5);
-            shell.button(c"閉じる", -6);
-            shell.button(c"ブロック", -2);
-            shell.button(c"このページだけ許可", RESPONSE_ALLOW_ONCE);
-            shell.button(c"常に許可", -3);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
+            shell.button(crate::ui!(c"ブロック", c"Block"), -2);
+            shell.button(
+                crate::ui!(c"このページだけ許可", c"Allow on this page only"),
+                RESPONSE_ALLOW_ONCE,
+            );
+            shell.button(crate::ui!(c"常に許可", c"Always allow"), -3);
             shell.default(-6);
             shell.on_response(respond, self.callbacks);
             self.site_permissions.prompt = Some(Prompt {
@@ -1253,9 +1270,9 @@ impl State {
             capture.live().any(|kind| kind == Kind::Camera),
             capture.live().any(|kind| kind == Kind::Microphone),
         ) {
-            (true, true) => c"カメラ・マイクを停止",
-            (true, false) => c"カメラを停止",
-            (false, true) => c"マイクを停止",
+            (true, true) => crate::ui!(c"カメラ・マイクを停止", c"Stop camera and microphone"),
+            (true, false) => crate::ui!(c"カメラを停止", c"Stop camera"),
+            (false, true) => crate::ui!(c"マイクを停止", c"Stop microphone"),
             (false, false) => {
                 self.site_permissions.hide_capture_indicator();
                 return;

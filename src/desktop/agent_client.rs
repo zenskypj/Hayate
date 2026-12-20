@@ -79,7 +79,7 @@ impl Provider {
             Self::Xai => "xAI",
             Self::Together => "Together AI",
             Self::Fireworks => "Fireworks AI",
-            Self::Compatible => "OpenAI 互換（任意）",
+            Self::Compatible => crate::ui!("OpenAI 互換（任意）", "OpenAI-compatible (custom)"),
         }
     }
 
@@ -141,7 +141,9 @@ impl Connection {
             && (self.options.executable.chars().any(char::is_control)
                 || self.options.executable.len() > 1024)
         {
-            return Err("実行ファイルのパスが無効です。".into());
+            return Err(
+                crate::ui!("実行ファイルのパスが無効です。", "Invalid executable path.").into(),
+            );
         }
         if self.provider.executable().is_some() && self.options.base.is_empty() {
             return Ok(());
@@ -155,7 +157,12 @@ impl Connection {
         } else {
             &self.options.base
         };
-        let url = Url::parse(base).map_err(|_| "API ベース URL を入力してください。")?;
+        let url = Url::parse(base).map_err(|_| {
+            crate::ui!(
+                "API ベース URL を入力してください。",
+                "Enter the API base URL."
+            )
+        })?;
         let loopback = match url.host() {
             Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -169,12 +176,18 @@ impl Connection {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(
-                "API ベース URL には HTTP または HTTPS の接続先を指定してください。".into(),
-            );
+            return Err(crate::ui!(
+                "API ベース URL には HTTP または HTTPS の接続先を指定してください。",
+                "Use an HTTP or HTTPS endpoint for the API base URL."
+            )
+            .into());
         }
         if url.scheme() == "http" && !loopback && !self.options.key.is_empty() {
-            return Err("API キーを送信する接続先には HTTPS が必要です。".into());
+            return Err(crate::ui!(
+                "API キーを送信する接続先には HTTPS が必要です。",
+                "Sending an API key requires HTTPS."
+            )
+            .into());
         }
         Ok(url)
     }
@@ -185,7 +198,7 @@ impl Connection {
             base.set_path("/v1");
         }
         base.path_segments_mut()
-            .map_err(|_| "API ベース URL が無効です。")?
+            .map_err(|_| crate::ui!("API ベース URL が無効です。", "Invalid API base URL."))?
             .pop_if_empty()
             .extend(resource.split('/'));
         Ok(base)
@@ -197,7 +210,10 @@ impl Connection {
         } else if self.provider == Provider::ChatGpt {
             self.session
                 .as_ref()
-                .ok_or("先に ChatGPT にサインインしてください。")?
+                .ok_or(crate::ui!(
+                    "先に ChatGPT にサインインしてください。",
+                    "Sign in to ChatGPT first."
+                ))?
                 .models()?
         } else {
             self.model_entries()?
@@ -242,7 +258,9 @@ impl Connection {
             .get(key)
             .and_then(Value::as_array)
             .cloned()
-            .ok_or_else(|| "モデル一覧の形式が無効です。".into())
+            .ok_or_else(|| {
+                crate::ui!("モデル一覧の形式が無効です。", "Invalid model list format.").into()
+            })
     }
 
     fn get_url(&self, agent: &ureq::Agent, url: Url) -> Result<Value, String> {
@@ -303,7 +321,12 @@ impl Connection {
         body["stream"] = json!(true);
         let mut response = self
             .send_post(&stream.http, self.endpoint(path)?, &body)
-            .map_err(|_| format!("{name} に接続できませんでした。"))?;
+            .map_err(|_| {
+                crate::ui_format!(
+                    "{name} に接続できませんでした。",
+                    "Could not connect to {name}."
+                )
+            })?;
         // Retry only an explicit rejection of the stream parameter, never a
         // network failure or a partially delivered answer.
         if matches!(response.status().as_u16(), 400 | 422) {
@@ -330,12 +353,18 @@ impl Connection {
                 body.as_object_mut().unwrap().remove("stream");
                 response = self
                     .send_post(&stream.http, self.endpoint(path)?, &body)
-                    .map_err(|_| format!("{name} に接続できませんでした。"))?;
+                    .map_err(|_| {
+                        crate::ui_format!(
+                            "{name} に接続できませんでした。",
+                            "Could not connect to {name}."
+                        )
+                    })?;
             }
         }
         if !response.status().is_success() {
-            return Err(format!(
+            return Err(crate::ui_format!(
                 "{name} が HTTP {} を返しました。",
+                "{name} returned HTTP {}.",
                 response.status().as_u16()
             ));
         }
@@ -439,7 +468,10 @@ impl Connection {
         } else if self.provider == Provider::ChatGpt {
             self.session
                 .as_ref()
-                .ok_or("先に ChatGPT にサインインしてください。")?
+                .ok_or(crate::ui!(
+                    "先に ChatGPT にサインインしてください。",
+                    "Sign in to ChatGPT first."
+                ))?
                 .chat(model, messages, &tools, stream)?
         } else if self.provider == Provider::OpenAiResponses {
             super::agent_oauth::responses(
@@ -475,7 +507,11 @@ impl Connection {
             .map(|call| {
                 let action = call.function.proposal()?;
                 if !action.permitted(access, vision) {
-                    return Err("この操作に必要な共有・操作設定が有効になっていません。".into());
+                    return Err(crate::ui!(
+                        "この操作に必要な共有・操作設定が有効になっていません。",
+                        "Enable the required sharing and action permissions first."
+                    )
+                    .into());
                 }
                 Ok::<_, String>((call, action))
             })
@@ -488,7 +524,11 @@ impl Connection {
             .take(MAX_ANSWER)
             .collect::<String>();
         if text.is_empty() && call.is_none() {
-            return Err("モデルが表示できる応答を返しませんでした。".into());
+            return Err(crate::ui!(
+                "モデルが表示できる応答を返しませんでした。",
+                "The model returned no displayable response."
+            )
+            .into());
         }
         let reasoning = message
             .reasoning_content
@@ -517,11 +557,16 @@ pub(super) fn decode<T: DeserializeOwned>(
     name: &str,
     response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<T, String> {
-    let mut response =
-        response.map_err(|_| format!("{name} に接続できないか、応答が時間切れになりました。"))?;
+    let mut response = response.map_err(|_| {
+        crate::ui_format!(
+            "{name} に接続できないか、応答が時間切れになりました。",
+            "Could not connect to {name} or the response timed out."
+        )
+    })?;
     if !response.status().is_success() {
-        return Err(format!(
+        return Err(crate::ui_format!(
             "{name} が HTTP {} を返しました。",
+            "{name} returned HTTP {}.",
             response.status().as_u16()
         ));
     }
@@ -530,8 +575,18 @@ pub(super) fn decode<T: DeserializeOwned>(
         .with_config()
         .limit(4 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|_| format!("{name} の応答を読み込めませんでした。"))?;
-    serde_json::from_slice(&bytes).map_err(|_| format!("{name} の応答形式を読み取れませんでした。"))
+        .map_err(|_| {
+            crate::ui_format!(
+                "{name} の応答を読み込めませんでした。",
+                "Could not read the response from {name}."
+            )
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        crate::ui_format!(
+            "{name} の応答形式を読み取れませんでした。",
+            "Could not parse the response from {name}."
+        )
+    })
 }
 
 fn array_has(value: &Value, kind: &str) -> bool {
@@ -604,9 +659,10 @@ fn anthropic_request(model: &str, messages: &[Value], tools: &[Value]) -> Value 
 }
 
 fn anthropic_message(response: Value) -> Result<ModelMessage, String> {
-    let blocks = response["content"]
-        .as_array()
-        .ok_or("Claude の応答形式が無効です。")?;
+    let blocks = response["content"].as_array().ok_or(crate::ui!(
+        "Claude の応答形式が無効です。",
+        "Invalid Claude response format."
+    ))?;
     let mut text = Vec::new();
     let mut calls = Vec::new();
     for block in blocks {
@@ -696,11 +752,14 @@ impl ToolCall {
             id: id
                 .as_str()
                 .filter(|id| !id.is_empty())
-                .ok_or("操作の ID がありません。")?
+                .ok_or(crate::ui!("操作の ID がありません。", "Missing action ID."))?
                 .into(),
             kind: function_type(),
             function: Function {
-                name: name.as_str().ok_or("操作名がありません。")?.into(),
+                name: name
+                    .as_str()
+                    .ok_or(crate::ui!("操作名がありません。", "Missing action name."))?
+                    .into(),
                 arguments,
             },
         })
@@ -722,7 +781,11 @@ impl ModelMessage {
         match self.tool_calls.as_deref().unwrap_or_default() {
             [] => Ok(None),
             [call] if call.kind == "function" && call.id.len() <= 256 => Ok(Some(call.clone())),
-            _ => Err("モデルは１回の応答につき１件の操作を返す必要があります。".into()),
+            _ => Err(crate::ui!(
+                "モデルは１回の応答につき１件の操作を返す必要があります。",
+                "The model must return one action per response."
+            )
+            .into()),
         }
     }
 }
@@ -826,7 +889,11 @@ impl Function {
         {
             return Ok(Action::Browser(tool));
         }
-        Err("モデルが無効なタブ操作を提案しました。".into())
+        Err(crate::ui!(
+            "モデルが無効なタブ操作を提案しました。",
+            "The model proposed an invalid tab action."
+        )
+        .into())
     }
 }
 

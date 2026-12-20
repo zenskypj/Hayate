@@ -88,11 +88,23 @@ pub(super) fn licenses_html(settings: &Settings) -> String {
     let style = format!(
         "<style>html {{ font-family:{ui_font}; background:{background}; color:{text} }} a {{ color:{accent} }}</style>"
     );
-    include_str!(concat!(env!("OUT_DIR"), "/open-source-licenses.html"))
+    let mut document =
+        include_str!(concat!(env!("OUT_DIR"), "/open-source-licenses.html")).to_owned();
+    if crate::ui::english() {
+        document = document.replace(r#"lang="ja""#,r#"lang="en""#)
+            .replace("オープンソースライセンス", "Open source licenses")
+            .replace("同梱素材", "Bundled assets")
+            .replace("Rust 依存ライブラリ", "Rust dependencies")
+            .replace("<p>Linux x86-64 と Windows x64 向けの Cargo.lock から生成しています。配布物に同梱される GTK などのネイティブライブラリのライセンスは配布物内の licenses ディレクトリにあります。</p>", "<p>Generated from Cargo.lock for Linux x86-64 and Windows x64. Licenses for native libraries such as GTK are in the licenses directory of the distribution.</p>");
+    }
+    document
         .replace("</head>", &format!("{style}</head>"))
         .replacen(
             "<main>",
-            "<main><p><a href=\"hayate:settings\">設定に戻る</a></p>",
+            crate::ui!(
+                "<main><p><a href=\"hayate:settings\">設定に戻る</a></p>",
+                "<main><p><a href=\"hayate:settings\">Back to settings</a></p>"
+            ),
             1,
         )
 }
@@ -105,9 +117,17 @@ pub(super) fn extensions_page(
     let mut notice = "";
     let mut rows = String::new();
     let registry = profile
-        .ok_or("プロファイルを開けません。")
+        .ok_or(crate::ui!(
+            "プロファイルを開けません。",
+            "Could not open the profile."
+        ))
         .and_then(|profile| {
-            Registry::open(profile).map_err(|_| "拡張機能の一覧を読み込めませんでした。")
+            Registry::open(profile).map_err(|_| {
+                crate::ui!(
+                    "拡張機能の一覧を読み込めませんでした。",
+                    "Could not load extensions."
+                )
+            })
         });
     match registry {
         Ok(mut registry) => {
@@ -131,12 +151,23 @@ pub(super) fn extensions_page(
                                 _ => registry.set_enabled(&store, &id, action == "enable"),
                             };
                             notice = match result {
-                                Ok(true) if action == "remove" => "拡張機能を削除しました。",
-                                Ok(true) => {
-                                    "有効状態を変更しました。表示中のサイトには再読み込み後に反映されます。"
+                                Ok(true) if action == "remove" => {
+                                    crate::ui!("拡張機能を削除しました。", "Extension removed.")
                                 }
-                                Ok(false) => "拡張機能が見つかりませんでした。",
-                                Err(_) => "拡張機能の変更に失敗しました。",
+                                Ok(true) => {
+                                    crate::ui!(
+                                        "有効状態を変更しました。表示中のサイトには再読み込み後に反映されます。",
+                                        "Extension status changed. Reload open sites to apply it."
+                                    )
+                                }
+                                Ok(false) => crate::ui!(
+                                    "拡張機能が見つかりませんでした。",
+                                    "Extension not found."
+                                ),
+                                Err(_) => crate::ui!(
+                                    "拡張機能の変更に失敗しました。",
+                                    "Could not update the extension."
+                                ),
                             };
                         }
                         _ => {}
@@ -144,9 +175,10 @@ pub(super) fn extensions_page(
                 }
             }
             match registry.entries() {
-                Ok(entries) if entries.is_empty() => {
-                    rows.push_str("<p>インストール済みの拡張機能はありません。</p>")
-                }
+                Ok(entries) if entries.is_empty() => rows.push_str(crate::ui!(
+                    "<p>インストール済みの拡張機能はありません。</p>",
+                    "<p>No extensions installed.</p>"
+                )),
                 Ok(entries) => {
                     for entry in &entries {
                         let confirm = selected
@@ -159,7 +191,12 @@ pub(super) fn extensions_page(
                         extension_row(entry, confirm, permissions, &mut rows);
                     }
                 }
-                Err(_) => notice = "拡張機能の一覧を読み込めませんでした。",
+                Err(_) => {
+                    notice = crate::ui!(
+                        "拡張機能の一覧を読み込めませんでした。",
+                        "Could not load extensions."
+                    )
+                }
             }
         }
         Err(error) => notice = error,
@@ -175,7 +212,7 @@ pub(super) fn extensions_page(
     };
     super::Page::internal(
         url,
-        format!(
+        crate::ui_format!(
             r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>拡張機能</title>
 <style>
 html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
@@ -191,6 +228,21 @@ a {{ color:{accent}; text-decoration:none }}
 .actions a {{ border:1px solid {border}; border-radius:8px; padding:5px 10px }}
 .actions a:hover {{ background:{hover} }}
 </style><main><h1>拡張機能</h1>{notice}{rows}</main></html>"#,
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Extensions</title>
+<style>
+html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
+body {{ margin:0; padding:32px 20px }}
+main {{ max-width:850px; margin:0 auto }}
+h1 {{ margin:0 0 20px; font-size:28px }}
+h2 {{ margin:0; font-size:18px; overflow-wrap:anywhere }}
+section {{ border:1px solid {border}; background:{panel}; border-radius:12px; padding:16px; margin-top:12px }}
+p {{ margin:8px 0; overflow-wrap:anywhere }}
+.meta {{ color:{muted}; font-size:14px }}
+.actions {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:14px }}
+a {{ color:{accent}; text-decoration:none }}
+.actions a {{ border:1px solid {border}; border-radius:8px; padding:5px 10px }}
+.actions a:hover {{ background:{hover} }}
+</style><main><h1>Extensions</h1>{notice}{rows}</main></html>"#,
             background = palette.background,
             text = palette.text,
             border = palette.border,
@@ -221,9 +273,17 @@ fn extension_row(
         _ => "Firefox Add-ons",
     };
     let (status, toggle, toggle_label) = if entry.enabled {
-        ("有効", "disable", "無効にする")
+        (
+            crate::ui!("有効", "On"),
+            "disable",
+            crate::ui!("無効にする", "Disable"),
+        )
     } else {
-        ("無効", "enable", "有効にする")
+        (
+            crate::ui!("無効", "Off"),
+            "enable",
+            crate::ui!("有効にする", "Enable"),
+        )
     };
     let _ = write!(
         output,
@@ -235,44 +295,57 @@ fn extension_row(
     if let Some(permissions) = permissions.as_ref() {
         match permissions {
             Ok(permissions) => {
-                output.push_str("<p>マニフェストで要求された権限</p><ul>");
+                output.push_str(crate::ui!(
+                    "<p>マニフェストで要求された権限</p><ul>",
+                    "<p>Permissions requested in the manifest</p><ul>"
+                ));
                 for line in permissions.lines() {
                     let _ = write!(output, "<li>{}</li>", escape_markup(&line));
                 }
                 output.push_str("</ul>");
             }
-            Err(_) => output.push_str("<p>権限情報を読み込めませんでした。</p>"),
+            Err(_) => output.push_str(crate::ui!(
+                "<p>権限情報を読み込めませんでした。</p>",
+                "<p>Could not load permissions.</p>"
+            )),
         }
     }
     if confirm {
-        let _ = write!(
+        let _ = crate::ui_write!(
             output,
             r#"<p>この拡張機能を削除しますか？</p><div class="actions"><a href="{}">削除する</a><a href="hayate:extensions">キャンセル</a></div>"#,
+            r#"<p>Remove this extension?</p><div class="actions"><a href="{}">Remove</a><a href="hayate:extensions">Cancel</a></div>"#,
             link("remove")
         );
     } else {
-        let _ = write!(
+        let _ = crate::ui_write!(
             output,
             r#"<div class="actions"><a href="{}">{toggle_label}</a><a href="{}">削除…</a>"#,
+            r#"<div class="actions"><a href="{}">{toggle_label}</a><a href="{}">Remove…</a>"#,
             link(toggle),
             link("confirm-remove")
         );
         if permissions.is_none() {
-            let _ = write!(
+            let _ = crate::ui_write!(
                 output,
                 r#"<a href="{}">要求された権限</a>"#,
+                r#"<a href="{}">Requested permissions</a>"#,
                 link("permissions")
             );
         } else {
-            output.push_str(r#"<a href="hayate:extensions">権限を閉じる</a>"#);
+            output.push_str(crate::ui!(
+                r#"<a href="hayate:extensions">権限を閉じる</a>"#,
+                r#"<a href="hayate:extensions">Hide permissions</a>"#
+            ));
         }
         if let Ok(source_url) = Url::parse(&entry.source)
             && source_url.scheme() == "https"
             && source_url.host().is_some()
         {
-            let _ = write!(
+            let _ = crate::ui_write!(
                 output,
                 r#"<a href="{}">ストアで見る</a>"#,
+                r#"<a href="{}">View in store</a>"#,
                 escape_markup(source_url.as_str())
             );
         }
@@ -292,7 +365,7 @@ pub(super) fn apps_html(entries: &str, notice: &str) -> String {
     let settings = Settings::load();
     let ui_font = settings.ui_font.css(false);
     let theme = appearance_palette(&settings);
-    format!(
+    crate::ui_format!(
         r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>サイトアプリ</title>
 <style>
 html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
@@ -302,6 +375,15 @@ section {{ background:{panel}; border:1px solid {border}; border-radius:12px; pa
 p {{ margin:6px 0; overflow-wrap:anywhere }}
 a {{ color:{accent} }}
 </style><main><h1>サイトアプリ</h1>{notice}{entries}</main></html>"#,
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Site apps</title>
+<style>
+html {{ background:{background}; color:{text}; font:16px/1.5 {ui_font} }}
+body {{ margin:0; padding:32px 20px }}
+main {{ max-width:850px; margin:0 auto }}
+section {{ background:{panel}; border:1px solid {border}; border-radius:12px; padding:14px; margin:10px 0 }}
+p {{ margin:6px 0; overflow-wrap:anywhere }}
+a {{ color:{accent} }}
+</style><main><h1>Site apps</h1>{notice}{entries}</main></html>"#,
         background = theme.background,
         text = theme.text,
         panel = theme.panel,

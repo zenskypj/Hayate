@@ -201,7 +201,7 @@ pub(super) fn handoff(page: &Page) -> Option<String> {
     let doc = page.document();
     if words_match(page.script_url().path()) || words_match(&page.title()) {
         return Some(
-            "決済の可能性があるページです。注文内容を確認し、購入する場合はページ上で確定してください。"
+            crate::ui!("決済の可能性があるページです。注文内容を確認し、購入する場合はページ上で確定してください。", "This may be a checkout page. Review the order and confirm any purchase on the page yourself.")
                 .into(),
         );
     }
@@ -215,7 +215,7 @@ pub(super) fn handoff(page: &Page) -> Option<String> {
                     && node.attribute("action").is_some_and(words_match)))
     }) {
         return Some(
-            "認証または決済の入力欄があります。必要な操作をページで行い、完了後に再開してください。"
+            crate::ui!("認証または決済の入力欄があります。必要な操作をページで行い、完了後に再開してください。", "This page has authentication or payment fields. Complete those steps on the page before continuing.")
                 .into(),
         );
     }
@@ -515,11 +515,17 @@ impl Snapshot {
 pub(super) fn click(page: &Page, id: NodeId, label: &str, approved: bool) -> Click {
     let doc = page.document();
     if words_match(label) || forms::is_submitter(doc, id) {
-        return Click::Handoff("フォーム送信または購入の可能性があります。ページ上で内容を確認し、必要ならご自身で確定してください。".into());
+        return Click::Handoff(crate::ui!("フォーム送信または購入の可能性があります。ページ上で内容を確認し、必要ならご自身で確定してください。", "This may submit a form or make a purchase. Review the page and confirm it yourself if appropriate.").into());
     }
     if let Some(link) = page.link_target(id) {
         if !public_url(&link.url) || link.download.is_some() || words_match(link.url.path()) {
-            return Click::Handoff("このリンクの内容をページ上で確認して操作してください。".into());
+            return Click::Handoff(
+                crate::ui!(
+                    "このリンクの内容をページ上で確認して操作してください。",
+                    "Review this link and open it on the page yourself."
+                )
+                .into(),
+            );
         }
         if link.url.origin() == page.script_url().origin()
             && !link.new_context
@@ -529,8 +535,9 @@ pub(super) fn click(page: &Page, id: NodeId, label: &str, approved: bool) -> Cli
         {
             return Click::Navigate(link.url);
         }
-        return Click::Handoff(format!(
+        return Click::Handoff(crate::ui_format!(
             "別サイトまたは別タブへのリンクです。ページで確認して開いてください。\n{label}\n{}",
+            "This link opens another site or tab. Review it and open it yourself.\n{label}\n{}",
             link.url.origin().ascii_serialization()
         ));
     }
@@ -541,15 +548,25 @@ pub(super) fn click(page: &Page, id: NodeId, label: &str, approved: bool) -> Cli
         return if approved {
             Click::Activate(id)
         } else {
-            Click::Review(format!("ページの項目を操作\n{label}"))
+            Click::Review(crate::ui_format!(
+                "ページの項目を操作\n{label}",
+                "Interact with page element\n{label}"
+            ))
         };
     }
     if role(doc, id) == Some("button") {
-        return Click::Handoff(format!(
-            "このボタンの作用を確認できません。内容を確認し、必要ならページで操作してください。\n{label}"
+        return Click::Handoff(crate::ui_format!(
+            "このボタンの作用を確認できません。内容を確認し、必要ならページで操作してください。\n{label}",
+            "The effect of this button is unclear. Review it and use it on the page yourself if needed.\n{label}"
         ));
     }
-    Click::Handoff("対象をページ上で確認して操作してください。".into())
+    Click::Handoff(
+        crate::ui!(
+            "対象をページ上で確認して操作してください。",
+            "Review and interact with the item on the page yourself."
+        )
+        .into(),
+    )
 }
 
 pub(super) fn fillable(doc: &Document, id: NodeId) -> bool {

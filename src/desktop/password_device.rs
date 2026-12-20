@@ -17,10 +17,18 @@ mod platform {
         false
     }
     pub(super) fn register(_: *mut Widget, _: &str) -> Result<Vec<u8>> {
-        Err("端末認証を利用できません。".into())
+        Err(crate::ui!(
+            "端末認証を利用できません。",
+            "Device authentication unavailable."
+        )
+        .into())
     }
     pub(super) fn secret(_: *mut Widget, _: &[u8], _: &[u8; 32], _: &str) -> Result<Secret> {
-        Err("端末認証を利用できません。".into())
+        Err(crate::ui!(
+            "端末認証を利用できません。",
+            "Device authentication unavailable."
+        )
+        .into())
     }
 }
 
@@ -35,11 +43,20 @@ pub(super) const PLATFORM: &str = if cfg!(windows) {
 } else {
     "linux-fido2-hmac-v1"
 };
-pub(super) const LABEL: &str = if cfg!(windows) {
-    "Windows Hello"
-} else {
-    "FIDO2 セキュリティキー"
-};
+pub(super) fn label() -> &'static str {
+    crate::ui!(
+        if cfg!(windows) {
+            "Windows Hello"
+        } else {
+            "FIDO2 セキュリティキー"
+        },
+        if cfg!(windows) {
+            "Windows Hello"
+        } else {
+            "FIDO2 security key"
+        }
+    )
+}
 pub(super) const NEEDS_PIN: bool = cfg!(target_os = "linux");
 type Secret = Zeroizing<[u8; 32]>;
 

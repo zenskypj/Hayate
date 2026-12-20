@@ -33,7 +33,7 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
         for group in groups(&settings, view.draft_search_url.as_deref(), &[]) {
             if matches!(
                 group.id,
-                "modules" | "data" | "module_extensions" | "reset" | "setup"
+                "interface" | "modules" | "data" | "module_extensions" | "reset" | "setup"
             ) {
                 continue;
             }
@@ -52,23 +52,55 @@ pub(super) fn html(view: &SettingsView, saved: &Settings) -> String {
         }
         fields.push_str(r#"<input type="hidden" name="setup_character"><input type="hidden" name="assistant_width">"#);
     }
-    format!(
-        include_str!("setup/page.html"),
-        style = CSS,
-        layout = include_str!("setup/layout.css"),
-        fields = fields,
-        config = config,
-        bridge = include_str!("setup/bridge.js"),
-        prefs = PREFERENCES,
-        wizard = WIZARD,
-        bird = BIRD,
-        water = WATER,
-        title = if view.setup_finished {
-            "セットアップ完了"
-        } else {
-            "Hayate へようこそ"
-        },
-        status = escape_markup(view.feedback.unwrap_or("")),
+    use crate::browser::settings::UiLanguage;
+    let mut languages =
+        String::from(r#"<div class="languages" role="group" aria-label="Language / 日本語">"#);
+    for (option, key, label) in [
+        (
+            UiLanguage::System,
+            "system",
+            crate::ui!("端末に従う", "Use device language"),
+        ),
+        (UiLanguage::Ja, "ja", "日本語"),
+        (UiLanguage::En, "en", "English"),
+    ] {
+        let current = settings.ui_language == option;
+        languages.push_str(&format!(r#"<a aria-current="{current}" href="hayate:settings?setup=1&amp;ui_language={key}">{label}</a>"#));
+    }
+    languages.push_str("</div>");
+    macro_rules! render {
+        ($template:expr) => {
+            format!(
+                $template,
+                lang = crate::ui!("ja", "en"),
+                languages = languages,
+                style = CSS,
+                layout = include_str!("setup/layout.css"),
+                fields = fields,
+                config = config,
+                bridge = crate::ui!(
+                    include_str!("setup/bridge.js"),
+                    include_str!(concat!(env!("OUT_DIR"), "/bridge.js"))
+                ),
+                prefs = crate::ui!(
+                    PREFERENCES,
+                    include_str!(concat!(env!("OUT_DIR"), "/preferences.js"))
+                ),
+                wizard = crate::ui!(WIZARD, include_str!(concat!(env!("OUT_DIR"), "/setup.js"))),
+                bird = BIRD,
+                water = crate::ui!(WATER, include_str!(concat!(env!("OUT_DIR"), "/water.js"))),
+                title = if view.setup_finished {
+                    crate::ui!("セットアップ完了", "Setup complete")
+                } else {
+                    crate::ui!("Hayate へようこそ", "Welcome to Hayate")
+                },
+                status = escape_markup(view.feedback.unwrap_or("")),
+            )
+        };
+    }
+    crate::ui!(
+        render!(include_str!("setup/page.html")),
+        render!(include_str!(concat!(env!("OUT_DIR"), "/page.html")))
     )
 }
 

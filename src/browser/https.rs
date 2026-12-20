@@ -98,12 +98,17 @@ impl Policy {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((token.clone(), target.clone()));
-        let markup = format!(
+        let markup = crate::ui_format!(
             r#"<!doctype html><html lang="ja"><meta charset="utf-8"><title>安全な接続を確認できません</title>
             <style>body{{font:18px sans-serif;max-width:750px;margin:60px auto;padding:24px}}a{{display:inline-block;padding:16px}}</style>
             <h1>安全な接続を確認できません</h1><p>{}</p><p>HTTPS のみモードで接続できませんでした。HTTP では入力した情報を第三者が読み取る可能性があります。</p>
             <p>{}</p><a href="hayate:home">戻る</a><a href="hayate:https-continue?token={token}">このサイトに HTTP で続行する</a>
             <p>この許可は現在のタブのセッションだけで有効です。フォームの POST 内容は再送信しません。</p></html>"#,
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Unable to verify a secure connection</title>
+            <style>body{{font:18px sans-serif;max-width:750px;margin:60px auto;padding:24px}}a{{display:inline-block;padding:16px}}</style>
+            <h1>Unable to verify a secure connection</h1><p>{}</p><p>HTTPS-only mode could not connect. Others may be able to read information you enter over HTTP.</p>
+            <p>{}</p><a href="hayate:home">Back</a><a href="hayate:https-continue?token={token}">Continue to this site over HTTP</a>
+            <p>Applies only to this tab for this session. Form data sent by POST will not be resubmitted.</p></html>"#,
             escape(target.as_str()),
             escape(detail)
         );
@@ -117,8 +122,9 @@ impl Policy {
 pub(super) fn tls_error(target: &Url, detail: &str) -> Page {
     Page::internal(
         Url::parse("hayate:tls-error").unwrap(),
-        format!(
+        crate::ui_format!(
             "<!doctype html><html lang=ja><meta charset=utf-8><title>TLS 接続エラー</title><h1>安全な接続を確立できません</h1><p>{}</p><p>{}</p><p>証明書の検証を省略して接続することはできません。</p><a href=\"hayate:home\">新しいタブへ</a></html>",
+            "<!doctype html><html lang=en><meta charset=utf-8><title>TLS connection error</title><h1>Unable to establish a secure connection</h1><p>{}</p><p>{}</p><p>You cannot bypass certificate verification.</p><a href=\"hayate:home\">Go to a new tab</a></html>",
             escape(target.as_str()),
             escape(detail)
         ),

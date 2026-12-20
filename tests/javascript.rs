@@ -5136,7 +5136,7 @@ fn webstore_shim_rejects_unknown_sites() {
             r#"
         let message = "";
         chrome.webstore.install("https://example.com/addon", null, (error) => { message = String(error); });
-        if (!message.includes("インストールできません")) throw "failure callback";
+        if (!message.includes("インストールできません") && !message.includes("cannot install extensions")) throw "failure callback";
         true;
     "#,
         )

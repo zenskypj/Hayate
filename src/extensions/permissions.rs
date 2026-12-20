@@ -73,11 +73,18 @@ impl Permissions {
             .map(|value| describe(value))
             .collect::<Vec<_>>();
         if lines.is_empty() {
-            lines.push("追加の権限は要求しません。".into());
+            lines.push(
+                crate::ui!(
+                    "追加の権限は要求しません。",
+                    "No additional permissions requested."
+                )
+                .into(),
+            );
         }
         for value in &self.optional {
-            lines.push(format!(
+            lines.push(crate::ui_format!(
                 "任意の権限（今回は許可しません）: {}",
+                "Optional permissions (not granted now): {}",
                 describe(value)
             ));
         }
@@ -93,19 +100,36 @@ fn add(target: &mut BTreeSet<String>, values: &Value) {
 
 fn describe(value: &str) -> String {
     match value {
-        "<all_urls>" | "*://*/*" => "すべてのサイトのデータの読み取りと変更".into(),
-        "storage" => "拡張機能のローカルストレージの利用".into(),
-        "declarativeNetRequest" | "declarativeNetRequestWithHostAccess" => {
-            "ネットワーク要求のブロックと変更（対応するルールのみ）".into()
-        }
-        "webRequest" | "webRequestBlocking" => {
-            "ネットワーク要求の検査とブロック（対応するイベントのみ）".into()
-        }
+        "<all_urls>" | "*://*/*" => crate::ui!(
+            "すべてのサイトのデータの読み取りと変更",
+            "Read and change data on all sites"
+        )
+        .into(),
+        "storage" => crate::ui!(
+            "拡張機能のローカルストレージの利用",
+            "Use local extension storage"
+        )
+        .into(),
+        "declarativeNetRequest" | "declarativeNetRequestWithHostAccess" => crate::ui!(
+            "ネットワーク要求のブロックと変更（対応するルールのみ）",
+            "Block and modify network requests (supported rules only)"
+        )
+        .into(),
+        "webRequest" | "webRequestBlocking" => crate::ui!(
+            "ネットワーク要求の検査とブロック（対応するイベントのみ）",
+            "Inspect and block network requests (supported events only)"
+        )
+        .into(),
         _ if value.contains("://") => {
-            format!("サイトのデータへのアクセス: {}", display_label(value))
+            crate::ui_format!(
+                "サイトのデータへのアクセス: {}",
+                "Access site data: {}",
+                display_label(value)
+            )
         }
-        _ => format!(
+        _ => crate::ui_format!(
             "要求された API: {}（未対応の操作は利用できません）",
+            "Requested API: {} (unsupported operations are unavailable)",
             display_label(value)
         ),
     }
@@ -135,7 +159,7 @@ impl InstallRequest {
             self.permissions.lines().join("\n")
         );
         if self.increased {
-            text.push_str("\n\n以前のバージョンより権限が増えています。更新後は無効になり、拡張機能の管理から有効にできます。");
+            text.push_str(crate::ui!("\n\n以前のバージョンより権限が増えています。更新後は無効になり、拡張機能の管理から有効にできます。", "\n\nThis update requests more permissions. The extension will be disabled until you enable it in Manage extensions."));
         }
         text
     }

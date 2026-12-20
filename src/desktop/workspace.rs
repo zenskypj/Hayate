@@ -53,7 +53,10 @@ impl State {
             tab_bar::move_to(right.surface, right.tab_ui().slot, 1, 0);
             gtk_widget_destroy(split.paned);
             gtk_notebook_set_current_page(self.notebook, selected as i32);
-            Icon::Split.set_button(self.tab_bar.split_button(), c"分割表示するタブを選択");
+            Icon::Split.set_button(
+                self.tab_bar.split_button(),
+                crate::ui!(c"分割表示するタブを選択", c"Choose a tab for split view"),
+            );
         }
     }
 
@@ -67,11 +70,14 @@ impl State {
             return;
         }
         let Some(index) = self.current() else { return };
-        let mut popup = Popup::new(self.tab_bar.split_button(), "右側に表示するタブ");
+        let mut popup = Popup::new(
+            self.tab_bar.split_button(),
+            crate::ui!("右側に表示するタブ", "Choose a tab for the right side"),
+        );
         for (i, tab) in self.tabs.iter().enumerate() {
             if i != index && self.same_workspace(index, i) {
                 let title = if tab.title.is_empty() {
-                    "新しいタブ"
+                    crate::ui!("新しいタブ", "New tab")
                 } else {
                     &tab.title
                 };
@@ -117,7 +123,10 @@ impl State {
                 gtk_paned_set_position(paned, width / 2);
             }
             gtk_widget_set_visible(paned, 1);
-            Icon::SplitActive.set_button(self.tab_bar.split_button(), c"分割表示を解除");
+            Icon::SplitActive.set_button(
+                self.tab_bar.split_button(),
+                crate::ui!(c"分割表示を解除", c"Exit split view"),
+            );
             paned
         };
         self.split = Some(Split {
@@ -140,7 +149,10 @@ impl State {
         if !self.modules.tabs || !self.modules.workspaces {
             return;
         }
-        let mut popup = Popup::new(self.tab_bar.workspace_button(), "ワークスペース");
+        let mut popup = Popup::new(
+            self.tab_bar.workspace_button(),
+            crate::ui!("ワークスペース", "Workspaces"),
+        );
         let current = &self.tabs[index].organization.group;
         let mut groups = vec![None];
         for tab in &self.tabs {
@@ -157,12 +169,15 @@ impl State {
                 .count();
             let active = current.as_deref() == group;
             let name = match group {
-                None => "標準",
-                Some("標準") => "標準（グループ）",
+                None => crate::ui!("標準", "Default"),
+                Some(name) if name == crate::ui!("標準", "Default") => {
+                    crate::ui!("標準（グループ）", "Default (group)")
+                }
                 Some(name) => name,
             };
-            let label = format!(
+            let label = crate::ui_format!(
                 "{}{}  ·  {} タブ",
+                "{}{} · Tabs: {}",
                 if active { "✓  " } else { "" },
                 name,
                 count
@@ -232,11 +247,14 @@ impl State {
             .organization
             .group
             .as_deref()
-            .unwrap_or("標準");
+            .unwrap_or(crate::ui!("標準", "Default"));
         let active = self.modules.tabs && self.modules.workspaces;
         unsafe {
             if active {
-                let title = ctext(&format!("ワークスペースを切り替え（現在は「{group}」）"));
+                let title = ctext(&crate::ui_format!(
+                    "ワークスペースを切り替え（現在は「{group}」）",
+                    "Switch workspace (current: {group})"
+                ));
                 gtk_widget_set_tooltip_text(self.tab_bar.workspace_button(), title.as_ptr());
                 atk_object_set_name(
                     gtk_widget_get_accessible(self.tab_bar.workspace_button()),
@@ -330,15 +348,24 @@ impl Popup {
         unsafe {
             let entry = gtk_entry_new();
             gtk_entry_set_max_length(entry, 40);
-            entry_hint(entry, c"新しい名前（40文字まで）");
+            entry_hint(
+                entry,
+                crate::ui!(
+                    c"新しい名前（40文字まで）",
+                    c"New name (up to 40 characters)"
+                ),
+            );
             gtk_box_pack_start(self.body, entry, 0, 0, 0);
             connect(entry, c"activate", choose as *const c_void, data);
             self.actions.push((entry, Choice::Create));
             let buttons = gtk_box_new(BOX_HORIZONTAL, 4);
             gtk_box_pack_start(self.body, buttons, 0, 0, 0);
             for (text, choice) in [
-                ("新規作成", Choice::Create),
-                ("現在の名前を変更", Choice::Rename),
+                (crate::ui!("新規作成", "Create"), Choice::Create),
+                (
+                    crate::ui!("現在の名前を変更", "Rename current"),
+                    Choice::Rename,
+                ),
             ] {
                 if !named && matches!(choice, Choice::Rename) {
                     continue;
@@ -417,11 +444,17 @@ fn workspace_name<'a>(
 ) -> Result<String, &'static CStr> {
     let name = Organization::new(false, input)
         .group
-        .ok_or(c"名前を入力してください")?;
-    if name == "標準" {
-        Err(c"「標準」は予約済みです")
+        .ok_or(crate::ui!(c"名前を入力してください", c"Enter a name"))?;
+    if name == crate::ui!("標準", "Default") {
+        Err(crate::ui!(
+            c"「標準」は予約済みです",
+            c"“Default” is reserved"
+        ))
     } else if existing.any(|group| group == name) {
-        Err(c"同じ名前が既にあります")
+        Err(crate::ui!(
+            c"同じ名前が既にあります",
+            c"Name already in use"
+        ))
     } else {
         Ok(name)
     }

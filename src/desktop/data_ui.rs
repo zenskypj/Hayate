@@ -51,9 +51,17 @@ impl Dialog {
         }
         self.running = false;
         let text = if self.errors.is_empty() {
-            "選択した閲覧データを消去しました。".into()
+            crate::ui!(
+                "選択した閲覧データを消去しました。",
+                "Selected browsing data cleared."
+            )
+            .into()
         } else {
-            format!("一部を消去できませんでした: {}", self.errors.join(" / "))
+            crate::ui_format!(
+                "一部を消去できませんでした: {}",
+                "Some data could not be cleared: {}",
+                self.errors.join(" / ")
+            )
         };
         unsafe {
             gtk_label_set_text(self.notice, ctext(&text).as_ptr());
@@ -76,9 +84,9 @@ impl State {
         }
         unsafe {
             let title = if site.is_some() {
-                c"サイトデータを消去"
+                crate::ui!(c"サイトデータを消去", c"Clear site data")
             } else {
-                c"閲覧データを消去"
+                crate::ui!(c"閲覧データを消去", c"Clear browsing data")
             };
             let shell = super::modal::Dialog::new(self.window, title);
             let widget = shell.widget;
@@ -87,18 +95,18 @@ impl State {
                 crate::desktop::dpi::px(440),
                 crate::desktop::dpi::px(-1),
             );
-            shell.button(c"閉じる", -6);
-            let clear = shell.destructive(c"消去", -5);
+            shell.button(crate::ui!(c"閉じる", c"Close"), -6);
+            let clear = shell.destructive(crate::ui!(c"消去", c"Clear"), -5);
             shell.default(-6);
             let content = shell.content;
             gtk_widget_set_margin_start(content, 12);
             gtk_widget_set_margin_end(content, 12);
-            let scope = site.as_ref().map(|url| format!(
-                "{} のデータを選択してください。Cookie の消去は関連するサブドメインにも適用され、ログアウトする場合があります。",
+            let scope = site.as_ref().map(|url| crate::ui_format!(
+                "{} のデータを選択してください。Cookie の消去は関連するサブドメインにも適用され、ログアウトする場合があります。", "Choose data for {}. Clearing cookies also affects related subdomains and may sign you out.",
                 url.origin().ascii_serialization()
             ));
             let notice = gtk_label_new(scope.as_deref().map(ctext).as_ref().map_or(
-                c"消去するデータと期間を選択してください。Cookie を消去するとログアウトします。".as_ptr(),
+                crate::ui!(c"消去するデータと期間を選択してください。Cookie を消去するとログアウトします。", c"Choose data and time range. Clearing cookies signs you out.").as_ptr(),
                 |scope| scope.as_ptr()
             ));
             gtk_label_set_line_wrap(notice, 1);
@@ -106,18 +114,28 @@ impl State {
             gtk_label_set_xalign(notice, 0.0);
             gtk_box_pack_start(content, notice, 0, 0, 10);
             let period = gtk_combo_box_text_new();
-            gtk_widget_set_tooltip_text(period, c"消去する期間".as_ptr());
-            for label in [c"1 時間", c"24 時間", c"すべて"] {
+            gtk_widget_set_tooltip_text(
+                period,
+                crate::ui!(c"消去する期間", c"Time range").as_ptr(),
+            );
+            for label in [
+                crate::ui!(c"1 時間", c"Last hour"),
+                crate::ui!(c"24 時間", c"Last 24 hours"),
+                crate::ui!(c"すべて", c"All"),
+            ] {
                 gtk_combo_box_text_append_text(period, label.as_ptr());
             }
             gtk_combo_box_set_active(period, 2);
             gtk_box_pack_start(content, period, 0, 0, 4);
             let categories = [
-                c"Cookie とログイン状態",
-                c"閲覧履歴",
+                crate::ui!(c"Cookie とログイン状態", c"Cookies and sign-ins"),
+                crate::ui!(c"閲覧履歴", c"Browsing history"),
                 c"Web Storage（local / session）",
-                c"HTTP キャッシュ（全期間）",
-                c"ダウンロード履歴（保存したファイルは残ります）",
+                crate::ui!(c"HTTP キャッシュ（全期間）", c"HTTP cache (all time)"),
+                crate::ui!(
+                    c"ダウンロード履歴（保存したファイルは残ります）",
+                    c"Download history (keeps files)"
+                ),
             ]
             .map(|label| {
                 let button = check_button(label);
@@ -160,7 +178,11 @@ impl State {
             unsafe {
                 gtk_label_set_text(
                     dialog.notice,
-                    c"消去するデータを選択してください。".as_ptr(),
+                    crate::ui!(
+                        c"消去するデータを選択してください。",
+                        c"Choose data to clear."
+                    )
+                    .as_ptr(),
                 );
             }
             return;
@@ -177,7 +199,10 @@ impl State {
         dialog.waiting.clear();
         unsafe {
             gtk_widget_set_sensitive(dialog.clear, 0);
-            gtk_label_set_text(dialog.notice, c"閲覧データを消去しています…".as_ptr());
+            gtk_label_set_text(
+                dialog.notice,
+                crate::ui!(c"閲覧データを消去しています…", c"Clearing browsing data…").as_ptr(),
+            );
         }
         let origin = dialog
             .site
@@ -207,7 +232,13 @@ impl State {
                 None => store.clear_since(since),
             };
             if result.is_err() {
-                dialog.errors.push("Web Storage を消去できません".into());
+                dialog.errors.push(
+                    crate::ui!(
+                        "Web Storage を消去できません",
+                        "Could not clear Web Storage"
+                    )
+                    .into(),
+                );
             }
         }
         if storage && super::is_private() {
@@ -216,9 +247,13 @@ impl State {
                 None => self.private_storage.clear_since(since),
             };
             if result.is_err() {
-                dialog
-                    .errors
-                    .push("プライベートウィンドウの Web Storage を消去できません".into());
+                dialog.errors.push(
+                    crate::ui!(
+                        "プライベートウィンドウの Web Storage を消去できません",
+                        "Could not clear private Web Storage"
+                    )
+                    .into(),
+                );
             }
         }
         for tab in &self.tabs {
@@ -236,7 +271,13 @@ impl State {
                 {
                     dialog.waiting.insert(tab.id);
                 } else {
-                    dialog.errors.push("タブに消去要求を送れません".into());
+                    dialog.errors.push(
+                        crate::ui!(
+                            "タブに消去要求を送れません",
+                            "Could not request a tab reset"
+                        )
+                        .into(),
+                    );
                 }
             }
         }

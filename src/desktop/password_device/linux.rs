@@ -22,11 +22,11 @@ macro_rules! libfido {
             fn open() -> Result<Self> {
                 unsafe {
                     let library = NonNull::new(libc::dlopen(c"libfido2.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL))
-                        .ok_or("libfido2 を読み込めません。")?;
+                        .ok_or(crate::ui!("libfido2 を読み込めません。", "Could not load libfido2."))?;
                     $(let $function = libc::dlsym(library.as_ptr(), concat!(stringify!($function), "\0").as_ptr().cast());
                     if $function.is_null() {
                         libc::dlclose(library.as_ptr());
-                        return Err("libfido2 の必要な機能を利用できません。".into());
+                        return Err(crate::ui!("libfido2 の必要な機能を利用できません。", "Required libfido2 features unavailable.").into());
                     })*
                     Ok(Self { library, $($function: std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($argument),*) $(-> $result)?>($function),)* })
                 }
@@ -89,7 +89,11 @@ struct Handle {
 impl Handle {
     fn new(ptr: *mut c_void, free: unsafe extern "C" fn(*mut *mut c_void)) -> Result<Self> {
         if ptr.is_null() {
-            return Err("認証器の初期化に失敗しました。".into());
+            return Err(crate::ui!(
+                "認証器の初期化に失敗しました。",
+                "Authenticator initialization failed."
+            )
+            .into());
         }
         Ok(Self { ptr, free })
     }
@@ -109,8 +113,9 @@ fn check(code: c_int) -> Result<()> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!(
-            "セキュリティキーで認証できませんでした（FIDO2: {code}）。"
+        Err(crate::ui_format!(
+            "セキュリティキーで認証できませんでした（FIDO2: {code}）。",
+            "Security key authentication failed (FIDO2: {code})."
         ))
     }
 }
@@ -121,7 +126,11 @@ fn with_device<T>(operation: impl FnOnce(&Api, *mut c_void) -> Result<T>) -> Res
         (api.fido_init)(2);
         let mut entries = (api.fido_dev_info_new)(DEVICE_LIMIT);
         if entries.is_null() {
-            return Err("認証器の一覧を取得できません。".into());
+            return Err(crate::ui!(
+                "認証器の一覧を取得できません。",
+                "Could not list authenticators."
+            )
+            .into());
         }
         let mut count = 0;
         let result = (api.fido_dev_info_manifest)(entries, DEVICE_LIMIT, &mut count);
@@ -138,14 +147,21 @@ fn with_device<T>(operation: impl FnOnce(&Api, *mut c_void) -> Result<T>) -> Res
         };
         (api.fido_dev_info_free)(&mut entries, DEVICE_LIMIT);
         check(result)?;
-        let path = path.ok_or("FIDO2 対応のセキュリティキーを1本だけ接続してください。")?;
+        let path = path.ok_or(crate::ui!(
+            "FIDO2 対応のセキュリティキーを1本だけ接続してください。",
+            "Connect exactly one FIDO2 security key."
+        ))?;
         let device = Handle::new((api.fido_dev_new)(), api.fido_dev_free)?;
         check((api.fido_dev_set_timeout)(device.ptr, 25_000))?;
         check((api.fido_dev_open)(device.ptr, path.as_ptr()))?;
         let result = if (api.fido_dev_is_fido2)(device.ptr) {
             operation(&api, device.ptr)
         } else {
-            Err("このキーは FIDO2 に対応していません。".into())
+            Err(crate::ui!(
+                "このキーは FIDO2 に対応していません。",
+                "This key does not support FIDO2."
+            )
+            .into())
         };
         (api.fido_dev_close)(device.ptr);
         result
@@ -154,7 +170,11 @@ fn with_device<T>(operation: impl FnOnce(&Api, *mut c_void) -> Result<T>) -> Res
 
 fn with_pin<T>(pin: &str, operation: impl FnOnce(*const c_char) -> Result<T>) -> Result<T> {
     if pin.is_empty() || pin.as_bytes().contains(&0) {
-        return Err("セキュリティキーの PIN を入力してください。".into());
+        return Err(crate::ui!(
+            "セキュリティキーの PIN を入力してください。",
+            "Enter the security key PIN."
+        )
+        .into());
     }
     let mut bytes = Zeroizing::new(pin.as_bytes().to_vec());
     bytes.push(0);
@@ -192,7 +212,11 @@ pub(super) fn register(_: *mut Widget, pin: &str) -> Result<Vec<u8>> {
             let id = (api.fido_cred_id_ptr)(credential.ptr);
             let len = (api.fido_cred_id_len)(credential.ptr);
             if id.is_null() || !(1..=1024).contains(&len) {
-                return Err("認証器から資格情報 ID を取得できませんでした。".into());
+                return Err(crate::ui!(
+                    "認証器から資格情報 ID を取得できませんでした。",
+                    "Could not retrieve the credential ID."
+                )
+                .into());
             }
             Ok(std::slice::from_raw_parts(id, len).to_vec())
         })
@@ -228,11 +252,19 @@ pub(super) fn secret(_: *mut Widget, id: &[u8], salt: &[u8; 32], pin: &str) -> R
                 || (api.fido_assert_flags)(assertion.ptr, 0) & 0x05 != 0x05
                 || (api.fido_assert_hmac_secret_len)(assertion.ptr, 0) != 32
             {
-                return Err("本人確認済みの秘密を取得できませんでした。".into());
+                return Err(crate::ui!(
+                    "本人確認済みの秘密を取得できませんでした。",
+                    "Could not retrieve the verified secret."
+                )
+                .into());
             }
             let value = (api.fido_assert_hmac_secret_ptr)(assertion.ptr, 0);
             if value.is_null() {
-                return Err("認証器が秘密を返しませんでした。".into());
+                return Err(crate::ui!(
+                    "認証器が秘密を返しませんでした。",
+                    "The authenticator returned no secret."
+                )
+                .into());
             }
             let mut output = Zeroizing::new([0; 32]);
             output.copy_from_slice(std::slice::from_raw_parts(value, 32));

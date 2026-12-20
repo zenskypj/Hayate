@@ -4992,9 +4992,15 @@ impl Realm {
                         dom.extension_install_callbacks = Some([success, failure]);
                         return Ok(Value::Undefined);
                     }
-                    "別の拡張機能のインストールを確認中です。"
+                    crate::ui!(
+                        "別の拡張機能のインストールを確認中です。",
+                        "Another extension installation is awaiting confirmation."
+                    )
                 } else {
-                    "Hayate はこのサイトの拡張機能をインストールできません。"
+                    crate::ui!(
+                        "Hayate はこのサイトの拡張機能をインストールできません。",
+                        "Hayate cannot install extensions from this site."
+                    )
                 };
                 if self.callable(&failure) {
                     self.call(

@@ -19,17 +19,20 @@ struct Selection {
 pub(super) fn open(tab: &Tab, request: FilePicker) {
     unsafe {
         let dialog = gtk_file_chooser_native_new(
-            c"添付するファイルを選択".as_ptr(),
+            crate::ui!(c"添付するファイルを選択", c"Choose files to attach").as_ptr(),
             gtk_widget_get_toplevel(tab.canvas),
             0,
-            c"選択".as_ptr(),
-            c"キャンセル".as_ptr(),
+            crate::ui!(c"選択", c"Select").as_ptr(),
+            crate::ui!(c"キャンセル", c"Cancel").as_ptr(),
         );
         gtk_file_chooser_set_select_multiple(dialog, request.multiple.into());
         gtk_file_chooser_set_local_only(dialog, 1);
         if !request.accept.trim().is_empty() {
             let filter = gtk_file_filter_new();
-            gtk_file_filter_set_name(filter, c"指定されたファイルの種類".as_ptr());
+            gtk_file_filter_set_name(
+                filter,
+                crate::ui!(c"指定されたファイルの種類", c"Requested file types").as_ptr(),
+            );
             for kind in request.accept.split(',').map(str::trim).take(64) {
                 if kind.starts_with('.')
                     && kind.len() < 80
@@ -42,7 +45,7 @@ pub(super) fn open(tab: &Tab, request: FilePicker) {
             }
             gtk_file_chooser_add_filter(dialog, filter);
             let all = gtk_file_filter_new();
-            gtk_file_filter_set_name(all, c"すべてのファイル".as_ptr());
+            gtk_file_filter_set_name(all, crate::ui!(c"すべてのファイル", c"All files").as_ptr());
             gtk_file_filter_add_pattern(all, c"*".as_ptr());
             gtk_file_chooser_add_filter(dialog, all);
         }
@@ -100,7 +103,13 @@ extern "C" fn response(dialog: *mut Widget, response: i32, data: *mut c_void) {
                 id,
                 version,
                 files: None,
-                error: Some("ファイルの読み込みを開始できません。".into()),
+                error: Some(
+                    crate::ui!(
+                        "ファイルの読み込みを開始できません。",
+                        "Could not start reading files."
+                    )
+                    .into(),
+                ),
             });
         }
     }
@@ -138,7 +147,11 @@ unsafe fn selected_paths(dialog: *mut Widget) -> Result<Vec<PathBuf>, String> {
         }
         g_slist_free(list);
         if invalid {
-            Err("ローカルのファイルを64個以内で選択してください。".into())
+            Err(crate::ui!(
+                "ローカルのファイルを64個以内で選択してください。",
+                "Choose up to 64 local files."
+            )
+            .into())
         } else {
             Ok(paths)
         }
@@ -147,7 +160,9 @@ unsafe fn selected_paths(dialog: *mut Widget) -> Result<Vec<PathBuf>, String> {
 
 fn read_files(paths: Vec<PathBuf>) -> Result<Vec<SelectedFile>, String> {
     if paths.len() > MAX_SELECTED_FILES {
-        return Err("選択するファイルが多すぎます。".into());
+        return Err(
+            crate::ui!("選択するファイルが多すぎます。", "Too many files selected.").into(),
+        );
     }
     let mut total = 0usize;
     let mut files = Vec::new();
@@ -159,30 +174,51 @@ fn read_files(paths: Vec<PathBuf>) -> Result<Vec<SelectedFile>, String> {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NONBLOCK);
         }
-        let file = options
-            .open(&path)
-            .map_err(|_| "選択したファイルを開けません。")?;
-        let metadata = file
-            .metadata()
-            .map_err(|_| "ファイル情報を取得できません。")?;
+        let file = options.open(&path).map_err(|_| {
+            crate::ui!(
+                "選択したファイルを開けません。",
+                "Could not open the selected file."
+            )
+        })?;
+        let metadata = file.metadata().map_err(|_| {
+            crate::ui!(
+                "ファイル情報を取得できません。",
+                "Could not get file information."
+            )
+        })?;
         if !metadata.is_file() {
-            return Err("通常のファイルだけを添付できます。".into());
+            return Err(crate::ui!(
+                "通常のファイルだけを添付できます。",
+                "Only regular files can be attached."
+            )
+            .into());
         }
         if metadata.len() > MAX_FILE_BYTES as u64 {
-            return Err("添付は1ファイル8 MiBまでです。".into());
+            return Err(crate::ui!(
+                "添付は1ファイル8 MiBまでです。",
+                "Each attachment must be 8 MiB or less."
+            )
+            .into());
         }
         let limit = MAX_FILE_BYTES.min(MAX_SELECTED_BYTES.saturating_sub(total));
         let mut bytes = Vec::new();
         file.take(limit as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "ファイルを読み込めません。")?;
+            .map_err(|_| crate::ui!("ファイルを読み込めません。", "Could not read file."))?;
         if bytes.len() > limit {
-            return Err("添付は1ファイル8 MiB、合計16 MiBまでです。".into());
+            return Err(crate::ui!(
+                "添付は1ファイル8 MiB、合計16 MiBまでです。",
+                "Attachments are limited to 8 MiB each and 16 MiB total."
+            )
+            .into());
         }
         total += bytes.len();
         let name = path
             .file_name()
-            .ok_or("ファイル名を取得できません。")?
+            .ok_or(crate::ui!(
+                "ファイル名を取得できません。",
+                "Could not get file name."
+            ))?
             .to_string_lossy()
             .replace(['/', '\\', '\r', '\n', '\0'], "_");
         let mime = match path

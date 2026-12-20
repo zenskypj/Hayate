@@ -27,9 +27,15 @@ where
     Work: FnOnce() -> Result<T> + Send + 'static,
 {
     let dialog = modal::Dialog::new(parent, c"Windows Hello");
-    let cancel = dialog.button(c"キャンセル", 0);
+    let cancel = dialog.button(crate::ui!(c"キャンセル", c"Cancel"), 0);
     let message = unsafe {
-        let label = gtk_label_new(c"Windows Hello で本人確認してください。".as_ptr());
+        let label = gtk_label_new(
+            crate::ui!(
+                c"Windows Hello で本人確認してください。",
+                c"Verify your identity with Windows Hello."
+            )
+            .as_ptr(),
+        );
         gtk_box_pack_start(dialog.content, label, 0, 0, 12);
         gtk_widget_show_all(dialog.widget);
         label
@@ -40,7 +46,12 @@ where
         let worker = thread::Builder::new()
             .name("windows-hello".into())
             .spawn(work)
-            .map_err(|_| "Windows Hello の処理を開始できませんでした。")?;
+            .map_err(|_| {
+                crate::ui!(
+                    "Windows Hello の処理を開始できませんでした。",
+                    "Could not start Windows Hello."
+                )
+            })?;
         let mut pending = Pending {
             dialog: dialog.widget,
             worker,
@@ -50,7 +61,11 @@ where
         if cancelled {
             unsafe {
                 gtk_widget_set_sensitive(cancel, 0);
-                gtk_label_set_text(message, c"認証をキャンセルしています…".as_ptr());
+                gtk_label_set_text(
+                    message,
+                    crate::ui!(c"認証をキャンセルしています…", c"Canceling authentication…")
+                        .as_ptr(),
+                );
             }
             cancel_request();
             // Never accept a late success after Cancel, even if the OS completed concurrently.
@@ -59,12 +74,18 @@ where
             }
         }
         unsafe { g_source_remove(source) };
-        let output = pending
-            .worker
-            .join()
-            .map_err(|_| "Windows Hello の処理を終了しました。")?;
+        let output = pending.worker.join().map_err(|_| {
+            crate::ui!(
+                "Windows Hello の処理を終了しました。",
+                "Windows Hello finished."
+            )
+        })?;
         if cancelled {
-            Err("Windows Hello の認証をキャンセルしました。".into())
+            Err(crate::ui!(
+                "Windows Hello の認証をキャンセルしました。",
+                "Windows Hello canceled."
+            )
+            .into())
         } else {
             output
         }

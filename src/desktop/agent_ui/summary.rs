@@ -55,7 +55,10 @@ impl Sidebar {
             address: tab.committed.clone(),
         };
         if target.tab.origin.is_empty() || !target.current(Some(tab)) {
-            self.set_status("Web ページの読み込み後にお試しください。");
+            self.set_status(crate::ui!(
+                "Web ページの読み込み後にお試しください。",
+                "Try again after the page loads."
+            ));
             return;
         }
         unsafe {
@@ -92,9 +95,17 @@ impl Sidebar {
         }
         let text = match s.reply.take() {
             Some(Outcome::ReadOnly(text)) => text,
-            Some(Outcome::Handoff(_)) => "認証や決済の可能性があるページは要約できません。".into(),
+            Some(Outcome::Handoff(_)) => crate::ui!(
+                "認証や決済の可能性があるページは要約できません。",
+                "Cannot summarize possible authentication or checkout pages."
+            )
+            .into(),
             None if Instant::now() < s.deadline => return,
-            _ => "本文を読み取れませんでした。もう一度お試しください。".into(),
+            _ => crate::ui!(
+                "本文を読み取れませんでした。もう一度お試しください。",
+                "Could not read the text. Try again."
+            )
+            .into(),
         };
         s.request = None;
         self.show_excerpt(&text);
@@ -150,9 +161,12 @@ pub(super) extern "C" fn local_read(_: *mut Widget, data: *mut c_void) {
                 deadline: Instant::now() + Duration::from_secs(15),
             });
             panel.set_status("");
-            panel.show_excerpt("本文を読み取っています…");
+            panel.show_excerpt(crate::ui!("本文を読み取っています…", "Reading page text…"));
         } else {
-            panel.set_status("本文を読み取れませんでした。");
+            panel.set_status(crate::ui!(
+                "本文を読み取れませんでした。",
+                "Could not read page text."
+            ));
         }
         0
     });
@@ -166,7 +180,7 @@ impl State {
         }
         unsafe {
             if tab.translated && self.agent.1.is_none() {
-                let button = action_button(c"原文に戻す");
+                let button = action_button(crate::ui!(c"原文に戻す", c"Show original"));
                 gtk_widget_set_no_show_all(button, 1);
                 gtk_box_pack_start(self.tools, button, 0, 0, 0);
                 connect(
