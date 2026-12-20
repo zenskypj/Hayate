@@ -28,6 +28,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -122,7 +124,7 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
                 }
                 tab.reader || tab.source != null -> key(tab.id, tab.source != null) { ReadingPane(state, tab) }
                 tab.recovery -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    Text("表示が空になったため、直前の本文を表示しています。")
+                    Text("直前の本文")
                     Button(onClick = state::toggleWeb) { Text("WebView で開く") }
                     Text(tab.frame?.text.toString())
                 }
@@ -530,14 +532,15 @@ private fun MenuSheet(state: BrowserState) {
                         MenuRow(Icons.Rounded.Share, "リンクを共有") { close(); state.share(url) }
                     }
                     "ページ操作", "メニュー" -> {
-                        Row(Modifier.fillMaxWidth().clickable { close(); state.toggleWeb() }
-                            .padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("このタブで WebView を使う", fontWeight = FontWeight.Bold)
-                                Text("切り替えると再読み込みします。Cookie は別管理です。拡張機能は Hayate のみ。", fontSize = 12.sp,
-                                    lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                            listOf("Hayate", "WebView").forEachIndexed { index, name ->
+                                val selected = tab.webMode == (index == 1)
+                                SegmentedButton(
+                                    selected = selected,
+                                    onClick = { close(); if (!selected) state.toggleWeb() },
+                                    shape = SegmentedButtonDefaults.itemShape(index, 2)
+                                ) { Text(name) }
                             }
-                            Switch(checked = tab.webMode, onCheckedChange = null)
                         }
                         HorizontalDivider()
                         if (tab.frame != null || tab.web != null) {
@@ -564,10 +567,14 @@ private fun MenuSheet(state: BrowserState) {
                         }
                         MenuRow(Icons.Rounded.Star, "ブックマーク") { state.panel = "ブックマーク" }
                         MenuRow(Icons.Rounded.DateRange, "履歴") { state.panel = "履歴" }
-                        if (!tab.useWeb) MenuRow(Icons.Rounded.AddCircle, "拡張機能") { state.panel = "拡張機能"; state.extension("extensions") }
+                        MenuRow(Icons.Rounded.AddCircle, "拡張機能",
+                            unavailable = if (tab.webMode) "WebView では拡張機能を使えません" else null) {
+                            state.panel = "拡張機能"
+                            state.extension("extensions")
+                        }
                         MenuRow(Icons.Rounded.Lock, "プライバシーと通信保護") { state.panel = "保護" }
                         MenuRow(Icons.Rounded.Settings, "設定") { state.panel = "設定" }
-                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.5 ・ ライセンス") { close(); state.load("hayate:licenses") }
+                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.6 ・ ライセンス") { close(); state.load("hayate:licenses") }
                     }
                     "履歴", "ブックマーク" -> {
                         val list = if (state.panel == "履歴") state.history else state.bookmarks
@@ -600,7 +607,7 @@ private fun MenuSheet(state: BrowserState) {
                         DefaultBrowserRow()
                         val component = remember { runCatching { android.webkit.WebView.getCurrentWebViewPackage() }.getOrNull() }
                         Text("Android System WebView　" + (component?.let { "${it.packageName} ${it.versionName}" } ?: "利用できません") +
-                            "。提供元のライセンスは端末のオープンソースライセンスをご確認ください。", Modifier.padding(18.dp), fontSize = 12.sp)
+                            "\nライセンス　端末設定 › オープンソースライセンス", Modifier.padding(18.dp), fontSize = 12.sp)
                         MenuRow(Icons.Rounded.Search, "検索エンジン　${providers[state.provider]}") { state.panel = "検索エンジン" }
                         Text("外観", Modifier.padding(horizontal = 18.dp), fontWeight = FontWeight.Bold)
                         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
@@ -621,7 +628,6 @@ private fun MenuSheet(state: BrowserState) {
                             Text("スワイプ操作", Modifier.weight(1f))
                             Switch(state.gestures, state::toggleGestures)
                         }
-                        Text("左右の端から内側へスワイプで戻る・進む。ページ先頭で下に引くと更新。下のバーを左右に払うとタブを切り替えます。", Modifier.padding(horizontal = 18.dp), fontSize = 13.sp)
                         Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("次回起動時にタブを復元", Modifier.weight(1f))
                             Switch(state.restore, state::restoreTabs)
@@ -635,7 +641,7 @@ private fun MenuSheet(state: BrowserState) {
                             Text("広告・トラッカーをブロック", Modifier.weight(1f))
                             Switch(state.protect, { state.protection(it) })
                         }
-                        Text("内蔵の通信ルールで起動後に ${state.blocked} 件をブロック", Modifier.padding(horizontal = 18.dp))
+                        Text("ブロック数　${state.blocked} 件", Modifier.padding(horizontal = 18.dp))
                         MenuRow(Icons.Rounded.Delete, "履歴とサイトデータを削除") { state.panel = "削除の確認" }
                     }
                     "削除の確認" -> {
@@ -653,7 +659,7 @@ private fun MenuSheet(state: BrowserState) {
 private fun Extensions(state: BrowserState) {
     var url by remember { mutableStateOf("https://addons.mozilla.org/firefox/addon/ublock-origin/") }
     Column(Modifier.padding(18.dp)) {
-        Text("ストアの掲載ページから署名を検証して追加します。対応する拡張機能のAPIには制限があります。変更は再読み込み後に反映されます。")
+        Text("一部 API 未対応・再読み込みで反映")
         OutlinedTextField(url, { url = it }, label = { Text("ストアの URL") }, singleLine = true)
         Button(onClick = { state.extension("prepare", url) }, enabled = !state.busy && state.install == null) { Text("権限を確認") }
         if (state.busy) LinearProgressIndicator()
@@ -682,11 +688,18 @@ private fun Extensions(state: BrowserState) {
 }
 
 @Composable
-internal fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+internal fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+                     unavailable: String? = null, onClick: () -> Unit) {
+    val context = LocalContext.current
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .alpha(if (unavailable == null) 1f else 0.38f)
+            .semantics { if (unavailable != null) stateDescription = unavailable }
+            .clickable(onClickLabel = if (unavailable != null) "理由を表示" else null) {
+                if (unavailable == null) onClick()
+                else android.widget.Toast.makeText(context, unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            }
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

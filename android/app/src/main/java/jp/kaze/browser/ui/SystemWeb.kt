@@ -178,7 +178,7 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (active) {
-                    tab.error = "WebView が終了しました。再読み込みするか、Hayate に切り替えてください。"
+                    tab.error = "WebView が終了しました"
                     tab.loading = false
                     release()
                 }

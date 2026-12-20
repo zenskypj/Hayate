@@ -17,6 +17,27 @@ class BrowserPolicyTest {
         assertFalse(needsResize(390, 700, 390, 700, false))
     }
 
+    @Test fun engineSelectionSurvivesRestartsWithoutTabs() {
+        var saved: Boolean? = null
+        fun launch() = EnginePreference(saved) { saved = it }
+        assertFalse(launch().web)
+        launch().select(true)
+        assertTrue(Tab(2, launch().web).useWeb)
+        launch().select(false)
+        assertFalse(Tab(3, launch().web).useWeb)
+    }
+
+    @Test fun legacyTabCannotOverrideExplicitEngineChoice() {
+        var saved: Boolean? = null
+        val engine = EnginePreference(saved) { saved = it }
+        engine.migrate(true)
+        assertEquals(true, saved)
+        engine.select(false)
+        val restored = EnginePreference(saved) { fail("Unexpected write") }
+        restored.migrate(true)
+        assertFalse(restored.web)
+    }
+
     @Test fun webModeKeepsInternalPagesInHayate() {
         val tab = Tab(1)
         tab.url = "https://github.com/"

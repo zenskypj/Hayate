@@ -12,10 +12,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class Entry(val title: String, val url: String, val webMode: Boolean = false)
-internal class Tab(val id: Long) {
-    var webMode by mutableStateOf(false)
-    val useWeb get() = webMode && !url.startsWith("hayate:", true) && !url.startsWith("kaze:", true)
+internal data class Entry(val title: String, val url: String, val legacyWebMode: Boolean = false)
+internal class Tab(val id: Long, initialWebMode: Boolean = false) {
+    var webMode by mutableStateOf(initialWebMode)
+    val internalPage get() = url.startsWith("hayate:", true) || url.startsWith("kaze:", true)
+    val useWeb get() = webMode && !internalPage
     var web by mutableStateOf<SystemWeb?>(null)
     var recovery by mutableStateOf(false)
     var webText by mutableStateOf("")
@@ -59,7 +60,11 @@ internal class BrowserState(private val context: Context) {
     }
     private val prefs = context.getSharedPreferences("browser", Context.MODE_PRIVATE)
     private var disposed = false
-    val tabs = mutableStateListOf(Tab(nextId.incrementAndGet()))
+    private val engine = EnginePreference(
+        if (prefs.contains("webMode")) prefs.getBoolean("webMode", false) else null
+    ) { prefs.edit().putBoolean("webMode", it).apply() }
+    private fun createTab() = Tab(nextId.incrementAndGet(), engine.web)
+    val tabs = mutableStateListOf(createTab())
     var current by mutableStateOf(tabs.first())
         private set
     val selectedId get() = current.id
@@ -105,11 +110,13 @@ internal class BrowserState(private val context: Context) {
         if (restore) {
             val saved = read("session").filter { it.url.startsWith("https://") || it.url.startsWith("http://") || it.url.isEmpty() }
             if (saved.isNotEmpty()) {
+                val selected = prefs.getInt("selected", 0).coerceIn(saved.indices)
+                engine.migrate(saved[selected].legacyWebMode)
                 tabs.clear()
                 saved.forEach { entry ->
-                    tabs.add(Tab(nextId.incrementAndGet()).apply { title = entry.title; url = entry.url; webMode = entry.webMode })
+                    tabs.add(createTab().apply { title = entry.title; url = entry.url })
                 }
-                current = tabs[prefs.getInt("selected", 0).coerceIn(tabs.indices)]
+                current = tabs[selected]
             }
         }
         if (!initialUrl.isNullOrBlank()) {
@@ -120,7 +127,7 @@ internal class BrowserState(private val context: Context) {
 
     fun saveSession() {
         if (restore && !disposed) {
-            save("session", tabs.map { Entry(it.title, it.url, it.webMode) })
+            save("session", tabs.map { Entry(it.title, it.url) })
             prefs.edit().putInt("selected", tabs.indexOf(current)).apply()
         }
     }
@@ -146,7 +153,7 @@ internal class BrowserState(private val context: Context) {
 
     private fun save(key: String, entries: List<Entry>) {
         val data = JSONArray()
-        entries.forEach { data.put(JSONArray().put(it.title).put(it.url).put(it.webMode)) }
+        entries.forEach { data.put(JSONArray().put(it.title).put(it.url)) }
         prefs.edit().putString(key, data.toString()).apply()
     }
 
@@ -182,7 +189,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun adjacent(direction: Int) {
-        tabs.getOrNull(tabs.indexOf(current) + direction)?.let { current = it }
+        tabs.getOrNull(tabs.indexOf(current) + direction)?.let(::activate)
     }
 
     fun reopen() {
@@ -246,9 +253,16 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun toggleWeb() {
-        val tab = current
-        tab.webMode = !tab.webMode
-        if (tab.url.isNotEmpty() && !tab.url.startsWith("hayate:")) {
+        engine.select(!engine.web)
+        activate(current)
+    }
+
+    // Switch background tabs only when selected, without fetching every open URL.
+    private fun activate(tab: Tab) {
+        current = tab
+        if (tab.webMode == engine.web) return
+        tab.webMode = engine.web
+        if (tab.url.isNotEmpty() && !tab.internalPage) {
             val position = (tab.scroll / tab.zoom).toInt()
             tab.width = 0
             tab.height = 0
@@ -272,7 +286,7 @@ internal class BrowserState(private val context: Context) {
         }.onFailure {
             tab.web?.release()
             tab.loading = false
-            tab.error = "Android System WebView を起動できません。メニューで Hayate に戻せます。"
+            tab.error = "WebView を起動できません"
         }
     }
 
@@ -350,15 +364,14 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun newTab(url: String? = null) {
-        val tab = Tab(nextId.incrementAndGet())
-        tab.webMode = tabs.isNotEmpty() && current.webMode
+        val tab = createTab()
         tabs.add(tab)
         current = tab
         if (url != null) load(url)
     }
 
     fun background(url: String) {
-        tabs.add(Tab(nextId.incrementAndGet()).apply { this.url = url; webMode = current.webMode })
+        tabs.add(createTab().apply { this.url = url })
         toast("バックグラウンドに追加しました")
     }
 
@@ -421,7 +434,7 @@ internal class BrowserState(private val context: Context) {
         }
     }
 
-    fun select(id: Long) { current = tabs.first { it.id == id } }
+    fun select(id: Long) { activate(tabs.first { it.id == id }) }
 
     fun close(id: Long) {
         val index = tabs.indexOfFirst { it.id == id }
@@ -434,7 +447,7 @@ internal class BrowserState(private val context: Context) {
         stop(tabs.removeAt(index))
         NativeEngine.request(id, request("close"))
         if (tabs.isEmpty()) newTab()
-        else if (selectedId == id) current = tabs[minOf(index, tabs.lastIndex)]
+        else if (selectedId == id) activate(tabs[minOf(index, tabs.lastIndex)])
     }
 
     private fun stop(tab: Tab) {

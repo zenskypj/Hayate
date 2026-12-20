@@ -109,3 +109,15 @@ internal fun safeWebLink(raw: String?): String? {
 
 internal fun needsResize(width: Int, height: Int, newWidth: Int, newHeight: Int, editing: Boolean) =
     !editing && (width != newWidth || height != newHeight)
+
+// mobile.5 stored the mode in each session row. Import the active row only once.
+internal class EnginePreference(private var saved: Boolean?, private val persist: (Boolean) -> Unit) {
+    val web get() = saved ?: false
+    fun migrate(previous: Boolean) {
+        if (saved == null) select(previous)
+    }
+    fun select(web: Boolean) {
+        saved = web
+        persist(web)
+    }
+}
