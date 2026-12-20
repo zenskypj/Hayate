@@ -52,7 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
-fun BrowserApp(initialUrl: String?) {
+fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>) {
     val context = LocalContext.current
     val state = remember { BrowserState(context) }
     val tab = state.current
@@ -68,6 +68,13 @@ fun BrowserApp(initialUrl: String?) {
     DisposableEffect(Unit) {
         state.start(initialUrl)
         onDispose { state.destroy() }
+    }
+    LaunchedEffect(incoming) {
+        incoming.collect { url ->
+            state.panel = ""
+            if (state.current.url.isNotEmpty()) state.newTab()
+            state.load(url)
+        }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.saveSession() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -527,6 +534,7 @@ private fun MenuSheet(state: BrowserState) {
                         }
                     }
                     "設定" -> {
+                        DefaultBrowserRow()
                         Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("アドレス欄を下に配置", Modifier.weight(1f))
                             Switch(state.bottomAddress, state::setAddressPosition)
@@ -596,7 +604,7 @@ private fun Extensions(state: BrowserState) {
 }
 
 @Composable
-private fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+internal fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

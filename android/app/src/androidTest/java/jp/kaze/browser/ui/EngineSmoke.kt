@@ -2,6 +2,9 @@ package jp.kaze.browser.ui
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
@@ -20,6 +23,16 @@ class EngineSmoke : Instrumentation() {
     }
 
     override fun onStart() {
+        val app = targetContext
+        for (scheme in listOf("http", "https", "file", "custom")) {
+            val link = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://browser.invalid/test"))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(app.packageName)
+            val resolved = app.packageManager.resolveActivity(link, PackageManager.MATCH_DEFAULT_ONLY)
+            if ((resolved != null) != (scheme == "http" || scheme == "https")) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", "Unexpected handler for $scheme") })
+                return
+            }
+        }
         val (status, result) = runSmoke(targetContext.cacheDir)
         finish(status, result)
     }

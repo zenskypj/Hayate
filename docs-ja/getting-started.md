@@ -12,11 +12,15 @@
 
 ## Android デバッグ版を試す
 
-[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.1-Android-debug.apk) をダウンロードし、[SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android.txt) と照合してください。開発用の鍵で署名したデバッグ版です。ファイルを開くと Android のインストール画面が表示されます。別の鍵で署名した開発版には上書きできません。実機での動作は未確認です。ページはアプリと同じプロセスで動作します。重要なアカウントや機密情報を扱う用途は避けてください。
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.2-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.2.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
 
-下部のアドレス欄に URL か検索語を入力します。下部バーを左右に払うと隣のタブに移動し、リンクを長押しすると新しいタブで開いたり共有したりできます。[操作と制限](../android/README.md)
+**標準ブラウザにする**　右下の ⋮ → 設定 → 標準ブラウザに設定 → Hayate を選びます。Android 8・9 では端末の「ブラウザアプリ」から選びます。
+
+下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.2/android)
 
 ## Windows・Linux 版を検証して起動する
+
+Linux での動画・音声再生には FFmpeg と bubblewrap が必要です。
 
 1. [GitHub のリリース](https://github.com/zenskypj/Hayate/releases/tag/v0.4.2)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
 2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\HayateBrowser-0.4.2-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。

@@ -12,11 +12,15 @@
 
 ## Try the Android debug build
 
-Download the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.1-Android-debug.apk) and compare its digest with the [Android SHA-256 file](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android.txt). This APK is signed with a debug key. Open the file to launch the Android installer. It cannot update an existing copy signed with a different key. This build has not been tested on a physical device. Pages run in the app process. Avoid sensitive accounts and confidential data.
+Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.2-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.2.txt), then open it to install. Avoid sensitive data in this debug build.
 
-Enter a URL or search term in the bottom address bar. Swipe along the bottom toolbar to switch tabs. Long-press a link to share it or open it in a new tab. The menu item **ページ内検索** finds text on the page. See the [Android notes in Japanese](../android/README.md) for limitations.
+**Set as default**　Open ⋮ → 設定 (Settings) → 標準ブラウザに設定 (Set as default browser) and select Hayate. On Android 8–9, choose Hayate under Browser app in system settings.
+
+Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.2/android)
 
 ## Verify and start on Windows or Linux
+
+Linux media playback requires FFmpeg and bubblewrap.
 
 1. Open the [GitHub release](https://github.com/zenskypj/Hayate/releases/tag/v0.4.2) and download the matching file from **Assets**, along with `SHA256SUMS`. Confirm the filename and version. Do not disable a platform protection just to run an unsigned file.
 2. On Linux, run `sha256sum /path/to/download`. On Windows, run `Get-FileHash .\HayateBrowser-0.4.2-Windows-x64.exe -Algorithm SHA256` in PowerShell. Compare the complete digest with the line for that **exact** filename, not with another platform's line. This checks the bytes against the GitHub manifest; it does not add Windows code signing.
