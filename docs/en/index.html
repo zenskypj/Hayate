@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Truly Simple. — Hayate Browser v0.4.1 Alpha</title>
-  <meta name="description" content="Explore split view and workspaces in Hayate Browser v0.4.1, built on an independent web engine written in Rust.">
+  <title>Truly Simple. — Hayate Browser v0.4.2 Alpha</title>
+  <meta name="description" content="Hayate Browser runs on an independent web engine written in Rust. Choose English or Japanese at first launch or in Settings with v0.4.2.">
   <meta name="theme-color" content="#040508">
   <link rel="icon" type="image/png" href="../assets/hayate-icon.png">
   <link rel="stylesheet" href="../assets/site.css?v=moon2">
   <link rel="alternate" hreflang="ja" href="../">
-  <link rel="stylesheet" href="../assets/v040/preview.css?v=metrics1">
+  <link rel="stylesheet" href="../assets/v040/preview.css?v=042">
   <link rel="stylesheet" href="../assets/v040/demo.css?v=041">
   <link rel="stylesheet" href="../assets/v040/contact.css?v=services1">
 </head>
@@ -35,11 +35,11 @@
     </nav>
   </header>
   <div class="premiere" id="main">
-    <div class="kicker">HAYATE BROWSER &nbsp; v0.4.1 ALPHA</div>
+    <div class="kicker">HAYATE BROWSER &nbsp; v0.4.2 ALPHA</div>
     <h1>Truly <span>Simple.</span></h1>
     <p class="tagline">Choose what you use.</p>
     <p class="concept">Open the Module Store in Settings to pick your features.<br>Start with just one page and a single toolbar.</p>
-    <a class="textlink" href="#news">See what’s new in v0.4.1 ↓</a>
+    <a class="textlink" href="#news">See what’s new in v0.4.2 ↓</a>
     <div class="orbit">
       <div id="demo">
         <div class="settings" role="group" aria-label="Try turning features on and off">
@@ -135,47 +135,33 @@
     <a class="textlink" href="#demo">Try a combination ↑</a>
   </section>
   <section class="wrap" id="news">
-    <p class="eyebrow">NEW IN 0.4.1</p>
-    <h2>What’s new in <span>v0.4.1</span></h2>
-    <ul class="pillars">
-      <li>
-        <svg viewBox="0 0 100 80" aria-hidden="true">
-          <rect x="12" y="23" width="65" height="47" rx="7" fill="#78a3ff" transform="rotate(-10 45 46)"/>
-          <rect x="23" y="12" width="65" height="48" rx="7" fill="white"/>
-          <path d="M23 26h65M43 26v34M31 36h5m-5 8h5m-5 8h5"/>
-          <path d="M52 51l10-15 6 9 4-5 7 11z" fill="#ffdf50"/>
-          <path d="M10 8v12m-6-6h12"/>
-        </svg>
-        <div class="category">01 &nbsp; WORKSPACE</div>
-        <h3>Workspaces</h3>
-        <p>Create and rename workspaces for work, reading or travel. Use the briefcase button to jump straight to the one you want.</p>
-        <a href="#demo" data-view="work">Choose a workspace ↑</a>
-      </li>
-      <li>
-        <svg viewBox="0 0 100 80" aria-hidden="true">
-          <rect x="9" y="10" width="82" height="60" rx="7" fill="white"/>
-          <path d="M9 26h82M56 26v44M18 18h10m5 0h10"/>
-          <rect x="16" y="33" width="33" height="30" rx="3" fill="#a9ddff"/>
-          <rect x="63" y="33" width="21" height="30" rx="3" fill="#ffdf50"/>
-        </svg>
-        <div class="category">02 &nbsp; SPLIT VIEW</div>
-        <h3>Split view</h3>
-        <p>Choose a tab to show on the right. Drag the divider to give a map more room while keeping your notes in view.</p>
-        <a href="#demo" data-view="split">Try split view ↑</a>
-      </li>
-      <li>
-        <svg viewBox="0 0 100 80" aria-hidden="true">
-          <circle cx="45" cy="39" r="31" fill="white"/>
-          <ellipse cx="45" cy="39" rx="14" ry="31" fill="#a9ddff"/>
-          <path d="M15 39h60M20 22q25 9 50 0M20 56q25-9 50 0"/>
-          <circle cx="73" cy="56" r="17" fill="#ffdf50"/><path d="m65 56 6 6 10-12"/>
-        </svg>
-        <div class="category">03 &nbsp; WEB COMPATIBILITY</div>
-        <h3>Better site support</h3>
-        <p>Hayate handles more nested CSS rules, text layouts and backgrounds. More sites can now save and retrieve data with IndexedDB.</p>
-        <a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">Read all changes ↗</a>
-      </li>
-    </ul>
+    <p class="eyebrow">NEW IN 0.4.2</p>
+    <h2>Hayate now speaks <span>English.</span></h2>
+    <div class="welcome-feature">
+      <div class="welcome-copy">
+        <h3>Choose your language at launch</h3>
+        <p>Hayate follows your device by default. If your device language is Japanese, Hayate opens in Japanese. Otherwise it opens in English. Choose either language on the welcome screen to override that setting.</p>
+        <h3>Change it anytime</h3>
+        <p>Go to Settings → Language and region → Interface language. Restart Hayate to update all open windows.</p>
+        <p>You can choose a different language to share with websites.</p>
+        <a class="textlink" href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.2">Read the v0.4.2 release notes ↗</a>
+      </div>
+      <fieldset class="welcome-preview">
+        <legend>Preview the welcome screen</legend>
+        <input type="radio" id="show-ja" name="welcome-language" value="ja">
+        <label for="show-ja" lang="ja">日本語</label>
+        <input type="radio" id="show-en" name="welcome-language" value="en" checked>
+        <label for="show-en" lang="en">English</label>
+        <div class="welcome-shots">
+          <img class="welcome-ja" src="../assets/v042/welcome-ja.png" alt="Hayate welcome screen with Japanese selected" width="1000" height="800" loading="lazy" decoding="async">
+          <img class="welcome-en" src="../assets/v042/welcome-en.png" alt="Hayate welcome screen with English selected" width="1000" height="800" loading="lazy" decoding="async">
+        </div>
+      </fieldset>
+    </div>
+    <div class="demo-links">
+      <a href="#demo" data-view="work">Try workspaces ↑</a>
+      <a href="#demo" data-view="split">Try split view ↑</a>
+    </div>
   </section>
   <section id="engine" class="wrap">
     <div>
@@ -191,7 +177,7 @@
     </ul>
   </section>
   <section class="wrap" id="today">
-    <p class="eyebrow">MODULES &nbsp; / &nbsp; v0.4.1</p>
+    <p class="eyebrow">MODULES &nbsp; / &nbsp; v0.4.2</p>
     <h2>Features</h2>
     <p>Explore the features in the Module Store.<br>Some require other modules or a compatible system.</p>
     <div class="catalog">
@@ -296,7 +282,7 @@
   <section class="wrap" id="history">
     <p class="eyebrow">RELEASE HISTORY</p>
     <h2>Hayate release history</h2>
-    <p>From v0.3.0 to v0.4.1</p>
+    <p>From v0.3.0 to v0.4.2</p>
     <ol class="timeline">
       <li>
         <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.3.0">v0.3.0 ↗</a></div>
@@ -344,27 +330,31 @@
         <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">v0.4.1 ↗</a></div>
         <div><h3>Arrange tabs around your work</h3><p>Split view and workspaces give you more control. Hover over buttons and fields for tips. You can also cancel a Windows Hello request in the password manager.</p></div>
       </li>
+      <li>
+        <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.2">v0.4.2 ↗</a></div>
+        <div><h3>An English interface for Hayate</h3><p>Follow your device language or choose English or Japanese for Hayate. Switch in Settings without changing the language websites see.</p></div>
+      </li>
     </ol>
   </section>
 
   <section id="download">
     <div class="wrap">
-      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.4.1 ALPHA</p>
+      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.4.2 ALPHA</p>
       <h2>Download</h2>
-      <p>Choose the package for your system.</p>
+      <p>Every package includes English and Japanese.</p>
       <div class="release-panel">
         <ul class="grid packages">
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/HayateBrowser-0.4.1-Windows-x64.exe">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-Windows-x64.exe">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg>
             <strong>Windows</strong><small>Installer · x64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/HayateBrowser-0.4.1-x86_64.AppImage">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-x86_64.AppImage">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7 5l9 5"/></svg>
             <strong>Linux</strong><small>AppImage · x86-64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/hayate-browser_0.4.1_amd64.deb">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.2/hayate-browser_0.4.2_amd64.deb">
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
             <strong>Debian 13 / Ubuntu 24.04</strong><small>.deb · amd64</small>
             <span aria-hidden="true">↓</span>
@@ -372,7 +362,7 @@
         </ul>
       </div>
       <p class="note">The Windows installer is unsigned. Linux requires Landlock.<br>Audio and video playback on Linux requires FFmpeg and bubblewrap.<br>Check the SHA-256 checksum after downloading.</p>
-      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.1">Release notes ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.1/SHA256SUMS">SHA-256 checksums ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs/getting-started.md">Installation instructions ↗</a></div>
+      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.2">Release notes ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS">SHA-256 checksums ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs/getting-started.md">Installation instructions ↗</a></div>
     </div>
   </section>
   <section id="guide" class="wrap">

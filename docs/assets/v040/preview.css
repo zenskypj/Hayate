@@ -411,3 +411,42 @@ a.countdown:hover { border-color:#ff8477 }
 @media(max-width:720px) {
   .metrics { grid-template-columns:minmax(0,1fr); gap:.85rem }
 }
+
+/* Screens captured from the two built-in welcome pages. */
+.welcome-feature {
+  display:grid;
+  grid-template-columns:minmax(0, .95fr) minmax(0, 1.05fr);
+  align-items:center;
+  gap:clamp(1.6rem, 5vw, 4.5rem);
+  margin:2.2rem auto 0;
+}
+.welcome-copy { text-align:left; line-height:1.75 }
+.welcome-copy h3 { font-size:clamp(1.25rem, 2vw, 1.55rem); line-height:1.4; margin-bottom:.5rem }
+.welcome-copy p + h3 { margin-top:1.5rem }
+.welcome-copy p + p { margin-top:.6rem }
+.welcome-copy .textlink { display:inline-block; margin-top:1.4rem; color:var(--blue) }
+.welcome-preview { position:relative; min-width:0; margin:0; border:none; padding:0 }
+.welcome-preview legend { margin:0 auto .65rem; font-weight:700 }
+.welcome-preview input { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
+.welcome-preview label {
+  display:inline-block;
+  margin:0 .12rem;
+  padding:.52rem 1.25rem;
+  background:#e7eeff;
+  color:#163b94;
+  border-radius:2rem;
+  cursor:pointer;
+  font-weight:700;
+}
+.welcome-preview input:checked + label { background:#2457dc; color:white }
+.welcome-preview input:focus-visible + label { outline:3px solid var(--ink); outline-offset:3px }
+.welcome-shots { margin-top:1rem; border-radius:1.35rem; overflow:hidden; box-shadow:0 12px 34px #183d8921 }
+.welcome-shots img { width:100%; height:auto; display:none }
+#show-ja:checked ~ .welcome-shots .welcome-ja,
+#show-en:checked ~ .welcome-shots .welcome-en { display:block }
+.demo-links { display:flex; flex-wrap:wrap; gap:.65rem 2rem; justify-content:center; margin:2.5rem auto 0; color:var(--blue) }
+@media(max-width:800px) {
+  .welcome-feature { grid-template-columns:minmax(0,1fr); max-width:35rem }
+  .welcome-preview { grid-row:1 }
+  .welcome-preview label { padding:.58rem 1rem }
+}
