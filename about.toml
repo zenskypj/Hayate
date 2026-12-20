@@ -10,7 +10,7 @@ accepted = [
     "CDLA-Permissive-2.0",
     "Apache-2.0 WITH LLVM-exception",
 ]
-targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu", "aarch64-linux-android", "x86_64-linux-android"]
 ignore-dev-dependencies = true
 
 [hexf-parse]

@@ -15,9 +15,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            HayateTheme {
+            HayateTheme(dark = true) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    BrowserApp(initialUrl = intent?.dataString)
+                    BrowserApp(initialUrl = intent?.data?.takeIf { it.scheme in setOf("https", "http") }?.toString())
                 }
             }
         }

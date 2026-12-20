@@ -17,6 +17,8 @@ ASSETS = (
     ("Adobe PDF CMaps (hayro-cmap)", "BSD-3-Clause", "LICENSES/Adobe-CMaps-BSD-3-Clause.txt"),
     ("PDF / JPEG 2000 color profiles (hayro)", "CC0-1.0", "LICENSES/Hayro-Color-Profiles-CC0-1.0.txt"),
     ("Material Symbols", "Apache-2.0", "LICENSES/Material-Symbols-Apache-2.0.txt"),
+    ("otf-fonts-woff", "NOTICE", "LICENSES/otf-fonts-woff-NOTICE.txt"),
+    ("otf-compress", "NOTICE", "LICENSES/otf-compress-NOTICE.txt"),
     ("Unicode character data", "Unicode-3.0", "LICENSES/Unicode-v3.txt"),
     ("WHATWG HTML named character references", "BSD-3-Clause", "LICENSES/WHATWG-BSD-3-Clause.txt"),
     ("Noto Sans JP / Noto Sans CJK", "OFL-1.1", "packaging/fonts/OFL.txt"),
@@ -30,6 +32,12 @@ SUPPLEMENTAL = {
     ("ab_glyph_rasterizer", "0.1.10"): ("Apache-2.0", "ab_glyph_rasterizer-Apache-2.0.txt"),
     ("alloc-stdlib", "0.2.4"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
     ("brotli-decompressor", "5.0.3"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
+    ("brotli-decompressor", "6.4.2"): ("BSD-3-Clause", "dropbox-brotli-BSD-3-Clause.txt"),
+    ("cesu8", "1.1.0"): ("Apache-2.0", "Apache-2.0.txt"),
+    ("jni-sys-macros", "0.4.1"): ("Apache-2.0", "Apache-2.0.txt"),
+    ("windows-sys", "0.45.0"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows-targets", "0.42.2"): ("MIT", "windows-rs-MIT.txt"),
+    ("windows_x86_64_gnu", "0.42.2"): ("MIT", "windows-rs-MIT.txt"),
     ("cms", "0.2.3"): ("Apache-2.0", "Apache-2.0.txt"),
     ("constant_time_eq", "0.6.2"): ("Apache-2.0", "Apache-2.0.txt"),
     ("flatbuffers", "25.12.19"): ("Apache-2.0", "Apache-2.0.txt"),
@@ -113,7 +121,7 @@ def render(report):
         parts.append(notice(f"{name} ({identifier})", (ROOT / path).read_text(encoding="utf-8")))
     parts.append(
         '<h2 id="rust">Rust 依存ライブラリ</h2>\n'
-        '<p>Linux x86-64 と Windows x64 向けの Cargo.lock から生成しています。'
+        '<p>Linux x86-64、Windows x64、Android arm64-v8a・x86_64 向けの Cargo.lock から生成しています。'
         '配布物に同梱される GTK などのネイティブライブラリのライセンスは'
         '配布物内の licenses ディレクトリにあります。</p>\n'
     )

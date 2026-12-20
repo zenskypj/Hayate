@@ -119,7 +119,7 @@ pub(crate) fn play(
         .is_ok()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 mod output {
     use std::ffi::{c_int, c_void};
 
@@ -283,6 +283,10 @@ mod output {
         }
     }
 }
+
+#[cfg(target_os = "android")]
+#[path = "android/audio.rs"]
+mod output;
 
 #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 mod output {

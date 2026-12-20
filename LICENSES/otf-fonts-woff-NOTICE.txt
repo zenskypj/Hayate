@@ -1,0 +1,18 @@
+OTF Fonts
+Copyright (c) 2026 Open Tech Foundation <https://opentechf.org> and contributors
+
+The test fonts in corpus/fonts are not part of any published crate. They are
+licensed under the SIL Open Font License 1.1 (corpus/fonts/OFL.txt):
+
+  NotoSansHebrew-Regular.ttf  Copyright 2010-2020 Google Inc. / Google LLC
+  Cantarell-VF.otf            Copyright 2009-2011 Understanding Limited,
+                              2010-2011 Jakub Steiner
+  NotoSansTamil-Regular.ttf   Copyright 2022 The Noto Project Authors
+  NotoSansArabic-Regular.ttf  Copyright 2022 The Noto Project Authors
+
+The crate otf-fonts-bundled ships these fonts, unmodified, licensed under the
+SIL Open Font License 1.1 (crates/otf-fonts-bundled/fonts/OFL.txt):
+
+  NotoSans-Regular.ttf        Copyright 2022 The Noto Project Authors
+  NotoSansTamil-Regular.ttf   Copyright 2022 The Noto Project Authors
+  NotoSansArabic-Regular.ttf  Copyright 2022 The Noto Project Authors

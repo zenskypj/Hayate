@@ -22,6 +22,7 @@ pub(crate) struct FontFace {
     pub ranges: Vec<(u32, u32)>,
 }
 
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(
     not(windows),
     link(name = "libfreetype.so.6", kind = "dylib", modifiers = "+verbatim")
@@ -48,6 +49,7 @@ unsafe extern "C" {
 
 // Fontconfig can read compressed fonts even when HarfBuzz cannot shape
 // their glyphs. Give both consumers the same standalone sfnt stream.
+#[cfg(not(target_os = "android"))]
 fn unpack_web_font(data: &[u8]) -> Option<Vec<u8>> {
     let mut library = std::ptr::null_mut();
     // SAFETY: data stays alive until the private library (including its
@@ -151,25 +153,36 @@ impl FontFile {
             b"OTTO" => ".otf",
             _ => ".ttf",
         };
+        #[cfg(target_os = "android")]
+        let directory = crate::android::font_directory()?;
+        #[cfg(not(target_os = "android"))]
+        let directory = std::env::temp_dir();
         let mut file = tempfile::Builder::new()
             .prefix("hayate-webfont-")
             .suffix(suffix)
-            .tempfile()
+            .tempfile_in(directory)
             .ok()?;
         file.write_all(data).ok()?;
         file.flush().ok()?;
-        let path = CString::new(file.path().to_string_lossy().as_bytes()).ok()?;
-        let mut count = 0;
-        let pattern =
-            unsafe { FcFreeTypeQuery(path.as_ptr(), 0, std::ptr::null_mut(), &mut count) };
-        if pattern.is_null() {
-            return None;
+        #[cfg(not(target_os = "android"))]
+        {
+            let path = CString::new(file.path().to_string_lossy().as_bytes()).ok()?;
+            let mut count = 0;
+            let pattern =
+                unsafe { FcFreeTypeQuery(path.as_ptr(), 0, std::ptr::null_mut(), &mut count) };
+            if pattern.is_null() {
+                return None;
+            }
+            unsafe {
+                FcPatternDestroy(pattern);
+            }
         }
-        unsafe {
-            FcPatternDestroy(pattern);
-        }
+        #[cfg(target_os = "android")]
+        let ratios = Ratios::read(data)?;
+        #[cfg(not(target_os = "android"))]
+        let ratios = Ratios::read(data).unwrap_or_default();
         Some(Arc::new(Self {
-            ratios: Ratios::read(data).unwrap_or_default(),
+            ratios,
             face,
             file,
             bytes: data.len(),
@@ -215,6 +228,7 @@ struct FontSet {
     fonts: *mut *mut c_void,
 }
 
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(
     not(windows),
     link(name = "libfontconfig.so.1", kind = "dylib", modifiers = "+verbatim")
@@ -361,6 +375,7 @@ impl ScriptFonts {
 
 pub(crate) struct WebFonts {
     pub id: u64,
+    #[cfg(not(target_os = "android"))]
     config: *mut c_void,
     aliases: HashMap<String, String>,
     files: Vec<Arc<FontFile>>,
@@ -371,6 +386,7 @@ unsafe impl Send for WebFonts {}
 unsafe impl Sync for WebFonts {}
 
 impl WebFonts {
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn new(files: Vec<Arc<FontFile>>) -> Option<Arc<Self>> {
         super::initialize();
         let config = unsafe { FcInitLoadConfigAndFonts() };
@@ -469,6 +485,7 @@ impl WebFonts {
             .get(&id)?
             .upgrade()
     }
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn config(&self) -> *mut c_void {
         self.config
     }
@@ -511,12 +528,14 @@ impl Drop for WebFonts {
         {
             contexts.remove(&self.id);
         }
+        #[cfg(not(target_os = "android"))]
         unsafe {
             FcConfigDestroy(self.config);
         }
     }
 }
 
+#[cfg(not(target_os = "android"))]
 unsafe fn restrict_charset(pattern: *mut c_void, ranges: &[(u32, u32)]) {
     if ranges.is_empty() {
         return;
@@ -609,6 +628,7 @@ mod tests {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) fn installed_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
@@ -634,5 +654,73 @@ pub(crate) fn installed_names() -> &'static [String] {
             }
         }
         names.into_iter().collect()
+    })
+}
+
+#[cfg(target_os = "android")]
+fn unpack_web_font(data: &[u8]) -> Option<Vec<u8>> {
+    let options = otf_fonts_woff::Options::new().max_size(FONT_LIMIT);
+    let bytes = otf_fonts_woff::decode_with(data, &options).ok()?;
+    supported_data(&bytes).then_some(bytes)
+}
+
+#[cfg(target_os = "android")]
+impl WebFonts {
+    pub(crate) fn new(files: Vec<Arc<FontFile>>) -> Option<Arc<Self>> {
+        if files.is_empty() {
+            return None;
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let fonts = Arc::new(Self {
+            id,
+            files,
+            aliases: HashMap::new(),
+        });
+        CONTEXTS
+            .get_or_init(Default::default)
+            .lock()
+            .ok()?
+            .insert(id, Arc::downgrade(&fonts));
+        Some(fonts)
+    }
+
+    pub(crate) fn android_path(&self, font: &crate::css::Font, text: &str) -> Option<&str> {
+        let first = text.chars().find(|ch| !ch.is_whitespace())? as u32;
+        let weight = f64::from(font.weight);
+        for name in font.family.split(',') {
+            let name = name.trim().trim_matches(['\'', '"']);
+            let file = self
+                .files
+                .iter()
+                .filter(|file| {
+                    let face = &file.face;
+                    face.family.eq_ignore_ascii_case(name)
+                        && (face.ranges.is_empty()
+                            || face
+                                .ranges
+                                .iter()
+                                .any(|&(lo, hi)| (lo..=hi).contains(&first)))
+                })
+                .min_by_key(|file| {
+                    let (lo, hi) = file.face.weight;
+                    (
+                        file.face.italic != font.italic,
+                        (lo - weight).max(weight - hi).max(0.) as u32,
+                    )
+                });
+            if let Some(file) = file {
+                return file.file.path().to_str();
+            }
+        }
+        None
+    }
+}
+#[cfg(target_os = "android")]
+pub(crate) fn installed_names() -> &'static [String] {
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        ["sans-serif", "serif", "monospace"]
+            .map(String::from)
+            .to_vec()
     })
 }

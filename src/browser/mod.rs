@@ -27,6 +27,12 @@ mod file_video;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod hls;
 pub(crate) mod media_captions;
+#[cfg(any(
+    target_os = "android",
+    windows,
+    all(target_os = "linux", target_arch = "x86_64")
+))]
+mod media_file;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) mod media_source;
 mod paint_resources;
@@ -124,7 +130,11 @@ pub enum LoadError {
     Extension(String),
     MixedContent,
     BlockedFrame,
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     BlockedMedia,
     BlockedByExtension,
     BlockedScript,
@@ -172,7 +182,11 @@ impl fmt::Display for LoadError {
                 "このページはフレーム内に表示できません。",
                 "This page cannot be displayed in a frame."
             )),
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::BlockedMedia => f.write_str(crate::ui!(
                 "ページのポリシーによって動画がブロックされました。",
                 "Page policy blocked the video."
@@ -410,7 +424,11 @@ pub struct Page {
     inline_frames: inline_frames::InlineFrames,
     frame_ancestors: Vec<Url>,
     frame_sources: embed_policy::SourceLists,
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     media_sources: embed_policy::SourceLists,
     inert_frame: bool,
     image_referrer: referrer::Policy,
@@ -700,7 +718,11 @@ impl Page {
             inline_frames: Default::default(),
             frame_ancestors: Vec::new(),
             frame_sources: Default::default(),
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             media_sources: Default::default(),
             inert_frame: false,
             image_referrer: Default::default(),
@@ -1303,6 +1325,19 @@ impl Network {
         image
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn mobile_preferences(mut self, desktop: bool) -> Self {
+        let mut settings = Settings::load();
+        settings.platform = if desktop {
+            settings::Platform::Linux
+        } else {
+            settings::Platform::Android
+        };
+        settings.modules.extensions = true;
+        self.preferences = Some(Arc::new(settings));
+        self
+    }
+
     pub fn with_viewport(&self, viewport: crate::css::Viewport) -> Self {
         Self {
             viewport,
@@ -1453,7 +1488,11 @@ impl Network {
             inline_frames: Default::default(),
             frame_ancestors: ancestors,
             frame_sources: parent.frame_sources.clone(),
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             media_sources: parent.media_sources.clone(),
             inert_frame: true,
             image_referrer: referrer::Policy::None,
@@ -1656,7 +1695,11 @@ impl Network {
             return Err(LoadError::BlockedFrame);
         }
         let frame_sources = embed_policy::SourceLists::frames(opened.body.headers());
-        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(any(
+            target_os = "android",
+            windows,
+            all(target_os = "linux", target_arch = "x86_64")
+        ))]
         let media_sources = embed_policy::SourceLists::media(opened.body.headers());
         let script_policy = ScriptPolicy::from_headers(opened.body.headers());
         loading.image_referrer =
@@ -1949,7 +1992,11 @@ impl Network {
                 .as_ref()
                 .map_or_else(Vec::new, |frame| frame.ancestors.clone()),
             frame_sources,
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             media_sources,
             inert_frame,
             image_referrer: loading.image_referrer,
@@ -2203,7 +2250,11 @@ impl ParserResources for PageResources<'_, '_> {
                 site,
                 initiator,
                 rules,
-                #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+                #[cfg(any(
+                    target_os = "android",
+                    windows,
+                    all(target_os = "linux", target_arch = "x86_64")
+                ))]
                 media_sources: None,
                 frame: None,
                 image_referrer,
@@ -2429,7 +2480,11 @@ enum Kind {
     SvgUse,
     Manifest,
     Font,
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     Video,
 }
 
@@ -2449,7 +2504,11 @@ pub(crate) fn fetch_site(initiator: Option<&Url>, target: &Url) -> &'static str 
 
 impl Kind {
     fn is_media(self) -> bool {
-        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(any(
+            target_os = "android",
+            windows,
+            all(target_os = "linux", target_arch = "x86_64")
+        ))]
         if self == Self::Video {
             return true;
         }
@@ -2465,7 +2524,11 @@ impl Kind {
             Self::Image | Self::Mask | Self::SvgUse => RuleKind::Image,
             Self::Manifest => RuleKind::Unsupported,
             Self::Font => RuleKind::Font,
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::Video => RuleKind::Media,
         }
     }
@@ -2479,7 +2542,11 @@ impl Kind {
             Self::Image | Self::Mask | Self::SvgUse => "image",
             Self::Manifest => "other",
             Self::Font => "font",
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::Video => "media",
         }
     }
@@ -2494,7 +2561,11 @@ impl Kind {
             Self::Image | Self::Mask | Self::SvgUse => "image",
             Self::Manifest => "manifest",
             Self::Font => "font",
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::Video => "video",
         }
     }
@@ -2505,7 +2576,11 @@ impl Kind {
             Self::Document | Self::Frame => "navigate",
             Self::Module | Self::Mask | Self::Font => "cors",
             Self::SvgUse => "same-origin",
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::Video => "cors",
             _ => "no-cors",
         }
@@ -2523,7 +2598,11 @@ impl Kind {
             Self::Image | Self::Mask | Self::SvgUse => {
                 "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"
             }
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             Self::Video => {
                 "video/*,audio/*,application/vnd.apple.mpegurl,application/x-mpegurl,application/ogg,text/vtt;q=0.9,*/*;q=0.1"
             }
@@ -2565,7 +2644,11 @@ struct Load<'a> {
     initiator: Option<Url>,
     rules: Arc<Rules>,
     frame: Option<&'a FrameLoad<'a>>,
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     media_sources: Option<&'a embed_policy::SourceLists>,
     image_referrer: referrer::Policy,
     preferences: Arc<Settings>,
@@ -2588,7 +2671,11 @@ impl<'a> Load<'a> {
             initiator,
             rules: network.extension_rules(refresh_rules),
             frame: None,
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             media_sources: None,
             image_referrer: referrer::Policy::None,
             preferences: network.preferences(),
@@ -2780,7 +2867,11 @@ impl<'a> Load<'a> {
                     return Err(LoadError::BlockedFrame);
                 }
             }
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             if let Some(policy) = self.media_sources
                 && let Some(source) = &self.initiator
                 && !policy.allows(source, &url)
@@ -2789,7 +2880,11 @@ impl<'a> Load<'a> {
             }
             same_site &= self.site.as_ref().is_none_or(|site| site.matches(&url));
             let requires_cors = matches!(kind, Kind::Mask | Kind::Module | Kind::Font);
-            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(any(
+                target_os = "android",
+                windows,
+                all(target_os = "linux", target_arch = "x86_64")
+            ))]
             let requires_cors = requires_cors || kind == Kind::Video;
             if (requires_cors
                 || matches!(policy, Some(RequestPolicy::Script(_, _, attrs))

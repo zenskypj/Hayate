@@ -15,6 +15,7 @@ const BUNDLED: &[&str] = &[
     "NotoSansCJK-Chinese-Regular.ttc",
 ];
 
+#[cfg(not(target_os = "android"))]
 #[cfg_attr(
     not(windows),
     link(name = "libfontconfig.so.1", kind = "dylib", modifiers = "+verbatim")
@@ -31,6 +32,10 @@ static INITIALIZED: OnceLock<()> = OnceLock::new();
 static REGISTERED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 /// Registers bundled fallback fonts and the system font directories on Windows.
+#[cfg(target_os = "android")]
+pub fn initialize() {}
+
+#[cfg(not(target_os = "android"))]
 pub fn initialize() {
     INITIALIZED.get_or_init(|| {
         unsafe { FcInit() };
@@ -88,6 +93,12 @@ fn is_registered(path: &Path) -> bool {
         .is_some_and(|set| set.contains(path.to_string_lossy().as_ref()))
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn register(_: &Path) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
 pub(crate) fn register(path: &Path) -> bool {
     let key = path.to_string_lossy().into_owned();
     let registered = REGISTERED.get_or_init(|| Mutex::new(HashSet::new()));

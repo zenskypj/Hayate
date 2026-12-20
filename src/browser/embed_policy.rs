@@ -99,7 +99,11 @@ impl SourceLists {
         )
     }
 
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     pub(super) fn media(headers: &HeaderMap) -> Self {
         let mut result = Self::default();
         for policy in policies(headers) {
@@ -108,7 +112,11 @@ impl SourceLists {
         result
     }
 
-    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(any(
+        target_os = "android",
+        windows,
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     pub(super) fn add_media_policy(&mut self, policy: &str) {
         if let Some(value) = sources(policy, "media-src").or_else(|| sources(policy, "default-src"))
         {

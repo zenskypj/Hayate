@@ -1,0 +1,108 @@
+package jp.kaze.browser.ui
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Bundle
+import org.json.JSONObject
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** Runs in a fresh instrumentation process with a private, temporary profile. */
+class EngineSmoke : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        val (status, result) = runSmoke(targetContext.cacheDir)
+        finish(status, result)
+    }
+}
+
+// Also runnable from app_process on a development emulator during early boot.
+object SmokeMain {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        if (android.os.Looper.getMainLooper() == null) android.os.Looper.prepareMainLooper()
+        thread {
+            val (status, result) = runSmoke(java.io.File(args.single()))
+            println(result.getString("stream"))
+            kotlin.system.exitProcess(if (status == Activity.RESULT_OK) 0 else 1)
+        }
+        android.os.Looper.loop()
+    }
+}
+
+private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
+    val result = Bundle()
+    val profile = java.nio.file.Files.createTempDirectory(root.toPath(), "engine-test").toFile()
+    val status = try {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val url = "http://127.0.0.1:${server.localPort}/"
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val client = runCatching { server.accept() }.getOrNull() ?: break
+                    client.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        val request = reader.readLine() ?: return@use
+                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        val html = if (request.startsWith("GET /next ")) """
+                            <!doctype html><title>Next</title>
+                            <style>body{margin:0}input{display:block;width:200px;height:60px}</style>
+                            <form action="/result"><input name="q" value="Start"></form>"""
+                        else if (request.startsWith("GET /result?q=Android ")) "<title>Submitted</title>OK"
+                        else """<!doctype html><title>Before</title>
+                            <style>body{margin:0}a{display:block;background:#00aa44;height:80px}</style>
+                            <a href="/next">Hayate 日本語</a><script>document.title='After'</script>"""
+                        val bytes = html.toByteArray()
+                        it.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(bytes)
+                            flush()
+                        }
+                    }
+                }
+            }
+            fun send(op: String, value: String = url): Pair<JSONObject, Frame?> {
+                val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
+                val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
+                    .put("submit", op == "edit")
+                    .put("w", 360).put("h", 640).put("x", 12).put("y", 40)
+                NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
+                return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
+            }
+            val (meta, frame) = send("load")
+            check(meta.optString("title") == "After") { meta }
+            checkNotNull(frame)
+            check(frame.text.contains("Hayate"))
+            val bitmap = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
+            frame.picture.draw(Canvas(bitmap))
+            check(bitmap.getPixel(100, 60) == 0xff00aa44.toInt()) { "CSS paint" }
+            val context = send("context").first
+            check(context.optString("link") == url + "next") { context }
+            val next = send("tap").first
+            check(next.optString("url") == url + "next") { next }
+            val field = send("tap").first
+            check(field.optString("field") == "Start") { field }
+            val submitted = send("edit", "Android").first
+            check(submitted.optString("title") == "Submitted") { submitted }
+            check(send("extensions").first.has("extensions"))
+            check(send("load", "file:///invalid").first.has("error"))
+            check(!send("clear").first.has("error"))
+        }
+        result.putString("stream", "PASS: JNI, HTTP, JS, CSS, paint, touch, navigation, form submission, extension registry, URL policy, clear")
+        Activity.RESULT_OK
+    } catch (failure: Throwable) {
+        result.putString("stream", failure.stackTraceToString())
+        Activity.RESULT_CANCELED
+    } finally {
+        profile.deleteRecursively()
+    }
+    return status to result
+}

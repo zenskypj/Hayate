@@ -1,0 +1,21 @@
+! Hayate mobile bundled network rules
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||googletagservices.com^
+||google-analytics.com^
+||analytics.google.com^
+||connect.facebook.net^$third-party
+||facebook.com/tr^$third-party
+||ads.yahoo.com^
+||yads.yahoo.co.jp^
+||adsrvr.org^
+||adnxs.com^
+||criteo.com^
+||criteo.net^
+||taboola.com^
+||outbrain.com^
+||hotjar.com^
+||clarity.ms^
+||scorecardresearch.com^
+||amazon-adsystem.com^

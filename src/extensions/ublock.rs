@@ -65,6 +65,20 @@ pub(super) struct Lists {
 }
 
 impl Lists {
+    #[cfg(target_os = "android")]
+    pub(super) fn mobile() -> Self {
+        let mut filters = FilterSet::new(false);
+        filters.add_filter_list(
+            include_str!("../android/filters.txt").into(),
+            Default::default(),
+        );
+        Self {
+            engine: Engine::new_with_filter_set(filters),
+            trusted: Vec::new(),
+            cosmetic_disabled: true,
+        }
+    }
+
     pub(super) fn load(
         package: &EnabledPackage,
         archive: &mut Package,

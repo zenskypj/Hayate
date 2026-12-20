@@ -324,6 +324,17 @@ impl Rules {
         if restricted_extension_page(url) || source.is_some_and(restricted_extension_page) {
             return Decision::Pass;
         }
+        #[cfg(target_os = "android")]
+        if let Some(source) = source
+            && crate::android::PROTECT.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            static FILTER: std::sync::LazyLock<super::ublock::Lists> =
+                std::sync::LazyLock::new(super::ublock::Lists::mobile);
+            if FILTER.blocks(url, source, kind, method) {
+                crate::android::BLOCKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Decision::Block;
+            }
+        }
         if let (Some(lists), Some(source)) = (&self.lists, source)
             && lists.blocks(url, source, kind, method)
         {

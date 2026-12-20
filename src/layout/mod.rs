@@ -38,6 +38,10 @@ const SCROLLBAR_HEIGHT: f64 = 15.0;
 const LAYOUT_EPSILON: f64 = 1e-5;
 
 fn with_layout_stack<T>(layout: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "android")]
+    if crate::android::on_thread_stack() {
+        return layout();
+    }
     // Geometry reads can start layout on a stack already in use by JavaScript.
     stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, layout)
 }

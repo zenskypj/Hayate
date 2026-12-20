@@ -14,7 +14,6 @@ use url::Url;
 use super::{
     Kind, Load, Network, Page, document_base,
     embed_policy::SourceLists,
-    resource_address,
     video_service::{self, Input, MAX_FILE_BYTES, MAX_SOURCE_BYTES, PlaybackOptions},
     video_service::{FRAME_RATE, VideoFrame},
 };
@@ -452,21 +451,6 @@ impl Page {
         }
     }
 
-    fn playback_policy(&self) -> SourceLists {
-        let mut policy = self.media_sources.clone();
-        for (_, entry) in self.document().walk(Document::ROOT) {
-            if forms::is_html(entry, "meta")
-                && entry
-                    .attribute("http-equiv")
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("content-security-policy"))
-                && let Some(value) = entry.attribute("content")
-            {
-                policy.add_media_policy(value);
-            }
-        }
-        policy
-    }
-
     fn load_captions(
         &mut self,
         network: &Network,
@@ -783,40 +767,6 @@ impl Page {
 
             next_frame: Some(Instant::now()),
         }));
-    }
-
-    fn file_video_sources(&self, node: NodeId) -> Vec<Url> {
-        let doc = self.document();
-        let element = doc.node(node);
-        let base = document_base(doc, &self.url);
-        let resolve = |value: &str| {
-            let value = value.trim();
-            if value.is_empty() {
-                return None;
-            }
-            if value.get(..5).is_some_and(|prefix| {
-                prefix.eq_ignore_ascii_case("data:") || prefix.eq_ignore_ascii_case("blob:")
-            }) {
-                return (value.len() <= MAX_SOURCE_BYTES)
-                    .then(|| Url::parse(value).ok())
-                    .flatten();
-            }
-            resource_address(&base, value)
-        };
-        if let Some(src) = element.attribute("src") {
-            return resolve(src).into_iter().collect();
-        }
-        doc.dom_children(node)
-            .iter()
-            .filter_map(|&id| {
-                let child = doc.node(id);
-                if !forms::is_html(child, "source") {
-                    return None;
-                }
-                resolve(child.attribute("src")?)
-            })
-            .take(5)
-            .collect()
     }
 }
 

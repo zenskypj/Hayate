@@ -802,6 +802,46 @@ http://creativecommons.org/publicdomain/zero/1.0/</pre></details>
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.</pre></details>
+<details><summary>otf-fonts-woff (NOTICE)</summary>
+<pre>OTF Fonts
+Copyright (c) 2026 Open Tech Foundation &lt;https://opentechf.org&gt; and contributors
+
+The test fonts in corpus/fonts are not part of any published crate. They are
+licensed under the SIL Open Font License 1.1 (corpus/fonts/OFL.txt):
+
+  NotoSansHebrew-Regular.ttf  Copyright 2010-2020 Google Inc. / Google LLC
+  Cantarell-VF.otf            Copyright 2009-2011 Understanding Limited,
+                              2010-2011 Jakub Steiner
+  NotoSansTamil-Regular.ttf   Copyright 2022 The Noto Project Authors
+  NotoSansArabic-Regular.ttf  Copyright 2022 The Noto Project Authors
+
+The crate otf-fonts-bundled ships these fonts, unmodified, licensed under the
+SIL Open Font License 1.1 (crates/otf-fonts-bundled/fonts/OFL.txt):
+
+  NotoSans-Regular.ttf        Copyright 2022 The Noto Project Authors
+  NotoSansTamil-Regular.ttf   Copyright 2022 The Noto Project Authors
+  NotoSansArabic-Regular.ttf  Copyright 2022 The Noto Project Authors</pre></details>
+<details><summary>otf-compress (NOTICE)</summary>
+<pre>OTF Compress
+Copyright (c) 2026 Open Tech Foundation &lt;https://opentechf.org&gt; and contributors
+
+The Zstandard predefined distributions (src/zstd/fse.rs) and the decoding
+tables its tests compare against are taken from RFC 8878, &quot;Zstandard
+Compression and the &#x27;application/zstd&#x27; Media Type&quot;, Section 3.1.1.3.2.2 and
+Appendix A:
+
+  Copyright (c) 2021 IETF Trust and the persons identified as the document
+  authors. All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, is permitted pursuant to, and subject to the license terms
+  contained in, the Simplified BSD License set forth in Section 4.c of the
+  IETF Trust&#x27;s Legal Provisions Relating to IETF Documents
+  (https://trustee.ietf.org/license-info).
+
+Brotli support uses Dropbox&#x27;s `brotli` and `brotli-decompressor` crates,
+optional dependencies distributed under their own licenses
+(BSD-3-Clause AND MIT).</pre></details>
 <details><summary>Unicode character data (Unicode-3.0)</summary>
 <pre>UNICODE LICENSE V3
 
@@ -1156,7 +1196,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.</pre></details>
 <h2 id="rust">Rust 依存ライブラリ</h2>
-<p>Linux x86-64 と Windows x64 向けの Cargo.lock から生成しています。配布物に同梱される GTK などのネイティブライブラリのライセンスは配布物内の licenses ディレクトリにあります。</p>
+<p>Linux x86-64、Windows x64、Android arm64-v8a・x86_64 向けの Cargo.lock から生成しています。配布物に同梱される GTK などのネイティブライブラリのライセンスは配布物内の licenses ディレクトリにあります。</p>
 <details><summary>Apache-2.0 · ab_glyph_rasterizer 0.1.10</summary>
 <pre>Apache License
                            Version 2.0, January 2004
@@ -1755,7 +1795,7 @@ Software.</pre></details>
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.</pre></details>
-<details><summary>Apache-2.0 · cms 0.2.3, constant_time_eq 0.6.2, flatbuffers 25.12.19</summary>
+<details><summary>Apache-2.0 · cesu8 1.1.0, cms 0.2.3, constant_time_eq 0.6.2, flatbuffers 25.12.19, jni-sys-macros 0.4.1</summary>
 <pre>Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
@@ -1932,7 +1972,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 END OF TERMS AND CONDITIONS</pre></details>
-<details><summary>Apache-2.0 · codespan-reporting 0.12.0, unicode-linebreak 0.1.5</summary>
+<details><summary>Apache-2.0 · codespan-reporting 0.12.0, otf-compress 0.2.0, otf-fonts-woff 0.1.0, unicode-linebreak 0.1.5</summary>
 <pre>Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -3039,7 +3079,7 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre></details>
-<details><summary>BSD-3-Clause · alloc-no-stdlib 2.0.4, alloc-stdlib 0.2.4, brotli 8.0.4, brotli-decompressor 5.0.3</summary>
+<details><summary>BSD-3-Clause · alloc-no-stdlib 2.0.4, alloc-no-stdlib 3.0.0, alloc-stdlib 0.2.4, brotli 8.0.4, brotli-decompressor 5.0.3, brotli-decompressor 6.4.2</summary>
 <pre>Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
 
@@ -4104,7 +4144,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.</pre></details>
-<details><summary>MIT · aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.29, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.3, termcolor 1.4.1</summary>
+<details><summary>MIT · aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.29, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.3, termcolor 1.4.1, walkdir 2.5.1</summary>
 <pre>The MIT License (MIT)
 
 Copyright (c) 2015 Andrew Gallant
@@ -4150,6 +4190,27 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.</pre></details>
+<details><summary>MIT · android_system_properties 0.1.7</summary>
+<pre>The MIT License (MIT)
+
+Copyright (c) 2013 Nicolas Silva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the &quot;Software&quot;), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre></details>
 <details><summary>MIT · arrayvec 0.7.9</summary>
 <pre>Copyright (c) Ulrik Sverdrup &quot;bluss&quot; 2015-2023
 
@@ -6038,6 +6099,48 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.</pre></details>
+<details><summary>MIT · jni 0.21.1</summary>
+<pre>The MIT License (MIT)
+
+Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre></details>
+<details><summary>MIT · jni-sys 0.3.1, jni-sys 0.4.1</summary>
+<pre>Copyright (c) 2015 The rust-jni-sys Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre></details>
 <details><summary>MIT · landlock 0.4.8</summary>
 <pre>MIT License
 
@@ -7023,6 +7126,28 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.</pre></details>
+<details><summary>MIT · same-file 1.0.6, winapi-util 0.1.11</summary>
+<pre>The MIT License (MIT)
+
+Copyright (c) 2017 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.</pre></details>
 <details><summary>MIT · scopeguard 1.2.0</summary>
 <pre>Copyright (c) 2016-2019 Ulrik Sverdrup &quot;bluss&quot; and scopeguard developers
 
@@ -7567,7 +7692,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.</pre></details>
-<details><summary>MIT · unicode-bidi 0.3.18, unicode-width 0.2.3, unicode-xid 0.2.6</summary>
+<details><summary>MIT · unicode-bidi 0.3.18, unicode-segmentation 1.12.0, unicode-width 0.2.3, unicode-xid 0.2.6</summary>
 <pre>Copyright (c) 2015 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -7790,29 +7915,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.</pre></details>
-<details><summary>MIT · winapi-util 0.1.11</summary>
-<pre>The MIT License (MIT)
-
-Copyright (c) 2017 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the &quot;Software&quot;), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.</pre></details>
-<details><summary>MIT · windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1</summary>
+<details><summary>MIT · windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.45.0, windows-sys 0.61.2, windows-targets 0.42.2, windows-threading 0.2.1, windows_x86_64_gnu 0.42.2</summary>
 <pre>MIT License
 
     Copyright (c) Microsoft Corporation.

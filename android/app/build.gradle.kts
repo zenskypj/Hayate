@@ -7,13 +7,17 @@ plugins {
 android {
     namespace = "jp.kaze.browser"
     compileSdk = 36
+    ndkVersion = "27.3.13750724"
+    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rust"))
 
     defaultConfig {
         applicationId = "jp.kaze.browser"
         minSdk = 26
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        testInstrumentationRunner = "jp.kaze.browser.ui.EngineSmoke"
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.7-mobile.1"
+        versionCode = 3
+        versionName = "0.4.2-mobile.1"
     }
 
     buildTypes {
@@ -41,12 +45,18 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     val compose = "1.7.6"
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.compose.ui:ui:$compose")
     implementation("androidx.compose.foundation:foundation:$compose")
     implementation("androidx.compose.material3:material3:1.3.1")
-    implementation("androidx.compose.material:material-icons-extended:$compose")
+    implementation("androidx.compose.material:material-icons-core:$compose")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 }
+val buildEngine by tasks.registering(Exec::class) {
+    workingDir(rootDir)
+    commandLine("bash", "build-engine.sh", android.sdkDirectory.absolutePath)
+}
+tasks.named("preBuild") { dependsOn(buildEngine) }

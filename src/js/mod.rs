@@ -36,6 +36,10 @@ fn check_source_size(source: &str) -> Result<(), Error> {
 }
 
 fn with_js_stack<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "android")]
+    if crate::android::on_thread_stack() {
+        return run();
+    }
     stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, run)
 }
 
