@@ -347,6 +347,7 @@ impl Parser<'_> {
     }
 
     fn module_default(&mut self) -> Result<Stmt, Error> {
+        let start = self.current().offset;
         let function_kind = if self.eat("function") {
             Some(self.ordinary_function_kind())
         } else if self.async_function_start() {
@@ -361,7 +362,7 @@ impl Parser<'_> {
             None
         };
         if let Some(kind) = function_kind {
-            let mut function = self.function(false, kind)?;
+            let mut function = self.function(false, kind, start)?;
             Arc::make_mut(&mut function)
                 .name
                 .get_or_insert_with(|| "default".into());

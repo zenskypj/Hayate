@@ -56,7 +56,7 @@ pub(super) enum DataViewMethod {
     Set(Element),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Element {
     U8,
     I8,

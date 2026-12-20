@@ -441,6 +441,9 @@ impl Realm {
     }
 
     pub(super) fn get_prototype_of(&mut self, object: ObjectId) -> RuntimeResult<Option<ObjectId>> {
+        if let Some(result) = self.frame_prototype(object) {
+            return result;
+        }
         if let Some((target, handler)) = self.proxy_parts(object) {
             return Ok(match self.proxy_get_prototype(target, handler)? {
                 Value::Object(id) => Some(id),

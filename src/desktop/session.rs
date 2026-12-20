@@ -2099,7 +2099,7 @@ impl Session {
         let jump = if let Some(top) = target_scroll {
             Jump::Offset(top)
         } else if let Some(fragment) = page.url().fragment() {
-            Jump::Fragment(decode_fragment(fragment))
+            Jump::Fragment(crate::html::decode_fragment(fragment))
         } else {
             Jump::Top
         };
@@ -5005,27 +5005,6 @@ mod history_tests {
         assert_eq!(session.history[3].url.path(), "/branch");
         server.join().unwrap();
     }
-}
-
-fn decode_fragment(value: &str) -> String {
-    let mut decoded = Vec::new();
-    let mut bytes = value.bytes().peekable();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let mut lookahead = bytes.clone();
-            let digit = |value: u8| char::from(value).to_digit(16);
-            if let (Some(a), Some(b)) = (
-                lookahead.next().and_then(digit),
-                lookahead.next().and_then(digit),
-            ) {
-                decoded.push((a * 16 + b) as u8);
-                bytes = lookahead;
-                continue;
-            }
-        }
-        decoded.push(byte);
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn focus_y(page: &Page, layout: &LayoutPage, node: NodeId) -> Option<Rect> {

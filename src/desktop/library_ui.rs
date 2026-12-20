@@ -525,7 +525,7 @@ impl LibraryWidgets {
             style_class(search_label, c"hayate-search-title");
             gtk_box_pack_start(panel, search_label, 0, 0, 0);
             let search = gtk_entry_new();
-            gtk_entry_set_placeholder_text(search, c"履歴とブックマークを検索".as_ptr());
+            entry_hint(search, c"履歴とブックマークを検索");
             gtk_entry_set_text(search, ctext(query).as_ptr());
             gtk_entry_set_width_chars(search, 18);
             atk_object_set_name(
@@ -583,8 +583,8 @@ impl LibraryWidgets {
                 style_class(message, c"hayate-library-empty");
                 gtk_box_pack_start(list, message, 0, 0, 0);
                 let pager = gtk_box_new(BOX_HORIZONTAL, 4);
-                let previous = gtk_button_new_with_label(c"前へ".as_ptr());
-                let next = gtk_button_new_with_label(c"次へ".as_ptr());
+                let previous = action_button(c"前へ");
+                let next = action_button(c"次へ");
                 let count = gtk_label_new(c"".as_ptr());
                 for button in [previous, next] {
                     gtk_widget_set_no_show_all(button, 1);
@@ -636,18 +636,18 @@ impl LibraryWidgets {
                     gtk_box_pack_start(row, open, 1, 1, 0);
                     self.add_action(open, RowAction::Navigate(slot), data);
                     if !is_history {
-                        let edit = gtk_button_new_with_label(c"名前を編集".as_ptr());
+                        let edit = action_button(c"名前を編集");
                         gtk_box_pack_start(row, edit, 0, 0, 0);
                         let editor = gtk_box_new(BOX_HORIZONTAL, 3);
                         let input = gtk_entry_new();
-                        gtk_entry_set_placeholder_text(input, c"ブックマーク名".as_ptr());
+                        entry_hint(input, c"ブックマーク名");
                         gtk_entry_set_max_length(input, 256);
                         gtk_entry_set_width_chars(input, 12);
                         editor_widgets = Some((editor, input));
-                        let save = gtk_button_new_with_label(c"保存".as_ptr());
+                        let save = action_button(c"保存");
                         gtk_box_pack_start(editor, input, 1, 1, 0);
                         gtk_box_pack_start(editor, save, 0, 0, 0);
-                        let cancel = gtk_button_new_with_label(c"取消".as_ptr());
+                        let cancel = action_button(c"取消");
                         gtk_box_pack_start(editor, cancel, 0, 0, 0);
                         self.add_action(cancel, RowAction::CancelEdit(slot, edit), data);
                         gtk_widget_show_all(editor);
@@ -678,7 +678,7 @@ impl LibraryWidgets {
                     });
                 }
                 if is_history && !entries.is_empty() {
-                    let clear = gtk_button_new_with_label(c"閲覧履歴を消去…".as_ptr());
+                    let clear = action_button(c"閲覧履歴を消去…");
                     gtk_box_pack_start(pane, clear, 0, 0, 0);
                     let confirmation = gtk_box_new(BOX_VERTICAL, 6);
                     let warning = gtk_label_new(
@@ -687,8 +687,8 @@ impl LibraryWidgets {
                     gtk_label_set_line_wrap(warning, 1);
                     gtk_box_pack_start(confirmation, warning, 0, 0, 0);
                     let buttons = gtk_box_new(BOX_HORIZONTAL, 4);
-                    let cancel = gtk_button_new_with_label(c"キャンセル".as_ptr());
-                    let confirm = gtk_button_new_with_label(c"すべて消去".as_ptr());
+                    let cancel = action_button(c"キャンセル");
+                    let confirm = action_button(c"すべて消去");
                     style_class(confirm, c"destructive-action");
                     gtk_box_pack_start(buttons, cancel, 1, 1, 0);
                     gtk_box_pack_start(buttons, confirm, 1, 1, 0);
@@ -710,7 +710,7 @@ impl LibraryWidgets {
                     self.add_action(confirm, RowAction::ClearHistory, data);
                 }
                 if !is_history && self.removed_bookmark.is_some() {
-                    let undo = gtk_button_new_with_label(c"削除しました · 元に戻す".as_ptr());
+                    let undo = action_button(c"削除しました · 元に戻す");
                     gtk_box_pack_start(pane, undo, 0, 0, 0);
                     self.add_action(undo, RowAction::RestoreBookmark, data);
                 }
@@ -726,7 +726,7 @@ impl LibraryWidgets {
                     for (export, label) in
                         [(false, c"HTML から取り込む…"), (true, c"HTML に書き出す…")]
                     {
-                        let button = gtk_button_new_with_label(label.as_ptr());
+                        let button = action_button(label);
                         gtk_box_pack_start(transfer, button, 1, 1, 0);
                         self.add_action(button, RowAction::TransferBookmarks { export }, data);
                     }
@@ -741,7 +741,7 @@ impl LibraryWidgets {
             if expanded {
                 gtk_box_pack_start(self.manager_content, panel, 1, 1, 0);
             } else {
-                let manager = gtk_button_new_with_label(c"管理ウィンドウで開く…".as_ptr());
+                let manager = action_button(c"管理ウィンドウで開く…");
                 gtk_box_pack_start(panel, manager, 0, 0, 0);
                 self.add_action(manager, RowAction::OpenManager, data);
                 gtk_container_add(self.popover, panel);

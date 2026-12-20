@@ -85,6 +85,7 @@ impl Parameter {
 
 #[derive(Clone, Debug)]
 pub(super) struct Function {
+    pub source: (Arc<str>, std::ops::Range<usize>),
     pub name: Option<String>,
     pub offset: usize,
     pub parameters: Vec<Parameter>,
@@ -290,6 +291,7 @@ pub(super) fn parse_script(source: &str) -> Result<(Arc<[Stmt]>, bool), Error> {
 }
 
 pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc<Function>, Error> {
+    let source: Arc<str> = format!("function anonymous({parameters}\n) {{\n{body}\n}}").into();
     let formal_source = format!("({parameters}\n)");
     let mut formal = Parser::new(&formal_source);
     formal.new_target_allowed = true;
@@ -316,6 +318,7 @@ pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc
         body.check_strict_parameters(&parameters, rest.as_ref())?;
     }
     Ok(Arc::new(Function {
+        source: (source.clone(), 0..source.len()),
         name: Some("anonymous".into()),
         offset: 0,
         parameters,
@@ -346,7 +349,8 @@ fn diagnostic_token_kind(kind: &Kind) -> &'static str {
 }
 
 struct Parser<'a> {
-    class_source: Option<Arc<str>>,
+    shared_source: Option<Arc<str>>,
+    previous_end: usize,
     source: &'a str,
     tokens: VecDeque<Token>,
     lexer: Lexer<'a>,
@@ -376,7 +380,8 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
             source,
-            class_source: None,
+            shared_source: None,
+            previous_end: 0,
             tokens: VecDeque::new(),
             lexer: Lexer::new(source),
             remaining_depth: MAX_SYNTAX_DEPTH,
@@ -400,7 +405,13 @@ impl<'a> Parser<'a> {
         if self.tokens.is_empty() {
             self.tokens.push_back(self.lexer.token());
         }
-        self.tokens.front().unwrap()
+        let token = self.tokens.front_mut().unwrap();
+        if self.strict && token.legacy_literal {
+            token.kind =
+                Kind::Invalid(Error::syntax(token.offset, "legacy literal in strict mode"));
+            token.legacy_literal = false;
+        }
+        token
     }
 
     fn look(&mut self, distance: usize) -> Option<&Token> {
@@ -452,11 +463,22 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // Source ranges share the script allocation. Use the last consumed
+    // token's end, excluding trailing trivia even with parser lookahead.
+    fn source_text(&mut self, start: usize) -> (Arc<str>, std::ops::Range<usize>) {
+        let source = self
+            .shared_source
+            .get_or_insert_with(|| Arc::from(self.source));
+        (source.clone(), start..self.previous_end)
+    }
+
     fn bump(&mut self) -> Kind {
         if self.current().kind == Kind::Eof {
             return Kind::Eof;
         }
-        let kind = self.tokens.pop_front().expect("current token exists").kind;
+        let token = self.tokens.pop_front().expect("current token exists");
+        self.previous_end = token.end;
+        let kind = token.kind;
         if crate::diagnostics::enabled() {
             self.diagnostic_previous = diagnostic_token_kind(&kind);
         }
@@ -585,15 +607,25 @@ impl<'a> Parser<'a> {
     ) -> Result<(Vec<Stmt>, bool), Error> {
         let mut statements = Vec::new();
         let mut directives = true;
+        let mut legacy_directive = None;
         let mut use_strict = false;
         while self.current().kind != Kind::Eof && !(block && self.punct("}")) {
             let offset = self.current().offset;
+            if directives && self.current().legacy_literal {
+                legacy_directive.get_or_insert(offset);
+            }
             let statement = self.statement(context)?;
             directives &= matches!(&statement, Stmt::Expression(Expr::String(_)))
                 && matches!(self.source.as_bytes().get(offset), Some(b'\'' | b'"'));
             if directives {
                 let start = &self.source[offset..];
                 if start.starts_with("'use strict'") || start.starts_with("\"use strict\"") {
+                    if let Some(start) = legacy_directive {
+                        return Err(self.syntax_error(
+                            start,
+                            "legacy escape in strict mode directive prologue",
+                        ));
+                    }
                     use_strict = true;
                     self.strict = true;
                 }
@@ -667,9 +699,10 @@ impl<'a> Parser<'a> {
             self.semicolon()?;
             return Ok(Stmt::Bindings(kind, bindings));
         }
+        let function_start = self.current().offset;
         if self.eat("function") {
             let kind = self.ordinary_function_kind();
-            return Ok(Stmt::Function(self.function(true, kind)?));
+            return Ok(Stmt::Function(self.function(true, kind, function_start)?));
         }
         if self.async_function_start() {
             self.bump();
@@ -679,7 +712,7 @@ impl<'a> Parser<'a> {
             } else {
                 FunctionKind::Async
             };
-            return Ok(Stmt::Function(self.function(true, kind)?));
+            return Ok(Stmt::Function(self.function(true, kind, function_start)?));
         }
         if self.word("class") {
             let start = self.current().offset;
@@ -1159,13 +1192,18 @@ impl<'a> Parser<'a> {
         Ok((body, strict_before || use_strict))
     }
 
-    fn function(&mut self, needs_name: bool, kind: FunctionKind) -> Result<Arc<Function>, Error> {
+    fn function(
+        &mut self,
+        needs_name: bool,
+        kind: FunctionKind,
+        start: usize,
+    ) -> Result<Arc<Function>, Error> {
         let previous = self.super_context.take();
         let previous_kind = std::mem::replace(&mut self.function_kind, FunctionKind::Ordinary);
         let allowed = std::mem::replace(&mut self.new_target_allowed, true);
         let forbid_arguments = std::mem::take(&mut self.forbid_arguments);
         let static_block = std::mem::take(&mut self.static_block);
-        let result = self.function_body(needs_name, kind);
+        let result = self.function_body(needs_name, kind, start);
         self.forbid_arguments = forbid_arguments;
         self.static_block = static_block;
         self.new_target_allowed = allowed;
@@ -1182,6 +1220,7 @@ impl<'a> Parser<'a> {
         &mut self,
         needs_name: bool,
         kind: FunctionKind,
+        start: usize,
     ) -> Result<Arc<Function>, Error> {
         let offset = self.token_offset();
         let arguments_references = self.arguments_references;
@@ -1214,6 +1253,7 @@ impl<'a> Parser<'a> {
             self.check_strict_parameters(&parameters, rest.as_ref())?;
         }
         Ok(Arc::new(Function {
+            source: self.source_text(start),
             name,
             offset,
             parameters,
@@ -1337,6 +1377,7 @@ impl<'a> Parser<'a> {
                 if is_static {
                     parser.bump();
                 }
+                let method_start = parser.current().offset;
                 let kind = parser.method_kind();
                 let accessor = match &parser.current().kind {
                     Kind::Word {
@@ -1435,6 +1476,7 @@ impl<'a> Parser<'a> {
                     }
                     let (body, strict) = parser.method_body(kind, &parameters, rest.as_ref())?;
                     Ok(Function {
+                        source: parser.source_text(method_start),
                         name: None,
                         offset: 0,
                         parameters,
@@ -1462,15 +1504,10 @@ impl<'a> Parser<'a> {
                     });
                 }
             }
-            let end = parser.current().offset + 1;
             parser.expect("}")?;
             parser.finish_private_context()?;
-            // Nested classes share one source allocation per script.
-            let source = parser
-                .class_source
-                .get_or_insert_with(|| Arc::from(parser.source));
             Ok(Class {
-                source: (source.clone(), start..end),
+                source: parser.source_text(start),
                 name,
                 heritage,
                 constructor,
@@ -1758,6 +1795,7 @@ impl<'a> Parser<'a> {
                 }
                 let tokens = self.tokens.clone();
                 let lexer = self.lexer.clone();
+                let previous_end = self.previous_end;
                 let label_count = self.labels.len();
                 let next_label = self.next_label;
                 if let Ok(parameters) = self.parameters()
@@ -1769,6 +1807,7 @@ impl<'a> Parser<'a> {
                 self.rejected_arrow_heads.insert(offset);
                 self.tokens = tokens;
                 self.lexer = lexer;
+                self.previous_end = previous_end;
                 self.labels.truncate(label_count);
                 self.next_label = next_label;
                 Ok(None)
@@ -2043,6 +2082,7 @@ impl<'a> Parser<'a> {
     }
 
     fn prefix(&mut self, minimum: u8, allow_in: bool) -> Result<Expr, Error> {
+        let start = self.current().offset;
         if self.async_function_start() {
             self.bump();
             self.bump();
@@ -2051,7 +2091,7 @@ impl<'a> Parser<'a> {
             } else {
                 FunctionKind::Async
             };
-            return self.function(false, kind).map(Expr::Function);
+            return self.function(false, kind, start).map(Expr::Function);
         }
         let kind = if minimum <= 2 && self.async_arrow_start() {
             self.bump();
@@ -2089,7 +2129,8 @@ impl<'a> Parser<'a> {
                 self.check_strict_parameters(&parameters, rest.as_ref())?;
             }
             return Ok(Expr::Function(Arc::new(Function {
-                offset: 0,
+                source: self.source_text(start),
+                offset: start,
                 name: None,
                 parameters,
                 rest,
@@ -2109,6 +2150,7 @@ impl<'a> Parser<'a> {
             }
             Kind::Punct("/" | "/=") => {
                 let (source, flags) = self.lexer.regexp(offset)?;
+                self.previous_end = self.lexer.position();
                 super::runtime::regexp::Pattern::parse(source, flags)
                     .map(Box::new)
                     .map(Expr::RegExp)
@@ -2119,7 +2161,7 @@ impl<'a> Parser<'a> {
                 escaped: false,
             } if value == "function" => {
                 let kind = self.ordinary_function_kind();
-                Ok(Expr::Function(self.function(false, kind)?))
+                Ok(Expr::Function(self.function(false, kind, start)?))
             }
             Kind::Word {
                 value,
@@ -2384,6 +2426,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
+            let method_start = self.current().offset;
             let kind = self.method_kind();
             let accessor = match &self.current().kind {
                 Kind::Word { value, .. }
@@ -2422,6 +2465,7 @@ impl<'a> Parser<'a> {
                 self.function_kind = parent_kind;
                 self.super_context = parent_super;
                 let function = Arc::new(Function {
+                    source: self.source_text(method_start),
                     name: None,
                     offset: 0,
                     parameters,

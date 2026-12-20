@@ -10,8 +10,11 @@ pub(crate) use worker::parse_isolated_stylesheet;
 pub use worker_protocol::run_stylesheet_worker;
 
 mod cascade;
+pub(crate) mod cssom;
+pub(crate) mod font_descriptors;
 mod layers;
 mod media;
+pub(crate) mod nesting;
 pub use layers::LayerName;
 pub(crate) use layers::{layer_block, layer_statement};
 pub(crate) use media::{MediaQueries, image_source_size};
@@ -76,6 +79,7 @@ pub fn parse_inline_declaration(name: &str, value: &str) -> Option<Declaration> 
 }
 
 mod computed;
+pub(crate) use computed::Registration;
 pub(crate) use computed::TextTransform;
 pub use computed::{
     Alignment, Border, BoxShadow, BoxSizing, Clear, Color, ComputedStyle, Display, FlexDirection,
@@ -87,8 +91,8 @@ pub use computed::{
 pub(crate) use computed::{Cursor, PaintAnimation, TransitionState};
 
 pub(crate) use computed::{
-    CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, STYLE_NAMES,
-    ScrollbarWidth, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing,
+    BackgroundBox, CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, Repeat,
+    STYLE_NAMES, ScrollbarWidth, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing,
     canvas_text_font, css_px, svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;

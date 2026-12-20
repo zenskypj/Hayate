@@ -17,6 +17,19 @@ pub(super) enum Method {
 }
 
 impl Realm {
+    pub(super) fn install_geometry(&mut self) {
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        let factory = self
+            .evaluate_builtin(&super::scripts::GEOMETRY)
+            .expect("geometry interfaces install cleanly");
+        if let Value::Object(id) = factory {
+            self.intrinsics.rect_factory = Some(id);
+        }
+        self.limits = limits;
+        self.reset_budget();
+    }
+
     pub(super) fn install_points(&mut self) {
         let readonly = self.builtin(ObjectKind::Ordinary);
         let mutable = self.builtin(ObjectKind::Ordinary);

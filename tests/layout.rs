@@ -2238,7 +2238,7 @@ fn css_color_functions_normalize_alpha_and_resolve_used_color_scheme() {
     assert_eq!(style("dark").color, Color(0, 0, 255, 255));
     assert_eq!(style("nested").background, Color(191, 0, 0, 255));
     assert_eq!(style("unsupported").color, Color(0, 128, 0, 255));
-    assert_eq!(style("zero").color, Color(0, 128, 0, 255));
+    assert_eq!(style("zero").color, Color(128, 0, 128, 0));
     assert_eq!(
         style("env").padding.map(|length| length.resolve(500.0)),
         [Some(0.0), Some(12.0), Some(0.0), Some(12.0)]

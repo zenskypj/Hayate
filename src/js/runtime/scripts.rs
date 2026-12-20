@@ -27,6 +27,10 @@ impl Builtin {
 }
 
 pub(super) static ARRAY_FROM_ASYNC: Builtin = Builtin::new(include_str!("array_from_async.js"));
+pub(super) static INDEXED_DB: Builtin = Builtin::new(include_str!("indexed_db.js"));
+pub(super) static FONT_LOADING: Builtin = Builtin::new(include_str!("font_loading.js"));
+pub(super) static TYPED_OM: Builtin = Builtin::new(include_str!("css_typed_om.js"));
+pub(super) static GEOMETRY: Builtin = Builtin::new(include_str!("geometry.js"));
 pub(super) static STREAMS: Builtin = Builtin::new(include_str!("streams_extras.js"));
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) static CLEAR_KEY: Builtin = Builtin::new(include_str!("clear_key.js"));

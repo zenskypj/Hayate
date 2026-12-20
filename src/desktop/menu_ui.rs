@@ -417,6 +417,7 @@ impl Widgets {
                 c"ブックマークバーを表示"
             };
             gtk_label_set_text(self.bookmarks_bar_label, label.as_ptr());
+            gtk_widget_set_tooltip_text(self.bookmarks_bar_row, label.as_ptr());
             atk_object_set_name(
                 gtk_widget_get_accessible(self.bookmarks_bar_row),
                 label.as_ptr(),
@@ -498,6 +499,12 @@ unsafe fn menu_row(
         style_class(button, c"hayate-menu-action");
         let row = gtk_box_new(BOX_HORIZONTAL, 9);
         gtk_box_pack_start(row, icon.image(18), 0, 0, 0);
+        let hint = if shortcut.is_empty() {
+            ctext(label)
+        } else {
+            ctext(&format!("{label} ({shortcut})"))
+        };
+        gtk_widget_set_tooltip_text(button, hint.as_ptr());
         let label = ctext(label);
         let text = gtk_label_new(label.as_ptr());
         gtk_label_set_xalign(text, 0.0);
@@ -536,10 +543,9 @@ unsafe fn subpanel(stack: *mut Widget, panel: Panel, title: &str) -> (*mut Widge
         let list = gtk_box_new(BOX_VERTICAL, 2);
         let (back, _) = menu_row(Icon::Back, title, "", false);
         style_class(back, c"hayate-menu-back");
-        atk_object_set_name(
-            gtk_widget_get_accessible(back),
-            ctext(&format!("{title}からメインメニューに戻る")).as_ptr(),
-        );
+        let hint = ctext(&format!("{title}からメインメニューに戻る"));
+        gtk_widget_set_tooltip_text(back, hint.as_ptr());
+        atk_object_set_name(gtk_widget_get_accessible(back), hint.as_ptr());
         gtk_box_pack_start(list, back, 0, 0, 0);
         divider(list);
         gtk_stack_add_named(stack, list, panel.name().as_ptr());
@@ -551,7 +557,9 @@ pub(super) unsafe fn menu_item(label: &str) -> *mut Widget {
     unsafe {
         let button = gtk_button_new();
         let row = gtk_box_new(BOX_HORIZONTAL, 0);
-        let text = gtk_label_new(ctext(label).as_ptr());
+        let caption = ctext(label);
+        gtk_widget_set_tooltip_text(button, caption.as_ptr());
+        let text = gtk_label_new(caption.as_ptr());
         gtk_label_set_xalign(text, 0.0);
         gtk_box_pack_start(row, text, 1, 1, 0);
         gtk_container_add(button, row);

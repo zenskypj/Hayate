@@ -180,6 +180,7 @@ pub(super) struct Event {
     /// Event target as seen from each entry of `path` (shadow retargeting).
     retarget: Vec<ObjectId>,
     trusted: bool,
+    listener_failed: bool,
     initialized: bool,
     timestamp: f64,
     prevented: bool,
@@ -821,6 +822,7 @@ impl Realm {
             composed: false,
             retarget: Vec::new(),
             trusted: false,
+            listener_failed: false,
             initialized: true,
             timestamp: (events.start.elapsed().as_micros().max(1).div_ceil(100) as f64) * 0.1,
             prevented: false,
@@ -1740,9 +1742,38 @@ impl Realm {
         // must survive even when no listener keeps a reference to it.
         let root = self.gc_root_mark();
         self.gc_protect(Value::Object(event));
-        let result = self.dispatch_inner(target, event, host);
+        let result = self.dispatch_inner(target, event, host, &[]);
         self.gc_release(root);
         result
+    }
+
+    // IndexedDB defines a non-DOM propagation path. A listener exception
+    // must be reported and also abort the surrounding transaction.
+    pub(super) fn dispatch_database_event(&mut self, args: &[Value]) -> RuntimeResult<Value> {
+        let event = self.event_id(&args[0])?;
+        if !self.event_state(event).path.is_empty() {
+            return Err(Error::new(ErrorKind::Type, "Event is already being dispatched").into());
+        }
+        let target = self.event_target(&args[1])?;
+        let path = args[2..]
+            .iter()
+            .filter(|arg| !arg.nullish())
+            .map(|v| self.event_target(v))
+            .collect::<RuntimeResult<Vec<_>>>()?;
+        self.event_state_mut(event).trusted = true;
+        self.event_state_mut(event).listener_failed = false;
+        let root = self.gc_root_mark();
+        self.gc_protect(Value::Object(event));
+        let result = self.dispatch_inner(target, event, false, &path);
+        self.gc_release(root);
+        let sent = result?;
+        Ok(Value::Number(if self.event_state(event).listener_failed {
+            -1.0
+        } else if sent {
+            1.0
+        } else {
+            0.0
+        }))
     }
 
     fn dispatch_inner(
@@ -1750,6 +1781,7 @@ impl Realm {
         target: ObjectId,
         event: ObjectId,
         host: bool,
+        ancestors: &[ObjectId],
     ) -> RuntimeResult<bool> {
         let state = self.event_state(event);
         let name = state.name.clone();
@@ -1757,6 +1789,8 @@ impl Realm {
         let composed = self.event_state(event).composed;
         let mut path = vec![target];
         let mut retarget = vec![target];
+        path.extend_from_slice(ancestors);
+        retarget.resize(path.len(), target);
         let mut current = match self.objects[target.0].kind {
             ObjectKind::DomNode(node) => Some(node),
             _ => None,
@@ -1893,6 +1927,9 @@ impl Realm {
             };
             self.event_registry_mut().current = previous;
             self.event_state_mut(event).passive = false;
+            if result.is_err() {
+                self.event_state_mut(event).listener_failed = true;
+            }
             self.finish_event_callback(result, host)?;
             if self.event_state(event).immediate {
                 return Ok(());
@@ -1911,6 +1948,9 @@ impl Realm {
                 self.event_registry_mut().current = previous;
                 if legacy && matches!(result, Ok(Value::Boolean(true))) {
                     self.event_state_mut(event).prevent();
+                }
+                if result.is_err() {
+                    self.event_state_mut(event).listener_failed = true;
                 }
                 self.finish_event_callback(result, host)?;
             }

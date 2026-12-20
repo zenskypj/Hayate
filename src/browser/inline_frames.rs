@@ -479,6 +479,7 @@ impl Page {
 
     pub fn has_pending_embedded_work(&self) -> bool {
         self.document.has_pending_window_tasks()
+            || self.document.has_frame_submissions()
             || self
                 .inline_frames
                 .slots
@@ -515,6 +516,9 @@ impl Page {
     }
 
     fn next_frame_delay(&self, can_load: bool) -> Option<Duration> {
+        if self.document.has_frame_submissions() {
+            return Some(Duration::ZERO);
+        }
         self.inline_frames
             .slots
             .values()
@@ -549,7 +553,58 @@ impl Page {
         if cancel.load(Ordering::Relaxed) || crate::js::input::pending() {
             return false;
         }
-        let mut changed = self.load_pending_frames_inner(
+        // Named form submissions navigate the selected browsing context.
+        // They leave the src attribute untouched and use the same frame
+        // restrictions, budgets and origin checks as ordinary iframe loads.
+        let mut changed = false;
+        let deadline = Instant::now() + FRAME_NAVIGATION_TIMEOUT;
+        for _ in 0..3 {
+            if Instant::now() >= deadline || cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some((node, submission)) = self.document.take_frame_submission() else {
+                break;
+            };
+            let Some(slot) = self.inline_frames.slots.get(&node) else {
+                continue;
+            };
+            let entry = self.document().node(node);
+            if slot.inert
+                || self.inert_frame
+                || entry.attribute("sandbox").is_some()
+                || entry.attribute("srcdoc").is_some()
+                || !forms::ancestors(self.document(), node).any(|id| id == Document::ROOT)
+            {
+                continue;
+            }
+            let network = slot.network.inline_frame_network(
+                &submission.url,
+                &self.url,
+                slot.network.viewport,
+                false,
+            );
+            let window = self.document.frame_window(node);
+            let budget = Cell::new(
+                MAX_INLINE_FRAMES.saturating_sub(self.frame_count())
+                    + usize::from(slot.page.is_some()),
+            );
+            let page = load(
+                self,
+                &network,
+                submission.url,
+                submission.post,
+                &submission.source,
+                deadline,
+                &budget,
+                cancel,
+                false,
+                window,
+            )
+            .ok();
+            self.install_frame_page(node, page);
+            changed = true;
+        }
+        changed |= self.load_pending_frames_inner(
             1,
             Instant::now() + FRAME_DOCUMENT_TIMEOUT,
             remaining,
@@ -968,6 +1023,25 @@ mod tests {
               view.active()===item && !dispatched && event.defaultPrevented && doc.title==="alive" &&
               view.calls===2 && item.getBoundingClientRect().width>0
         "#).unwrap(),Value::Boolean(true));
+        assert_eq!(
+            parent
+                .scripts()
+                .evaluate(
+                    r#"
+            const list = doc.querySelectorAll("input");
+            let syntax = false, missing = false;
+            try { doc.querySelector("") } catch (e) {
+                syntax = "code" in e && e.code === 12 && e.constructor === view.DOMException;
+            }
+            try { doc.querySelector() } catch (e) { missing = e.constructor === view.TypeError }
+            syntax && missing && list instanceof view.NodeList && !(list instanceof NodeList) &&
+                Object.getPrototypeOf(list) === view.NodeList.prototype &&
+                "item" in list && !("missing" in list)
+        "#
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
         parent.scripts().collect_garbage();
         parent.poll_embedded_tasks(&AtomicBool::new(false));
         assert_eq!(

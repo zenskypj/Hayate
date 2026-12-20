@@ -90,8 +90,48 @@ fn unpack_web_font(data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+// Unitless ratios for font-size-adjust. Extract once while the decoded
+// sfnt is in memory. Missing ideographic metrics fall back to one em.
+#[derive(Clone, Copy, Default)]
+struct Ratios {
+    ex: Option<f64>,
+    cap: Option<f64>,
+    zero: Option<f64>,
+    ideographic: Option<f64>,
+    ideographic_height: Option<f64>,
+}
+impl Ratios {
+    fn read(data: &[u8]) -> Option<Self> {
+        use read_fonts::{FontRef, TableProvider};
+        let font = FontRef::new(data).ok()?;
+        let em = f64::from(font.head().ok()?.units_per_em());
+        if em <= 0.0 {
+            return None;
+        }
+        let os2 = font.os2().ok();
+        let cmap = font.cmap().ok();
+        let size = |n: i16| (n > 0).then(|| f64::from(n) / em);
+        let advance = |ch: char| {
+            let glyph = cmap.as_ref()?.map_codepoint(ch)?;
+            Some(f64::from(font.hmtx().ok()?.advance(glyph)?) / em)
+        };
+        let height = || {
+            let glyph = cmap.as_ref()?.map_codepoint('水')?;
+            Some(f64::from(font.vmtx().ok()?.advance(glyph)?) / em)
+        };
+        Some(Self {
+            ex: os2.as_ref().and_then(|t| t.sx_height()).and_then(size),
+            cap: os2.as_ref().and_then(|t| t.s_cap_height()).and_then(size),
+            zero: advance('0'),
+            ideographic: advance('水'),
+            ideographic_height: height(),
+        })
+    }
+}
+
 pub(crate) struct FontFile {
     pub face: FontFace,
+    ratios: Ratios,
     file: tempfile::NamedTempFile,
     pub bytes: usize,
 }
@@ -129,6 +169,7 @@ impl FontFile {
             FcPatternDestroy(pattern);
         }
         Some(Arc::new(Self {
+            ratios: Ratios::read(data).unwrap_or_default(),
             face,
             file,
             bytes: data.len(),
@@ -235,11 +276,94 @@ unsafe extern "C" {
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static CONTEXTS: OnceLock<Mutex<HashMap<u64, Weak<WebFonts>>>> = OnceLock::new();
 
+// Script-provided faces have the document's lifetime. Merge them with
+// stylesheet downloads into a private fontconfig context, shared with
+// layout and canvas through the same ID as other document fonts.
+#[derive(Default, Clone)]
+pub(crate) struct ScriptFonts {
+    faces: HashMap<u32, Arc<FontFile>>,
+    context: Option<Arc<WebFonts>>,
+    base: Option<u64>,
+}
+impl std::fmt::Debug for ScriptFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptFonts")
+            .field("count", &self.faces.len())
+            .finish()
+    }
+}
+impl ScriptFonts {
+    pub(crate) fn context(&self) -> Option<u64> {
+        self.context.as_ref().map(|f| f.id)
+    }
+    pub(crate) fn sync(&mut self, resources: &crate::resources::Resources) {
+        let id = resources.web_fonts.as_ref().map(|f| f.id);
+        if self.base != id && !self.faces.is_empty() {
+            self.rebuild(resources);
+        }
+    }
+    fn rebuild(&mut self, resources: &crate::resources::Resources) {
+        self.base = resources.web_fonts.as_ref().map(|f| f.id);
+        self.context = if self.faces.is_empty() {
+            None
+        } else {
+            let files = resources
+                .font_files
+                .values()
+                .chain(self.faces.values())
+                .cloned()
+                .collect();
+            WebFonts::new(files)
+        };
+    }
+    pub(crate) fn remove(&mut self, key: u32, resources: &crate::resources::Resources) -> bool {
+        if self.faces.remove(&key).is_none() {
+            return false;
+        }
+        self.rebuild(resources);
+        true
+    }
+    pub(crate) fn add(
+        &mut self,
+        key: u32,
+        face: FontFace,
+        data: &[u8],
+        resources: &crate::resources::Resources,
+    ) -> bool {
+        if self.faces.contains_key(&key) {
+            return true;
+        }
+        let used = self
+            .faces
+            .values()
+            .chain(resources.font_files.values())
+            .map(|f| f.bytes)
+            .sum::<usize>();
+        let remaining = DOCUMENT_FONT_LIMIT.saturating_sub(used);
+        if self.faces.len() >= 128 || data.len() > FONT_LIMIT.min(remaining) {
+            return false;
+        }
+        let Some(file) = FontFile::new(face, data) else {
+            return false;
+        };
+        if file.bytes > remaining {
+            return false;
+        }
+        self.faces.insert(key, file);
+        self.rebuild(resources);
+        if self.context.is_none() {
+            self.faces.remove(&key);
+            return false;
+        }
+        true
+    }
+}
+
 pub(crate) struct WebFonts {
     pub id: u64,
     config: *mut c_void,
     aliases: HashMap<String, String>,
-    _files: Vec<Arc<FontFile>>,
+    files: Vec<Arc<FontFile>>,
 }
 // The config is private while built, then immutable. Fontconfig supports
 // concurrent reads and takes its own reference when a Pango map uses it.
@@ -258,7 +382,7 @@ impl WebFonts {
             id,
             config,
             aliases: HashMap::new(),
-            _files: files,
+            files,
         };
         for name in super::BUNDLED {
             if let Some(path) = super::bundled_font(name)
@@ -269,7 +393,7 @@ impl WebFonts {
                 }
             }
         }
-        for file in &result._files {
+        for file in &result.files {
             let Ok(path) = CString::new(file.file.path().to_string_lossy().as_bytes()) else {
                 continue;
             };
@@ -348,6 +472,31 @@ impl WebFonts {
     pub(crate) fn config(&self) -> *mut c_void {
         self.config
     }
+    pub(crate) fn aspect(&self, font: &crate::css::Font, metric: &str) -> Option<f64> {
+        let first = font.family.split(',').next()?.trim();
+        let file = self
+            .files
+            .iter()
+            .filter(|file| file.face.family.eq_ignore_ascii_case(first))
+            .min_by_key(|file| {
+                let (min, max) = file.face.weight;
+                let weight = f64::from(font.weight);
+                (
+                    file.face.italic != font.italic,
+                    ((min - weight).max(weight - max).max(0.)) as u32,
+                )
+            })?;
+        let ratios = file.ratios;
+        match metric {
+            "ex-height" => ratios.ex,
+            "cap-height" => ratios.cap,
+            "ch-width" => ratios.zero,
+            "ic-width" => Some(ratios.ideographic.unwrap_or(1.0)),
+            "ic-height" => Some(ratios.ideographic_height.unwrap_or(1.0)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn family(&self, family: &str) -> Option<&str> {
         self.aliases
             .get(&family.trim().trim_matches(['\'', '"']).to_ascii_lowercase())

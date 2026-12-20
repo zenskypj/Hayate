@@ -1110,12 +1110,14 @@ struct State {
     library_widgets: library_ui::LibraryWidgets,
     menu_widgets: menu_ui::Widgets,
     password_button: *mut Widget,
+    password_save_ready: bool,
     tools: *mut Widget,
     agent: agent_ui::Panel,
     tab_search: Option<tab_search::Widgets>,
     tab_hover: Option<(u64, Instant)>,
     context_popup: Option<context_menu::Popup>,
     tab_popup: Option<tab_menu::Popup>,
+    workspace_popup: Option<workspace::Popup>,
     style_provider: *mut Widget,
     theme: Theme,
     ui_font: crate::fonts::ui::UiFont,
@@ -1682,6 +1684,16 @@ impl State {
         self.hide_tab_preview();
         self.dismiss_context_menus();
         self.end_split();
+        // GTK otherwise selects the next notebook page, even when its header is hidden.
+        if self.modules.tabs
+            && self.modules.workspaces
+            && self.current() == Some(index)
+            && let Some(next) = (index + 1..self.tabs.len())
+                .chain((0..index).rev())
+                .find(|&other| self.same_workspace(index, other))
+        {
+            self.select_tab(next);
+        }
         self.shown_tab = None;
         let mut tab = self.tabs.remove(index);
         self.site_permissions.forget_tab(tab.id);
@@ -3215,11 +3227,11 @@ impl State {
             gtk_entry_set_text(self.address, ctext(&display).as_ptr());
             emphasize_address_domain(self.address, &display, editing);
             let tooltip = if address.1.is_empty() {
-                "アドレスバーで検索 (Ctrl+L)"
+                ctext("アドレスバーで検索 (Ctrl+L)")
             } else {
-                &address.1
+                ctext(&format!("アドレスバー (Ctrl+L)\n{}", address.1))
             };
-            gtk_widget_set_tooltip_text(self.address, ctext(tooltip).as_ptr());
+            gtk_widget_set_tooltip_text(self.address, tooltip.as_ptr());
         }
         self.shown_address = Some(address);
     }
@@ -3494,6 +3506,9 @@ impl State {
     fn dismiss_context_menus(&mut self) {
         unsafe {
             if let Some(popup) = self.context_popup.take() {
+                gtk_widget_destroy(popup.widget);
+            }
+            if let Some(popup) = self.workspace_popup.take() {
                 gtk_widget_destroy(popup.widget);
             }
             if let Some(popup) = self.tab_popup.take() {
@@ -4651,7 +4666,7 @@ macro_rules! action {
 
 action!(go, State::go);
 action!(toggle_split, State::toggle_split);
-action!(cycle_workspace, State::cycle_workspace);
+action!(open_workspaces, State::open_workspaces);
 action!(open_settings, State::open_settings);
 action!(open_home, |state: &mut State| state
     .navigate(Action::Address(String::new(), None)));
@@ -5110,11 +5125,11 @@ unsafe fn make_window(
             gtk_box_pack_start(site_box, label, 0, 0, 0);
         }
         gtk_box_pack_start(site_box, gtk_separator_new(BOX_HORIZONTAL), 0, 0, 3);
-        let capture_button = gtk_button_new_with_label(c"キャプチャを停止".as_ptr());
+        let capture_button = action_button(c"キャプチャを停止");
         style_class(capture_button, c"hayate-tool-button");
         style_class(capture_button, c"hayate-capture-active");
         gtk_box_pack_start(toolbar, capture_button, 0, 0, 0);
-        let display_button = gtk_button_new_with_label(c"画面共有を停止".as_ptr());
+        let display_button = action_button(c"画面共有を停止");
         style_class(display_button, c"hayate-tool-button");
         style_class(display_button, c"hayate-capture-active");
         gtk_widget_set_no_show_all(display_button, 1);
@@ -5131,7 +5146,7 @@ unsafe fn make_window(
         gtk_widget_set_name(site_data_heading, c"hayate-permissions-title".as_ptr());
         gtk_label_set_xalign(site_data_heading, 0.0);
         gtk_box_pack_start(site_box, site_data_heading, 0, 0, 2);
-        let site_data_button = gtk_button_new_with_label(c"サイトデータを消去…".as_ptr());
+        let site_data_button = action_button(c"サイトデータを消去…");
         gtk_box_pack_start(site_box, site_data_button, 0, 0, 0);
         gtk_container_add(site_popover, site_box);
         gtk_widget_show_all(site_box);
@@ -5240,12 +5255,14 @@ unsafe fn make_window(
             library_widgets,
             menu_widgets,
             password_button,
+            password_save_ready: false,
             tools,
             agent: Default::default(),
             tab_search,
             tab_hover: None,
             context_popup: None,
             tab_popup: None,
+            workspace_popup: None,
             style_provider,
             theme: settings.theme,
             ui_font: settings.ui_font.clone(),

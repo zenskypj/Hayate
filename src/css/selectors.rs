@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use super::{Component, Token};
 use crate::html::{
@@ -24,6 +24,7 @@ pub struct Selector {
     compounds: Vec<Vec<Simple>>,
     combinators: Vec<Combinator>,
     pub specificity: Specificity,
+    relational: bool,
     pub(super) pseudo: Option<PseudoElement>,
 }
 
@@ -33,6 +34,9 @@ pub(crate) enum PseudoElement {
     After,
     Placeholder,
     Marker,
+    FirstLine,
+    FirstLetter,
+    Slotted,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +58,7 @@ enum Combinator {
 #[derive(Clone, Debug)]
 enum Simple {
     Universal,
+    NoNamespace,
     Tag(String),
     Id(String),
     Class(String),
@@ -61,6 +66,10 @@ enum Simple {
     Lang(Vec<String>),
     Dir(String),
     Root,
+    Target,
+    Scope(Option<NodeId>),
+    Nesting,
+    Parent(Arc<[Selector]>),
     Host,
     /// `:defined`. Built-in elements are always defined; undefined custom
     /// elements share the same markup, so this matches them as well.
@@ -101,6 +110,7 @@ struct Nth {
 
 #[derive(Clone, Debug)]
 struct Attribute {
+    any_namespace: bool,
     name: String,
     comparison: Option<(AttributeOperator, String)>,
     ignore_case: bool,
@@ -136,6 +146,108 @@ pub fn parse_selector_list(prelude: &[Component]) -> Option<Vec<Selector>> {
     parse_list(prelude, false, 0, false)
 }
 
+// A reference to the complete parent list has :is() specificity. Sharing
+// the parsed list avoids multiplying it for every occurrence of '&'.
+pub(super) fn nested_selectors(
+    prelude: &[Component],
+    parent: &Arc<[Selector]>,
+) -> Option<Vec<Selector>> {
+    fn contains_nesting(parts: &[Component]) -> bool {
+        parts.iter().any(|part| match part {
+            Component::Token(Token::Delim('&')) => true,
+            Component::Function { arguments, .. } => contains_nesting(arguments),
+            _ => false,
+        })
+    }
+    let filtered;
+    let parent = if parent.iter().any(|s| s.pseudo.is_some()) {
+        filtered = parent
+            .iter()
+            .filter(|s| s.pseudo.is_none())
+            .cloned()
+            .collect::<Arc<[_]>>();
+        &filtered
+    } else {
+        parent
+    };
+    prelude
+        .split(|item| matches!(item, Component::Token(Token::Comma)))
+        .map(|item| {
+            let item = trim(item);
+            let leading = explicit_combinator(item.first()?);
+            let mut selector = parse_selector(
+                if leading.is_some() {
+                    trim(&item[1..])
+                } else {
+                    item
+                },
+                0,
+                false,
+            )?;
+            if leading.is_some() || !contains_nesting(item) {
+                selector.compounds.insert(0, vec![Simple::Nesting]);
+                selector
+                    .combinators
+                    .insert(0, leading.unwrap_or(Combinator::Descendant));
+            }
+            selector.bind_context(None, Some(parent));
+            Some(selector)
+        })
+        .collect()
+}
+
+impl Selector {
+    pub(crate) fn scope_to(&mut self, node: NodeId) {
+        self.bind_context((node != Document::ROOT).then_some(node), None);
+    }
+
+    fn bind_context(&mut self, scope: Option<NodeId>, parent: Option<&Arc<[Selector]>>) {
+        let mut specificity = Specificity(0, 0, u32::from(self.pseudo.is_some()));
+        for simple in self.compounds.iter_mut().flatten() {
+            match simple {
+                Simple::Scope(root) => *root = scope,
+                Simple::Nesting => {
+                    *simple = match parent {
+                        Some(parent) => Simple::Parent(Arc::clone(parent)),
+                        None => Simple::Scope(scope),
+                    };
+                }
+                Simple::Any(list, _)
+                | Simple::Not(list)
+                | Simple::Nth(Nth {
+                    filter: Some(list), ..
+                }) => {
+                    for sub in list {
+                        sub.bind_context(scope, parent);
+                    }
+                }
+                Simple::Has(list) => {
+                    // :has() cannot itself occur inside a relative selector
+                    // of :has(), even through an implicit nesting reference.
+                    let allowed = parent.map(|p| {
+                        if p.iter().any(|s| s.relational) {
+                            p.iter()
+                                .filter(|s| !s.relational)
+                                .cloned()
+                                .collect::<Arc<[_]>>()
+                        } else {
+                            Arc::clone(p)
+                        }
+                    });
+                    let parent = allowed.as_ref();
+                    for (_, sub) in list {
+                        sub.bind_context(scope, parent);
+                    }
+                }
+                _ => {}
+            }
+            specificity = specificity.add(simple.specificity());
+        }
+        self.specificity = specificity;
+        self.relational = self.compounds.iter().flatten().any(Simple::relational);
+    }
+}
+
 pub(super) fn supports_selector(prelude: &[Component]) -> bool {
     parse_selector(trim(prelude), 0, true).is_some()
 }
@@ -164,23 +276,34 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
     let mut pseudo = None;
     let mut subject = Vec::new();
     let mut source = source;
-    if let [
-        prefix @ ..,
-        Component::Token(Token::Colon),
-        Component::Token(Token::Ident(name)),
-    ] = source
-    {
-        pseudo = match name.to_ascii_lowercase().as_str() {
-            "before" => Some(PseudoElement::Before),
-            "after" => Some(PseudoElement::After),
-            "marker" | "-webkit-details-marker"
-                if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
+    if let [prefix @ .., Component::Token(Token::Colon), last] = source {
+        pseudo = match last {
+            Component::Function { name, arguments }
+                if name.eq_ignore_ascii_case("slotted")
+                    && matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
             {
-                Some(PseudoElement::Marker)
+                // ::slotted takes exactly one compound selector.
+                let (_, rest) = parse_compound(trim(arguments), depth + 1, strict)?;
+                if !rest.is_empty() {
+                    return None;
+                }
+                Some(PseudoElement::Slotted)
             }
-            "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
-                Some(PseudoElement::Placeholder)
-            }
+            Component::Token(Token::Ident(name)) => match name.to_ascii_lowercase().as_str() {
+                "first-line" => Some(PseudoElement::FirstLine),
+                "first-letter" => Some(PseudoElement::FirstLetter),
+                "before" => Some(PseudoElement::Before),
+                "after" => Some(PseudoElement::After),
+                "marker" | "-webkit-details-marker"
+                    if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
+                {
+                    Some(PseudoElement::Marker)
+                }
+                "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
+                    Some(PseudoElement::Placeholder)
+                }
+                _ => None,
+            },
             _ => None,
         };
         if pseudo.is_some() {
@@ -226,6 +349,7 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         }
     }
     Some(Selector {
+        relational: compounds.iter().flatten().any(Simple::relational),
         compounds,
         combinators,
         specificity,
@@ -278,16 +402,32 @@ fn parse_compound(
     strict: bool,
 ) -> Option<(Vec<Simple>, &[Component])> {
     let mut compound = Vec::new();
-    match source.first()? {
+    // No default namespace is declared for querySelector. An explicit
+    // empty prefix matches only elements without a namespace.
+    let (qualified, rest) = match source {
+        [
+            Component::Token(Token::Delim('*')),
+            Component::Token(Token::Delim('|')),
+            rest @ ..,
+        ] => (true, rest),
+        [Component::Token(Token::Delim('|')), rest @ ..] => {
+            compound.push(Simple::NoNamespace);
+            (true, rest)
+        }
+        _ => (false, source),
+    };
+    match rest.first()? {
         Component::Token(Token::Ident(tag)) => compound.push(Simple::Tag(tag.clone())),
         Component::Token(Token::Delim('*')) => compound.push(Simple::Universal),
+        _ if qualified => return None,
         _ => {}
     }
     if !compound.is_empty() {
-        source = &source[1..];
+        source = &rest[1..];
     }
     while let Some((first, tail)) = source.split_first() {
         let (simple, consumed) = match first {
+            Component::Token(Token::Delim('&')) => (Simple::Nesting, 1),
             Component::Token(Token::Hash { value, id: true }) => (Simple::Id(value.clone()), 1),
             Component::Token(Token::Delim('.')) => {
                 let Component::Token(Token::Ident(name)) = tail.first()? else {
@@ -311,6 +451,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
     match value {
         Component::Token(Token::Ident(name)) => match name.to_ascii_lowercase().as_str() {
             "root" => Some(Simple::Root),
+            "target" => Some(Simple::Target),
+            "scope" => Some(Simple::Scope(None)),
             "host" if !strict => Some(Simple::Host),
             "defined" => Some(Simple::Defined),
             "link" | "any-link" => Some(Simple::Link),
@@ -475,13 +617,23 @@ fn parse_nth_formula(values: &[Component]) -> Option<(i64, i64)> {
 }
 
 fn parse_attribute(values: &[Component]) -> Option<Attribute> {
-    let (first, rest) = trim(values).split_first()?;
+    let (any_namespace, values) = match trim(values) {
+        [
+            Component::Token(Token::Delim('*')),
+            Component::Token(Token::Delim('|')),
+            rest @ ..,
+        ] => (true, rest),
+        [Component::Token(Token::Delim('|')), rest @ ..] => (false, rest),
+        rest => (false, rest),
+    };
+    let (first, rest) = values.split_first()?;
     let Component::Token(Token::Ident(name)) = first else {
         return None;
     };
     let rest = trim(rest);
     if rest.is_empty() {
         return Some(Attribute {
+            any_namespace,
             name: name.clone(),
             comparison: None,
             ignore_case: false,
@@ -523,6 +675,7 @@ fn parse_attribute(values: &[Component]) -> Option<Attribute> {
         _ => return None,
     };
     Some(Attribute {
+        any_namespace,
         name: name.clone(),
         comparison: Some((operator, expected.clone())),
         ignore_case,
@@ -966,9 +1119,23 @@ impl Selector {
 }
 
 impl Simple {
+    fn relational(&self) -> bool {
+        match self {
+            Self::Has(_) => true,
+            Self::Parent(list) => list.iter().any(|s| s.relational),
+            Self::Any(list, _)
+            | Self::Not(list)
+            | Self::Nth(Nth {
+                filter: Some(list), ..
+            }) => list.iter().any(|s| s.relational),
+            _ => false,
+        }
+    }
     fn specificity(&self) -> Specificity {
         match self {
-            Self::Universal | Self::Any(_, true) => Specificity::default(),
+            Self::Universal | Self::NoNamespace | Self::Nesting | Self::Any(_, true) => {
+                Specificity::default()
+            }
             Self::Id(_) => Specificity(1, 0, 0),
             Self::Tag(_) => Specificity(0, 0, 1),
             Self::Nth(nth) => Specificity(0, 1, 0).add(
@@ -980,6 +1147,11 @@ impl Simple {
                     .unwrap_or_default(),
             ),
             Self::Any(selectors, false) | Self::Not(selectors) => selectors
+                .iter()
+                .map(|selector| selector.specificity)
+                .max()
+                .unwrap_or_default(),
+            Self::Parent(selectors) => selectors
                 .iter()
                 .map(|selector| selector.specificity)
                 .max()
@@ -1001,6 +1173,12 @@ impl Simple {
         };
         match self {
             Self::Universal => true,
+            Self::NoNamespace => {
+                node.namespace() == Some(Namespace::Other) && document.node_namespace(id).is_none()
+            }
+            Self::Target => {
+                document.target == Some(id) && ancestors(document, id).any(|p| p == Document::ROOT)
+            }
             // Document-scope selectors cannot match a shadow host.
             Self::Host => false,
             Self::Defined => true,
@@ -1015,13 +1193,17 @@ impl Simple {
                     .split_ascii_whitespace()
                     .any(|class| eq(class, expected))
             }),
-            Self::Attribute(attribute) => node
-                .attribute(&if html {
-                    attribute.name.to_ascii_lowercase()
-                } else {
-                    attribute.name.clone()
+            Self::Attribute(attribute) => {
+                let NodeKind::Element { attributes, .. } = &node.kind else {
+                    return false;
+                };
+                attributes.iter().any(|a| {
+                    (attribute.any_namespace || a.namespace.is_none())
+                        && (a.local_name() == attribute.name
+                            || html && a.local_name().eq_ignore_ascii_case(&attribute.name))
+                        && attribute.matches(&a.value)
                 })
-                .is_some_and(|value| attribute.matches(value)),
+            }
             Self::Dir(dir) => match dir.as_str() {
                 "rtl" => direction_rtl(document, id, forms),
                 "ltr" => !direction_rtl(document, id, forms),
@@ -1034,7 +1216,32 @@ impl Simple {
                     .unwrap_or_default();
                 ranges.iter().any(|range| language_matches(language, range))
             }
-            Self::Root => node.parent == Some(Document::ROOT) && node.name().is_some(),
+            Self::Root | Self::Scope(None) | Self::Nesting => {
+                node.parent == Some(Document::ROOT) && node.name().is_some()
+            }
+            Self::Scope(Some(scope)) => id == *scope,
+            Self::Parent(selectors) => {
+                // Multiple references to the same parent (e.g. &&) can
+                // otherwise produce exponentially many recursive matches.
+                thread_local! {
+                    static REMAINING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+                }
+                REMAINING.with(|budget| {
+                    let outer = budget.get().is_none();
+                    let remaining = budget.get().unwrap_or(16_384);
+                    if remaining == 0 {
+                        return false;
+                    }
+                    budget.set(Some(remaining - 1));
+                    let matched = selectors
+                        .iter()
+                        .any(|selector| selector.matches_with_forms(document, id, forms));
+                    if outer {
+                        budget.set(None);
+                    }
+                    matched
+                })
+            }
             Self::Link => match (node.namespace(), node.name()) {
                 (Some(Namespace::Html), Some("a" | "area")) => node.attribute("href").is_some(),
                 (Some(Namespace::Svg), Some("a")) => {

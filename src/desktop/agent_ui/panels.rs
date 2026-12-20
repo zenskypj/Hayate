@@ -18,6 +18,7 @@ impl Picker {
         unsafe {
             let root = gtk_box_new(BOX_VERTICAL, 4);
             let button = gtk_button_new();
+            gtk_widget_set_tooltip_text(button, title.as_ptr());
             let row = gtk_box_new(BOX_HORIZONTAL, 6);
             let label = gtk_label_new(c"".as_ptr());
             gtk_label_set_xalign(label, 0.);
@@ -32,7 +33,7 @@ impl Picker {
             gtk_stack_add_named(stack, layer, name.as_ptr());
             self::label(layer, title, c"ai-heading");
             let search = gtk_entry_new();
-            gtk_entry_set_placeholder_text(search, c"候補を検索".as_ptr());
+            entry_hint(search, c"候補を検索");
             gtk_entry_set_max_length(search, 128);
             gtk_box_pack_start(layer, search, 0, 0, 0);
             let empty = self::label(layer, c"候補がありません", c"ai-subtitle");
@@ -147,7 +148,7 @@ pub(super) fn card(parent: *mut Widget) -> *mut Widget {
 }
 pub(super) fn action(parent: *mut Widget, title: &CStr) -> *mut Widget {
     unsafe {
-        let button = gtk_button_new_with_label(title.as_ptr());
+        let button = action_button(title);
         style_class(button, c"ai-primary");
         gtk_box_pack_start(parent, button, 0, 0, 3);
         button
@@ -190,7 +191,7 @@ impl Panels {
             gtk_box_pack_start(choices, language.root, 0, 0, 0);
             label(choices, c"自由入力（優先）", c"ai-caption");
             let custom = gtk_entry_new();
-            gtk_entry_set_placeholder_text(custom, c"例：イギリス英語".as_ptr());
+            entry_hint(custom, c"例：イギリス英語");
             gtk_entry_set_max_length(custom, 80);
             gtk_box_pack_start(choices, custom, 0, 0, 0);
             let translate = action(translation, c"サイドバーで翻訳");
@@ -210,7 +211,7 @@ impl Panels {
                 c"ai-subtitle",
             );
             let share = action(consent, c"今回のみ共有");
-            let share_session = gtk_button_new_with_label(c"このセッションでは許可".as_ptr());
+            let share_session = action_button(c"このセッションでは許可");
             gtk_box_pack_start(consent, share_session, 0, 0, 0);
             label(
                 consent,
@@ -221,7 +222,7 @@ impl Panels {
             label(permissions, c"このウィンドウのタスク用", c"ai-subtitle");
             let options = card(permissions);
             let checks = PERMISSIONS.map(|(title, description)| {
-                let check = gtk_check_button_new_with_label(title.as_ptr());
+                let check = check_button(title);
                 gtk_box_pack_start(options, check, 0, 0, 0);
                 let hint = label(options, description, c"hayate-agent-hint");
                 gtk_widget_set_margin_start(hint, 24);
@@ -229,13 +230,13 @@ impl Panels {
             });
             let row = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_box_pack_start(permissions, row, 0, 0, 0);
-            let all = gtk_button_new_with_label(c"すべて許可…".as_ptr());
-            let clear = gtk_button_new_with_label(c"全解除".as_ptr());
+            let all = action_button(c"すべて許可…");
+            let clear = action_button(c"全解除");
             for button in [all, clear] {
                 gtk_box_pack_start(row, button, 1, 1, 0);
             }
             let apply = action(permissions, c"適用する");
-            let revoke = gtk_button_new_with_label(c"セッションの許可を解除".as_ptr());
+            let revoke = action_button(c"セッションの許可を解除");
             gtk_box_pack_start(permissions, revoke, 0, 0, 0);
             let warning = page(stack, c"warning", c"すべて許可する？");
             label(card(warning), WARNING, c"ai-subtitle");

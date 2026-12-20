@@ -32,7 +32,10 @@ pub(super) struct TemplateChunk {
 pub(super) struct Token {
     pub kind: Kind,
     pub offset: usize,
+    pub end: usize,
     pub newline: bool,
+    // Lookahead can lex a token before its strictness is known.
+    pub legacy_literal: bool,
 }
 
 #[derive(Clone)]
@@ -40,6 +43,7 @@ pub(super) struct Lexer<'a> {
     source: &'a str,
     offset: usize,
     substitutions: Vec<usize>,
+    legacy_literal: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -48,6 +52,7 @@ impl<'a> Lexer<'a> {
             source,
             offset: 0,
             substitutions: Vec::new(),
+            legacy_literal: false,
         }
     }
 
@@ -55,12 +60,15 @@ impl<'a> Lexer<'a> {
         let offset = self.offset;
         self.next_token().unwrap_or_else(|error| Token {
             offset: error.offset.unwrap_or(offset),
+            end: self.offset,
             kind: Kind::Invalid(error),
             newline: false,
+            legacy_literal: false,
         })
     }
 
     fn next_token(&mut self) -> Result<Token, Error> {
+        self.legacy_literal = false;
         let newline = self.skip()?;
         let offset = self.offset;
         let kind = match self.peek() {
@@ -131,8 +139,14 @@ impl<'a> Lexer<'a> {
         Ok(Token {
             kind,
             offset,
+            end: self.offset,
             newline,
+            legacy_literal: self.legacy_literal,
         })
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.offset
     }
 
     pub(super) fn regexp(&mut self, offset: usize) -> Result<(String, String), Error> {
@@ -303,7 +317,7 @@ impl<'a> Lexer<'a> {
                 ch if ch == quote => return Ok(Kind::String(JsString::from_units(units))),
                 '\r' | '\n' => return Err(Error::syntax(offset, "unterminated string literal")),
                 '\\' => {
-                    if let Some(value) = self.escaped_code_point()? {
+                    if let Some(value) = self.escaped_code_point(false)? {
                         append_code_point(&mut units, value);
                     }
                 }
@@ -334,7 +348,7 @@ impl<'a> Lexer<'a> {
         Ok(count)
     }
 
-    fn escaped_code_point(&mut self) -> Result<Option<u32>, Error> {
+    fn escaped_code_point(&mut self, template: bool) -> Result<Option<u32>, Error> {
         let value = match self.bump() {
             Some('\r') => {
                 self.eat("\n");
@@ -348,11 +362,28 @@ impl<'a> Lexer<'a> {
             Some('t') => 9,
             Some('v') => 11,
             Some('0') if !self.peek().is_some_and(|ch| ch.is_ascii_digit()) => 0,
-            Some('0'..='9') => {
-                return Err(Error::syntax(
-                    self.offset - 1,
-                    "legacy decimal or octal escape is unsupported",
-                ));
+            Some(first @ '0'..='9') => {
+                if template {
+                    return Err(Error::syntax(
+                        self.offset - 1,
+                        "legacy escape in template literal",
+                    ));
+                }
+                self.legacy_literal = true;
+                // Annex B.1.2. The first digit bounds the number of octal
+                // digits so that the resulting code unit never exceeds 255.
+                if let Some(mut value) = first.to_digit(8) {
+                    for _ in 0..if value <= 3 { 2 } else { 1 } {
+                        let Some(digit) = self.peek().and_then(|c| c.to_digit(8)) else {
+                            break;
+                        };
+                        self.bump();
+                        value = value * 8 + digit;
+                    }
+                    value
+                } else {
+                    first as u32
+                }
             }
             Some('x') => self.hex_digits(2)?,
             Some('u') => self.unicode_escape()?,
@@ -376,7 +407,7 @@ impl<'a> Lexer<'a> {
                 false
             } else {
                 match self.bump() {
-                    Some('\\') => match self.escaped_code_point() {
+                    Some('\\') => match self.escaped_code_point(true) {
                         Ok(Some(point)) => append_code_point(&mut units, point),
                         Ok(None) => (),
                         Err(_) => valid = false,
@@ -432,10 +463,23 @@ impl<'a> Lexer<'a> {
         } else {
             let count = self.digits(10)?;
             if count > 1 && self.source.as_bytes()[start] == b'0' {
-                return Err(Error::syntax(
-                    start,
-                    "legacy leading zero numeric literal is unsupported",
-                ));
+                let digits = &self.source[start..self.offset];
+                if digits.contains('_') || self.peek() == Some('n') {
+                    return Err(Error::syntax(
+                        start,
+                        "invalid leading zero in numeric literal",
+                    ));
+                }
+                self.legacy_literal = true;
+                if digits.bytes().all(|b| b <= b'7') {
+                    self.number_suffix()?;
+                    let value = digits
+                        .bytes()
+                        .fold(0.0, |n, b| n * 8.0 + f64::from(b - b'0'));
+                    return Ok(Kind::Number(value));
+                }
+                // A leading-zero sequence containing 8 or 9 is decimal,
+                // and can be followed by a fraction or exponent.
             }
             if self.eat(".") {
                 self.digits(10)?;

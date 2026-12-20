@@ -12,38 +12,52 @@ use super::{
     binary, collections, properties::Attributes,
 };
 
+mod persistent;
+
 const MAX_CLONE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_TRANSFERS: usize = 4096;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Graph {
+    #[serde(skip)]
     pub(super) bytes: usize,
     root: StoredValue,
     objects: Vec<StoredObject>,
     // A queued graph owns response reservations independently of its source
     // realm. Arc permits worker delivery without carrying any JS object ids.
+    #[serde(skip)]
     budgets: Vec<Option<super::fetch::BodyLease>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum StoredValue {
     Undefined,
     Null,
     Boolean(bool),
-    Number(f64),
-    BigInt(BigInt),
+    Number(#[serde(with = "persistent::number")] f64),
+    BigInt(#[serde(with = "crate::js::bigint::persistent")] BigInt),
     String(StoredString),
     Object(usize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum StoredObject {
     Plain(Vec<(StoredString, StoredValue)>),
     Array(u32, Vec<(StoredString, StoredValue)>),
-    Date(f64),
-    RegExp(Box<super::regexp::Pattern>),
-    Buffer(Vec<u8>, Option<usize>, bool),
+    Date(#[serde(with = "persistent::number")] f64),
+    RegExp(#[serde(with = "persistent::pattern")] Box<super::regexp::Pattern>),
+    Buffer(
+        #[serde(with = "persistent::bytes")] Vec<u8>,
+        Option<usize>,
+        bool,
+    ),
+    Blob(
+        #[serde(with = "persistent::bytes")] Vec<u8>,
+        String,
+        Option<(StoredString, i64)>,
+    ),
+    #[serde(skip)]
     Shared(std::sync::Arc<binary::shared::Shared>),
     View {
         buffer: usize,
@@ -56,16 +70,19 @@ enum StoredObject {
     Collection(collections::Kind, Vec<(StoredValue, StoredValue)>),
     Boxed(StoredValue),
     Error {
-        name: &'static str,
+        #[serde(deserialize_with = "persistent::error_name")]
+        name: String,
         properties: Vec<(StoredString, StoredValue)>,
     },
-    Point([f64; 4], bool),
+    Point(#[serde(with = "persistent::point")] [f64; 4], bool),
+    #[serde(skip)]
     Port(u64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct StoredString {
     units: Vec<u16>,
+    #[serde(skip)]
     budget: Option<super::fetch::BodyLease>,
 }
 
@@ -152,6 +169,7 @@ impl Builder {
                 }
                 let extra = match &realm.objects[id.0].kind {
                     ObjectKind::ArrayBuffer(bytes) => bytes.len(),
+                    ObjectKind::Blob(blob) => blob.bytes.len() + blob.mime.len(),
                     ObjectKind::RegExp(pattern) => pattern.serialized_size(),
                     _ => 0,
                 };
@@ -181,6 +199,22 @@ impl Builder {
                     ObjectKind::Ordinary => Shape::Plain,
                     ObjectKind::Array(length) => Shape::Array(*length),
                     ObjectKind::Date(value) => Shape::Ready(StoredObject::Date(*value)),
+                    ObjectKind::Blob(blob) => {
+                        let props = &realm.objects[id.0].properties;
+                        let file =
+                            match (props.get(&"name".into()), props.get(&"lastModified".into())) {
+                                (Some(Value::String(name)), Some(Value::Number(modified))) => {
+                                    Some((StoredString::capture(realm, name), *modified as i64))
+                                }
+                                _ => None,
+                            };
+                        let data = blob.bytes.to_vec();
+                        let mime = blob.mime.clone();
+                        if let Some((name, _)) = &file {
+                            self.charge(realm, name.units.len().saturating_mul(2))?;
+                        }
+                        Shape::Ready(StoredObject::Blob(data, mime, file))
+                    }
                     ObjectKind::RegExp(value) => Shape::Ready(StoredObject::RegExp(value.clone())),
                     ObjectKind::SharedArrayBuffer(store) => {
                         Shape::Ready(StoredObject::Shared(store.clone()))
@@ -197,7 +231,7 @@ impl Builder {
                         None => Shape::Unsupported,
                     },
                     ObjectKind::Boxed(value) => Shape::Boxed(value.clone()),
-                    ObjectKind::Error => Shape::Error,
+                    ObjectKind::Error(_) => Shape::Error,
                     ObjectKind::DomPoint(value, mutable) => {
                         Shape::Ready(StoredObject::Point(*value, *mutable))
                     }
@@ -258,10 +292,17 @@ impl Builder {
                         };
                         let mut properties = Vec::new();
                         for key in ["message", "stack", "cause"] {
-                            if key != "message" && realm.own_attributes(id, &key.into()).is_none() {
+                            let own = realm.own_attributes(id, &key.into()).is_some();
+                            let value = if key == "stack" && !own {
+                                let ObjectKind::Error(trace) = &realm.objects[id.0].kind else {
+                                    unreachable!()
+                                };
+                                Value::String(trace.clone())
+                            } else if own {
+                                realm.read_property(&Value::Object(id), &key.into())?
+                            } else {
                                 continue;
-                            }
-                            let value = realm.read_property(&Value::Object(id), &key.into())?;
+                            };
                             if key != "cause" && !matches!(value, Value::String(_)) {
                                 continue;
                             }
@@ -273,7 +314,10 @@ impl Builder {
                                 self.copy(realm, value, depth + 1)?,
                             ));
                         }
-                        StoredObject::Error { name, properties }
+                        StoredObject::Error {
+                            name: name.into(),
+                            properties,
+                        }
                     }
                     Shape::Unsupported => {
                         return Err(realm.clone_error("The value cannot be cloned")?);
@@ -372,7 +416,25 @@ impl Graph {
             {
                 return Err(realm.clone_error("Shared memory belongs to another agent cluster")?);
             }
-            let id = if let StoredObject::Port(endpoint) = object {
+            let id = if let StoredObject::Blob(bytes, mime, file) = object {
+                let id = realm.new_blob(bytes.clone().into(), mime.clone())?;
+                if let Some((name, modified)) = file {
+                    if let Some(&proto) = realm.intrinsics.clone_prototypes.get("File") {
+                        realm.objects[id.0].prototype = Some(proto);
+                    }
+                    let name = name.restore(realm);
+                    for (key, value) in [
+                        ("name", Value::String(name)),
+                        ("lastModified", Value::Number(*modified as f64)),
+                    ] {
+                        realm.objects[id.0].properties.insert(key.into(), value);
+                        realm.objects[id.0]
+                            .descriptors
+                            .insert(key.into(), Attributes::data(false, true, false));
+                    }
+                }
+                id
+            } else if let StoredObject::Port(endpoint) = object {
                 match realm.message_endpoints.get(endpoint).copied() {
                     Some(id) => id,
                     None => return Err(realm.clone_error("The transferred port is unavailable")?),
@@ -384,7 +446,7 @@ impl Graph {
         }
         for (&id, object) in objects.iter().zip(&self.objects) {
             let (kind, prototype) = match object {
-                StoredObject::Port(_) => continue,
+                StoredObject::Port(_) | StoredObject::Blob(..) => continue,
                 StoredObject::Plain(_) => (ObjectKind::Ordinary, realm.intrinsics.object_prototype),
                 StoredObject::Array(length, _) => {
                     (ObjectKind::Array(*length), realm.intrinsics.array_prototype)
@@ -464,8 +526,12 @@ impl Graph {
                     (ObjectKind::Boxed(value), prototype)
                 }
                 StoredObject::Error { name, .. } => (
-                    ObjectKind::Error,
-                    realm.intrinsics.clone_prototypes.get(name).copied(),
+                    ObjectKind::Error(name.as_str().into()),
+                    realm
+                        .intrinsics
+                        .clone_prototypes
+                        .get(name.as_str())
+                        .copied(),
                 ),
                 StoredObject::Point(value, mutable) => (
                     ObjectKind::DomPoint(*value, *mutable),
@@ -482,14 +548,6 @@ impl Graph {
                     .descriptors
                     .insert("lastIndex".into(), Attributes::data(true, false, false));
             }
-            if let StoredObject::Error { name, .. } = object {
-                realm.objects[id.0]
-                    .properties
-                    .insert("name".into(), Value::String((*name).into()));
-                realm.objects[id.0]
-                    .descriptors
-                    .insert("name".into(), Attributes::data(true, false, true));
-            }
         }
         for (&id, object) in objects.iter().zip(&self.objects) {
             let (properties, enumerable) = match object {
@@ -502,6 +560,13 @@ impl Graph {
             for (key, value) in properties {
                 let property: super::PropertyKey = key.restore(realm).into();
                 let value = value.restore(realm, &objects);
+                if let ObjectKind::Error(trace) = &mut realm.objects[id.0].kind
+                    && property == "stack".into()
+                    && let Value::String(stack) = value
+                {
+                    *trace = stack;
+                    continue;
+                }
                 realm.create_data_property(id, property.clone(), value)?;
                 if !enumerable {
                     realm.objects[id.0]

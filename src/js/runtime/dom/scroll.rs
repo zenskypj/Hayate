@@ -213,24 +213,249 @@ impl Realm {
     pub(in crate::js::runtime) fn client_rect(&mut self, node: NodeId) -> RuntimeResult<Rect> {
         let geometry = self.node_geometry(node)?;
         let dom = self.dom.as_ref().unwrap();
-        let mut rect = geometry.border;
-        if !geometry.viewport_fixed
-            && (geometry.layout_box || rect.width > 0.0 || rect.height > 0.0)
-        {
-            rect = rect.offset(-self.window_scroll[0], -self.window_scroll[1]);
-            if !dom.scroll.offsets.is_empty() {
-                let mut current = dom.tree_parent(node, true);
-                while let Some(parent) = current {
-                    if let Some([left, top]) = dom.scroll.offsets.get(&parent) {
-                        rect = rect.offset(-left, -top);
-                    }
-                    if self.cached_node_geometry(parent).viewport_fixed {
-                        break;
-                    }
-                    current = dom.tree_parent(parent, true);
+        if !geometry.layout_box && geometry.border == Rect::default() {
+            return Ok(geometry.border);
+        }
+        // CSSOM View uses the transformed border box. Compose all ancestors
+        // before taking the bounds so opposite rotations cancel correctly.
+        let mut matrix = geometry
+            .transform
+            .unwrap_or(crate::layout::Affine::IDENTITY);
+        let mut fixed = geometry.viewport_fixed;
+        let mut current = dom.tree_parent(node, true);
+        while let Some(parent) = current.filter(|_| !fixed) {
+            if let Some([left, top]) = dom.scroll.offsets.get(&parent) {
+                matrix = crate::layout::Affine::translate(-left, -top).multiply(matrix);
+            }
+            let ancestor = self.cached_node_geometry(parent);
+            if let Some(transform) = ancestor.transform {
+                matrix = transform.multiply(matrix);
+            }
+            fixed = ancestor.viewport_fixed;
+            current = dom.tree_parent(parent, true);
+        }
+        let rect = matrix.bounds(geometry.border);
+        Ok(if fixed {
+            rect
+        } else {
+            rect.offset(-self.window_scroll[0], -self.window_scroll[1])
+        })
+    }
+}
+
+impl Realm {
+    pub(super) fn check_visibility(&mut self, node: NodeId, options: Value) -> RuntimeResult<bool> {
+        use crate::css::Display;
+        let mut check_opacity = false;
+        let mut check_visibility = false;
+        if !options.nullish() {
+            if !matches!(options, Value::Object(_)) {
+                return Err(Error::new(ErrorKind::Type, "expected visibility options").into());
+            }
+            for name in [
+                "checkOpacity",
+                "checkVisibilityCSS",
+                "contentVisibilityAuto",
+                "opacityProperty",
+                "visibilityProperty",
+            ] {
+                let flag = self.read_property(&options, &name.into())?.truthy();
+                match name {
+                    "checkOpacity" | "opacityProperty" => check_opacity |= flag,
+                    "checkVisibilityCSS" | "visibilityProperty" => check_visibility |= flag,
+                    _ => {}
                 }
             }
         }
-        Ok(rect)
+        if self.dom.as_ref().unwrap().tree_root(node, true) != Document::ROOT {
+            return Ok(false);
+        }
+        let mut current = Some(node);
+        while let Some(id) = current.filter(|&id| id != Document::ROOT) {
+            let dom = self.dom.as_ref().unwrap();
+            current = dom.tree_parent(id, true);
+            if dom.document.node(id).name().is_none() {
+                continue;
+            }
+            let Some(style) = self.computed_css(Some((id, None)))? else {
+                return Ok(false);
+            };
+            if style.display == Display::None
+                || (id == node
+                    && (style.display == Display::Contents || (check_visibility && !style.visible)))
+                || (id != node && style.skips_contents())
+                || (check_opacity && style.opacity == 0.0)
+            {
+                return Ok(false);
+            }
+        }
+        let geometry = self.node_geometry(node)?;
+        Ok(geometry.layout_box
+            || geometry.border != Rect::default()
+            || self
+                .dom
+                .as_ref()
+                .unwrap()
+                .document
+                .node(node)
+                .children
+                .is_empty())
+    }
+
+    pub(super) fn scroll_element_into_view(
+        &mut self,
+        node: NodeId,
+        options: Value,
+        if_needed: bool,
+    ) -> RuntimeResult<()> {
+        let mut block = Alignment::Start;
+        let mut inline = Alignment::Nearest;
+        let mut nearest = false;
+        if if_needed {
+            block = if options == Value::Undefined || options.truthy() {
+                Alignment::Center
+            } else {
+                Alignment::Nearest
+            };
+            inline = block;
+        } else if matches!(options, Value::Object(_)) {
+            for name in ["behavior", "block", "container", "inline"] {
+                let value = self.read_property(&options, &name.into())?;
+                if value == Value::Undefined {
+                    continue;
+                }
+                let word = self.as_string(value)?.to_string_lossy();
+                match name {
+                    "behavior" if matches!(word.as_str(), "instant" | "smooth" | "auto") => {}
+                    "container" if matches!(word.as_str(), "nearest" | "all") => {
+                        nearest = word == "nearest"
+                    }
+                    "block" => block = Alignment::parse(&word)?,
+                    "inline" => inline = Alignment::parse(&word)?,
+                    _ => {
+                        return Err(
+                            Error::new(ErrorKind::Type, "invalid scrollIntoView option").into()
+                        );
+                    }
+                }
+            }
+        } else if !options.nullish() && !options.truthy() {
+            block = Alignment::End;
+        }
+        let target = self.node_geometry(node)?;
+        if !target.layout_box && target.border == Rect::default() || target.viewport_fixed {
+            return Ok(());
+        }
+        let Some(target_style) = self.computed_css(Some((node, None)))? else {
+            return Ok(());
+        };
+        let margin = target_style
+            .scroll_margin
+            .map(|v| v.resolve(0.0).unwrap_or_default());
+        let mut current = self.dom.as_ref().unwrap().tree_parent(node, true);
+        while let Some(id) = current.filter(|&id| id != Document::ROOT) {
+            let dom = self.dom.as_ref().unwrap();
+            current = dom.tree_parent(id, true);
+            if dom.document.node(id).name().is_none() {
+                continue;
+            }
+            let Some(style) = self.computed_css(Some((id, None)))? else {
+                continue;
+            };
+            let viewport = self.viewport_element(id);
+            if !viewport && !style.scrolls_content() {
+                continue;
+            }
+            let container = self.node_geometry(id)?;
+            let (origin, size) = if viewport {
+                let viewport = self.dom.as_ref().unwrap().viewport;
+                ([0.0, 0.0], [viewport.width, viewport.height])
+            } else {
+                let bounds = self.client_rect(id)?;
+                (
+                    [
+                        bounds.x + container.client_origin[0],
+                        bounds.y + container.client_origin[1],
+                    ],
+                    container.client,
+                )
+            };
+            let rect = self.client_rect(node)?;
+            let position = self.element_scroll_position(id)?;
+            let vertical = style.writing_mode != crate::css::WritingMode::HorizontalTb;
+            let next = [0, 1].map(|i| {
+                let (start, end) = [(3, 1), (0, 2)][i];
+                let a = [rect.x, rect.y][i] - margin[start];
+                let b = [rect.right(), rect.bottom()][i] + margin[end];
+                let left = origin[i]
+                    + style.scroll_padding[start]
+                        .resolve(size[i])
+                        .unwrap_or_default();
+                let right = origin[i] + size[i]
+                    - style.scroll_padding[end]
+                        .resolve(size[i])
+                        .unwrap_or_default();
+                if if_needed && a >= left && b <= right {
+                    return position[i];
+                }
+                let (align, reverse) = if (i == 0) != vertical {
+                    (inline, style.right_to_left)
+                } else {
+                    (
+                        block,
+                        style.writing_mode == crate::css::WritingMode::VerticalRl,
+                    )
+                };
+                position[i] + align.offset(a - left, b - right, reverse)
+            });
+            self.move_element_scroll(id, next)?;
+            if nearest || container.viewport_fixed {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Alignment {
+    Start,
+    End,
+    Center,
+    Nearest,
+}
+
+impl Alignment {
+    fn parse(value: &str) -> RuntimeResult<Self> {
+        Ok(match value {
+            "start" => Self::Start,
+            "end" => Self::End,
+            "center" => Self::Center,
+            "nearest" => Self::Nearest,
+            _ => return Err(Error::new(ErrorKind::Type, "invalid scroll alignment").into()),
+        })
+    }
+
+    fn offset(self, near: f64, far: f64, reverse: bool) -> f64 {
+        match self {
+            Self::Start => {
+                if reverse {
+                    far
+                } else {
+                    near
+                }
+            }
+            Self::End => {
+                if reverse {
+                    near
+                } else {
+                    far
+                }
+            }
+            Self::Center => (near + far) / 2.0,
+            Self::Nearest if near * far <= 0.0 => 0.0,
+            Self::Nearest if near.abs() < far.abs() => near,
+            Self::Nearest => far,
+        }
     }
 }

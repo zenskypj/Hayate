@@ -15,7 +15,7 @@ pub(crate) struct PaintImage {
     pub source: Option<Arc<str>>,
     pub size: PaintSize,
     pub position: [Length; 2],
-    pub repeat: bool,
+    pub repeat: [Repeat; 2],
 }
 
 impl Default for PaintImage {
@@ -24,7 +24,7 @@ impl Default for PaintImage {
             source: None,
             size: PaintSize::Dimensions([Size::Auto; 2]),
             position: [Length::ZERO; 2],
-            repeat: true,
+            repeat: [Repeat::Repeat; 2],
         }
     }
 }
@@ -82,8 +82,92 @@ pub(super) fn position(values: &[&Component], units: Units) -> Option<[Length; 2
             .or_else(|| axis(one, true).map(|y| [center, y])),
         [a, b] => axis(a, false)
             .zip(axis(b, true))
-            .or_else(|| axis(b, false).zip(axis(a, true)))
+            .or_else(|| {
+                ident(a)?;
+                ident(b)?;
+                axis(b, false).zip(axis(a, true))
+            })
             .map(|(x, y)| [x, y]),
+        [_, _, _] | [_, _, _, _] => edge_position(values, units),
+        _ => None,
+    }
+}
+
+fn edge_position(values: &[&Component], units: Units) -> Option<[Length; 2]> {
+    let mut position = [None; 2];
+    let mut center = false;
+    let mut tokens = values.iter().copied().peekable();
+    for _ in 0..2 {
+        let keyword = ident(tokens.next()?)?.to_ascii_lowercase();
+        let axis = match keyword.as_str() {
+            "left" | "right" => 0,
+            "top" | "bottom" => 1,
+            "center" if !center => {
+                center = true;
+                continue;
+            }
+            _ => return None,
+        };
+        if position[axis].is_some() {
+            return None;
+        }
+        let mut offset = Length::ZERO;
+        if let Some(value) = tokens.peek().and_then(|token| length(token, units)) {
+            offset = value;
+            tokens.next();
+        }
+        if matches!(keyword.as_str(), "right" | "bottom") {
+            offset = Length {
+                percent: 1.0 - offset.percent,
+                pixels: -offset.pixels,
+            };
+        }
+        position[axis] = Some(offset);
+    }
+    tokens
+        .next()
+        .is_none()
+        .then(|| position.map(|v| v.unwrap_or(Length::percent(0.5))))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Repeat {
+    Repeat,
+    NoRepeat,
+    Round,
+    Space,
+}
+
+impl Repeat {
+    fn parse(value: &Component) -> Option<Self> {
+        Some(match ident(value)?.to_ascii_lowercase().as_str() {
+            "repeat" => Self::Repeat,
+            "no-repeat" => Self::NoRepeat,
+            "space" => Self::Space,
+            "round" => Self::Round,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn as_css(self) -> &'static str {
+        match self {
+            Self::Repeat => "repeat",
+            Self::NoRepeat => "no-repeat",
+            Self::Space => "space",
+            Self::Round => "round",
+        }
+    }
+}
+
+pub(super) fn repeat(parts: &[&Component]) -> Option<[Repeat; 2]> {
+    use self::Repeat::{NoRepeat, Repeat};
+    match parts {
+        [one] => Some(match ident(one)?.to_ascii_lowercase().as_str() {
+            "repeat-x" => [Repeat, NoRepeat],
+            "repeat-y" => [NoRepeat, Repeat],
+            _ => [self::Repeat::parse(one)?; 2],
+        }),
+        [x, y] => Some([self::Repeat::parse(x)?, self::Repeat::parse(y)?]),
         _ => None,
     }
 }

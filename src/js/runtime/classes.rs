@@ -174,6 +174,7 @@ impl Realm {
         self.declare_private_names(scope, class)?;
         let function = class.constructor.clone().unwrap_or_else(|| {
             Arc::new(Function {
+                source: class.source.clone(),
                 offset: 0,
                 name: None,
                 parameters: Vec::new(),
@@ -249,6 +250,7 @@ impl Realm {
                 None => name,
             };
             let function = Arc::new(Function {
+                source: method.source.clone(),
                 offset: 0,
                 name: Some(name),
                 parameters: method.parameters.clone(),

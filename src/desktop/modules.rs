@@ -194,6 +194,7 @@ impl State {
             gtk_label_set_max_width_chars(message, 46);
             gtk_label_set_xalign(message, 0.);
             let picker = gtk_combo_box_text_new();
+            gtk_widget_set_tooltip_text(picker, c"残すページ".as_ptr());
             for (index, tab) in self.tabs.iter().enumerate() {
                 let title = if tab.title.is_empty() {
                     &tab.committed

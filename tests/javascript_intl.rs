@@ -146,3 +146,26 @@ fn localized_case_conversion_validates_locales_and_preserves_lone_surrogates() {
         Value::String("ıi|İI|STRASSE|true|video|0|RangeError|TypeError|TypeError".into())
     );
 }
+
+#[test]
+fn canonical_locales_skip_holes_and_list_format_closes_bad_iterators() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+        const tags = Intl.getCanonicalLocales(['EN-us', , new Intl.Locale('en-US'), 'ja']);
+        const list = new Intl.ListFormat(tags, {type:'disjunction'});
+        const parts = list.formatToParts(new Set(['a','b']));
+        let closed = false;
+        function* bad() { try { yield 42; } finally { closed = true; } }
+        let type = false;
+        try { list.format(bad()); } catch (e) { type = e instanceof TypeError; }
+        tags.join() === 'en-US,ja' && list instanceof Intl.ListFormat &&
+            list.resolvedOptions().type === 'disjunction' &&
+            parts.map(p => p.type).join() === 'element,literal,element' &&
+            parts.map(p => p.value).join('') === 'a or b' && list.format() === '' &&
+            type && closed
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

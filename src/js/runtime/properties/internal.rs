@@ -347,6 +347,9 @@ impl Realm {
         name: &PropertyKey,
     ) -> RuntimeResult<bool> {
         loop {
+            if let Some(result) = self.frame_has_property(id, name) {
+                return result;
+            }
             self.charge(1)?;
             if let Some((target, handler)) = self.proxy_parts(id) {
                 if let Some(trap) = self.proxy_trap(&handler, "has")? {
@@ -386,7 +389,10 @@ impl Realm {
             }
             if matches!(
                 self.objects[id.0].kind,
-                ObjectKind::Global | ObjectKind::ComputedStyle(_) | ObjectKind::CssRuleList(_)
+                ObjectKind::Global
+                    | ObjectKind::ComputedStyle(_)
+                    | ObjectKind::InlineStyle(_)
+                    | ObjectKind::CssRuleList(_)
             ) {
                 return Ok(self.property_owner(id, name)?.is_some());
             }

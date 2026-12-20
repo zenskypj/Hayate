@@ -306,8 +306,10 @@ pub(super) fn interpolate(
             );
             if name == "color" {
                 target.color = color;
+                target.precise_color = None;
             } else {
                 target.background = color;
+                target.precise_background = None;
             }
         }
         "opacity" => target.opacity = scalar(start.opacity, end.opacity).clamp(0.0, 1.0),
@@ -338,6 +340,7 @@ fn interpolate_transform(
         Translate(..) => Translate(Length::ZERO, Length::ZERO),
         Scale(..) => Scale(1.0, 1.0),
         Rotate(..) => Rotate(0.0),
+        Matrix(_) => Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
     };
     let transform = (0..start.len().max(end.len()))
         .map(|index| {
@@ -352,6 +355,7 @@ fn interpolate_transform(
                 }
                 (Scale(x1, y1), Scale(x2, y2)) => Some(Scale(scalar(x1, x2), scalar(y1, y2))),
                 (Rotate(a), Rotate(b)) => Some(Rotate(scalar(a, b))),
+                (Matrix(a), Matrix(b)) => Some(Matrix(std::array::from_fn(|i| scalar(a[i], b[i])))),
                 _ => None,
             }
         })
@@ -373,6 +377,7 @@ pub(crate) struct PaintAnimation {
     elapsed: f64,
     pub(super) opacity: Vec<(f64, f64)>,
     pub(super) transform: Vec<(f64, Vec<TransformOp>)>,
+    individual: Vec<TransformOp>,
 }
 
 impl PaintAnimation {
@@ -383,6 +388,7 @@ impl PaintAnimation {
             epoch: std::time::Instant::now(),
             opacity: Vec::new(),
             transform: Vec::new(),
+            individual: Vec::new(),
         }
     }
 
@@ -400,6 +406,7 @@ impl PaintAnimation {
         }
         endpoints(&mut self.opacity, &base.opacity);
         endpoints(&mut self.transform, &base.transform);
+        self.individual = base.individual_transforms().collect();
     }
 
     fn segment<'a, T>(&self, frames: &'a [(f64, T)], progress: f64) -> Option<(&'a T, &'a T, f64)> {
@@ -430,6 +437,7 @@ impl PaintAnimation {
         }
         if let Some((from, to, fraction)) = self.segment(&self.transform, progress) {
             *transform = interpolate_transform(from, to, fraction);
+            transform.splice(..0, self.individual.iter().copied());
         }
     }
 }

@@ -250,8 +250,8 @@ impl Downloads {
                 }
                 .as_ptr(),
             );
-            let cancel = gtk_button_new_with_label(c"中止".as_ptr());
-            let reveal = gtk_button_new_with_label(c"フォルダー".as_ptr());
+            let cancel = action_button(c"中止");
+            let reveal = action_button(c"フォルダー");
             let forget = Icon::Delete.button(c"このダウンロード履歴を消去");
             gtk_label_set_xalign(name, 0.0);
             gtk_label_set_xalign(status, 0.0);

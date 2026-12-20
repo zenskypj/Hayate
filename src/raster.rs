@@ -1,5 +1,7 @@
 //! Cairo surface output and Pango text shaping for the Rust layout engine.
 
+mod background;
+
 use std::{
     ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
     fs::File,
@@ -295,6 +297,7 @@ unsafe extern "C" {
     fn pango_attr_list_unref(attrs: *mut c_void);
     fn pango_attr_list_insert(attrs: *mut c_void, attr: *mut PangoAttribute);
     fn pango_attr_list_change(attrs: *mut c_void, attr: *mut PangoAttribute);
+    fn pango_attr_font_features_new(features: *const c_char) -> *mut PangoAttribute;
     fn pango_attr_letter_spacing_new(spacing: c_int) -> *mut PangoAttribute;
 
     fn pango_layout_get_context(layout: *mut PangoLayout) -> *mut c_void;
@@ -860,6 +863,52 @@ impl Shaper {
     }
 
     fn configure(&mut self, font: &Font, text: &str) {
+        self.configure_base(font, text);
+        if font.letter_spacing != 0.0 || font.word_spacing != 0.0 {
+            self.apply_spacing(text, font.letter_spacing, font.word_spacing);
+        }
+    }
+
+    fn apply_spacing(&mut self, text: &str, letter_spacing: f64, word_spacing: f64) {
+        let layout = self.layout.as_ptr();
+        unsafe {
+            let features = self.font.as_ref().map_or("", |font| font.features.as_str());
+            if letter_spacing != 0.0 || word_spacing != 0.0 || !features.is_empty() {
+                let units = |spacing: f64| (spacing * Shaper::SCALE).round() as c_int;
+                let attrs = pango_attr_list_new();
+                if !attrs.is_null() {
+                    if !features.is_empty()
+                        && let Ok(features) = std::ffi::CString::new(features)
+                    {
+                        let feature = pango_attr_font_features_new(features.as_ptr());
+                        if !feature.is_null() {
+                            pango_attr_list_insert(attrs, feature);
+                        }
+                    }
+                    if letter_spacing != 0.0 {
+                        let letters = pango_attr_letter_spacing_new(units(letter_spacing));
+                        pango_attr_list_insert(attrs, letters);
+                    }
+                    if word_spacing != 0.0 {
+                        for (index, ch) in text.char_indices() {
+                            if matches!(ch, ' ' | '\u{00a0}') {
+                                let space = pango_attr_letter_spacing_new(units(
+                                    letter_spacing + word_spacing,
+                                ));
+                                (*space).start_index = index as c_uint;
+                                (*space).end_index = (index + ch.len_utf8()) as c_uint;
+                                pango_attr_list_change(attrs, space);
+                            }
+                        }
+                    }
+                    pango_layout_set_attributes(layout, attrs);
+                    pango_attr_list_unref(attrs);
+                }
+            }
+        }
+    }
+
+    fn configure_base(&mut self, font: &Font, text: &str) {
         // Pango consumes valid UTF-8 and copies both the font description and text.
         let layout = self.layout.as_ptr();
         if self.font.as_ref() != Some(font) {
@@ -928,7 +977,13 @@ impl Shaper {
         } else {
             text.as_ptr().cast()
         };
-        unsafe { pango_layout_set_text(layout, bytes, length as c_int) }
+        unsafe {
+            pango_layout_set_attributes(layout, std::ptr::null_mut());
+            pango_layout_set_text(layout, bytes, length as c_int);
+        }
+        if !font.features.is_empty() {
+            self.apply_spacing(text, 0.0, 0.0);
+        }
     }
 
     fn metrics(&self) -> TextMetrics {
@@ -1035,6 +1090,7 @@ struct MetricsKey<F, T> {
     weight: i32,
     italic: bool,
     language: Option<F>,
+    features: F,
     web_context: Option<u64>,
     text: T,
 }
@@ -1049,6 +1105,7 @@ impl<'a> MetricsKey<&'a str, &'a str> {
             weight: font.weight,
             italic: font.italic,
             language: font.language.as_deref(),
+            features: &font.features,
             web_context: font.web_context,
             text,
         }
@@ -1061,6 +1118,7 @@ impl<'a> MetricsKey<&'a str, &'a str> {
             weight: self.weight,
             italic: self.italic,
             language: self.language.map(Into::into),
+            features: self.features.into(),
             web_context: self.web_context,
             text: self.text.into(),
         }
@@ -1071,6 +1129,7 @@ impl<'a> MetricsKey<&'a str, &'a str> {
             + std::mem::size_of::<TextMetrics>()
             + self.family.len()
             + self.language.map_or(0, str::len)
+            + self.features.len()
             + self.text.len()
     }
 }
@@ -1083,6 +1142,7 @@ impl indexmap::Equivalent<OwnedMetricsKey> for MetricsKey<&str, &str> {
             weight: key.weight,
             italic: key.italic,
             language: key.language.as_deref(),
+            features: key.features.as_ref(),
             web_context: key.web_context,
             text: key.text.as_ref(),
         }
@@ -1319,6 +1379,29 @@ thread_local! {
     pub(crate) static MEASURE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+fn spacing_width(text: &str, letter_spacing: f64, word_spacing: f64) -> f64 {
+    // CSS text spacing is measured through the final grapheme cluster.
+    let letters = if letter_spacing == 0.0 {
+        0.0
+    } else {
+        (if text.is_ascii() && !text.contains('\r') {
+            text.len()
+        } else {
+            grapheme_ends(text).len()
+        }) as f64
+            * letter_spacing
+    };
+    let words = if word_spacing == 0.0 {
+        0.0
+    } else {
+        text.chars()
+            .filter(|&ch| matches!(ch, ' ' | '\u{00a0}'))
+            .count() as f64
+            * word_spacing
+    };
+    letters + words
+}
+
 impl TextMeasurer for RasterMeasurer {
     fn measure(&mut self, font: &Font, text: &str) -> TextMetrics {
         if font.size == 0.0 {
@@ -1336,13 +1419,21 @@ impl TextMeasurer for RasterMeasurer {
                 self.font_generation = generation;
             }
         }
+        // Cache the unspaced advances. CSS spacing applies through the end
+        // of the final grapheme, including for a one-space inline fragment.
+        let spaced = |mut metrics: TextMetrics| {
+            metrics.advance = (metrics.advance
+                + spacing_width(text, font.letter_spacing, font.word_spacing))
+            .max(0.0);
+            metrics
+        };
         let key = MetricsKey::new(font, text);
         if let Some((metrics, _, recently_used)) = self.metrics_cache.get_mut(&key) {
             *recently_used = true;
-            return *metrics;
+            return spaced(*metrics);
         }
         let started = std::time::Instant::now();
-        self.shaper.configure(font, text);
+        self.shaper.configure_base(font, text);
         let metrics = self.shaper.metrics();
         MEASURE_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
         let cost = key.cost();
@@ -1366,7 +1457,7 @@ impl TextMeasurer for RasterMeasurer {
             self.metrics_order.push_back(key);
             self.metrics_bytes += cost;
         }
-        metrics
+        spaced(metrics)
     }
 }
 
@@ -1407,7 +1498,7 @@ pub(crate) fn canvas_text_metrics(
         let (measurer, previous_rtl) = state.as_mut().unwrap();
         let shaper = &mut measurer.shaper;
         let layout = shaper.layout.as_ptr();
-        shaper.configure(font, &text);
+        shaper.configure_base(font, &text);
         let context = unsafe { pango_layout_get_context(layout) };
         if *previous_rtl != rtl {
             unsafe {
@@ -1423,31 +1514,9 @@ pub(crate) fn canvas_text_metrics(
         let mut font_ascent = 0;
         let mut font_descent = 0;
         unsafe {
-            pango_layout_set_attributes(layout, std::ptr::null_mut());
             if font.size > 0.0 {
                 pango_layout_get_size(layout, &mut advance, std::ptr::null_mut());
-                if letter_spacing != 0.0 || word_spacing != 0.0 {
-                    let units = |spacing: f64| (spacing * Shaper::SCALE).round() as c_int;
-                    let attrs = pango_attr_list_new();
-                    if !attrs.is_null() {
-                        let letters = pango_attr_letter_spacing_new(units(letter_spacing));
-                        pango_attr_list_insert(attrs, letters);
-                        if word_spacing != 0.0 {
-                            for (index, ch) in text.char_indices() {
-                                if matches!(ch, ' ' | '\u{00a0}') {
-                                    let space = pango_attr_letter_spacing_new(units(
-                                        letter_spacing + word_spacing,
-                                    ));
-                                    (*space).start_index = index as c_uint;
-                                    (*space).end_index = (index + ch.len_utf8()) as c_uint;
-                                    pango_attr_list_change(attrs, space);
-                                }
-                            }
-                        }
-                        pango_layout_set_attributes(layout, attrs);
-                        pango_attr_list_unref(attrs);
-                    }
-                }
+                shaper.apply_spacing(&text, letter_spacing, word_spacing);
                 pango_layout_get_extents(layout, &mut ink, std::ptr::null_mut());
                 ink_baseline = pango_layout_get_baseline(layout);
                 let metrics = pango_context_get_metrics(
@@ -1463,21 +1532,7 @@ pub(crate) fn canvas_text_metrics(
             }
         }
         let pixels = |value| f64::from(value) / Shaper::SCALE;
-        // CSS text spacing is measured through the final grapheme cluster.
-        let width = pixels(advance)
-            + if letter_spacing == 0.0 {
-                0.0
-            } else {
-                grapheme_ends(&text).len() as f64 * letter_spacing
-            }
-            + if word_spacing == 0.0 {
-                0.0
-            } else {
-                text.chars()
-                    .filter(|&ch| matches!(ch, ' ' | '\u{00a0}'))
-                    .count() as f64
-                    * word_spacing
-            };
+        let width = pixels(advance) + spacing_width(&text, letter_spacing, word_spacing);
         Ok(CanvasTextMetrics {
             width,
             ink: if ink.width == 0 && ink.height == 0 {
@@ -2180,9 +2235,7 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                         cairo_save(cairo);
                         context.rectangle(rect);
                         cairo_clip(cairo);
-                        with_image_pattern(mask, rect, context.1, |pattern| {
-                            cairo_mask(cairo, pattern)
-                        });
+                        background::mask(cairo, rect, mask, context);
                         cairo_restore(cairo);
                     }
                     if style.opacity < 1.0 {
@@ -2374,13 +2427,12 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
 
 fn with_image_pattern(
     layer: &crate::layout::CssImagePaint,
-    area: Rect,
+    dest: Rect,
+    repeat: bool,
     time: Option<std::time::Instant>,
     draw: impl FnOnce(*mut c_void),
 ) {
     let Some(image) = &layer.bitmap else { return };
-    let (width, height) = (f64::from(image.width), f64::from(image.height));
-    let dest = layer.destination(area, (width, height));
     if dest.width <= 0.0 || dest.height <= 0.0 {
         return;
     }
@@ -2405,9 +2457,8 @@ fn with_image_pattern(
         );
         let pattern = cairo_pattern_create_for_surface(surface);
         cairo_pattern_set_matrix(pattern, &matrix);
-        if layer.style.repeat {
-            cairo_pattern_set_extend(pattern, 1); // CAIRO_EXTEND_REPEAT
-        }
+        // The caller clips each non-repeated axis at the tile edge.
+        cairo_pattern_set_extend(pattern, if repeat { 1 } else { 3 });
         draw(pattern);
         cairo_pattern_destroy(pattern);
         cairo_surface_destroy(surface);
@@ -2452,37 +2503,8 @@ fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
     for shadow in style.shadows.iter().rev() {
         paint_shadow(cairo, rect, style.radius, shadow);
     }
-    if rounded && style.background.3 != 0 {
-        context.color(style.background);
-        unsafe {
-            rounded_path(cairo, rect, radii);
-            cairo_fill(cairo);
-        }
-    } else if !rounded {
-        context.fill(rect, style.background);
-    }
-    if let Some(gradient) = &style.gradient
-        && rect.width > 0.0
-        && rect.height > 0.0
-    {
-        paint_gradient(cairo, rect, radii, rounded, gradient);
-    }
+    background::paint(rect, radii, style, context);
     let [top, right, bottom, left] = style.border_width;
-    if let Some(bitmap) = &style.background_bitmap {
-        let area = Rect {
-            x: rect.x + left,
-            y: rect.y + top,
-            width: (rect.width - left - right).max(0.0),
-            height: (rect.height - top - bottom).max(0.0),
-        };
-        with_image_pattern(bitmap, area, context.1, |pattern| unsafe {
-            cairo_save(cairo);
-            cairo_set_source(cairo, pattern);
-            rounded_path(cairo, rect, radii);
-            cairo_fill(cairo);
-            cairo_restore(cairo);
-        });
-    }
     if rounded && style.border_width.iter().any(|width| *width > 0.0) {
         // Clip to the ring between the outer and inner border edges. Each
         // side gets its own portion of the curved corners, even when the
@@ -2809,6 +2831,35 @@ fn gradient_source(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+
+    #[test]
+    fn backgrounds_keep_per_layer_origin_clip_size_repeat_and_order() {
+        let doc = crate::html::parse(
+            r#"<!doctype html><style>
+          body{margin:0;background:white}
+          div{width:40px;height:30px;padding:5px;border:5px solid transparent;
+              background:linear-gradient(red,red) right 4px top 2px / 8px 8px no-repeat content-box,
+                         linear-gradient(blue,blue) top left / 6px 4px repeat-x padding-box,
+                         lime content-box}
+        </style><div></div>"#,
+        );
+        let viewport = crate::css::Viewport {
+            width: 80.,
+            height: 60.,
+        };
+        let page = crate::layout::layout(&doc, viewport, &mut RasterMeasurer::new().unwrap());
+        let tile = Frame::new(Arc::new(page)).tile(80, 60, 1., 0.).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let index = (y * 80 + x) * 4;
+            u32::from_ne_bytes(tile.pixels[index..index + 4].try_into().unwrap())
+        };
+        assert_eq!(pixel(3, 3), 0xffffffff);
+        assert_eq!(pixel(38, 7), 0xff0000ff);
+        assert_eq!(pixel(7, 13), 0xffffffff);
+        assert_eq!(pixel(10, 15), 0xff00ff00);
+        assert_eq!(pixel(40, 15), 0xffff0000);
+        assert_eq!(pixel(47, 15), 0xff00ff00);
+    }
 
     #[test]
     fn offset_shadow_outside_the_box_survives_tight_clipping() {

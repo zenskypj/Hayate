@@ -13,6 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+pub(crate) mod indexed;
 pub(crate) const QUOTA: usize = 5 * 1024 * 1024;
 const ENTRY_COST: usize = 32;
 const EVENT_QUEUE_LIMIT: usize = 64;
@@ -112,6 +113,8 @@ impl From<rusqlite::Error> for Failure {
 pub(crate) enum Operation {
     Len,
     Usage,
+    ClearOrigin,
+    Indexed(indexed::Operation),
     Key(u32),
     Keys,
     Get(Vec<u16>),
@@ -122,6 +125,7 @@ pub(crate) enum Operation {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Answer {
+    Indexed(indexed::Answer),
     Count(usize),
     Item(Option<Vec<u16>>),
     Names(Vec<Vec<u16>>),
@@ -178,6 +182,8 @@ impl Store {
         }
         let area = Area::new(Arc::clone(self), Arc::from(origin), Arc::from(origin), None);
         match operation {
+            Operation::ClearOrigin => self.clear_origin(origin).map(|_| Answer::Done),
+            Operation::Indexed(operation) => area.indexed(operation).map(Answer::Indexed),
             Operation::Len => area.len().map(Answer::Count),
             Operation::Usage => area.usage().map(Answer::Count),
             Operation::Key(index) => area.key(index).map(Answer::Item),
@@ -203,6 +209,12 @@ impl Store {
                 name BLOB NOT NULL,
                 value BLOB NOT NULL,
                 UNIQUE (origin, name)
+            );
+            CREATE TABLE IF NOT EXISTS indexed_storage (
+                origin TEXT NOT NULL, name BLOB NOT NULL,
+                version TEXT NOT NULL, generation TEXT NOT NULL,
+                snapshot BLOB NOT NULL, modified_at INTEGER NOT NULL,
+                PRIMARY KEY (origin,name)
             );",
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -219,18 +231,18 @@ impl Store {
 
     pub(crate) fn clear_origin(&self, origin: &str) -> StorageResult<()> {
         if let Some(remote) = &self.remote {
-            return remote(origin, Operation::Clear).map(|_| ());
+            return remote(origin, Operation::ClearOrigin).map(|_| ());
         }
-        self.delete("DELETE FROM web_storage WHERE origin = ?1", origin)
-    }
 
-    fn delete(&self, sql: &str, origin: &str) -> StorageResult<()> {
         let mut guard = self.connection.lock().map_err(|_| Failure::Unavailable)?;
         if guard.is_none() {
             *guard = Some(self.connect()?);
         }
         let connection = guard.as_mut().unwrap();
-        connection.execute(sql, [origin])?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM web_storage WHERE origin = ?1", [origin])?;
+        tx.execute("DELETE FROM indexed_storage WHERE origin = ?1", [origin])?;
+        tx.commit()?;
         if let Ok(mut listeners) = self.listeners.lock() {
             listeners.retain(|listener| {
                 let Some(listener) = listener.upgrade() else {
@@ -261,7 +273,13 @@ impl Store {
             *guard = Some(self.connect()?);
         }
         let connection = guard.as_mut().unwrap();
-        connection.execute("DELETE FROM web_storage WHERE modified_at >= ?1", [since])?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM web_storage WHERE modified_at >= ?1", [since])?;
+        tx.execute(
+            "DELETE FROM indexed_storage WHERE modified_at >= ?1",
+            [since],
+        )?;
+        tx.commit()?;
         if let Ok(mut listeners) = self.listeners.lock() {
             listeners.retain(|listener| {
                 let Some(listener) = listener.upgrade() else {
@@ -406,7 +424,10 @@ impl Area {
                 _ => Err(Failure::Unavailable),
             };
         }
-        self.with_connection(|connection, origin| used_bytes(connection, origin))
+        self.with_connection(|connection, origin| {
+            Ok(used_bytes(connection, origin)?
+                .saturating_add(indexed::used_bytes(connection, origin)?))
+        })
     }
 
     pub fn key(&self, index: u32) -> StorageResult<Option<Vec<u16>>> {

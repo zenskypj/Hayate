@@ -57,7 +57,7 @@ impl RenderedText {
         } else {
             Cow::Owned(style.transform.transform(value))
         };
-        if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+        if style.white_space.preserves_spaces() {
             if !value.is_empty() {
                 self.flush_space();
                 self.text.push_str(&value);
@@ -66,7 +66,7 @@ impl RenderedText {
         }
         for ch in value.chars() {
             match ch {
-                '\n' | '\r' if style.white_space == WhiteSpace::PreLine => self.line_break(),
+                '\n' | '\r' if style.white_space.preserves_breaks_only() => self.line_break(),
                 ' ' | '\t' | '\n' | '\r' | '\x0c' => self.space = true,
                 _ => {
                     self.flush_space();

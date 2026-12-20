@@ -100,9 +100,25 @@ pub(super) struct Windows {
     references: HashMap<ObjectId, WindowRef>,
     blank_documents: HashMap<ObjectId, ObjectId>,
     loads: VecDeque<NodeId>,
+    submissions: VecDeque<(NodeId, crate::browser::Submission)>,
 }
 
 impl Windows {
+    pub(super) fn queue_submission(
+        &mut self,
+        node: NodeId,
+        form: crate::browser::Submission,
+    ) -> Result<(), crate::browser::LoadError> {
+        // A newer navigation to a frame supersedes an uncommitted navigation.
+        self.submissions.retain(|(id, _)| *id != node);
+        if self.submissions.len() >= 16 {
+            return Err(crate::browser::LoadError::Budget);
+        }
+        self.loads.retain(|&id| id != node);
+        self.submissions.push_back((node, form));
+        Ok(())
+    }
+
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         self.trace_exported(mark);
         for child in self.children.values() {
@@ -202,7 +218,31 @@ impl ScriptPage {
     }
 
     pub(crate) fn queue_frame_load(&mut self, node: NodeId) {
-        self.realm.windows.loads.push_back(node);
+        if !self
+            .realm
+            .windows
+            .submissions
+            .iter()
+            .any(|(id, _)| *id == node)
+        {
+            self.realm.windows.loads.push_back(node);
+        }
+    }
+
+    pub(crate) fn queue_frame_submission(
+        &mut self,
+        node: NodeId,
+        form: crate::browser::Submission,
+    ) -> Result<(), crate::browser::LoadError> {
+        self.realm.windows.queue_submission(node, form)
+    }
+
+    pub(crate) fn has_frame_submissions(&self) -> bool {
+        !self.realm.windows.submissions.is_empty()
+    }
+
+    pub(crate) fn take_frame_submission(&mut self) -> Option<(NodeId, crate::browser::Submission)> {
+        self.realm.windows.submissions.pop_front()
     }
 }
 

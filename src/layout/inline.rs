@@ -24,7 +24,9 @@ pub(super) fn line_metrics(style: &ComputedStyle, measured: TextMetrics) -> (f64
 }
 
 pub(super) fn overflow_wrap(style: &ComputedStyle) -> OverflowWrap {
-    if matches!(style.word_break, WordBreak::BreakWord | WordBreak::BreakAll) {
+    if style.break_anywhere()
+        || matches!(style.word_break, WordBreak::BreakWord | WordBreak::BreakAll)
+    {
         OverflowWrap::Anywhere
     } else {
         style.overflow_wrap
@@ -66,6 +68,7 @@ pub(super) struct Inline {
     can_break: bool,
     search_space: bool,
     used: f64,
+    indent_line: bool,
     y: f64,
 }
 
@@ -86,6 +89,7 @@ impl Inline {
             can_break: false,
             search_space: false,
             used: 0.0,
+            indent_line: true,
             y: 0.0,
         }
     }
@@ -99,10 +103,7 @@ impl Inline {
     }
 
     pub(super) fn allows_wrapping(&self) -> bool {
-        !matches!(
-            self.parent.white_space,
-            WhiteSpace::NoWrap | WhiteSpace::Pre
-        )
+        !self.parent.white_space.nowrap()
     }
 
     pub(super) fn marker(
@@ -119,8 +120,23 @@ impl Inline {
     }
 
     fn bounds(&self) -> (f64, f64) {
-        self.exclusions
-            .bounds(self.origin + self.y, 1.0, self.width)
+        let (mut left, mut right) = self
+            .exclusions
+            .bounds(self.origin + self.y, 1.0, self.width);
+        let indent = self.parent.text_indent;
+        if self.indent_line != indent.hanging {
+            let offset = indent.length.resolve(if self.width.is_finite() {
+                self.width
+            } else {
+                0.0
+            });
+            if self.parent.right_to_left {
+                right -= offset;
+            } else {
+                left += offset;
+            }
+        }
+        (left, right)
     }
 
     fn current_width(&self) -> f64 {
@@ -152,26 +168,58 @@ impl Inline {
         measure: &mut impl TextMeasurer,
     ) {
         match style.white_space {
-            WhiteSpace::Pre | WhiteSpace::PreWrap => {
-                let text = text.replace('\t', "        ");
+            WhiteSpace::Pre
+            | WhiteSpace::PreWrap
+            | WhiteSpace::BreakSpaces
+            | WhiteSpace::BreakSpacesNoWrap => {
                 let mut lines = text.split('\n').peekable();
                 while let Some(line) = lines.next() {
-                    if style.white_space == WhiteSpace::PreWrap {
-                        self.breakable_text(owner, line, &style, measure, true);
-                    } else if !line.is_empty() {
-                        self.push_text(owner, line, &style, measure, false, false);
+                    for (i, run) in line.split('\t').enumerate() {
+                        if i != 0 {
+                            let mut space = measure.measure(&style.font, " ");
+                            let ch = measure.measure(&style.font, "0").advance;
+                            let (left, right) = self.bounds();
+                            let edge = if self.parent.right_to_left {
+                                self.width - right
+                            } else {
+                                left
+                            };
+                            space.advance =
+                                style.tab_size.advance(edge + self.used, space.advance, ch);
+                            if space.advance > 0.0 {
+                                self.glyph(owner, "\t", &style, space, true);
+                            }
+                            self.can_break = !style.white_space.nowrap();
+                            self.trailing = Some('\t');
+                        }
+                        if run.is_empty() {
+                            continue;
+                        }
+                        if style.white_space == WhiteSpace::BreakSpaces {
+                            for part in run.split_inclusive(' ') {
+                                self.breakable_text(owner, part, &style, measure, true);
+                                self.can_break = part.ends_with(' ');
+                            }
+                        } else if style.white_space.nowrap() {
+                            self.push_text(owner, run, &style, measure, false, false);
+                        } else {
+                            self.breakable_text(owner, run, &style, measure, true);
+                        }
                     }
                     if lines.peek().is_some() {
                         self.line_break(measure);
                     }
                 }
             }
-            WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine => {
+            WhiteSpace::Normal
+            | WhiteSpace::NoWrap
+            | WhiteSpace::PreLine
+            | WhiteSpace::PreserveBreaksNoWrap => {
                 let mut rest = text;
                 while !rest.is_empty() {
                     let first = rest.chars().next().unwrap();
                     if css_space(first) {
-                        if style.white_space == WhiteSpace::PreLine && first == '\n' {
+                        if style.white_space.preserves_breaks_only() && first == '\n' {
                             self.line_break(measure);
                         } else if !self.line.is_empty() && self.collapsed.is_none() {
                             self.collapsed = Some((owner, Rc::clone(&style), self.scope.clone()));
@@ -180,7 +228,7 @@ impl Inline {
                         continue;
                     }
                     let end = rest.find(css_space).unwrap_or(rest.len());
-                    if style.white_space == WhiteSpace::NoWrap {
+                    if style.white_space.nowrap() {
                         self.push_text(owner, &rest[..end], &style, measure, false, false);
                     } else {
                         self.breakable_text(owner, &rest[..end], &style, measure, true);
@@ -199,7 +247,15 @@ impl Inline {
         measure: &mut impl TextMeasurer,
         wrap: bool,
     ) {
-        let mut breaks = unicode_linebreak::linebreaks(text).peekable();
+        let mut breaks = unicode_linebreak::linebreaks(text)
+            .filter(|&(end, _)| {
+                text[..end]
+                    .chars()
+                    .next_back()
+                    .zip(text[end..].chars().next())
+                    .is_none_or(|(a, b)| style.allow_break(a, b))
+            })
+            .peekable();
         if breaks.peek().is_some_and(|&(end, _)| end < text.len()) {
             let transformed = style.text_transform.transform(text);
             let advance = measure.measure(&style.font, &transformed).advance;
@@ -222,8 +278,11 @@ impl Inline {
         }
     }
 
-    fn break_between(&self, text: &str) -> bool {
+    fn break_between(&self, text: &str, style: &ComputedStyle) -> bool {
         if let (Some(previous), Some(next)) = (self.trailing, text.chars().next()) {
+            if !style.allow_break(previous, next) {
+                return false;
+            }
             let mut pair = String::with_capacity(8);
             pair.push(previous);
             pair.push(next);
@@ -253,7 +312,10 @@ impl Inline {
         if wrap
             && style.word_break != WordBreak::BreakAll
             && !self.line.is_empty()
-            && (break_before || self.can_break || pending.is_some() || self.break_between(text))
+            && (break_before
+                || self.can_break
+                || pending.is_some()
+                || self.break_between(text, style))
             && self.used + spacing.map_or(0.0, |metrics| metrics.advance) + metrics.advance
                 > self.current_width() + super::LAYOUT_EPSILON
         {
@@ -636,6 +698,7 @@ impl Inline {
             alignment,
         });
         self.used = 0.0;
+        self.indent_line = force && self.parent.text_indent.each_line;
     }
 
     pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {

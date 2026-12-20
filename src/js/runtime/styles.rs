@@ -5,8 +5,7 @@ use super::{
 use crate::{
     css::{
         BoxSizing, Cascade, ComputedStyle, Declaration, Display, PseudoElement, STYLE_NAMES,
-        css_px, parse_inline_declaration, parse_inline_declarations, serialize_components,
-        serialize_declarations,
+        css_px, cssom, font_descriptors,
     },
     html::{Document, NodeId},
     raster::RasterMeasurer,
@@ -15,6 +14,9 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     Computed,
+    Register,
+    Typed,
+    WebFont,
     Style,
     SetStyle,
     Get,
@@ -24,11 +26,183 @@ pub(super) enum Method {
     Remove,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Owner {
+    Element(NodeId),
+    Rule(ObjectId),
+}
+
 type StyleTarget = Option<(NodeId, Option<PseudoElement>)>;
 
 impl Realm {
+    pub(super) fn install_css_register(&mut self, css: ObjectId) {
+        let method =
+            self.function_builtin("registerProperty", 1, Native::CssStyle(Method::Register));
+        self.install_builtin_method(css, "registerProperty", method);
+    }
+    fn register_css_property(&mut self, options: Value) -> RuntimeResult<Value> {
+        if !matches!(options, Value::Object(_)) {
+            return Err(type_error("Expected a PropertyDefinition").into());
+        }
+        let value = self.read_property(&options, &"inherits".into())?;
+        let inherits = value == Value::Undefined || value.truthy();
+        let value = self.read_property(&options, &"initialValue".into())?;
+        let initial = if value == Value::Undefined {
+            None
+        } else {
+            Some(self.as_string(value)?.to_string_lossy())
+        };
+        let value = self.read_property(&options, &"name".into())?;
+        if value == Value::Undefined {
+            return Err(type_error("A property name is required").into());
+        }
+        let name = self.as_string(value)?.to_string_lossy();
+        let value = self.read_property(&options, &"syntax".into())?;
+        let syntax = if value == Value::Undefined {
+            "*".into()
+        } else {
+            self.as_string(value)?.to_string_lossy()
+        };
+        self.charge(1 + name.len() + syntax.len() + initial.as_ref().map_or(0, String::len))?;
+        if self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document
+            .registered_properties
+            .contains_key(&name)
+        {
+            return Err(Fault::Throw(self.dom_exception(
+                "InvalidModificationError".into(),
+                "Already registered".into(),
+            )?));
+        }
+        let Some(registration) = crate::css::Registration::from_script(
+            name.clone(),
+            syntax,
+            inherits,
+            initial.as_deref(),
+        ) else {
+            return Err(Fault::Throw(self.dom_exception(
+                "SyntaxError".into(),
+                "Invalid custom property registration".into(),
+            )?));
+        };
+        let document = &mut self.dom.as_mut().unwrap().document;
+        document.registered_properties.insert(name, registration);
+        document.revision = document.revision.wrapping_add(1);
+        Ok(Value::Undefined)
+    }
+
+    pub(super) fn install_font_loading(&mut self) -> ObjectId {
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        let install = self
+            .evaluate_builtin(&super::scripts::FONT_LOADING)
+            .expect("the CSS Font Loading library parses");
+        let load = self.function_builtin("document font", 5, Native::CssStyle(Method::WebFont));
+        let set = self
+            .call(install, Value::Undefined, vec![Value::Object(load)])
+            .expect("the CSS Font Loading library installs");
+        self.limits = limits;
+        self.reset_budget();
+        let Value::Object(id) = set else {
+            unreachable!()
+        };
+        id
+    }
+
+    fn web_font(&mut self, args: Vec<Value>) -> RuntimeResult<Value> {
+        let [
+            Value::Number(key),
+            Value::String(family),
+            Value::Number(weight),
+            Value::Boolean(italic),
+            source,
+        ] = args.as_slice()
+        else {
+            return Ok(Value::Boolean(false));
+        };
+        let family = family.to_string_lossy();
+        if family.is_empty() || family.len() > 4096 || family.contains('\0') {
+            return Ok(Value::Boolean(false));
+        }
+        let key = *key as u32;
+        let dom = self.dom.as_ref().unwrap();
+        if matches!(source, Value::Undefined) {
+            return Ok(Value::Boolean(dom.css_resources.font_files.values().any(
+                |file| {
+                    file.face.family.eq_ignore_ascii_case(&family)
+                        && file.face.italic == *italic
+                        && (file.face.weight.0..=file.face.weight.1).contains(weight)
+                },
+            )));
+        }
+        let mut fonts = dom.document.script_fonts.clone();
+        let ok = match source {
+            Value::Object(object) => {
+                let Some(bytes) = self.buffer_source(*object) else {
+                    return Ok(Value::Boolean(false));
+                };
+                let face = crate::fonts::FontFace {
+                    family,
+                    weight: (*weight, *weight),
+                    italic: *italic,
+                    ranges: Vec::new(),
+                };
+                fonts.add(key, face, bytes, &dom.css_resources)
+            }
+            Value::Null => fonts.remove(key, &dom.css_resources),
+            _ => false,
+        };
+        if ok {
+            let dom = self.dom.as_mut().unwrap();
+            dom.document.script_fonts = fonts;
+            dom.document.revision = dom.document.revision.wrapping_add(1);
+            dom.style_snapshot.get_mut().take();
+            dom.query_containers.get_mut().take();
+        }
+        Ok(Value::Boolean(ok))
+    }
+
+    pub(super) fn install_typed_om(&mut self) {
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        let install = self
+            .evaluate_builtin(&super::scripts::TYPED_OM)
+            .expect("the CSS Typed OM library parses");
+        let read = self.function_builtin("computed value", 2, Native::CssStyle(Method::Typed));
+        self.call(install, Value::Undefined, vec![Value::Object(read)])
+            .expect("the CSS Typed OM library installs cleanly");
+        self.limits = limits;
+        self.reset_budget();
+    }
+
     pub(super) fn install_computed_style(&mut self) -> ObjectId {
         let prototype = self.builtin(ObjectKind::Ordinary);
+        let base = self.builtin(ObjectKind::Ordinary);
+        let ctor = self.function_builtin(
+            "CSSStyleDeclaration",
+            0,
+            Native::CssSheet(super::stylesheet::Method::IllegalConstructor),
+        );
+        self.link_constructor(ctor, base);
+        self.define_global("CSSStyleDeclaration", ctor);
+        let properties = self.function_builtin(
+            "CSSStyleProperties",
+            0,
+            Native::CssSheet(super::stylesheet::Method::IllegalConstructor),
+        );
+        self.objects[prototype.0].prototype = Some(base);
+        self.objects[properties.0].prototype = Some(ctor);
+        self.link_constructor(properties, prototype);
+        self.define_global("CSSStyleProperties", properties);
+        self.symbol_property(
+            prototype,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("CSSStyleProperties".into()),
+            Attributes::data(false, false, true),
+        );
         for (name, arity, method) in [
             ("getComputedStyle", 1, Method::Computed),
             ("getPropertyValue", 1, Method::Get),
@@ -53,10 +227,10 @@ impl Realm {
             if matches!(method, Method::Computed) {
                 self.define_global(name, id);
             } else {
-                self.objects[prototype.0]
+                self.objects[base.0]
                     .properties
                     .insert(name.into(), Value::Object(id));
-                self.objects[prototype.0]
+                self.objects[base.0]
                     .descriptors
                     .insert(name.into(), Attributes::data(true, true, true));
             }
@@ -79,16 +253,20 @@ impl Realm {
     fn inline_style_native(
         &mut self,
         method: Method,
-        node: NodeId,
+        node: Owner,
         arguments: &[Value],
     ) -> RuntimeResult<Value> {
         let arg = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        let required = if matches!(method, Method::Set) { 2 } else { 1 };
+        if arguments.len() < required {
+            return Err(type_error("Missing style declaration argument").into());
+        }
         match method {
             Method::Get => {
-                let name = self.as_string(arg(0))?.to_string_lossy();
-                let name = inline_property_name(&name);
-                let declarations = self.inline_declarations(node);
-                let value = inline_property_value(&declarations, &name).unwrap_or_default();
+                let name = cssom::property(&self.as_string(arg(0))?.to_string_lossy());
+                let value = cssom::get(&self.inline_declarations(node), &name)
+                    .map(|(value, _)| value)
+                    .unwrap_or_default();
                 Ok(Value::String(value.as_str().into()))
             }
             Method::Item => {
@@ -103,54 +281,71 @@ impl Realm {
             }
             Method::Priority => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
-                let name = inline_property_name(&name);
-                let declarations = self.inline_declarations(node);
-                let important = declarations.iter().any(|declaration| {
-                    declaration.important && declaration.name.eq_ignore_ascii_case(&name)
-                });
+                let name = cssom::property(&name);
+                let important = cssom::get(&self.inline_declarations(node), &name)
+                    .is_some_and(|(_, important)| important);
                 Ok(Value::String(
                     if important { "important" } else { "" }.into(),
                 ))
             }
             Method::Set => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
-                let value = self.as_string(arg(1))?.to_string_lossy();
+                let value = if matches!(arg(1), Value::Null) {
+                    String::new()
+                } else {
+                    self.as_string(arg(1))?.to_string_lossy()
+                };
                 let priority = match arguments.get(2) {
                     Some(value) if !value.nullish() => {
                         self.as_string(value.clone())?.to_string_lossy()
                     }
                     _ => String::new(),
                 };
-                self.set_inline_property(
-                    node,
-                    &name,
-                    &value,
-                    priority.eq_ignore_ascii_case("important"),
-                )?;
+                if value.is_empty()
+                    || priority.is_empty()
+                    || priority.eq_ignore_ascii_case("important")
+                {
+                    self.set_inline_property(node, &name, &value, !priority.is_empty());
+                    self.run_custom_element_reactions()?;
+                }
                 Ok(Value::Undefined)
             }
             Method::Remove => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
                 let value = self.remove_inline_property(node, &name);
+                self.run_custom_element_reactions()?;
                 Ok(Value::String(value.as_str().into()))
             }
-            Method::Computed | Method::Style | Method::SetStyle => unreachable!(),
+            Method::Computed
+            | Method::Register
+            | Method::Typed
+            | Method::WebFont
+            | Method::Style
+            | Method::SetStyle => unreachable!(),
+        }
+    }
+
+    fn font_descriptors(&self, owner: Owner) -> bool {
+        matches!(owner, Owner::Rule(id) if self.live_rule(id).font_face())
+    }
+    fn valid_inline_property(&self, owner: Owner, name: &str) -> bool {
+        if self.font_descriptors(owner) {
+            font_descriptors::known(name)
+        } else {
+            !name.starts_with("--") && cssom::known(name)
         }
     }
 
     pub(super) fn inline_style_own(
         &mut self,
-        node: NodeId,
+        node: Owner,
         name: &JsString,
     ) -> RuntimeResult<Option<Value>> {
         if let Some(index) = array_index(name.units()) {
             let declarations = self.inline_declarations(node);
-            return Ok(Some(Value::String(
-                declarations
-                    .get(index as usize)
-                    .map_or("", |declaration| declaration.name.as_str())
-                    .into(),
-            )));
+            return Ok(declarations
+                .get(index as usize)
+                .map(|d| Value::String(d.name.as_str().into())));
         }
         let name = name.to_string_lossy();
         if name == "length" {
@@ -160,96 +355,120 @@ impl Realm {
         }
         if name == "cssText" {
             let declarations = self.inline_declarations(node);
-            let text = serialize_declarations(&declarations);
+            let text = cssom::serialize(&declarations);
             return Ok(Some(Value::String(text.as_str().into())));
         }
-        let property = inline_property_name(&css_name(&name));
-        if !inline_property_name_supported(&property) || STYLE_API_NAMES.contains(&name.as_str()) {
+        if name == "parentRule" {
+            return Ok(Some(match node {
+                Owner::Element(_) => Value::Null,
+                Owner::Rule(id) => Value::Object(id),
+            }));
+        }
+        let property = cssom::property(&css_name(&name));
+        if !self.valid_inline_property(node, &property) {
             return Ok(None);
         }
-        let declarations = self.inline_declarations(node);
-        let value = inline_property_value(&declarations, &property).unwrap_or_default();
+        let value = cssom::get(&self.inline_declarations(node), &property)
+            .map(|(value, _)| value)
+            .unwrap_or_default();
         Ok(Some(Value::String(value.as_str().into())))
     }
 
     pub(super) fn inline_style_assign(
         &mut self,
-        node: NodeId,
+        node: Owner,
         name: &JsString,
         value: Value,
     ) -> RuntimeResult<bool> {
         let name = name.to_string_lossy();
         if name == "cssText" {
-            let text = self.as_string(value)?.to_string_lossy();
-            let declarations = parse_inline_declarations(&text);
+            let text = if matches!(value, Value::Null) {
+                String::new()
+            } else {
+                self.as_string(value)?.to_string_lossy()
+            };
+            let declarations = if self.font_descriptors(node) {
+                font_descriptors::parse_face(&text)
+            } else {
+                cssom::parse(&text)
+            };
             self.write_inline_declarations(node, &declarations);
             return Ok(true);
         }
-        let property = inline_property_name(&css_name(&name));
-        if !inline_property_name_supported(&property) {
+        let property = cssom::property(&css_name(&name));
+        if !self.valid_inline_property(node, &property) {
             return Ok(false);
         }
-        let value = self.as_string(value)?.to_string_lossy();
-        self.set_inline_property(node, &property, &value, false)?;
+        let value = if matches!(value, Value::Null) {
+            String::new()
+        } else {
+            self.as_string(value)?.to_string_lossy()
+        };
+        self.set_inline_property(node, &property, &value, false);
         Ok(true)
     }
 
-    fn inline_declarations(&self, node: NodeId) -> Vec<Declaration> {
-        self.dom
-            .as_ref()
-            .and_then(|dom| dom.document.node(node).attribute("style"))
-            .map(parse_inline_declarations)
+    fn inline_declarations(&self, node: Owner) -> Vec<Declaration> {
+        let node = match node {
+            Owner::Rule(rule) => return self.live_rule(rule).declarations.clone(),
+            Owner::Element(node) => node,
+        };
+        let Some(dom) = &self.dom else {
+            return Vec::new();
+        };
+        if let Some(style) = dom.document.inline_styles.get(&node) {
+            return style.to_vec();
+        }
+        dom.document
+            .node(node)
+            .attribute("style")
+            .map(cssom::parse)
             .unwrap_or_default()
     }
 
-    fn write_inline_declarations(&mut self, node: NodeId, declarations: &[Declaration]) {
-        let text = serialize_declarations(declarations);
-        let value = (!text.is_empty()).then_some(text);
-        self.dom
-            .as_mut()
-            .unwrap()
-            .document
-            .set_attribute(node, "style".into(), value);
-    }
-
-    fn set_inline_property(
-        &mut self,
-        node: NodeId,
-        name: &str,
-        value: &str,
-        important: bool,
-    ) -> RuntimeResult<()> {
-        let property = inline_property_name(name);
-        if !inline_property_name_supported(&property) {
-            return Ok(());
-        }
-        let mut declarations = self.inline_declarations(node);
-        declarations.retain(|declaration| !declaration.name.eq_ignore_ascii_case(&property));
-        let value = value.trim();
-        if !value.is_empty() {
-            if matches!(
-                property.as_str(),
-                "grid-template-columns" | "grid-template-rows" | "text-align-last"
-            ) && !crate::css::supports_property(&property, value)
-            {
-                return Ok(());
+    fn write_inline_declarations(&mut self, node: Owner, declarations: &[Declaration]) {
+        let node = match node {
+            Owner::Element(node) => node,
+            Owner::Rule(rule) => {
+                self.live_rule_mut(rule).declarations = declarations.to_vec();
+                self.sync_rule(rule);
+                return;
             }
-            let Some(mut declaration) = parse_inline_declaration(&property, value) else {
-                return Ok(());
-            };
-            declaration.important = important;
-            declarations.push(declaration);
+        };
+        let text = cssom::serialize(declarations);
+        let document = &mut self.dom.as_mut().unwrap().document;
+        let revision = document.revision;
+        document.set_attribute(node, "style".into(), Some(text));
+        if !declarations.is_empty() {
+            document.inline_styles.insert(node, declarations.into());
+            if revision == document.revision {
+                document.revision = document.revision.wrapping_add(1);
+            }
         }
-        self.write_inline_declarations(node, &declarations);
-        Ok(())
     }
 
-    fn remove_inline_property(&mut self, node: NodeId, name: &str) -> String {
-        let property = inline_property_name(name);
+    fn set_inline_property(&mut self, node: Owner, name: &str, value: &str, important: bool) {
+        let name = cssom::property(name);
         let mut declarations = self.inline_declarations(node);
-        let previous = inline_property_value(&declarations, &property).unwrap_or_default();
-        declarations.retain(|declaration| !declaration.name.eq_ignore_ascii_case(&property));
-        self.write_inline_declarations(node, &declarations);
+        let changed = if self.font_descriptors(node) {
+            font_descriptors::set(&mut declarations, &name, value, important)
+        } else {
+            cssom::set(&mut declarations, &name, value, important)
+        };
+        if changed {
+            self.write_inline_declarations(node, &declarations);
+        }
+    }
+
+    fn remove_inline_property(&mut self, node: Owner, name: &str) -> String {
+        let property = cssom::property(name);
+        let mut declarations = self.inline_declarations(node);
+        let previous = cssom::get(&declarations, &property)
+            .map(|(v, _)| v)
+            .unwrap_or_default();
+        if cssom::remove(&mut declarations, &property) {
+            self.write_inline_declarations(node, &declarations);
+        }
         previous
     }
 
@@ -260,6 +479,12 @@ impl Realm {
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
         let arg = |index: usize| arguments.get(index).cloned().unwrap_or(Value::Undefined);
+        if matches!(method, Method::WebFont) {
+            return self.web_font(arguments);
+        }
+        if matches!(method, Method::Register) {
+            return self.register_css_property(arg(0));
+        }
         if matches!(method, Method::Style | Method::SetStyle) {
             let Value::Object(element) = &receiver else {
                 return Err(type_error("Invalid style declaration receiver").into());
@@ -280,14 +505,14 @@ impl Realm {
             }
             if matches!(method, Method::SetStyle) {
                 // CSSOM forwards assignment to cssText on the live declaration.
-                self.inline_style_assign(node, &"cssText".into(), arg(0))?;
+                self.inline_style_assign(Owner::Element(node), &"cssText".into(), arg(0))?;
                 self.run_custom_element_reactions()?;
                 return Ok(Value::Undefined);
             }
             if let Some(id) = self.dom.as_ref().unwrap().style_declarations.get(&node) {
                 return Ok(Value::Object(*id));
             }
-            let id = self.object(ObjectKind::InlineStyle(node))?;
+            let id = self.object(ObjectKind::InlineStyle(Owner::Element(node)))?;
             self.objects[id.0].prototype =
                 Some(self.dom.as_ref().unwrap().computed_style_prototype);
             self.dom
@@ -297,15 +522,23 @@ impl Realm {
                 .insert(node, id);
             return Ok(Value::Object(id));
         }
-        if let Value::Object(id) = &receiver
+        if !matches!(method, Method::Computed | Method::Typed)
+            && let Value::Object(id) = &receiver
             && let ObjectKind::InlineStyle(node) = self.objects[id.0].kind
         {
             return self.inline_style_native(method, node, &arguments);
         }
-        if matches!(method, Method::Computed) {
+        if matches!(method, Method::Computed | Method::Typed) {
             let Value::Object(element) = arg(0) else {
                 return Err(type_error("getComputedStyle requires an Element").into());
             };
+            if matches!(method, Method::Typed)
+                && let ObjectKind::InlineStyle(owner) = self.objects[element.0].kind
+            {
+                let name = cssom::property(&self.as_string(arg(1))?.to_string_lossy());
+                let value = cssom::typed(&self.inline_declarations(owner), &name);
+                return Ok(value.map_or(Value::Undefined, |s| Value::String(s.as_str().into())));
+            }
             let ObjectKind::DomNode(node) = self.objects[element.0].kind else {
                 return Err(type_error("getComputedStyle requires an Element").into());
             };
@@ -319,6 +552,13 @@ impl Realm {
                 .is_none()
             {
                 return Err(type_error("getComputedStyle requires an Element").into());
+            }
+            if matches!(method, Method::Typed) {
+                let property = cssom::property(&self.as_string(arg(1))?.to_string_lossy());
+                let value = self
+                    .computed_css(Some((node, None)))?
+                    .and_then(|style| style.typed_value(&property));
+                return Ok(value.map_or(Value::Undefined, |s| Value::String(s.as_str().into())));
             }
             let pseudo = arg(1);
             let pseudo = if pseudo.nullish() {
@@ -350,11 +590,7 @@ impl Realm {
         match method {
             Method::Get => {
                 let name = self.as_string(arg(0))?.to_string_lossy();
-                let name = if name.starts_with("--") {
-                    name
-                } else {
-                    name.to_ascii_lowercase()
-                };
+                let name = cssom::property(&name);
                 let value = self.css_property_value(node, &name)?;
                 Ok(Value::String(value.as_str().into()))
             }
@@ -368,16 +604,38 @@ impl Realm {
                 Ok(Value::String("".into()))
             }
             Method::Set | Method::Remove => Err(self.readonly_style_error()),
-            Method::Computed | Method::Style | Method::SetStyle => unreachable!(),
+            Method::Computed
+            | Method::Register
+            | Method::Typed
+            | Method::WebFont
+            | Method::Style
+            | Method::SetStyle => unreachable!(),
         }
     }
 
-    pub(super) fn computed_style_has_property(name: &super::PropertyKey) -> bool {
-        name.as_string().is_some_and(|name| {
-            let name = name.to_string_lossy();
-            matches!(name.as_str(), "length" | "cssText")
-                || STYLE_NAMES.contains(&css_name(&name).as_str())
-        })
+    pub(super) fn style_has_property(
+        &mut self,
+        id: ObjectId,
+        name: &super::PropertyKey,
+    ) -> RuntimeResult<bool> {
+        let Some(name) = name.as_string() else {
+            return Ok(false);
+        };
+        if let Some(index) = array_index(name.units()) {
+            return Ok(match self.objects[id.0].kind {
+                ObjectKind::ComputedStyle(node) => {
+                    self.css_property_at(node, index as usize)?.is_some()
+                }
+                ObjectKind::InlineStyle(node) => {
+                    self.inline_declarations(node).len() > index as usize
+                }
+                _ => false,
+            });
+        }
+        let name = name.to_string_lossy();
+        let property = cssom::property(&css_name(&name));
+        Ok(matches!(name.as_str(), "length" | "cssText" | "parentRule")
+            || !property.starts_with("--") && cssom::known(&property))
     }
 
     pub(super) fn computed_style_own(
@@ -400,21 +658,13 @@ impl Realm {
         if name == "cssText" {
             return Ok(Some(Value::String("".into())));
         }
-        let property = css_name(&name);
-        if property.starts_with("--") || STYLE_NAMES.contains(&property.as_str()) {
+        if name == "parentRule" {
+            return Ok(Some(Value::Null));
+        }
+        let property = cssom::property(&css_name(&name));
+        if !property.starts_with("--") && cssom::known(&property) {
             let value = self.css_property_value(node, &property)?;
             return Ok(Some(Value::String(value.as_str().into())));
-        }
-        // Any other identifier-shaped name reads as the empty string, which is
-        // what the platform reports for properties without a computed value.
-        // Declaration API members must fall through to the prototype.
-        if !STYLE_API_NAMES.contains(&name.as_str())
-            && property
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_alphabetic())
-        {
-            return Ok(Some(Value::String("".into())));
         }
         Ok(None)
     }
@@ -446,7 +696,7 @@ impl Realm {
     }
 
     fn css_property_value(&mut self, node: StyleTarget, property: &str) -> RuntimeResult<String> {
-        if !property.starts_with("--") && !STYLE_NAMES.contains(&property) {
+        if !cssom::known(property) {
             return Ok(String::new());
         }
         let Some(style) = self.computed_css(node)? else {
@@ -495,6 +745,41 @@ impl Realm {
             }
             return Ok(values.join(" "));
         }
+        if matches!(property, "transform" | "transform-origin")
+            && let Some((element, None)) = node
+            && (property == "transform-origin" || !style.transform.is_empty())
+        {
+            let geometry = self.node_geometry(element)?;
+            if geometry.layout_box {
+                let rect = geometry.border;
+                if property == "transform-origin" {
+                    return Ok(format!(
+                        "{} {}",
+                        css_px(style.transform_origin[0].resolve(rect.width)),
+                        css_px(style.transform_origin[1].resolve(rect.height))
+                    ));
+                }
+                let m = crate::layout::transform_matrix(rect, &style.transform);
+                let numbers = [m.a, m.b, m.c, m.d, m.e, m.f].map(|n| {
+                    if n.abs() < 1e-12 {
+                        "0".to_owned()
+                    } else {
+                        n.to_string()
+                    }
+                });
+                return Ok(format!("matrix({})", numbers.join(", ")));
+            }
+        }
+        let vertical = style.writing_mode != crate::css::WritingMode::HorizontalTb;
+        let property = match (property, vertical) {
+            ("inline-size", false) | ("block-size", true) => "width",
+            ("inline-size", true) | ("block-size", false) => "height",
+            ("min-inline-size", false) | ("min-block-size", true) => "min-width",
+            ("min-inline-size", true) | ("min-block-size", false) => "min-height",
+            ("max-inline-size", false) | ("max-block-size", true) => "max-width",
+            ("max-inline-size", true) | ("max-block-size", false) => "max-height",
+            _ => property,
+        };
         let used = if style.display == Display::Inline
             || node.is_some_and(|(_, pseudo)| pseudo.is_some())
         {
@@ -748,58 +1033,6 @@ fn style_for_chain(
 
 fn type_error(message: &'static str) -> Error {
     Error::new(ErrorKind::Type, message)
-}
-
-/// Any identifier-shaped property is accepted: the cascade ignores names it
-/// does not implement, and a whitelist silently dropped real properties such
-/// as `border`, `background` and the logical border longhands.
-/// Declaration members that live on the prototype, not as CSS properties.
-const STYLE_API_NAMES: &[&str] = &[
-    "getPropertyValue",
-    "getPropertyPriority",
-    "setProperty",
-    "removeProperty",
-    "item",
-    "parentRule",
-];
-
-fn inline_property_name(name: &str) -> String {
-    if name.starts_with("--") {
-        return name.into();
-    }
-    let name = name.to_ascii_lowercase();
-    if name == "word-wrap" {
-        "overflow-wrap".into()
-    } else {
-        name
-    }
-}
-
-fn inline_property_name_supported(name: &str) -> bool {
-    if name.starts_with("--") {
-        return true;
-    }
-    let mut characters = name.chars();
-    let Some(first) = characters.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic() && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-}
-
-fn inline_property_value(declarations: &[Declaration], property: &str) -> Option<String> {
-    let mut normal = None;
-    let mut important = None;
-    for declaration in declarations {
-        if declaration.name.eq_ignore_ascii_case(property) {
-            let value = serialize_components(&declaration.value);
-            if declaration.important {
-                important = Some(value);
-            } else {
-                normal = Some(value);
-            }
-        }
-    }
-    important.or(normal)
 }
 
 fn css_name(name: &str) -> String {

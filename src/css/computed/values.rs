@@ -46,6 +46,7 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    FitContentLimit(Length),
     Min(Length, Length),
     Max(Length, Length),
     Clamp(Length, Length, Length),
@@ -65,7 +66,11 @@ impl Size {
             }
         };
         match self {
-            Self::Auto | Self::MinContent | Self::MaxContent | Self::FitContent => None,
+            Self::Auto
+            | Self::MinContent
+            | Self::MaxContent
+            | Self::FitContent
+            | Self::FitContentLimit(_) => None,
             Self::Length(value) => resolve(value),
             Self::ZeroPercent => base.map(|_| 0.0),
             Self::Min(a, b) => Some(resolve(a)?.min(resolve(b)?)),
@@ -77,6 +82,8 @@ impl Size {
 
 #[derive(Clone, Copy)]
 pub(super) struct Units {
+    // Only a length-percentage context gives percentages a length hint.
+    pub length_percentage: bool,
     pub font: f64,
     pub root: f64,
     pub viewport: Viewport,
@@ -109,7 +116,7 @@ impl Color {
 }
 
 #[path = "color_space.rs"]
-mod color_space;
+pub(super) mod color_space;
 
 pub(super) fn color(value: &Component, current: Color) -> Option<Color> {
     color_space::parse(value, current)
@@ -153,6 +160,26 @@ pub struct LinearGradient {
     /// Degrees, matching CSS: 0 points up, 90 points right.
     pub angle: f64,
     pub stops: Vec<(f64, Color)>,
+}
+
+pub(in crate::css) fn specified_opacity(input: &[Component]) -> Option<String> {
+    let args = non_space(input);
+    let [v] = args.as_slice() else {
+        return None;
+    };
+    let calc = matches!(v, Component::Function { .. });
+    let s = match numeric(v, scalar_units())? {
+        Numeric::Scalar(n) if n.is_finite() => n.to_string(),
+        Numeric::Percentage(n) if n.is_finite() => {
+            if calc {
+                format!("{}%", (n * 1e12).round() / 1e10)
+            } else {
+                n.to_string()
+            }
+        }
+        _ => return None,
+    };
+    Some(if calc { format!("calc({s})") } else { s })
 }
 
 pub(super) fn opacity(value: &Component) -> Option<f64> {
@@ -303,6 +330,7 @@ pub enum TransformOp {
     Translate(Length, Length),
     Scale(f64, f64),
     Rotate(f64),
+    Matrix([f64; 6]),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -313,16 +341,59 @@ pub struct BoxShadow {
     pub color: Color,
 }
 
+pub(super) fn translate(values: &[&Component], units: Units) -> Option<[Length; 2]> {
+    match values {
+        [x] => Some([length(x, units)?, Length::ZERO]),
+        [x, y] => Some([length(x, units)?, length(y, units)?]),
+        [x, y, z] if length(z, units)? == Length::ZERO => {
+            Some([length(x, units)?, length(y, units)?])
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn scale(values: &[&Component]) -> Option<[f64; 2]> {
+    match values {
+        [x] => Some([scale_factor(x)?; 2]),
+        [x, y] => Some([scale_factor(x)?, scale_factor(y)?]),
+        [x, y, z] if scale_factor(z)? == 1.0 => Some([scale_factor(x)?, scale_factor(y)?]),
+        _ => None,
+    }
+}
+
+pub(super) fn rotate(values: &[&Component]) -> Option<f64> {
+    match values {
+        [value] => signed_angle(value),
+        [z, value] if ident(z).is_some_and(|s| s.eq_ignore_ascii_case("z")) => signed_angle(value),
+        [value, z] if ident(z).is_some_and(|s| s.eq_ignore_ascii_case("z")) => signed_angle(value),
+        [x, y, z, value] if number(x)? == 0.0 && number(y)? == 0.0 && number(z)? != 0.0 => {
+            Some(signed_angle(value)? * number(z)?.signum())
+        }
+        _ => None,
+    }
+}
+
+fn signed_angle(value: &Component) -> Option<f64> {
+    match numeric(value, scalar_units())? {
+        Numeric::Angle(value) => Some(canonical_number(value)),
+        Numeric::Scalar(0.0) if matches!(value, Component::Token(Token::Number(_))) => Some(0.0),
+        _ => None,
+    }
+}
+
 pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<TransformOp>> {
     let mut ops = Vec::new();
     for value in values {
         let Component::Function { name, arguments } = value else {
             return None;
         };
-        let args = non_space(arguments)
-            .into_iter()
-            .filter(|value| !matches!(value, Component::Token(Token::Comma)))
-            .collect::<Vec<_>>();
+        let args = arguments
+            .split(|v| matches!(v, Component::Token(Token::Comma)))
+            .map(|arg| match non_space(arg).as_slice() {
+                [value] => Some(*value),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
         let op = match name.to_ascii_lowercase().as_str() {
             "translate" => match args.as_slice() {
                 [x] => TransformOp::Translate(length(x, units)?, Length::ZERO),
@@ -345,10 +416,63 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
                 [x, y] => TransformOp::Scale(scale_factor(x)?, scale_factor(y)?),
                 _ => return None,
             },
-            "rotate" => match args.as_slice() {
-                [value] => TransformOp::Rotate(angle(value)?),
-                _ => return None,
-            },
+            "translate3d" if args.len() == 3 => {
+                let [x, y] = translate(&args, units)?;
+                TransformOp::Translate(x, y)
+            }
+            "translatez" if args.len() == 1 && length(args[0], units)? == Length::ZERO => {
+                TransformOp::Translate(Length::ZERO, Length::ZERO)
+            }
+            "scalex" if args.len() == 1 => TransformOp::Scale(scale_factor(args[0])?, 1.0),
+            "scaley" if args.len() == 1 => TransformOp::Scale(1.0, scale_factor(args[0])?),
+            "scale3d" if args.len() == 3 => {
+                let [x, y] = scale(&args)?;
+                TransformOp::Scale(x, y)
+            }
+            "rotate" | "rotatez" if args.len() == 1 => TransformOp::Rotate(signed_angle(args[0])?),
+            "rotate3d" if args.len() == 4 => TransformOp::Rotate(rotate(&args)?),
+            "skew" | "skewx" | "skewy" => {
+                let tangent = |arg| Some(signed_angle(arg)?.to_radians().tan());
+                let (x, y) = match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+                    ("skew" | "skewx", [x]) => (tangent(x)?, 0.0),
+                    ("skewy", [y]) => (0.0, tangent(y)?),
+                    ("skew", [x, y]) => (tangent(x)?, tangent(y)?),
+                    _ => return None,
+                };
+                TransformOp::Matrix([1.0, y, x, 1.0, 0.0, 0.0])
+            }
+            "matrix" if args.len() == 6 => {
+                let mut matrix = [0.0; 6];
+                for (item, value) in matrix.iter_mut().zip(args) {
+                    *item = number(value)?;
+                }
+                TransformOp::Matrix(matrix)
+            }
+            "matrix3d" if args.len() == 16 => {
+                let values = args.into_iter().map(number).collect::<Option<Vec<_>>>()?;
+                let [
+                    a,
+                    b,
+                    0.0,
+                    0.0,
+                    c,
+                    d,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    e,
+                    f,
+                    0.0,
+                    1.0,
+                ] = values.as_slice()
+                else {
+                    return None;
+                };
+                TransformOp::Matrix([*a, *b, *c, *d, *e, *f])
+            }
             _ => return None,
         };
         ops.push(op);

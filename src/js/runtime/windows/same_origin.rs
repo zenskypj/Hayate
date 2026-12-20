@@ -395,6 +395,57 @@ impl Realm {
         }))
     }
 
+    // A wrapper has no local copy of the child's properties or prototype.
+    // Use the same live-frame checks as reads, including after navigation.
+    pub(in crate::js::runtime) fn frame_has_property(
+        &mut self,
+        id: ObjectId,
+        key: &PropertyKey,
+    ) -> Option<RuntimeResult<bool>> {
+        let reference = self.wrapper_reference(id)?;
+        Some(
+            self.access_frame(reference, |_, child| {
+                child
+                    .has_property(reference.object, key)
+                    .map(Value::Boolean)
+                    .map_err(|f| child.public_error(f).into())
+            })
+            .map(|v| v.truthy()),
+        )
+    }
+
+    fn wrapper_reference(&self, id: ObjectId) -> Option<Reference> {
+        match self.objects[id.0].kind {
+            ObjectKind::FrameReference | ObjectKind::Native(Native::FrameFunction(_)) => {
+                self.reference_for(id)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::js::runtime) fn frame_prototype(
+        &mut self,
+        id: ObjectId,
+    ) -> Option<RuntimeResult<Option<ObjectId>>> {
+        let reference = self.wrapper_reference(id)?;
+        Some(
+            self.access_frame(reference, |parent, child| {
+                let prototype = child
+                    .get_prototype_of(reference.object)
+                    .map_err(|f| child.public_error(f))?;
+                parent.export_from_frame(
+                    child,
+                    reference,
+                    prototype.map_or(Value::Null, Value::Object),
+                )
+            })
+            .map(|value| match value {
+                Value::Object(id) => Some(id),
+                _ => None,
+            }),
+        )
+    }
+
     pub(in crate::js::runtime) fn set_frame_property(
         &mut self,
         id: ObjectId,
@@ -453,10 +504,13 @@ impl Realm {
             }
             match result {
                 Ok(value) => parent.export_from_frame(child, reference, value),
-                Err(Fault::Throw(thrown)) => Err(Fault::Throw(
-                    parent.export_from_frame(child, reference, thrown)?,
-                )),
-                Err(err) => Err(err),
+                Err(fault) => {
+                    // Native errors must also be created in the callee's realm.
+                    let thrown = child.rejection_reason(fault)?;
+                    Err(Fault::Throw(
+                        parent.export_from_frame(child, reference, thrown)?,
+                    ))
+                }
             }
         })
     }

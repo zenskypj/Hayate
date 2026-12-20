@@ -16,10 +16,139 @@ pub(super) enum Method {
     Set,
     Remove,
     Clear,
+    Database,
 }
 
 impl Realm {
+    pub(super) fn install_indexed_db(&mut self, area: Option<Area>) {
+        self.indexed_area = area;
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        let install = self
+            .evaluate_builtin(&super::scripts::INDEXED_DB)
+            .expect("IndexedDB standard library parses");
+        let backend = self.storage_builtin("database", Method::Database, 1);
+        self.call(install, Value::Undefined, vec![Value::Object(backend)])
+            .expect("IndexedDB standard library installs");
+        self.limits = limits;
+        self.reset_budget();
+    }
+
+    fn indexed_operation(&mut self, arguments: &[Value]) -> RuntimeResult<Value> {
+        use super::structured_clone::Graph;
+        use crate::browser::storage::indexed::{Answer, Operation};
+        let arg = |i: usize| arguments.get(i).cloned().unwrap_or(Value::Undefined);
+        let command = self.as_string(arg(0))?.to_string_lossy();
+        if command == "access" {
+            return Ok(Value::Boolean(
+                self.indexed_area
+                    .as_ref()
+                    .is_some_and(Area::indexed_allowed),
+            ));
+        }
+        if command == "dispatch" && arguments.len() >= 3 {
+            return self.dispatch_database_event(&arguments[1..]);
+        }
+        if command == "clone" {
+            return Graph::capture_for_storage(
+                self,
+                arg(1),
+                crate::browser::storage::indexed::QUOTA,
+            )?
+            .restore(self);
+        }
+        if command == "encode" {
+            let data = Graph::encode(self, arg(1))?;
+            self.charge(1 + data.len() / 16)?;
+            return Ok(Value::String(data.as_str().into()));
+        }
+        if command == "decode" {
+            let data = self.as_string(arg(1))?.to_string_lossy();
+            self.charge(1 + data.len() / 16)?;
+            return Graph::decode(self, &data);
+        }
+        let operation = match command.as_str() {
+            "names" => Operation::List,
+            "read" => Operation::Read(self.as_string(arg(1))?.units().to_vec()),
+            "write" | "delete" => {
+                let name = self.as_string(arg(1))?.units().to_vec();
+                let generation = if arg(2).nullish() {
+                    None
+                } else {
+                    Some(self.as_string(arg(2))?.to_string_lossy())
+                };
+                let value = if command == "delete" {
+                    None
+                } else {
+                    let version = self.as_number(arg(3))? as u64;
+                    let data = self.as_string(arg(4))?.to_string_lossy();
+                    self.charge(1 + data.len() / 16)?;
+                    Some((version, data))
+                };
+                Operation::Commit {
+                    name,
+                    generation,
+                    value,
+                }
+            }
+            _ => return Err(Error::new(ErrorKind::Type, "Invalid storage operation").into()),
+        };
+        let Some(area) = self
+            .indexed_area
+            .as_ref()
+            .filter(|area| area.indexed_allowed())
+        else {
+            return Err(Fault::Throw(self.dom_exception(
+                "SecurityError".into(),
+                "Storage unavailable for this origin".into(),
+            )?));
+        };
+        match area.indexed(operation) {
+            Ok(Answer::Names(names)) => {
+                let mut values = Vec::with_capacity(names.len());
+                for (name, version) in names {
+                    values.push(
+                        self.array_values(
+                            [
+                                Value::String(JsString::from_units(name)),
+                                Value::Number(version as f64),
+                            ]
+                            .into_iter(),
+                        )?,
+                    );
+                }
+                self.array_values(values.into_iter())
+            }
+            Ok(Answer::Snapshot(Some((stamp, data)))) => {
+                self.charge(1 + data.len() / 16)?;
+                self.array_values(
+                    [
+                        Value::String(stamp.as_str().into()),
+                        Value::String(data.as_str().into()),
+                    ]
+                    .into_iter(),
+                )
+            }
+            Ok(Answer::Snapshot(None)) => Ok(Value::Null),
+            Ok(Answer::Committed(stamp)) => Ok(Value::String(stamp.as_str().into())),
+            Ok(Answer::Conflict) => Err(Fault::Throw(
+                self.dom_exception("AbortError".into(), "Concurrent database change".into())?,
+            )),
+            Err(error) => {
+                let name = match error {
+                    Failure::Unavailable => "UnknownError",
+                    Failure::Quota => "QuotaExceededError",
+                };
+                Err(Fault::Throw(self.dom_exception(
+                    name.into(),
+                    "Could not access the database".into(),
+                )?))
+            }
+        }
+    }
+
     pub(super) fn install_storage(&mut self, areas: Option<(Area, Area)>) {
+        self.install_indexed_db(areas.as_ref().map(|(local, _)| local.clone()));
         let proto = self.builtin(ObjectKind::Ordinary);
         let constructor = self.storage_builtin("Storage", Method::Constructor, 0);
         self.link_constructor(constructor, proto);
@@ -123,6 +252,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let type_error = |message| Error::new(ErrorKind::Type, message);
         match method {
+            Method::Database => return self.indexed_operation(&arguments),
             Method::Constructor => return Err(type_error("Illegal Storage constructor").into()),
             Method::Local | Method::Session => {
                 return if let Some(wrappers) = self.storage_wrappers {

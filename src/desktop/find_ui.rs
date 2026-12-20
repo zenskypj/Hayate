@@ -18,7 +18,7 @@ impl Widgets {
             let bar = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_widget_set_name(bar, c"hayate-find".as_ptr());
             let entry = gtk_entry_new();
-            gtk_entry_set_placeholder_text(entry, c"ページ内を検索".as_ptr());
+            entry_hint(entry, c"ページ内を検索");
             gtk_entry_set_max_length(entry, 160);
             let count = gtk_label_new(c"".as_ptr());
             gtk_widget_set_size_request(count, crate::desktop::dpi::px(86), -1);

@@ -79,8 +79,7 @@ impl PageWidgets {
                 callbacks,
             );
             connect(closer, c"clicked", tab_closed as *const c_void, callbacks);
-            let slot = gtk_box_new(BOX_HORIZONTAL, 2);
-            gtk_box_set_homogeneous(slot, 1);
+            let slot = gtk_box_new(BOX_HORIZONTAL, 0);
             if gtk_widget_get_parent(surface).is_null() {
                 gtk_box_pack_start(slot, surface, 1, 1, 0);
             } else {

@@ -1,13 +1,19 @@
-use std::ptr::{null, null_mut};
+use std::{
+    ptr::{null, null_mut},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use windows_sys::{
     Win32::{
-        Foundation::{FreeLibrary, HMODULE, HWND},
+        Foundation::{FreeLibrary, HWND},
         Networking::WindowsWebServices::*,
         System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     },
-    core::w,
+    core::{GUID, w},
 };
 
 use super::*;
@@ -21,7 +27,6 @@ const UV_AND_UP: u8 = 0x05;
 macro_rules! webauthn {
     ($($field:ident: $symbol:literal($($argument:ty),*) $(-> $output:ty)?;)*) => {
         struct Api {
-            library: HMODULE,
             $($field: unsafe extern "system" fn($($argument),*) $(-> $output)?,)*
         }
 
@@ -35,26 +40,9 @@ macro_rules! webauthn {
                         return None;
                     };)*
                     Some(Self {
-                        library,
                         $($field: std::mem::transmute::<_, unsafe extern "system" fn($($argument),*) $(-> $output)?>($field),)*
                     })
                 }
-            }
-
-            fn available(&self, window: *mut Widget) -> bool {
-                let mut available = 0;
-                unsafe {
-                    !window_handle(window).is_null()
-                        && (self.version)() >= WEBAUTHN_API_VERSION_6
-                        && (self.platform_authenticator)(&mut available) >= 0
-                        && available != 0
-                }
-            }
-        }
-
-        impl Drop for Api {
-            fn drop(&mut self) {
-                unsafe { FreeLibrary(self.library); }
             }
         }
     };
@@ -62,6 +50,8 @@ macro_rules! webauthn {
 
 webauthn! {
     version: c"WebAuthNGetApiVersionNumber"() -> u32;
+    cancellation_id: c"WebAuthNGetCancellationId"(*mut GUID) -> i32;
+    cancel: c"WebAuthNCancelCurrentOperation"(*const GUID) -> i32;
     platform_authenticator: c"WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable"(*mut i32) -> i32;
     make_credential: c"WebAuthNAuthenticatorMakeCredential"(
         HWND, *const WEBAUTHN_RP_ENTITY_INFORMATION, *const WEBAUTHN_USER_ENTITY_INFORMATION,
@@ -76,10 +66,14 @@ webauthn! {
     free_assertion: c"WebAuthNFreeAssertion"(*const WEBAUTHN_ASSERTION);
 }
 
-fn supported_api(window: *mut Widget) -> Result<Api> {
-    Api::open()
-        .filter(|api| api.available(window))
-        .ok_or_else(|| "この端末で Windows Hello の WebAuthn を利用できません。".into())
+// Retain the DLL for the lifetime of the process, including Windows callbacks
+// that may still be unwinding after a request returns.
+fn supported_api() -> Option<&'static Api> {
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    API.get_or_init(|| {
+        Api::open().filter(|api| unsafe { (api.version)() >= WEBAUTHN_API_VERSION_6 })
+    })
+    .as_ref()
 }
 
 fn window_handle(window: *mut Widget) -> HWND {
@@ -94,7 +88,46 @@ fn window_handle(window: *mut Widget) -> HWND {
 }
 
 pub(super) fn available(window: *mut Widget) -> bool {
-    supported_api(window).is_ok()
+    !window_handle(window).is_null() && supported_api().is_some()
+}
+
+fn authenticate<T: Send + 'static>(
+    parent: *mut Widget,
+    operation: impl FnOnce(&Api, HWND, &mut GUID) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let api = supported_api().ok_or("この端末では Windows Hello の PRF を利用できません。")?;
+    let mut request = GUID::default();
+    if unsafe { (api.cancellation_id)(&mut request) } < 0 {
+        return Err("Windows Hello の認証を開始できませんでした。".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = cancelled.clone();
+    prompt::run(
+        parent,
+        |window| {
+            let owner = window_handle(window) as usize;
+            if owner == 0 {
+                return Err("Windows Hello の確認画面を開けませんでした。".into());
+            }
+            Ok(move || {
+                let mut available = 0;
+                if unsafe { (api.platform_authenticator)(&mut available) } < 0 || available == 0 {
+                    return Err(
+                        "Windows のサインイン オプションで Windows Hello を設定してください。"
+                            .into(),
+                    );
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return Err("本人確認をキャンセルしました。".into());
+                }
+                operation(api, owner as HWND, &mut request)
+            })
+        },
+        || {
+            stop.store(true, Ordering::Release);
+            unsafe { (api.cancel)(&request) };
+        },
+    )
 }
 
 fn client_data(kind: &str) -> Result<Vec<u8>> {
@@ -119,7 +152,10 @@ fn client(bytes: &mut [u8]) -> WEBAUTHN_CLIENT_DATA {
 }
 
 pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
-    let api = supported_api(window)?;
+    authenticate(window, make_credential)
+}
+
+fn make_credential(api: &Api, owner: HWND, request: &mut GUID) -> Result<Vec<u8>> {
     let rp = WEBAUTHN_RP_ENTITY_INFORMATION {
         dwVersion: WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION,
         pwszId: RP_WIDE,
@@ -151,7 +187,18 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
         cCredentialParameters: algorithms.len() as u32,
         pCredentialParameters: algorithms.as_mut_ptr(),
     };
+    let mut enabled = 1i32;
+    let mut extension = WEBAUTHN_EXTENSION {
+        pwszExtensionIdentifier: WEBAUTHN_EXTENSIONS_IDENTIFIER_HMAC_SECRET,
+        cbExtension: size_of_val(&enabled) as u32,
+        pvExtension: (&raw mut enabled).cast(),
+    };
     let options = WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS {
+        Extensions: WEBAUTHN_EXTENSIONS {
+            cExtensions: 1,
+            pExtensions: &mut extension,
+        },
+        pCancellationId: request,
         dwVersion: WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_6,
         dwTimeoutMilliseconds: 60_000,
         dwAuthenticatorAttachment: WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
@@ -164,7 +211,7 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
     let mut result = null_mut();
     unsafe {
         let status = (api.make_credential)(
-            window_handle(window),
+            owner,
             &rp,
             &user,
             &algorithms,
@@ -173,7 +220,9 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
             &mut result,
         );
         if status < 0 || result.is_null() {
-            return Err("Windows Hello の登録が完了しませんでした。".into());
+            return Err(format!(
+                "Windows Hello の登録が完了しませんでした（0x{status:08X}）。"
+            ));
         }
         let response = &*result;
         let id = if response.dwVersion >= WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_5
@@ -199,18 +248,29 @@ pub(super) fn register(window: *mut Widget, _: &str) -> Result<Vec<u8>> {
 }
 
 pub(super) fn secret(window: *mut Widget, id: &[u8], salt: &[u8; 32], _: &str) -> Result<Secret> {
-    let api = supported_api(window)?;
     if !(1..=1024).contains(&id.len()) {
         return Err("Windows Hello の資格情報 ID が無効です。".into());
     }
-    let mut id = id.to_vec();
+    let id = id.to_vec();
+    let salt = *salt;
+    authenticate(window, move |api, owner, request| {
+        get_assertion(api, owner, request, id, salt)
+    })
+}
+
+fn get_assertion(
+    api: &Api,
+    owner: HWND,
+    request: &mut GUID,
+    mut id: Vec<u8>,
+    mut salt: [u8; 32],
+) -> Result<Secret> {
     let mut credential = WEBAUTHN_CREDENTIAL {
         dwVersion: WEBAUTHN_CREDENTIAL_CURRENT_VERSION,
         cbId: id.len() as u32,
         pbId: id.as_mut_ptr(),
         pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
     };
-    let mut salt = *salt;
     let mut input = WEBAUTHN_HMAC_SECRET_SALT {
         cbFirst: salt.len() as u32,
         pbFirst: salt.as_mut_ptr(),
@@ -220,7 +280,21 @@ pub(super) fn secret(window: *mut Widget, id: &[u8], salt: &[u8; 32], _: &str) -
         pGlobalHmacSalt: &mut input,
         ..Default::default()
     };
+    let mut extended = WEBAUTHN_CREDENTIAL_EX {
+        dwVersion: WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION,
+        cbId: credential.cbId,
+        pbId: credential.pbId,
+        pwszCredentialType: credential.pwszCredentialType,
+        dwTransports: WEBAUTHN_CTAP_TRANSPORT_INTERNAL,
+    };
+    let mut entry = &raw mut extended;
+    let mut allowed = WEBAUTHN_CREDENTIAL_LIST {
+        cCredentials: 1,
+        ppCredentials: &mut entry,
+    };
     let options = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
+        pCancellationId: request,
+        pAllowCredentialList: &mut allowed,
         dwVersion: WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS_VERSION_6,
         dwTimeoutMilliseconds: 60_000,
         dwAuthenticatorAttachment: WEBAUTHN_AUTHENTICATOR_ATTACHMENT_PLATFORM,
@@ -235,19 +309,18 @@ pub(super) fn secret(window: *mut Widget, id: &[u8], salt: &[u8; 32], _: &str) -
     let mut json = client_data("webauthn.get")?;
     let mut result = null_mut();
     unsafe {
-        let status = (api.get_assertion)(
-            window_handle(window),
-            RP_WIDE,
-            &client(&mut json),
-            &options,
-            &mut result,
-        );
+        let status = (api.get_assertion)(owner, RP_WIDE, &client(&mut json), &options, &mut result);
         if status < 0 || result.is_null() {
-            return Err("Windows Hello で解除できませんでした。".into());
+            return Err(format!(
+                "Windows Hello で解除できませんでした（0x{status:08X}）。マスターパスワードで解除できます。"
+            ));
         }
         let response = &*result;
         let mut output = Zeroizing::new([0; 32]);
         let valid = response.dwVersion >= WEBAUTHN_ASSERTION_VERSION_3
+            && response.Credential.cbId as usize == id.len()
+            && !response.Credential.pbId.is_null()
+            && std::slice::from_raw_parts(response.Credential.pbId, id.len()) == id
             && response.cbAuthenticatorData >= 33
             && !response.pbAuthenticatorData.is_null()
             && *response.pbAuthenticatorData.add(32) & UV_AND_UP == UV_AND_UP

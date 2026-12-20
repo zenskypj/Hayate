@@ -41,14 +41,32 @@ pub(super) enum Method {
     StringCodePointAt,
     ReplaceAll,
     StringSearch,
+    CreateHtml(&'static HtmlMethod),
 }
 
-fn whole_number(value: f64) -> f64 {
-    if value.is_finite() {
-        value.trunc()
-    } else {
-        0.0
-    }
+#[derive(Debug)]
+pub(super) struct HtmlMethod(&'static str, &'static str, Option<&'static str>);
+
+// Annex B.2.2. Keep these legacy string formatters separate from the DOM
+// serializer. Only double quotes in the attribute value are escaped here.
+const HTML_METHODS: &[HtmlMethod] = &[
+    HtmlMethod("anchor", "a", Some("name")),
+    HtmlMethod("big", "big", None),
+    HtmlMethod("blink", "blink", None),
+    HtmlMethod("bold", "b", None),
+    HtmlMethod("fixed", "tt", None),
+    HtmlMethod("fontcolor", "font", Some("color")),
+    HtmlMethod("fontsize", "font", Some("size")),
+    HtmlMethod("italics", "i", None),
+    HtmlMethod("link", "a", Some("href")),
+    HtmlMethod("small", "small", None),
+    HtmlMethod("strike", "strike", None),
+    HtmlMethod("sub", "sub", None),
+    HtmlMethod("sup", "sup", None),
+];
+
+fn integer_or_infinity(value: f64) -> f64 {
+    if value.is_nan() { 0.0 } else { value.trunc() }
 }
 
 impl Realm {
@@ -164,14 +182,7 @@ impl Realm {
             (constructor, "fromCharCode", 1, Method::FromCharCode),
             (constructor, "fromCodePoint", 1, Method::FromCodePoint),
         ] {
-            let function = self.builtin(ObjectKind::Native(Native::Sequence(method)));
-            let entry = &mut self.objects[function.0];
-            entry
-                .properties
-                .insert("name".into(), Value::String(name.into()));
-            entry
-                .properties
-                .insert("length".into(), Value::Number(f64::from(length)));
+            let function = self.function_builtin(name, length, Native::Sequence(method));
             self.install_builtin_method(prototype, name, function);
             if matches!(method, Method::TrimStart | Method::TrimEnd) {
                 let alias = if matches!(method, Method::TrimStart) {
@@ -182,6 +193,60 @@ impl Realm {
                 self.install_builtin_method(prototype, alias, function);
             }
         }
+        for method in HTML_METHODS {
+            let function = self.function_builtin(
+                method.0,
+                u8::from(method.2.is_some()),
+                Native::Sequence(Method::CreateHtml(method)),
+            );
+            self.install_builtin_method(string, method.0, function);
+        }
+    }
+
+    fn create_html(
+        &mut self,
+        method: &HtmlMethod,
+        text: JsString,
+        arg: Value,
+    ) -> RuntimeResult<Value> {
+        let HtmlMethod(_, tag, attribute) = *method;
+        let mut length = 5 + 2 * tag.len() + text.units().len();
+        let value = if let Some(name) = attribute {
+            let value = self.as_string(arg)?;
+            self.charge(1 + value.units().len() / 16)?;
+            let quotes = value.units().iter().filter(|&&unit| unit == 34).count();
+            length += 4 + name.len() + value.units().len() + 5 * quotes;
+            Some((name, value))
+        } else {
+            None
+        };
+        if length > self.string_units {
+            return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
+        }
+        self.charge(1 + length / 16)?;
+        let mut units = Vec::with_capacity(length);
+        units.push(b'<' as u16);
+        units.extend(tag.encode_utf16());
+        if let Some((name, value)) = value {
+            units.push(b' ' as u16);
+            units.extend(name.encode_utf16());
+            units.extend("=\"".encode_utf16());
+            for &unit in value.units() {
+                if unit == b'"' as u16 {
+                    units.extend("&quot;".encode_utf16());
+                } else {
+                    units.push(unit);
+                }
+            }
+            units.push(b'"' as u16);
+        }
+        units.push(b'>' as u16);
+        units.extend_from_slice(text.units());
+        units.extend("</".encode_utf16());
+        units.extend(tag.encode_utf16());
+        units.push(b'>' as u16);
+        debug_assert_eq!(length, units.len());
+        self.string_from_units(units)
     }
 
     pub(super) fn sequence_native(
@@ -227,7 +292,7 @@ impl Realm {
             if !first.nullish() {
                 if all && self.is_regexp_value(&first)? {
                     let flags = self.read_property(&first, &"flags".into())?;
-                    if !self.as_string(flags)?.to_string_lossy().contains('g') {
+                    if flags.nullish() || !self.as_string(flags)?.units().contains(&(b'g' as u16)) {
                         return Err(Error::new(
                             ErrorKind::Type,
                             "matchAll requires a global regular expression",
@@ -323,6 +388,16 @@ impl Realm {
             return self.replace_matches(text, replacement, matches.into_iter(), &[]);
         }
         let text = self.as_string(receiver)?;
+        if let Method::CreateHtml(definition) = method {
+            return self.create_html(definition, text, first);
+        }
+        if matches!(
+            method,
+            Method::StartsWith | Method::EndsWith | Method::Includes
+        ) && self.is_regexp_value(&first)?
+        {
+            return Err(Error::new(ErrorKind::Type, "search string cannot be a RegExp").into());
+        }
         if matches!(method, Method::IsWellFormed | Method::ToWellFormed) {
             self.charge(1 + text.units().len() / 16)?;
             let valid = char::decode_utf16(text.units().iter().copied()).all(|c| c.is_ok());
@@ -335,8 +410,7 @@ impl Realm {
             return self.string_from_units(text.to_string_lossy().encode_utf16().collect());
         }
         if matches!(method, Method::StringAt) {
-            let n = self.as_number(first)?;
-            let index = if n.is_nan() { 0.0 } else { n.trunc() };
+            let index = integer_or_infinity(self.as_number(first)?);
             let length = text.units().len() as f64;
             let index = if index < 0.0 { length + index } else { index };
             if index < 0.0 || index >= length {
@@ -347,11 +421,11 @@ impl Realm {
             )));
         }
         if matches!(method, Method::StringRepeat) {
-            let count = self.as_number(first)?;
+            let count = integer_or_infinity(self.as_number(first)?);
             if !count.is_finite() || count < 0.0 {
                 return Err(Error::new(ErrorKind::Range, "invalid repeat count").into());
             }
-            let count = count.trunc() as usize;
+            let count = count as usize;
             let units = text.units();
             if units.is_empty() || count == 1 {
                 return Ok(Value::String(text));
@@ -360,26 +434,21 @@ impl Realm {
             if total > self.string_units {
                 return Err(Error::new(ErrorKind::Range, "repeated string is too large").into());
             }
-            let mut output = Vec::with_capacity(total);
-            for _ in 0..count {
-                output.extend_from_slice(units);
-            }
-            return self.string_from_units(output);
+            self.charge(1 + total / 16)?;
+            return self.string_from_units(units.repeat(count));
         }
         if matches!(method, Method::StringCodePointAt) {
-            let index = whole_number(self.as_number(first)?);
+            let index = integer_or_infinity(self.as_number(first)?);
             if index < 0.0 || index >= text.units().len() as f64 {
                 return Ok(Value::Undefined);
             }
             let index = index as usize;
             let units = &text.units()[index..];
-            let ch: Option<char> = char::decode_utf16(units.iter().copied())
-                .next()
-                .and_then(Result::ok);
-            return Ok(match ch {
-                Some(ch) => Value::Number(f64::from(u32::from(ch))),
-                None => Value::Undefined,
-            });
+            let code = char::decode_utf16(units.iter().copied()).next().unwrap();
+            return Ok(Value::Number(match code {
+                Ok(ch) => f64::from(u32::from(ch)),
+                Err(error) => f64::from(error.unpaired_surrogate()),
+            }));
         }
         if matches!(method, Method::PadStart | Method::PadEnd) {
             let length = self.as_number(first)?.trunc() as usize;
@@ -514,8 +583,7 @@ impl Realm {
             return self.string_from_units(result);
         }
         if matches!(method, Method::CharAt | Method::CharCodeAt) {
-            let index = self.as_number(first)?.trunc();
-            let index = if index.is_nan() { 0.0 } else { index };
+            let index = integer_or_infinity(self.as_number(first)?);
             let unit = (index >= 0.0)
                 .then(|| text.units().get(index as usize).copied())
                 .flatten();
@@ -664,52 +732,6 @@ impl Realm {
         } else {
             self.as_number(value).map(|number| to_u32(number) as usize)
         }
-    }
-
-    fn concat_arrays(&mut self, receiver: Value, args: Vec<Value>) -> RuntimeResult<Value> {
-        let receiver = if let Value::Object(_) = receiver {
-            receiver
-        } else {
-            let prototype =
-                self.intrinsics.primitive_prototypes[primitive_kind(&receiver).unwrap()];
-            let box_id = self.object(ObjectKind::Boxed(receiver))?;
-            self.objects[box_id.0].prototype = prototype;
-            Value::Object(box_id)
-        };
-        let result = self.object(ObjectKind::Array(0))?;
-        let mut next = 0u32;
-        for value in std::iter::once(receiver).chain(args) {
-            let array = match value {
-                Value::Object(id) => match self.objects[id.0].kind {
-                    ObjectKind::Array(len) => Some((id, len)),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let count = array.map_or(1, |(_, count)| count);
-            let end = next
-                .checked_add(count)
-                .ok_or_else(|| Error::new(ErrorKind::Range, "invalid array length"))?;
-            self.charge(1 + count as usize)?;
-            if let Some((id, len)) = array {
-                for index in 0..len {
-                    let key = index.to_string().as_str().into();
-                    if self.property_owner(id, &key)?.is_some() {
-                        let value = self.read_property(&Value::Object(id), &key)?;
-                        self.set_property(
-                            result,
-                            (next + index).to_string().as_str().into(),
-                            value,
-                        )?;
-                    }
-                }
-            } else {
-                self.set_property(result, next.to_string().as_str().into(), value)?;
-            }
-            next = end;
-        }
-        self.objects[result.0].kind = ObjectKind::Array(next);
-        Ok(Value::Object(result))
     }
 }
 

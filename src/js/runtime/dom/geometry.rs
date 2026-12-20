@@ -19,6 +19,7 @@ pub(in crate::js::runtime) struct BoxGeometry {
     pub vertical: bool,
     pub layout_box: bool,
     pub(super) viewport_fixed: bool,
+    pub(super) transform: Option<crate::layout::Affine>,
 }
 
 pub(super) struct Measurement {
@@ -94,6 +95,8 @@ impl Realm {
                                 vertical: paint.vertical_writing,
                                 layout_box: true,
                                 viewport_fixed: paint.viewport_fixed,
+                                transform: (!paint.transform.is_empty())
+                                    .then(|| crate::layout::box_matrix(rect, paint)),
                             }
                         });
                 }
@@ -285,7 +288,9 @@ impl Realm {
                     && style.position == Position::Static
                 || self
                     .computed_css(Some((parent, None)))?
-                    .is_some_and(|style| style.position != Position::Static)
+                    .is_some_and(|style| {
+                        style.position != Position::Static || style.has_transform()
+                    })
             {
                 return Ok(Some(parent));
             }
@@ -308,6 +313,19 @@ impl Realm {
     }
 
     pub(super) fn layout_rect_value(&mut self, rect: Rect, readonly: bool) -> RuntimeResult<Value> {
+        if let Some(factory) = self.intrinsics.rect_factory {
+            return self.call(
+                Value::Object(factory),
+                Value::Undefined,
+                vec![
+                    Value::Number(rect.x),
+                    Value::Number(rect.y),
+                    Value::Number(rect.width),
+                    Value::Number(rect.height),
+                    Value::Boolean(readonly),
+                ],
+            );
+        }
         let id = self.object(ObjectKind::Ordinary)?;
         for (name, value) in [
             ("x", rect.x),
@@ -343,12 +361,20 @@ fn union(a: Rect, b: Rect) -> Rect {
 }
 
 impl Realm {
-    /// Hit test used by `document.elementFromPoint`.
-    pub(super) fn element_at_point(&mut self, x: f64, y: f64) -> RuntimeResult<Option<NodeId>> {
+    pub(super) fn elements_at_point(
+        &mut self,
+        root: NodeId,
+        x: f64,
+        y: f64,
+        all: bool,
+    ) -> RuntimeResult<Vec<NodeId>> {
         let dom = self.dom.as_ref().unwrap();
         let viewport = dom.viewport;
-        if !(0.0..viewport.width).contains(&x) || !(0.0..viewport.height).contains(&y) {
-            return Ok(None);
+        if !(0.0..viewport.width).contains(&x)
+            || !(0.0..viewport.height).contains(&y)
+            || (root != crate::html::Document::ROOT && !dom.shadow_hosts.contains_key(&root))
+        {
+            return Ok(Vec::new());
         }
         let revision = dom.scroll.revision;
         if !self.layout_geometry_current(viewport)
@@ -381,19 +407,49 @@ impl Realm {
         }
         let dom = self.dom.as_ref().unwrap();
         let (_, layout) = dom.geometry.as_ref().unwrap().hit_scene.as_ref().unwrap();
-        let mut hit = layout.node_at(x + self.window_scroll[0], y + self.window_scroll[1]);
-        while let Some(node) = hit {
-            if dom.document.node(node).name().is_some() {
-                return Ok(Some(node));
+        let x = x + self.window_scroll[0];
+        let y = y + self.window_scroll[1];
+        let hits = if all {
+            layout.nodes_at(x, y)
+        } else {
+            layout.node_at(x, y).into_iter().collect()
+        };
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for mut id in hits {
+            while dom.document.node(id).name().is_none() {
+                let Some(parent) = dom.tree_parent(id, true) else {
+                    break;
+                };
+                id = parent;
             }
-            hit = dom.document.dom_parent(node);
+            // A document cannot expose the internals of a shadow tree.
+            while dom.tree_root(id, false) != root {
+                let Some(host) = dom.shadow_hosts.get(&dom.tree_root(id, false)) else {
+                    break;
+                };
+                id = *host;
+            }
+            if dom.tree_root(id, false) == root
+                && dom.document.node(id).name().is_some()
+                && seen.insert(id)
+            {
+                result.push(id);
+            }
         }
-        Ok(dom
-            .document
-            .node(crate::html::Document::ROOT)
-            .children
-            .iter()
-            .copied()
-            .find(|&node| dom.document.node(node).name().is_some()))
+        if root == crate::html::Document::ROOT
+            && (all || result.is_empty())
+            && let Some(id) = dom
+                .document
+                .node(root)
+                .children
+                .iter()
+                .copied()
+                .find(|&id| dom.document.node(id).name().is_some())
+            && seen.insert(id)
+        {
+            result.push(id);
+        }
+        Ok(result)
     }
 }

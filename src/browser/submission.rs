@@ -70,16 +70,23 @@ impl Page {
             let _ = self.document.submit_dialog(form, submitter);
             return Ok(None);
         }
-        prepare(
+        let prepared = prepare(
             self.document(),
             self.document.forms(),
             self.script_url(),
             self.encoding,
             form,
             submitter,
-        )?
-        .map(|submission| submission.resolve(settings))
-        .transpose()
+        )?;
+        match prepared {
+            Some(PreparedSubmission::Frame(node, submission)) => {
+                self.document.queue_frame_submission(node, submission)?;
+                Ok(None)
+            }
+            other => other
+                .map(|submission| submission.resolve(settings))
+                .transpose(),
+        }
     }
 
     pub(crate) fn take_scripted_form_submission(
@@ -96,6 +103,7 @@ impl Page {
 
 pub(crate) enum PreparedSubmission {
     Navigate(Submission),
+    Frame(NodeId, Submission),
     Search { query: String, source: Url },
 }
 
@@ -103,6 +111,7 @@ impl PreparedSubmission {
     fn resolve(self, settings: &super::settings::Settings) -> Result<Submission, LoadError> {
         match self {
             Self::Navigate(submission) => Ok(submission),
+            Self::Frame(..) => Err(LoadError::UnsupportedForm),
             Self::Search { query, source } => {
                 let (url, term) = super::resolve_address(&query, |term| settings.search_url(term))?;
                 if let Some(post) =
@@ -146,9 +155,31 @@ pub(crate) fn prepare(
                 .flatten()
         })
     });
-    if target.is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("_self")) {
-        return Err(LoadError::UnsupportedForm);
-    }
+    let frame = if let Some(name) =
+        target.filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("_self"))
+    {
+        // Resolve the browsing context at submission time. Never promote an
+        // absent, restricted or detached frame into a top-level navigation.
+        if name.starts_with('_') {
+            return Err(LoadError::UnsupportedForm);
+        }
+        let (id, entry) = doc
+            .walk(Document::ROOT)
+            .find(|(_, entry)| {
+                forms::is_html(entry, "iframe") && entry.attribute("name") == Some(name)
+            })
+            .ok_or(LoadError::UnsupportedForm)?;
+        if entry.attribute("sandbox").is_some() || entry.attribute("srcdoc").is_some() {
+            return Err(LoadError::UnsupportedForm);
+        }
+        Some(id)
+    } else {
+        None
+    };
+    let navigate = |submission| match frame {
+        Some(id) => PreparedSubmission::Frame(id, submission),
+        None => PreparedSubmission::Navigate(submission),
+    };
     let mut url = match attribute("formaction", "action").filter(|value| !value.trim().is_empty()) {
         Some("hayate:settings") if super::is_settings(source) => source.clone(),
         Some(super::HOME) if source.as_str() == super::HOME => source.clone(),
@@ -175,7 +206,7 @@ pub(crate) fn prepare(
         .unwrap_or(encoding)
         .output_encoding();
     if url.as_str() == super::HOME {
-        if posting {
+        if posting || frame.is_some() {
             return Err(LoadError::UnsupportedForm);
         }
         let entries = state.entries(doc, form, submitter, encoding.name());
@@ -195,7 +226,7 @@ pub(crate) fn prepare(
         let entries = state.entry_list(doc, form, submitter, encoding.name());
         let (body, content_type) =
             forms::multipart::encode(&entries, encoding).map_err(|_| LoadError::Budget)?;
-        return Ok(Some(PreparedSubmission::Navigate(Submission {
+        return Ok(Some(navigate(Submission {
             url,
             post: Some(Post { body, content_type }),
             secure,
@@ -224,7 +255,7 @@ pub(crate) fn prepare(
         ));
         None
     };
-    Ok(Some(PreparedSubmission::Navigate(Submission {
+    Ok(Some(navigate(Submission {
         url,
         post,
         secure,

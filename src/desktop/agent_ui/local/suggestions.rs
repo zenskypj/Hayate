@@ -338,7 +338,7 @@ fn generate(
 impl Suggestions {
     pub(in super::super) fn new(composer: *mut Widget) -> Self {
         unsafe {
-            let toggle = gtk_button_new_with_label(c"候補".as_ptr());
+            let toggle = action_button(c"候補");
             gtk_widget_set_tooltip_text(toggle, c"入力と会話に合わせて端末内で候補を作成".as_ptr());
             gtk_widget_set_valign(toggle, ALIGN_CENTER);
             style_class(toggle, c"hayate-agent-mode");
@@ -359,7 +359,7 @@ impl Suggestions {
                 gtk_box_pack_start(list, b, 0, 0, 0);
                 b
             });
-            let next = gtk_button_new_with_label(c"次の候補".as_ptr());
+            let next = action_button(c"次の候補");
             gtk_box_pack_start(list, next, 0, 0, 0);
             gtk_widget_show_all(list);
             Self {

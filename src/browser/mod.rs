@@ -88,7 +88,7 @@ use std::{
 
 use cookies::{CookieJar, DocumentCookies, Site};
 use encoding::Media;
-pub(crate) use encoding::decode_mime_text;
+pub(crate) use encoding::{decode_mime_text, document_url, set_document_query};
 use encoding_rs::{Encoding, UTF_8};
 use script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy};
 use settings::{Settings, Theme};
@@ -1658,6 +1658,11 @@ impl Network {
         let mut pending_fonts = None;
         let mut social_posts = HashSet::new();
         let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
+        let xml = matches!(
+            response.media.mime.as_str(),
+            "application/xhtml+xml" | "application/xml" | "text/xml"
+        );
+        let scripted_document = scripted_html || xml;
         resources.defer_images = frame.is_none()
             && self.progressive_images
             && scripted_html
@@ -1702,7 +1707,7 @@ impl Network {
                 }
             }
             (ScriptPage::parse(&html, Limits::default()), UTF_8)
-        } else if response.media.mime == "application/xhtml+xml" {
+        } else if xml && inert_frame {
             let (source, encoding) = response
                 .media
                 .xhtml(&response.data)
@@ -1753,12 +1758,21 @@ impl Network {
                 ),
                 encoding,
             )
-        } else if scripted_html {
-            let (source, encoding) = response.media.html(&response.data);
+        } else if scripted_document {
+            let (source, encoding) = if xml {
+                response
+                    .media
+                    .xhtml(&response.data)
+                    .map_err(|e| LoadError::InvalidXhtml(e.to_string()))?
+            } else {
+                let (text, encoding) = response.media.html(&response.data);
+                (std::borrow::Cow::Owned(text), encoding)
+            };
             let parsing = Instant::now();
             crate::console_log::event("html", format_args!("parse start {} bytes", source.len()));
-            let mut document = ScriptPage::parse_with_loader(
+            let mut document = ScriptPage::parse_markup_with_loader(
                 &source,
+                xml.then_some(response.media.mime.as_str()),
                 Limits::for_browsing(),
                 Some(document_cookies),
                 Some((
@@ -1788,7 +1802,8 @@ impl Network {
                     frame: frame.as_ref().and_then(|frame| frame.window.as_ref()),
                     permissions_blocked: permissions::blocked_by_policy(&response.headers, &url),
                 },
-            );
+            )
+            .map_err(|e| LoadError::InvalidXhtml(e.to_string()))?;
             crate::console_log::event(
                 "html",
                 format_args!("parsed in {}ms", parsing.elapsed().as_millis()),
@@ -1808,17 +1823,20 @@ impl Network {
         } else {
             return Err(LoadError::UnsupportedMedia(response.media.mime));
         };
+        if xml && inert_frame {
+            document.set_document_mime(&response.media.mime);
+        }
         document.set_character_set(encoding.name());
         document.set_resources(&resources);
         document.set_viewport(self.viewport);
-        if !scripted_html || inert_frame {
+        if !scripted_document || inert_frame {
             document.set_location(&url);
             if let Some(seed) = &history {
                 document.restore_history(seed, false, false);
             }
         }
         if let Some(window) = frame.as_ref().and_then(|frame| frame.window.clone())
-            && (!scripted_html || inert_frame)
+            && (!scripted_document || inert_frame)
         {
             document.attach_frame_window(window, &url, inert_frame);
         }

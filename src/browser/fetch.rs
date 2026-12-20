@@ -197,6 +197,10 @@ impl FetchContext {
         self.network.preferences()
     }
 
+    pub(crate) fn indexed_storage(&self) -> super::storage::Area {
+        self.network.storage_areas(&self.source).0
+    }
+
     pub(crate) fn fork(&self) -> Self {
         Self {
             network: self.network.clone(),

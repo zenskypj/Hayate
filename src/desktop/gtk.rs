@@ -1,6 +1,6 @@
 //! Small subset of the GTK 3, GDK, and GLib C APIs used by the desktop shell.
 
-use std::ffi::{c_char, c_double, c_int, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_double, c_int, c_uint, c_ulong, c_void};
 
 #[repr(C)]
 pub(super) struct Widget {
@@ -161,6 +161,7 @@ unsafe extern "C" {
     pub(super) fn gtk_label_set_line_wrap(label: *mut Widget, wrap: c_int);
     pub(super) fn gtk_label_set_selectable(label: *mut Widget, selectable: c_int);
     pub(super) fn gtk_label_set_line_wrap_mode(label: *mut Widget, mode: c_int);
+    fn gtk_button_get_label(widget: *mut Widget) -> *const c_char;
     pub(super) fn gtk_button_set_label(widget: *mut Widget, text: *const c_char);
     pub(super) fn gtk_box_reorder_child(parent: *mut Widget, child: *mut Widget, position: c_int);
     pub(super) fn gtk_label_set_width_chars(label: *mut Widget, width: c_int);
@@ -370,7 +371,21 @@ unsafe extern "C" {
     pub(super) fn gtk_container_add(container: *mut Widget, child: *mut Widget);
     pub(super) fn gtk_container_remove(container: *mut Widget, child: *mut Widget);
     pub(super) fn gtk_bin_get_child(bin: *mut Widget) -> *mut Widget;
-    pub(super) fn gtk_box_set_homogeneous(widget: *mut Widget, homogeneous: c_int);
+    pub(super) fn gtk_paned_new(orientation: c_int) -> *mut Widget;
+    pub(super) fn gtk_paned_pack1(
+        paned: *mut Widget,
+        child: *mut Widget,
+        resize: c_int,
+        shrink: c_int,
+    );
+    pub(super) fn gtk_paned_pack2(
+        paned: *mut Widget,
+        child: *mut Widget,
+        resize: c_int,
+        shrink: c_int,
+    );
+    pub(super) fn gtk_paned_set_wide_handle(paned: *mut Widget, wide: c_int);
+    pub(super) fn gtk_paned_set_position(paned: *mut Widget, position: c_int);
     pub(super) fn gtk_box_new(orientation: c_int, spacing: c_int) -> *mut Widget;
     pub(super) fn gtk_orientable_set_orientation(widget: *mut Widget, orientation: c_int);
     pub(super) fn gtk_box_set_center_widget(container: *mut Widget, child: *mut Widget);
@@ -713,4 +728,39 @@ unsafe extern "C" {
         cancellable: *mut c_void,
         error: *mut *mut c_void,
     ) -> *mut c_void;
+}
+
+// Use control captions only. Entry contents can contain passwords or API keys.
+pub(super) unsafe fn action_button(label: &CStr) -> *mut Widget {
+    unsafe {
+        let button = gtk_button_new_with_label(label.as_ptr());
+        gtk_widget_set_tooltip_text(button, label.as_ptr());
+        button
+    }
+}
+
+pub(super) unsafe fn check_button(label: &CStr) -> *mut Widget {
+    unsafe {
+        let button = gtk_check_button_new_with_label(label.as_ptr());
+        gtk_widget_set_tooltip_text(button, label.as_ptr());
+        button
+    }
+}
+
+pub(super) unsafe fn set_action_label(button: *mut Widget, label: *const c_char) {
+    unsafe {
+        let current = gtk_button_get_label(button);
+        if !current.is_null() && CStr::from_ptr(current) == CStr::from_ptr(label) {
+            return;
+        }
+        gtk_button_set_label(button, label);
+        gtk_widget_set_tooltip_text(button, label);
+    }
+}
+
+pub(super) unsafe fn entry_hint(entry: *mut Widget, label: &CStr) {
+    unsafe {
+        gtk_entry_set_placeholder_text(entry, label.as_ptr());
+        gtk_widget_set_tooltip_text(entry, label.as_ptr());
+    }
 }

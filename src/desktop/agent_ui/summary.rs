@@ -166,7 +166,7 @@ impl State {
         }
         unsafe {
             if tab.translated && self.agent.1.is_none() {
-                let button = gtk_button_new_with_label(c"原文に戻す".as_ptr());
+                let button = action_button(c"原文に戻す");
                 gtk_widget_set_no_show_all(button, 1);
                 gtk_box_pack_start(self.tools, button, 0, 0, 0);
                 connect(

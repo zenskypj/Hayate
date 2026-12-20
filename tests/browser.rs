@@ -601,6 +601,34 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
                   && initialNavigation.loadEventEnd === 0 && initialNavigation.duration === 0;
             </script>"#.to_vec())
         }
+        "/query-encoding" => (
+            "200 OK",
+            "text/html; charset=Shift_JIS",
+            br#"<!doctype html><body>
+            <a id=link></a><iframe name=receipt></iframe>
+            <form target=receipt action='/receipt'><input name=q></form>
+            <script>
+                const link = document.querySelector('a');
+                link.href = '/?q=\u3042';
+                window.initialQuery = link.search;
+                const frame = document.querySelector('iframe');
+                const form = document.querySelector('form');
+                const input = document.querySelector('input');
+                const queries = [];
+                input.value = '\u3042';
+                form.submit();
+                frame.onload = () => {
+                    queries.push(frame.contentWindow.location.search);
+                    if (queries.length === 1) {
+                        form.acceptCharset = 'EUC-JP';
+                        form.submit();
+                    }
+                };
+            </script>"#.to_vec(),
+        ),
+        "/receipt?q=%82%A0" | "/receipt?q=%A4%A2" => (
+            "200 OK", "text/html", b"<!doctype html><p>Received</p>".to_vec(),
+        ),
         "/scripted-form-parent" => (
             "200 OK",
             "text/html",
@@ -760,6 +788,27 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
         }
         "/inline/late.css" => ("200 OK", "text/css", b"#target {width:999px}".to_vec()),
         "/inline/new.css" => ("200 OK", "text/css", b"#target {width:60px}".to_vec()),
+        "/xml-script" | "/xhtml-script" | "/text-xml-script" => {
+            headers.push(("Content-Security-Policy", "script-src 'self' 'nonce-xml'".into()));
+            let mime=match path{
+                "/xhtml-script"=>"application/xhtml+xml",
+                "/text-xml-script"=>"text/xml",
+                _=>"application/xml"
+            };
+            ("200 OK",mime,br#"<html xmlns="http://www.w3.org/1999/xhtml"><head>
+                <script nonce="xml"><![CDATA[
+                var story=[document.contentType, document.getElementById('later')===null];
+                try {document.write('<p/>')} catch(e) { story.push(e.name); }
+                ]]></script>
+                <script src="/xml-lib.js"/>
+                <script>story.push('blocked')</script>
+                <script xmlns="urn:example" nonce="xml">story.push('unknown namespace')</script>
+                </head><body>
+                <template><script nonce="xml">story.push('inert')</script></template>
+                <p id="later" /><script nonce="xml">story.push(document.getElementById('later').localName);</script>
+                </body></html>"#.to_vec())
+        }
+        "/xml-lib.js" => ("200 OK","text/javascript",b"story.push('loaded')".to_vec()),
         "/xhtml" => {
             let source = r#"<?xml version="1.0" encoding="UTF-16"?>
                 <!DOCTYPE html SYSTEM "unused.dtd">
@@ -2048,6 +2097,36 @@ fn cross_origin_iframes_own_their_viewport_and_respect_embedding_policies() {
 }
 
 #[test]
+fn named_iframe_submission_uses_document_encoding_and_keeps_parent_and_src() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let url = server.url("/query-encoding");
+    let mut page = Network::default().load(url.clone(), &cancel).unwrap();
+    for _ in 0..8 {
+        page.scripts().poll_timer();
+        page.poll_embedded_tasks(&cancel);
+    }
+    assert_eq!(page.url(), &url);
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+            if (window.initialQuery !== '?q=%82%A0') throw initialQuery;
+            if (queries.join(',') !== '?q=%82%A0,?q=%A4%A2') throw 'queries ' + queries;
+            frame.getAttribute('src') === null && form.acceptCharset === 'EUC-JP'
+        "#
+            )
+            .unwrap(),
+        hayate::js::Value::Boolean(true)
+    );
+}
+
+#[test]
 fn scripted_form_submission_stays_in_its_frame() {
     let server = Server::start();
     let cancel = AtomicBool::new(false);
@@ -3000,5 +3079,171 @@ fn narrow_article_menu_filter_and_invalid_form_selection() {
             byId('submit').click();
             if (!byId('error').hidden) throw new Error('valid');
         "#).unwrap();
+    }
+}
+
+fn indexed_script(page: &mut hayate::browser::Page, code: &str) {
+    let scripts = page.scripts();
+    scripts.evaluate(code).unwrap();
+    let started = std::time::Instant::now();
+    while let Some(delay) = scripts.next_timer_delay() {
+        assert!(
+            started.elapsed() + delay < Duration::from_secs(5),
+            "IndexedDB request stalled"
+        );
+        thread::sleep(delay);
+        scripts.poll_timer();
+        assert!(scripts.errors().is_empty(), "{:?}", scripts.errors());
+    }
+    let result = scripts.evaluate("trace.join(',')").unwrap();
+    assert_eq!(result, hayate::js::Value::String("ok".into()));
+}
+
+#[test]
+fn indexed_database_persists_graphs_and_indexes_across_pages_and_partitions_origins() {
+    let server = Server::start();
+    let other = Server::start();
+    let cancel = AtomicBool::new(false);
+    let profile = std::env::temp_dir().join(format!(
+        "hayate-idb-{}-{}",
+        std::process::id(),
+        server.address.port()
+    ));
+    let path = profile.join("data.sqlite3");
+    let url = server.url("/own-resource");
+    {
+        let browser = Network::with_storage_profile(path.clone());
+        let mut page = browser.load(url.clone(), &cancel).unwrap();
+        indexed_script(
+            &mut page,
+            r#"
+        const trace = [];
+        const r=indexedDB.open('catalog',2);
+        if (r.readyState!=='pending') throw Error('expected a pending request');
+        r.onerror=()=>{throw r.error};
+        r.onupgradeneeded=e=>{
+            if(e.oldVersion!==0||e.newVersion!==2||!e.isTrusted||e.target!==r) throw Error('upgrade');
+            const db=r.result;
+            const store=db.createObjectStore('items',{keyPath:'meta.id',autoIncrement:true});
+            store.createIndex('tags','tags',{multiEntry:true});
+            const item={tags:['a','a','b'],payload:new Uint16Array([456,789]),n:12345678901234567890n,
+                        date:new Date(2020),pattern:/hayate/i,blob:new Blob(['hello']),nan:NaN,neg:-0};
+            item.self=item;
+            const put=store.add(item);
+            put.onsuccess=()=>{ if(put.result!==1||item.meta!==undefined)throw Error('generated key'); };
+            store.add({tags:['b']});
+        };
+        r.onsuccess=()=>{
+            if(r.result.version!==2 || r.transaction!==null) throw Error('open');
+            const tx=r.result.transaction('items');
+            const idx=tx.objectStore('items').index('tags');
+            const ids=idx.getAllKeys('b');
+            ids.onsuccess=()=>{if(ids.result.join()!=='1,2')throw Error('index');};
+            tx.oncomplete=()=>{trace.push('ok');r.result.close()};
+        };"#,
+        );
+    }
+    {
+        let browser = Network::with_storage_profile(path.clone());
+        let mut page = browser.load(url, &cancel).unwrap();
+        indexed_script(
+            &mut page,
+            r#"
+        const trace = [];
+        indexedDB.databases().then(list=>{if(list.length!==1||list[0].version!==2)throw Error('names')});
+        const r=indexedDB.open('catalog');
+        r.onupgradeneeded=()=>{throw Error('unexpected upgrade')};
+        r.onsuccess=()=>{
+            const db=r.result;
+            const tx=db.transaction(['items']);
+            const store=tx.objectStore('items');
+            const req=store.get(1);
+            req.onsuccess=()=>{
+                const x=req.result;
+                if(x.self!==x || x.meta.id!==1 || x.payload[1]!==789 || x.n!==12345678901234567890n ||
+                   x.date.getTime()!==2020 || !x.pattern.test("HAYATE") || x.blob.size!==5 ||
+                   !Number.isNaN(x.nan) || !Object.is(x.neg,-0)) throw Error('structured clone');
+            };
+            const cursor=store.index('tags').openCursor(IDBKeyRange.bound('a','b'),'prev');
+            const seen=[];
+            cursor.onsuccess=()=>{
+                const c=cursor.result;
+                if(!c){ if(seen.join()!=='b2,b1,a1') throw Error('order '+seen);trace.push('ok');return; }
+                seen.push(c.key+c.primaryKey);c.continue();
+            };
+            tx.oncomplete=()=>db.close();
+        };"#,
+        );
+        let mut isolated = browser.load(other.url("/own-resource"), &cancel).unwrap();
+        indexed_script(
+            &mut isolated,
+            "const trace=[]; indexedDB.databases().then(a=>trace.push(a.length?'leak':'ok'));",
+        );
+    }
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn indexed_database_cancelled_request_and_transaction_rollback() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/own-resource"), &AtomicBool::new(false))
+        .unwrap();
+    indexed_script(
+        &mut page,
+        r#"
+    const trace=[], r=indexedDB.open('rollback');
+    r.onupgradeneeded=()=>{
+        const s=r.result.createObjectStore('x');
+        s.createIndex('u','v',{unique:true});
+        s.add({v:42},[1,'a']);
+    };
+    r.onsuccess=()=>{
+        const db=r.result, tx=db.transaction('x','readwrite'), s=tx.objectStore('x');
+        const dup=s.add({v:42},2);
+        let caught=false;
+        tx.onerror=e=>{if(e.target!==dup || dup.error.name!=='ConstraintError') throw Error('error path');
+            caught=true;e.preventDefault();};
+        const put=s.put({v:3},3);
+        put.onsuccess=()=>{if(!caught)throw Error('missing error');tx.abort();};
+        tx.oncomplete=()=>{throw Error('abort committed')};
+        tx.onabort=()=>{
+            const reader=db.transaction('x'), req=reader.objectStore('x').getAllRecords();
+            req.onsuccess=()=>{
+                if(req.result.length!==1 || req.result[0].value.v!==42)throw Error('rollback');
+                trace.push('ok');
+            };
+        };
+    };"#,
+    );
+}
+
+#[test]
+fn xml_scripts_follow_parser_order_namespaces_and_script_policy() {
+    let server = Server::start();
+    for (path, mime) in [
+        ("/xml-script", "application/xml"),
+        ("/text-xml-script", "text/xml"),
+        ("/xhtml-script", "application/xhtml+xml"),
+    ] {
+        let mut page = Network::default()
+            .load(server.url(path), &AtomicBool::new(false))
+            .unwrap();
+        assert!(
+            page.scripts().errors().is_empty(),
+            "{:?}",
+            page.scripts().errors()
+        );
+        let expected = format!("{mime},true,InvalidStateError,loaded,p");
+        assert_eq!(
+            page.scripts().evaluate("story.join(',')").unwrap(),
+            hayate::js::Value::String(expected.as_str().into())
+        );
+        assert_eq!(
+            page.scripts()
+                .evaluate("document.createElement('Mixed').localName")
+                .unwrap(),
+            hayate::js::Value::String("Mixed".into())
+        );
     }
 }

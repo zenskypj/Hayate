@@ -117,7 +117,8 @@ impl Realm {
             .is_some()
             && let Value::Number(length) = self.read_property(&target, &"length".into())?
         {
-            (length.trunc() - arguments.len() as f64).max(0.0)
+            let remaining = length.trunc() - arguments.len() as f64;
+            if remaining > 0.0 { remaining } else { 0.0 }
         } else {
             0.0
         };

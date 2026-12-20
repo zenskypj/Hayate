@@ -96,13 +96,23 @@ pub(super) fn update_button(state: &mut State) {
             .as_ref()
             .is_some_and(|draft| !draft.credential.password.is_empty())
     });
+    // Setting tooltip text queues a display-wide GTK tooltip query. Doing it
+    // every frame restarts the hover delay even over unrelated controls.
+    if state.password_save_ready == ready {
+        return;
+    }
+    state.password_save_ready = ready;
     unsafe {
         let caption = if ready {
-            c"パスワードを保存できます"
+            c"パスワードマネージャー · 入力したパスワードを保存できます"
         } else {
             c"パスワードマネージャー"
         };
         gtk_widget_set_tooltip_text(state.password_button, caption.as_ptr());
+        atk_object_set_name(
+            gtk_widget_get_accessible(state.password_button),
+            caption.as_ptr(),
+        );
         let context = gtk_widget_get_style_context(state.password_button);
         if ready {
             gtk_style_context_add_class(context, c"suggested-action".as_ptr());
@@ -509,9 +519,8 @@ fn import_dialog(parent: &Dialog, vault: &Unlocked<'_>) -> Result<()> {
     confirm.label(&format!("形式: {}\n新規: {} 件\n同一の重複: {} 件\n同じサイト・IDで異なるパスワード: {} 件\n未対応・不完全: {} 件",
         imported.format, report.added, report.duplicates, report.conflicts, imported.skipped));
     let conflicts = if report.conflicts > 0 {
-        let check = unsafe {
-            gtk_check_button_new_with_label(c"異なるパスワードも別の項目として追加".as_ptr())
-        };
+        let check =
+            unsafe { check_button(c"異なるパスワードも別の項目として追加") };
         unsafe {
             gtk_box_pack_start(confirm.content, check, 0, 0, 4);
         }
@@ -579,7 +588,7 @@ fn prompt_device(parent: *mut Widget, registering: bool) -> Option<Zeroizing<Str
         });
     } else {
         dialog.label(if registering {
-            "Windows Hello で登録し、保管庫の解除に使えることを確認します。"
+            "登録と解除の確認で Windows Hello を2回使用します。両方に成功すると登録が完了します。"
         } else {
             "Windows Hello で本人確認します。"
         });
@@ -615,6 +624,7 @@ fn manage_device(parent: *mut Widget, vault: &Vault) -> Result<()> {
     if dialog.run() != OK {
         return Ok(());
     }
+    drop(dialog);
     let Some(Unlock::Password(password)) = prompt_master(parent, true, false) else {
         return Ok(());
     };
@@ -793,7 +803,7 @@ fn edit_and_save(
     let name = dialog.entry(c"表示名（任意）", &credential.name, false);
     let login = dialog.entry(c"ログイン ID（任意）", &credential.login, false);
     let password = dialog.entry(c"パスワード", &credential.password, true);
-    let toggle = unsafe { gtk_check_button_new_with_label(c"パスワードを表示".as_ptr()) };
+    let toggle = unsafe { check_button(c"パスワードを表示") };
     unsafe { gtk_box_pack_start(dialog.content, toggle, 0, 0, 0) };
     unsafe {
         connect(
@@ -892,7 +902,7 @@ impl Dialog {
             let widget = gtk_entry_new();
             let caption = self.label(label.to_str().unwrap_or_default());
             gtk_label_set_mnemonic_widget(caption, widget);
-            gtk_entry_set_placeholder_text(widget, label.as_ptr());
+            entry_hint(widget, label);
             gtk_entry_set_activates_default(widget, 1);
             if secret {
                 gtk_entry_set_visibility(widget, 0);

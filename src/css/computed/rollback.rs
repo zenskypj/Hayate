@@ -66,15 +66,17 @@ impl Pass {
                 target.apply("writing-mode", value, parent, initial, units);
             }
             (Self::Remainder, "all") => {
-                let (font_size, color, writing_mode, color_scheme) = (
+                let (font_size, color, precise_color, writing_mode, color_scheme) = (
                     target.font.size,
                     target.color,
+                    target.precise_color.clone(),
                     target.writing_mode,
                     target.color_scheme,
                 );
                 target.apply(name, value, parent, initial, units);
                 target.font.size = font_size;
                 target.color = color;
+                target.precise_color = precise_color;
                 target.writing_mode = writing_mode;
                 target.color_scheme = color_scheme;
             }

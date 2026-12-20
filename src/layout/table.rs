@@ -193,7 +193,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
         } else {
             style.border_spacing[0].resolve(0.0).max(0.0)
         };
-        let tracks = self.table_columns(&cells, columns, &hints, None, spacing, depth);
+        let tracks = self.table_columns(
+            &cells,
+            columns,
+            &hints,
+            None,
+            spacing,
+            depth,
+            style.fixed_table_layout(),
+        );
         let gaps = if columns == 0 {
             0.0
         } else {
@@ -322,6 +330,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         basis: Option<f64>,
         horizontal: f64,
         depth: usize,
+        fixed: bool,
     ) -> Vec<Column> {
         let mut tracks = (0..columns).map(|_| Column::default()).collect::<Vec<_>>();
         for (track, hint) in tracks.iter_mut().zip(hints) {
@@ -337,6 +346,32 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 track.min = hint.definite(None).unwrap_or(0.0).max(0.0);
                 track.explicit = true;
             }
+        }
+        if fixed {
+            // Column declarations win. Only first-row cell widths can establish
+            // the remaining tracks. Later content must wrap or overflow.
+            for cell in cells.iter().filter(|cell| cell.row == 0) {
+                let computed = self.style(cell.id);
+                let frame = Self::edges(&computed, basis.unwrap_or_default()).horizontal();
+                let Some(width) = box_dimension(computed.width, basis, frame, computed.box_sizing)
+                else {
+                    continue;
+                };
+                let span = &mut tracks[cell.column..cell.column + cell.columns];
+                let auto = span.iter().filter(|t| !t.explicit).count();
+                if auto == 0 {
+                    continue;
+                }
+                let reserved = span.iter().map(|t| t.preferred).sum::<f64>()
+                    + horizontal * cell.columns.saturating_sub(1) as f64;
+                let share = (width - reserved).max(0.0) / auto as f64;
+                for track in span.iter_mut().filter(|t| !t.explicit) {
+                    track.explicit = true;
+                    track.preferred = share;
+                    track.min = share;
+                }
+            }
+            return tracks;
         }
         let mut contributors = cells.iter().collect::<Vec<_>>();
         contributors.sort_by_key(|cell| cell.columns);
@@ -385,8 +420,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
 
         let (cells, columns) = self.table_cells(rows);
         let columns = columns.max(hints.len());
-        let tracks =
-            self.table_columns(&cells, columns, hints, Some(space.width), horizontal, depth);
+        let tracks = self.table_columns(
+            &cells,
+            columns,
+            hints,
+            Some(space.width),
+            horizontal,
+            depth,
+            style.fixed_table_layout(),
+        );
         let widths = table_widths(
             &tracks,
             (space.width - horizontal * (columns + 1) as f64).max(0.0),

@@ -56,6 +56,9 @@ pub(super) enum FormatMethod {
     RelativeFormat,
     ListConstructor,
     ListFormat,
+    ListParts,
+    ListOptions,
+    CanonicalLocales,
     SupportedLocalesOf,
 }
 
@@ -82,7 +85,9 @@ pub(super) enum Formatter {
         auto: bool,
     },
     List {
-        conjunction: bool,
+        locale: String,
+        kind: String,
+        style: String,
     },
 }
 
@@ -132,6 +137,12 @@ impl Realm {
                 .descriptors
                 .insert(tag.clone(), Attributes::data(false, false, true));
         }
+        let canonical = self.function_builtin(
+            "getCanonicalLocales",
+            1,
+            Native::IntlFormat(FormatMethod::CanonicalLocales),
+        );
+        self.install_builtin_method(intl, "getCanonicalLocales", canonical);
         self.define_global("Intl", intl);
         self.install_collator(intl);
         self.install_segmenter(intl);
@@ -158,18 +169,33 @@ impl Realm {
             ),
         ] {
             let prototype = self.builtin(ObjectKind::Ordinary);
-            let constructor_id = self.builtin(ObjectKind::Native(Native::IntlFormat(constructor)));
+            let constructor_id = self.function_builtin(name, 0, Native::IntlFormat(constructor));
             self.link_constructor(constructor_id, prototype);
             self.objects[constructor_id.0]
-                .properties
-                .insert("name".into(), Value::String(name.into()));
-            self.objects[constructor_id.0]
-                .properties
-                .insert("length".into(), Value::Number(0.0));
-            let format = self.builtin(ObjectKind::Native(Native::IntlFormat(method)));
-            self.objects[format.0]
-                .properties
-                .insert("name".into(), Value::String("format".into()));
+                .descriptors
+                .insert("prototype".into(), Attributes::data(false, false, false));
+            self.objects[prototype.0].properties.insert(
+                tag.clone(),
+                Value::String(format!("Intl.{name}").as_str().into()),
+            );
+            self.objects[prototype.0]
+                .descriptors
+                .insert(tag.clone(), Attributes::data(false, false, true));
+            let arity = if matches!(method, FormatMethod::RelativeFormat) {
+                2
+            } else {
+                1
+            };
+            let format = self.function_builtin("format", arity, Native::IntlFormat(method));
+            if matches!(constructor, FormatMethod::ListConstructor) {
+                for (key, len, op) in [
+                    ("formatToParts", 1, FormatMethod::ListParts),
+                    ("resolvedOptions", 0, FormatMethod::ListOptions),
+                ] {
+                    let func = self.function_builtin(key, len, Native::IntlFormat(op));
+                    self.install_builtin_method(prototype, key, func);
+                }
+            }
             self.install_builtin_method(prototype, "format", format);
             if matches!(constructor, FormatMethod::NumberConstructor) {
                 self.intrinsics.number_format_prototype = Some(prototype);
@@ -197,15 +223,11 @@ impl Realm {
                     .insert("name".into(), Value::String("resolvedOptions".into()));
                 self.install_builtin_method(prototype, "resolvedOptions", resolved);
             }
-            let supported = self.builtin(ObjectKind::Native(Native::IntlFormat(
-                FormatMethod::SupportedLocalesOf,
-            )));
-            self.objects[supported.0]
-                .properties
-                .insert("name".into(), Value::String("supportedLocalesOf".into()));
-            self.objects[supported.0]
-                .properties
-                .insert("length".into(), Value::Number(1.0));
+            let supported = self.function_builtin(
+                "supportedLocalesOf",
+                1,
+                Native::IntlFormat(FormatMethod::SupportedLocalesOf),
+            );
             self.install_builtin_method(constructor_id, "supportedLocalesOf", supported);
             self.install_builtin_method(intl, name, constructor_id);
         }
@@ -352,34 +374,46 @@ impl Realm {
     }
 
     /// Canonicalizes the requested BCP 47 tags for `supportedLocalesOf`.
-    fn requested_locales(&mut self, value: &Value) -> RuntimeResult<Vec<String>> {
-        let mut tags = Vec::new();
-        match value {
-            Value::Undefined => {}
-            Value::Object(id) => {
-                let object = Value::Object(*id);
-                let length = self.array_like_length(*id)?;
-                for index in 0..length {
-                    let item = self.read_property(&object, &index.to_string().as_str().into())?;
-                    tags.push(self.as_string(item)?.to_string_lossy());
-                }
+    fn canonical_locales(&mut self, value: &Value) -> RuntimeResult<Vec<String>> {
+        let object = match value {
+            Value::Undefined => return Ok(Vec::new()),
+            Value::String(_) => {
+                return Ok(vec![self.collator_parse_locale(value.clone())?.to_string()]);
             }
-            other => tags.push(self.as_string(other.clone())?.to_string_lossy()),
+            Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::IntlLocale(_)) => {
+                return Ok(vec![self.collator_parse_locale(value.clone())?.to_string()]);
+            }
+            _ => self.to_object(value.clone())?,
+        };
+        let length = self.array_like_length(object)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut result = Vec::new();
+        for i in 0..length {
+            self.charge(1)?;
+            let key = i.to_string().as_str().into();
+            if !self.has_property(object, &key)? {
+                continue;
+            }
+            let entry = self.read_property(&Value::Object(object), &key)?;
+            let tag = self.collator_parse_locale(entry)?.to_string();
+            if seen.insert(tag.clone()) {
+                result.push(tag);
+            }
         }
-        let mut canonical = Vec::with_capacity(tags.len());
-        for tag in tags {
-            let mut locale = parse_locale(&tag)?;
-            CANONICALIZER.canonicalize(&mut locale);
+        Ok(result)
+    }
+
+    fn requested_locales(&mut self, value: &Value) -> RuntimeResult<Vec<String>> {
+        let mut tags = self.canonical_locales(value)?;
+        tags.retain(|tag| {
+            let Ok(locale) = Locale::try_from_str(tag) else {
+                return false;
+            };
             let mut language = icu_locale::LanguageIdentifier::from(locale.id.language);
             EXPANDER.maximize(&mut language);
-            if language.script.is_some() {
-                let tag = locale.to_string();
-                if !canonical.contains(&tag) {
-                    canonical.push(tag);
-                }
-            }
-        }
-        Ok(canonical)
+            language.script.is_some()
+        });
+        Ok(tags)
     }
 
     fn locale_function(&mut self, name: &str, method: Method, length: f64) -> ObjectId {
@@ -585,8 +619,18 @@ impl Realm {
         method: FormatMethod,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        let list_locale = if matches!(method, FormatMethod::ListConstructor) {
+            Some(
+                self.requested_locales(args.first().unwrap_or(&Value::Undefined))?
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| self.web_preferences.preferred_language()),
+            )
+        } else {
+            None
+        };
         let options = args.get(1).cloned().unwrap_or(Value::Undefined);
-        let options = if options.nullish() {
+        let options = if options == Value::Undefined {
             None
         } else {
             Some(self.to_object(options)?)
@@ -701,7 +745,22 @@ impl Realm {
                     auto,
                 }
             }
-            FormatMethod::ListConstructor => Formatter::List { conjunction: true },
+            FormatMethod::ListConstructor => {
+                let options = options.map(Value::Object);
+                self.collator_option(&options, "localeMatcher", &["lookup", "best fit"])?;
+                let kind = self
+                    .collator_option(&options, "type", &["conjunction", "disjunction", "unit"])?
+                    .unwrap_or_else(|| "conjunction".into());
+                let style = self
+                    .collator_option(&options, "style", &["long", "short", "narrow"])?
+                    .unwrap_or_else(|| "long".into());
+                let locale = parse_locale(&list_locale.unwrap())?.id.to_string();
+                Formatter::List {
+                    locale,
+                    kind,
+                    style,
+                }
+            }
             _ => return Err(Error::new(ErrorKind::Type, "Intl formatter requires new").into()),
         };
         let object = self.object(ObjectKind::IntlFormat(formatter))?;
@@ -712,7 +771,7 @@ impl Realm {
             }
             FormatMethod::DateConstructor => FormatMethod::DateFormat,
             FormatMethod::RelativeConstructor => return Ok(Value::Object(object)),
-            FormatMethod::ListConstructor => FormatMethod::ListFormat,
+            FormatMethod::ListConstructor => return Ok(Value::Object(object)),
             _ => unreachable!(),
         };
         let function = self.builtin(ObjectKind::Native(Native::IntlFormat(format_method)));
@@ -740,9 +799,21 @@ impl Realm {
         ) {
             return self.construct_intl_format(method, args);
         }
-        if matches!(method, FormatMethod::SupportedLocalesOf) {
+        if matches!(
+            method,
+            FormatMethod::SupportedLocalesOf | FormatMethod::CanonicalLocales
+        ) {
             let requested = args.first().cloned().unwrap_or(Value::Undefined);
-            let locales = self.requested_locales(&requested)?;
+            let locales = if matches!(method, FormatMethod::CanonicalLocales) {
+                self.canonical_locales(&requested)?
+            } else {
+                let locales = self.requested_locales(&requested)?;
+                if let Some(value) = args.get(1).filter(|v| **v != Value::Undefined) {
+                    let options = Some(Value::Object(self.to_object(value.clone())?));
+                    self.collator_option(&options, "localeMatcher", &["lookup", "best fit"])?;
+                }
+                locales
+            };
             return self.array_values(
                 locales
                     .into_iter()
@@ -949,31 +1020,77 @@ impl Realm {
                 let text = relative_time(number, &unit, *japanese, *auto)?;
                 Ok(Value::String(text.as_str().into()))
             }
-            (FormatMethod::ListFormat, Formatter::List { conjunction }) => {
-                let object = self.to_object(args.first().cloned().unwrap_or(Value::Undefined))?;
-                let length_value = self.read_property(&Value::Object(object), &"length".into())?;
-                let length = self.as_number(length_value)? as usize;
-                let mut values = Vec::new();
-                for index in 0..length {
-                    let item = self.read_property(
-                        &Value::Object(object),
-                        &index.to_string().as_str().into(),
+            (
+                FormatMethod::ListOptions,
+                Formatter::List {
+                    locale,
+                    kind,
+                    style,
+                },
+            ) => {
+                let object = self.object(ObjectKind::Ordinary)?;
+                for (key, value) in [("locale", locale), ("type", kind), ("style", style)] {
+                    self.create_data_property(
+                        object,
+                        key.into(),
+                        Value::String(value.as_str().into()),
                     )?;
-                    values.push(self.as_string(item)?.to_string_lossy());
                 }
-                let output = match values.as_slice() {
-                    [] => String::new(),
-                    [one] => one.clone(),
-                    [one, two] if *conjunction => format!("{one} and {two}"),
-                    [one, two] => format!("{one}, {two}"),
-                    _ if *conjunction => format!(
-                        "{}, and {}",
-                        values[..values.len() - 1].join(", "),
-                        values.last().unwrap()
-                    ),
-                    _ => values.join(", "),
-                };
-                Ok(Value::String(output.as_str().into()))
+                Ok(Value::Object(object))
+            }
+            (
+                FormatMethod::ListFormat | FormatMethod::ListParts,
+                Formatter::List {
+                    locale,
+                    kind,
+                    style,
+                },
+            ) => {
+                let mut values = Vec::new();
+                if let Some(input) = args.first().filter(|v| **v != Value::Undefined) {
+                    let mut iter = self.iterate(input.clone())?;
+                    while let Some(value) = iter.next(self)? {
+                        let Value::String(item) = value else {
+                            let _ = iter.close(self);
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "list elements must be strings",
+                            )
+                            .into());
+                        };
+                        self.charge(1 + item.units().len())?;
+                        values.push(item);
+                    }
+                }
+                let mut parts = Vec::new();
+                let mut output = Vec::new();
+                let count = values.len();
+                for (i, item) in values.into_iter().enumerate() {
+                    let sep = list_separator(locale, kind, style, i + 1 == count, count);
+                    for (key, value) in [("literal", super::JsString::from(sep)), ("element", item)]
+                    {
+                        if key == "literal" && i == 0 {
+                            continue;
+                        }
+                        if matches!(method, FormatMethod::ListParts) {
+                            let part = self.object(ObjectKind::Ordinary)?;
+                            self.create_data_property(
+                                part,
+                                "type".into(),
+                                Value::String(key.into()),
+                            )?;
+                            self.create_data_property(part, "value".into(), Value::String(value))?;
+                            parts.push(Value::Object(part));
+                        } else {
+                            output.extend_from_slice(value.units());
+                        }
+                    }
+                }
+                if matches!(method, FormatMethod::ListParts) {
+                    self.array_values(parts.into_iter())
+                } else {
+                    Ok(Value::String(super::JsString::from_units(output)))
+                }
             }
             _ => Err(Error::new(ErrorKind::Type, "Intl formatter method mismatch").into()),
         }
@@ -1059,4 +1176,31 @@ fn relative_time(value: f64, unit: &str, japanese: bool, auto: bool) -> Result<S
     } else {
         format!("in {time}")
     })
+}
+
+// English fallback and Japanese list patterns. Keep literals identical for formatToParts.
+fn list_separator(locale: &str, kind: &str, style: &str, last: bool, count: usize) -> &'static str {
+    if locale.split('-').next() == Some("ja") {
+        return if last && kind == "disjunction" {
+            "または"
+        } else {
+            "、"
+        };
+    }
+    if kind == "unit" {
+        return if style == "narrow" { " " } else { ", " };
+    }
+    if !last {
+        return ", ";
+    }
+    let comma = count > 2 && !locale.starts_with("en-GB");
+    match (kind, style, comma) {
+        ("disjunction", _, true) => ", or ",
+        ("disjunction", _, false) => " or ",
+        (_, "short", true) => ", & ",
+        (_, "short", false) => " & ",
+        (_, "narrow", _) => ", ",
+        (_, _, true) => ", and ",
+        _ => " and ",
+    }
 }

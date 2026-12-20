@@ -115,7 +115,7 @@ impl Widgets {
                 data,
             );
             let workspace_button = Icon::Workspaces.button(c"ワークスペースを切り替え");
-            let split_button = Icon::Split.button(c"次のタブと分割表示");
+            let split_button = Icon::Split.button(c"分割表示するタブを選択");
             for button in [workspace_button, split_button] {
                 style_class(button, c"hayate-tool-button");
                 gtk_box_pack_start(tools, button, 0, 0, 0);
@@ -131,7 +131,7 @@ impl Widgets {
             connect(
                 workspace_button,
                 c"clicked",
-                super::cycle_workspace as *const c_void,
+                super::open_workspaces as *const c_void,
                 data,
             );
             self.mounted = Some(Strip {

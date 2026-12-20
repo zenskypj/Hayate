@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wptrunner-hayate"
+version = "0.1.0"
+description = "Hayate product for the upstream Web Platform Tests runner"
+requires-python = ">=3.10"
+
+[project.entry-points."wptrunner.products"]
+hayate = "hayate_wpt:get_product"
+
+[tool.setuptools]
+packages = ["hayate_wpt"]
+
+[tool.setuptools.package-data]
+hayate_wpt = ["report.js"]

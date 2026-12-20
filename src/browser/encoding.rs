@@ -10,6 +10,71 @@ pub(crate) fn decode_mime_text<'a>(body: &'a [u8], mime: &str) -> Cow<'a, str> {
     Media::parse(mime).text(body, UTF_8)
 }
 
+/// HTML's URL parser uses the document's output encoding only for the
+/// query of an HTTP(S), FTP or file URL. url::Url handles that scheme check.
+pub(crate) fn document_url(
+    base: &url::Url,
+    text: &str,
+    encoding: &'static Encoding,
+) -> Result<url::Url, url::ParseError> {
+    let encoding = encoding.output_encoding();
+    if encoding == UTF_8 || !text.contains('?') {
+        return base.join(text);
+    }
+    url::Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(&|text| query_bytes(text, encoding)))
+        .parse(text)
+}
+
+fn query_bytes<'a>(mut text: &'a str, encoding: &'static Encoding) -> Cow<'a, [u8]> {
+    use encoding_rs::EncoderResult;
+    if text.is_ascii() && encoding != encoding_rs::ISO_2022_JP {
+        return Cow::Borrowed(text.as_bytes());
+    }
+    let mut encoder = encoding.new_encoder();
+    let mut output = Vec::with_capacity(text.len());
+    let mut buf = [0; 2048];
+    loop {
+        let (status, consumed, written) =
+            encoder.encode_from_utf8_without_replacement(text, &mut buf, true);
+        output.extend_from_slice(&buf[..written]);
+        text = &text[consumed..];
+        match status {
+            EncoderResult::InputEmpty => break,
+            EncoderResult::OutputFull => continue,
+            EncoderResult::Unmappable(ch) => {
+                // Encode the delimiters of the decimal character reference
+                // too. A literal ampersand must not introduce a parameter.
+                output.extend_from_slice(format!("%26%23{}%3B", u32::from(ch)).as_bytes());
+            }
+        }
+    }
+    Cow::Owned(output)
+}
+
+pub(crate) fn set_document_query(url: &mut url::Url, value: &str, encoding: &'static Encoding) {
+    let encoding = encoding.output_encoding();
+    if value.is_empty()
+        || encoding == UTF_8
+        || !matches!(url.scheme(), "http" | "https" | "file" | "ftp")
+    {
+        url::quirks::set_search(url, value);
+        return;
+    }
+    let query = value.strip_prefix('?').unwrap_or(value);
+    let mut ascii = String::new();
+    for &byte in query_bytes(query, encoding).as_ref() {
+        if byte.is_ascii() {
+            ascii.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(&mut ascii, "%{byte:02X}").unwrap();
+        }
+    }
+    url.set_query(Some(&ascii));
+}
+
 pub(super) struct Media {
     pub mime: String,
     charset: Option<String>,
@@ -22,6 +87,8 @@ impl Media {
             "" | "text/html"
                 | "text/plain"
                 | "application/xhtml+xml"
+                | "text/xml"
+                | "application/xml"
                 | "application/pdf"
                 | "image/png"
                 | "image/jpeg"
@@ -242,6 +309,30 @@ fn japanese_score(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_url_queries_use_legacy_encodings_without_changing_paths_or_fragments() {
+        let base = url::Url::parse("https://example.test/index").unwrap();
+        let parsed = document_url(&base, "あ?q=あ😀&x=1#あ", SHIFT_JIS).unwrap();
+        assert_eq!(
+            parsed.as_str(),
+            "https://example.test/%E3%81%82?q=%82%A0%26%23128512%3B&x=1#%E3%81%82"
+        );
+        let mut parsed = parsed;
+        set_document_query(&mut parsed, "?あ#&x=😀", EUC_JP);
+        assert_eq!(parsed.query(), Some("%A4%A2%23&x=%26%23128512%3B"));
+        assert_eq!(parsed.fragment(), Some("%E3%81%82"));
+        for input in ["data:,x?あ", "ws://e.test/?あ"] {
+            assert_eq!(
+                document_url(&base, input, SHIFT_JIS).unwrap().query(),
+                Some("%E3%81%82")
+            );
+        }
+        assert_eq!(
+            document_url(&base, "?あ", UTF_16LE).unwrap().query(),
+            Some("%E3%81%82")
+        );
+    }
 
     fn media() -> Media {
         Media {

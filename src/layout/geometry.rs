@@ -104,12 +104,16 @@ pub struct ImagePaint {
 #[derive(Clone, Debug)]
 pub(crate) struct CssImagePaint {
     pub style: PaintImage,
+    pub gradient: Option<LinearGradient>,
+    pub origin: crate::css::BackgroundBox,
+    pub clip: crate::css::BackgroundBox,
+    pub fixed: Option<(f64, f64)>,
     pub bitmap: Option<Arc<crate::resources::RasterImage>>,
 }
 
 impl CssImagePaint {
     pub(crate) fn destination(&self, area: Rect, natural: (f64, f64)) -> Rect {
-        let (width, height) = match self.style.size {
+        let (mut width, mut height) = match self.style.size {
             PaintSize::Contain => {
                 let fit = fit_rect(area, natural, ObjectFit::Contain);
                 (fit.width, fit.height)
@@ -127,6 +131,32 @@ impl CssImagePaint {
                 (width, height)
             }
         };
+        use crate::css::Repeat;
+        let [rx, ry] = self.style.repeat;
+        if rx == Repeat::Round && width > 0.0 {
+            let old = width;
+            width = area.width / (area.width / width).round().max(1.0);
+            if ry != Repeat::Round
+                && matches!(
+                    self.style.size,
+                    PaintSize::Dimensions([_, crate::css::Size::Auto])
+                )
+            {
+                height *= width / old;
+            }
+        }
+        if ry == Repeat::Round && height > 0.0 {
+            let old = height;
+            height = area.height / (area.height / height).round().max(1.0);
+            if rx != Repeat::Round
+                && matches!(
+                    self.style.size,
+                    PaintSize::Dimensions([crate::css::Size::Auto, _])
+                )
+            {
+                width *= height / old;
+            }
+        }
         Rect {
             x: area.x + self.style.position[0].resolve(area.width - width),
             y: area.y + self.style.position[1].resolve(area.height - height),
@@ -178,7 +208,9 @@ pub struct BoxPaint {
     #[serde(skip)]
     pub(crate) isolate: bool,
     #[serde(skip)]
-    pub(crate) background_bitmap: Option<Box<CssImagePaint>>,
+    pub(crate) background_layers: Vec<CssImagePaint>,
+    #[serde(default)]
+    pub(crate) background_clip: crate::css::BackgroundBox,
     #[serde(skip)]
     pub(crate) mask_image: Option<Box<CssImagePaint>>,
 }
@@ -234,7 +266,8 @@ impl BoxPaint {
             sticky: None,
             stack_level: None,
             isolate: false,
-            background_bitmap: None,
+            background_layers: Vec::new(),
+            background_clip: crate::css::BackgroundBox::Border,
             mask_image: None,
         })
     }
@@ -675,10 +708,10 @@ impl LayoutPage {
             if let FragmentKind::Box(paint) = &mut fragment.kind
                 && paint.opacity > 0.0
             {
-                if let Some(layer) = &mut paint.background_bitmap
-                    && let Some(source) = &layer.style.source
-                {
-                    layer.bitmap = resolve(source, false);
+                for layer in &mut paint.background_layers {
+                    if let Some(source) = &layer.style.source {
+                        layer.bitmap = resolve(source, false);
+                    }
                 }
                 if let Some(layer) = &mut paint.mask_image
                     && let Some(source) = &layer.style.source
@@ -762,6 +795,12 @@ impl LayoutPage {
         self.node_hit_at(x, y).map(|(node, _)| node)
     }
 
+    pub(crate) fn nodes_at(&self, x: f64, y: f64) -> Vec<NodeId> {
+        let mut nodes = Vec::new();
+        hit_in(&self.fragments, x, y, Some(&mut nodes));
+        nodes
+    }
+
     pub(crate) fn node_hit_at(&self, x: f64, y: f64) -> Option<(NodeId, [f64; 2])> {
         match hit(&self.fragments, x, y)? {
             Hit::Content(id, position, _) => Some((id, position)),
@@ -818,6 +857,17 @@ impl LayoutPage {
 }
 
 fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
+    hit_in(fragments, x, y, None)
+}
+
+// The public hit test and CSSOM View share transforms, clips, stacking and
+// pointer-events. With an output list, visit underlying boxes in paint order.
+fn hit_in<'a>(
+    fragments: &'a [Fragment],
+    x: f64,
+    y: f64,
+    mut nodes: Option<&mut Vec<NodeId>>,
+) -> Option<Hit<'a>> {
     for fragment in fragments.iter().rev() {
         let (local_x, local_y, inside) = match &fragment.kind {
             FragmentKind::Box(paint)
@@ -864,6 +914,10 @@ fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
                 paint.horizontal_bar(fragment.rect.offset(-fragment.rect.x, -fragment.rect.y))
             && track.contains(local_x, local_y)
         {
+            if let Some(output) = nodes.as_deref_mut() {
+                output.push(node);
+                continue;
+            }
             return Some(Hit::Scrollbar(ScrollbarHit {
                 node,
                 track,
@@ -871,13 +925,18 @@ fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
                 x: local_x,
             }));
         }
-        if let Some(node) = hit(&fragment.children, local_x, local_y) {
+        if let Some(node) = hit_in(&fragment.children, local_x, local_y, nodes.as_deref_mut()) {
             return Some(node);
         }
-        if inside && fragment.pointer_events && fragment.node.is_some() {
-            return fragment
-                .node
-                .map(|node| Hit::Content(node, [local_x, local_y], fragment));
+        if inside
+            && fragment.pointer_events
+            && let Some(node) = fragment.node
+        {
+            if let Some(output) = nodes.as_deref_mut() {
+                output.push(node);
+            } else {
+                return Some(Hit::Content(node, [local_x, local_y], fragment));
+            }
         }
     }
     None
@@ -995,17 +1054,27 @@ impl Affine {
 pub(crate) fn box_matrix(rect: Rect, paint: &BoxPaint) -> Affine {
     let origin_x = rect.x + paint.transform_origin[0].resolve(rect.width);
     let origin_y = rect.y + paint.transform_origin[1].resolve(rect.height);
-    let mut matrix = Affine::translate(origin_x, origin_y);
-    for op in &paint.transform {
+    Affine::translate(origin_x, origin_y)
+        .multiply(transform_matrix(rect, &paint.transform))
+        .multiply(Affine::translate(-origin_x, -origin_y))
+}
+
+pub(crate) fn transform_matrix(rect: Rect, ops: &[TransformOp]) -> Affine {
+    let mut matrix = Affine::IDENTITY;
+    for op in ops {
         matrix = matrix.multiply(match op {
             TransformOp::Translate(x, y) => {
                 Affine::translate(x.resolve(rect.width), y.resolve(rect.height))
             }
             TransformOp::Scale(x, y) => Affine::scale(*x, *y),
             TransformOp::Rotate(degrees) => Affine::rotate(degrees.to_radians()),
+            TransformOp::Matrix(values) => {
+                let [a, b, c, d, e, f] = *values;
+                Affine { a, b, c, d, e, f }
+            }
         });
     }
-    matrix.multiply(Affine::translate(-origin_x, -origin_y))
+    matrix
 }
 
 /// Destination rectangle for a replaced image under the given object-fit mode.

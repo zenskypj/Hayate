@@ -478,7 +478,7 @@ impl Sidebar {
             for button in [new_chat, connection_toggle, close] {
                 style_class(button, c"hayate-agent-tool");
             }
-            let back = gtk_button_new_with_label(c"←　戻る".as_ptr());
+            let back = action_button(c"←　戻る");
             style_class(back, c"hayate-agent-tool");
             gtk_widget_set_halign(back, ALIGN_START);
             gtk_box_pack_start(title_bar, back, 1, 1, 0);
@@ -501,16 +501,18 @@ impl Sidebar {
             let connection_panel = panels::card(settings);
             panels::label(connection_panel, c"接続先", c"ai-caption");
             let provider_control = Picker::new(stack, c"providers", c"接続先");
-            let refresh = gtk_button_new_with_label(c"モデル更新".as_ptr());
+            let refresh = action_button(c"モデル更新");
             gtk_box_pack_start(connection_panel, provider_control.root, 0, 0, 0);
             let endpoint = gtk_entry_new();
             let executable = gtk_entry_new();
             let key = gtk_entry_new();
+            gtk_widget_set_tooltip_text(endpoint, c"API の接続先 URL".as_ptr());
+            gtk_widget_set_tooltip_text(executable, c"実行ファイルのパス".as_ptr());
             gtk_entry_set_max_length(endpoint, 2048);
             gtk_entry_set_max_length(executable, 1024);
             gtk_entry_set_max_length(key, 4096);
             gtk_entry_set_visibility(key, 0);
-            gtk_entry_set_placeholder_text(key, c"API キー（接続設定に保存）".as_ptr());
+            entry_hint(key, c"API キー（接続設定に保存）");
             for entry in [endpoint, executable, key] {
                 gtk_box_pack_start(connection_panel, entry, 0, 0, 0);
             }
@@ -525,14 +527,14 @@ impl Sidebar {
             gtk_label_set_line_wrap(account, 1);
             gtk_box_pack_start(connection_panel, account, 0, 0, 0);
             let authentication = gtk_box_new(BOX_VERTICAL, 4);
-            let login = gtk_button_new_with_label(c"ChatGPT で続行".as_ptr());
-            let login_other = gtk_button_new_with_label(c"別のアカウント".as_ptr());
-            let logout = gtk_button_new_with_label(c"サインアウト".as_ptr());
+            let login = action_button(c"ChatGPT で続行");
+            let login_other = action_button(c"別のアカウント");
+            let logout = action_button(c"サインアウト");
             for widget in [login, login_other, logout] {
                 gtk_box_pack_start(authentication, widget, 0, 0, 0);
             }
             gtk_box_pack_start(connection_panel, authentication, 0, 0, 0);
-            let apply_connection = gtk_button_new_with_label(c"接続設定を保存".as_ptr());
+            let apply_connection = action_button(c"接続設定を保存");
 
             let model_control = Picker::new(stack, c"model-list", c"モデル");
             let model_card = panels::card(settings);
@@ -545,17 +547,17 @@ impl Sidebar {
             gtk_box_pack_start(model_card, model_control.root, 0, 0, 0);
             let manual_model = gtk_entry_new();
             gtk_entry_set_max_length(manual_model, 256);
-            gtk_entry_set_placeholder_text(manual_model, c"モデル ID を手入力（任意）".as_ptr());
+            entry_hint(manual_model, c"モデル ID を手入力（任意）");
             gtk_box_pack_start(model_card, manual_model, 0, 0, 0);
             style_class(apply_connection, c"ai-primary");
             gtk_box_pack_start(settings, apply_connection, 0, 0, 4);
             let tools = Icon::Add.button(c"ツールとショートカット");
             let menu = panels::card(panels::page(stack, c"tools", c"ツール"));
-            let page_find = gtk_button_new_with_label(c"ページ内を検索".as_ptr());
-            let copy_address = gtk_button_new_with_label(c"URL をコピー".as_ptr());
-            let prompt_summary = gtk_button_new_with_label(c"このページを要約".as_ptr());
-            let prompt_translation = gtk_button_new_with_label(c"翻訳…".as_ptr());
-            let copy_chat = gtk_button_new_with_label(c"会話をコピー".as_ptr());
+            let page_find = action_button(c"ページ内を検索");
+            let copy_address = action_button(c"URL をコピー");
+            let prompt_summary = action_button(c"このページを要約");
+            let prompt_translation = action_button(c"翻訳…");
+            let copy_chat = action_button(c"会話をコピー");
             for item in [
                 prompt_summary,
                 prompt_translation,
@@ -570,7 +572,7 @@ impl Sidebar {
             style_class(commands, c"hayate-agent-hint");
             gtk_box_pack_start(menu, commands, 0, 0, 6);
             gtk_widget_show_all(menu);
-            let access_button = gtk_button_new_with_label(c"権限".as_ptr());
+            let access_button = action_button(c"権限");
             gtk_widget_set_tooltip_text(
                 access_button,
                 c"タスクで許可する操作と共有データ".as_ptr(),
@@ -602,8 +604,8 @@ impl Sidebar {
             });
             let actions = gtk_box_new(BOX_HORIZONTAL, 6);
             gtk_widget_set_halign(actions, ALIGN_CENTER);
-            let quick_summary = gtk_button_new_with_label(c"ページを要約".as_ptr());
-            let quick_translation = gtk_button_new_with_label(c"翻訳…".as_ptr());
+            let quick_summary = action_button(c"ページを要約");
+            let quick_translation = action_button(c"翻訳…");
             for button in [quick_summary, quick_translation] {
                 style_class(button, c"hayate-agent-mode");
                 style_class(button, c"selected");
@@ -638,13 +640,13 @@ impl Sidebar {
             gtk_container_add(review_scroll, review);
             gtk_box_pack_start(approval, review_scroll, 0, 0, 0);
             let approval_buttons = gtk_box_new(BOX_HORIZONTAL, 6);
-            let approve = gtk_button_new_with_label(c"実行".as_ptr());
-            let reject = gtk_button_new_with_label(c"取り消し".as_ptr());
+            let approve = action_button(c"実行");
+            let reject = action_button(c"取り消し");
             style_class(approve, c"allow-once");
             gtk_box_pack_start(approval_buttons, reject, 1, 1, 0);
             gtk_box_pack_start(approval_buttons, approve, 1, 1, 0);
             gtk_box_pack_start(approval, approval_buttons, 0, 0, 0);
-            let session_button = gtk_button_new_with_label(c"このセッションでは許可".as_ptr());
+            let session_button = action_button(c"このセッションでは許可");
             let session_hint = gtk_label_new(c"".as_ptr());
             style_class(session_hint, c"hayate-agent-hint");
             gtk_label_set_line_wrap(session_hint, 1);
@@ -662,8 +664,8 @@ impl Sidebar {
             gtk_box_pack_start(root, status, 0, 0, 0);
             let modes = gtk_box_new(BOX_HORIZONTAL, 4);
             gtk_widget_set_halign(modes, ALIGN_CENTER);
-            let chat = gtk_button_new_with_label(c"チャット".as_ptr());
-            let task = gtk_button_new_with_label(c"タスク".as_ptr());
+            let chat = action_button(c"チャット");
+            let task = action_button(c"タスク");
             gtk_widget_set_tooltip_text(chat, c"ページを共有せずに会話".as_ptr());
             gtk_widget_set_tooltip_text(task, c"許可した範囲でブラウザを操作".as_ptr());
             for button in [chat, task] {
@@ -713,7 +715,7 @@ impl Sidebar {
             gtk_box_pack_start(composer, access_button, 0, 0, 0);
             gtk_box_pack_start(composer, stop, 0, 0, 0);
             gtk_box_pack_start(composer, send, 0, 0, 0);
-            let local_button = gtk_button_new_with_label(c"このページを要約".as_ptr());
+            let local_button = action_button(c"このページを要約");
             style_class(local_button, c"hayate-agent-mode");
             gtk_box_pack_start(chat_page, local_button, 0, 0, 0);
             gtk_box_pack_start(chat_page, composer, 0, 0, 0);
@@ -1159,7 +1161,7 @@ impl Sidebar {
             gtk_widget_set_sensitive(self.login_other, (!busy && !authenticating).into());
             gtk_widget_set_sensitive(self.account_picker.root, (!busy && !authenticating).into());
             gtk_widget_set_sensitive(self.logout, (!busy && !authenticating).into());
-            gtk_button_set_label(
+            set_action_label(
                 self.login,
                 if self.signing_in.is_some() {
                     c"サインインを取り消す"
@@ -1180,7 +1182,7 @@ impl Sidebar {
             ] {
                 gtk_widget_set_visible(widget, (!self.local).into());
             }
-            gtk_button_set_label(
+            set_action_label(
                 self.quick_summary,
                 if self.local {
                     c"新しいタブ"
@@ -1189,7 +1191,7 @@ impl Sidebar {
                 }
                 .as_ptr(),
             );
-            gtk_button_set_label(
+            set_action_label(
                 self.quick_translation,
                 if self.local {
                     c"使い方"
@@ -2063,7 +2065,7 @@ impl Sidebar {
                 .as_ptr(),
             );
             gtk_label_set_text(self.review, ctext(message).as_ptr());
-            gtk_button_set_label(
+            set_action_label(
                 self.approve,
                 if handoff {
                     c"対象タブを確認"
@@ -3215,7 +3217,7 @@ extern "C" fn approve(widget: *mut Widget, data: *mut c_void) {
                     if !shown {
                         state.select_tab(index);
                         unsafe {
-                            gtk_button_set_label(state.agent.approve, c"手動操作後に再開".as_ptr());
+                            set_action_label(state.agent.approve, c"手動操作後に再開".as_ptr());
                         }
                         run.phase = Phase::Handoff { call, shown: true };
                         state.agent.run = Some(run);

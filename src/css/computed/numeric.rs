@@ -2,7 +2,7 @@
 // parser consumes it: a zero length must not silently become a zero number.
 // https://www.w3.org/TR/css-values-4/#math
 #[derive(Clone, Copy, Debug)]
-enum Numeric {
+pub(super) enum Numeric {
     Scalar(f64),
     Percentage(f64),
     Measure(Length),
@@ -32,13 +32,15 @@ impl Numeric {
         }
     }
 
-    fn sum(self, other: Self) -> Option<Self> {
+    fn sum(self, other: Self, length_percentage: bool) -> Option<Self> {
         Some(match (self, other) {
             (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(a + b),
             (Self::Percentage(a), Self::Percentage(b)) => Self::Percentage(a + b),
             (Self::Angle(a), Self::Angle(b)) => Self::Angle(a + b),
             (Self::Measure(a), Self::Measure(b)) => Self::Measure(a.add(b)),
-            (Self::Measure(a), Self::Percentage(b)) | (Self::Percentage(b), Self::Measure(a)) => {
+            (Self::Measure(a), Self::Percentage(b)) | (Self::Percentage(b), Self::Measure(a))
+                if length_percentage =>
+            {
                 Self::Measure(a.add(Length::percent(b)))
             }
             _ => return None,
@@ -54,8 +56,9 @@ impl Numeric {
     }
 }
 
-fn scalar_units() -> Units {
+pub(super) fn scalar_units() -> Units {
     Units {
+        length_percentage: false,
         // Some callers (e.g. Canvas color parsing) have no layout context.
         // Reject relative-unit calculations there instead of evaluating them
         // against an invented zero-size font or viewport.
@@ -69,7 +72,7 @@ fn scalar_units() -> Units {
     }
 }
 
-fn numeric(value: &Component, units: Units) -> Option<Numeric> {
+pub(super) fn numeric(value: &Component, units: Units) -> Option<Numeric> {
     match value {
         Component::Token(Token::Number(number)) if number.value.is_finite() => {
             Some(Numeric::Scalar(number.value))
@@ -109,8 +112,22 @@ fn numeric(value: &Component, units: Units) -> Option<Numeric> {
                 "q" => 96.0 / 101.6,
                 "em" => units.font,
                 "rem" => units.root,
-                "vw" | "dvw" | "svw" | "lvw" => units.viewport.width / 100.0,
-                "vh" | "dvh" | "svh" | "lvh" => units.viewport.height / 100.0,
+                // CSS fallback metrics when the active font is not available
+                // during style resolution.
+                "ex" | "ch" => units.font * 0.5,
+                "rex" | "rch" => units.root * 0.5,
+                "cap" => units.font * 0.7,
+                "rcap" => units.root * 0.7,
+                "ic" => units.font,
+                "ric" => units.root,
+                "lh" => units.font * 1.2,
+                "rlh" => units.root * 1.2,
+                "vw" | "dvw" | "svw" | "lvw" | "vi" | "dvi" | "svi" | "lvi" => {
+                    units.viewport.width / 100.0
+                }
+                "vh" | "dvh" | "svh" | "lvh" | "vb" | "dvb" | "svb" | "lvb" => {
+                    units.viewport.height / 100.0
+                }
                 "vmin" | "svmin" | "lvmin" | "dvmin" => {
                     units.viewport.width.min(units.viewport.height) / 100.0
                 }
@@ -234,8 +251,8 @@ fn arithmetic(
         *cursor += 1;
         let right = arithmetic(parts, cursor, units, binding + 1)?;
         left = match (operator, left, right) {
-            ('+', a, b) => a.sum(b)?,
-            ('-', a, b) => a.sum(b.scale(-1.0))?,
+            ('+', a, b) => a.sum(b, units.length_percentage)?,
+            ('-', a, b) => a.sum(b.scale(-1.0), units.length_percentage)?,
             ('*', value, Numeric::Scalar(factor)) | ('*', Numeric::Scalar(factor), value) => {
                 value.scale(factor)
             }
@@ -526,7 +543,11 @@ fn canonical_number(value: f64) -> f64 {
 }
 
 pub(super) fn length(value: &Component, units: Units) -> Option<Length> {
-    let result = match numeric(value, units)? {
+    numeric_length(numeric(value, units)?, value)
+}
+
+fn numeric_length(number: Numeric, value: &Component) -> Option<Length> {
+    let result = match number {
         Numeric::Scalar(0.0) if matches!(value, Component::Token(Token::Number(_))) => Length::ZERO,
         Numeric::Measure(value) => value,
         Numeric::Percentage(value) => Length::percent(value),
@@ -542,13 +563,36 @@ pub(super) fn length(value: &Component, units: Units) -> Option<Length> {
     })
 }
 
+// Keep pure percentages distinct from absolute lengths even when a
+// calculation cancels to zero. Mixed expressions still need a layout basis.
+pub(super) fn length_size(value: &Component, units: Units, non_negative: bool) -> Option<Size> {
+    let number = numeric(value, units)?;
+    let mut length = numeric_length(number, value)?;
+    if non_negative {
+        if !matches!(value, Component::Function { .. })
+            && (length.pixels < 0.0 || length.percent < 0.0)
+        {
+            return None;
+        }
+        if length.percent == 0.0 {
+            length.pixels = length.pixels.max(0.0)
+        }
+        if matches!(number, Numeric::Percentage(_)) {
+            length.percent = length.percent.max(0.0)
+        }
+    }
+    if matches!(number, Numeric::Percentage(_)) && length.percent == 0.0 {
+        Some(Size::ZeroPercent)
+    } else {
+        Some(Size::Length(length))
+    }
+}
+
 pub(super) fn size(value: &Component, units: Units) -> Option<Size> {
     if ident(value).is_some_and(|ident| ident.eq_ignore_ascii_case("auto")) {
         Some(Size::Auto)
-    } else if matches!(value, Component::Token(Token::Percentage(number)) if number.value == 0.0) {
-        Some(Size::ZeroPercent)
     } else {
-        length(value, units).map(Size::Length)
+        length_size(value, units, false)
     }
 }
 

@@ -106,6 +106,7 @@ impl State {
             gtk_label_set_xalign(notice, 0.0);
             gtk_box_pack_start(content, notice, 0, 0, 10);
             let period = gtk_combo_box_text_new();
+            gtk_widget_set_tooltip_text(period, c"消去する期間".as_ptr());
             for label in [c"1 時間", c"24 時間", c"すべて"] {
                 gtk_combo_box_text_append_text(period, label.as_ptr());
             }
@@ -119,7 +120,7 @@ impl State {
                 c"ダウンロード履歴（保存したファイルは残ります）",
             ]
             .map(|label| {
-                let button = gtk_check_button_new_with_label(label.as_ptr());
+                let button = check_button(label);
                 gtk_box_pack_start(content, button, 0, 0, 4);
                 button
             });

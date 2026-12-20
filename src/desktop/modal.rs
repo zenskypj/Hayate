@@ -106,7 +106,7 @@ impl Dialog {
             gtk_label_set_xalign(heading, 0.0);
             gtk_label_set_ellipsize(heading, 3);
             gtk_widget_set_tooltip_text(heading, title.as_ptr());
-            let dismiss = gtk_button_new_with_label(c"×".as_ptr());
+            let dismiss = action_button(c"×");
             style_class(dismiss, c"hayate-modal-close");
             gtk_widget_set_tooltip_text(dismiss, c"閉じる (Esc)".as_ptr());
             atk_object_set_name(gtk_widget_get_accessible(dismiss), c"閉じる".as_ptr());
@@ -142,7 +142,7 @@ impl Dialog {
 
     pub fn button(&self, label: &CStr, response: i32) -> *mut Widget {
         unsafe {
-            let button = gtk_button_new_with_label(label.as_ptr());
+            let button = action_button(label);
             gtk_widget_set_can_default(button, 1);
             gtk_flow_box_insert(self.footer, button, -1);
             gtk_widget_set_can_focus(gtk_widget_get_parent(button), 0);

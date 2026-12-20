@@ -16,7 +16,6 @@ pub(in crate::js::runtime) enum Method {
     FinalizationUnregister,
     GroupBy,
     MapGroupBy(ObjectId),
-    WithResolvers,
 }
 
 impl Realm {
@@ -67,12 +66,6 @@ impl Realm {
                 self.function_builtin("groupBy", 2, Native::Modern(Method::MapGroupBy(prototype)));
             self.install_builtin_method(id, "groupBy", group);
         }
-        let promise = self.read_property(&global, &"Promise".into())?;
-        if let Value::Object(id) = promise {
-            let with_resolvers =
-                self.function_builtin("withResolvers", 0, Native::Modern(Method::WithResolvers));
-            self.set_property(id, "withResolvers".into(), Value::Object(with_resolvers))?;
-        }
         Ok(())
     }
 
@@ -94,18 +87,6 @@ impl Realm {
             }
             Method::GroupBy | Method::MapGroupBy(_) => {
                 self.group_by(argument(0), argument(1), method)
-            }
-            Method::WithResolvers => {
-                let promise = self.object(ObjectKind::Promise(super::promises::State::Pending(
-                    Vec::new(),
-                )))?;
-                self.objects[promise.0].prototype = self.intrinsics.promise_prototype;
-                let (resolve, reject) = self.resolvers(promise)?;
-                let result = self.object(ObjectKind::Ordinary)?;
-                self.set_property(result, "promise".into(), Value::Object(promise))?;
-                self.set_property(result, "resolve".into(), resolve)?;
-                self.set_property(result, "reject".into(), reject)?;
-                Ok(Value::Object(result))
             }
         }
     }

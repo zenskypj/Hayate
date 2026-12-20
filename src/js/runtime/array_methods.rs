@@ -38,6 +38,159 @@ pub(super) enum Method {
 }
 
 impl Realm {
+    pub(super) fn install_array_symbols(&mut self, constructor: ObjectId, prototype: ObjectId) {
+        let getter = self.function_builtin("get [Symbol.species]", 0, Native::ArraySpecies);
+        let mut attrs = Attributes::getter(Value::Object(getter));
+        attrs.enumerable = false;
+        self.symbol_property(
+            constructor,
+            self.symbol_key(WellKnown::Species),
+            Value::Undefined,
+            attrs,
+        );
+        let excluded = self.builtin(ObjectKind::Ordinary);
+        self.objects[excluded.0].prototype = None;
+        for name in [
+            "at",
+            "copyWithin",
+            "entries",
+            "fill",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flat",
+            "flatMap",
+            "includes",
+            "keys",
+            "toReversed",
+            "toSorted",
+            "toSpliced",
+            "values",
+        ] {
+            self.objects[excluded.0]
+                .properties
+                .insert(name.into(), Value::Boolean(true));
+        }
+        self.symbol_property(
+            prototype,
+            self.symbol_key(WellKnown::Unscopables),
+            Value::Object(excluded),
+            Attributes::data(false, false, true),
+        );
+    }
+
+    pub(super) fn is_array_value(&mut self, value: &Value) -> RuntimeResult<bool> {
+        let Value::Object(mut id) = *value else {
+            return Ok(false);
+        };
+        while let Some((target, handler)) = self.proxy_parts(id) {
+            self.charge(1)?;
+            if handler.nullish() {
+                return Err(Error::new(ErrorKind::Type, "revoked proxy").into());
+            }
+            id = target;
+        }
+        Ok(matches!(self.objects[id.0].kind, ObjectKind::Array(_)))
+    }
+
+    pub(super) fn array_of(
+        &mut self,
+        constructor: Value,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let length = args.len() as i64;
+        let array = self.array_from_target(constructor, false, length)?;
+        for (index, value) in (0..).zip(args) {
+            self.create_data_property(array, index_key(index), value)?;
+        }
+        self.assign_property_checked(array, "length".into(), Value::Number(length as f64), true)?;
+        Ok(Value::Object(array))
+    }
+
+    fn array_species_create(&mut self, original: ObjectId, length: i64) -> RuntimeResult<ObjectId> {
+        let source = Value::Object(original);
+        if self.is_array_value(&source)? {
+            let mut constructor = self.read_property(&source, &"constructor".into())?;
+            if let Value::Object(id) = constructor {
+                // An intrinsic Array from another realm defaults to the
+                // current realm's Array without consulting its species.
+                constructor = if self.objects[id.0].realm != self.intrinsics.id
+                    && matches!(self.objects[id.0].kind, ObjectKind::Native(Native::Array))
+                {
+                    Value::Undefined
+                } else {
+                    let species =
+                        self.read_property(&constructor, &self.symbol_key(WellKnown::Species))?;
+                    if species == Value::Null {
+                        Value::Undefined
+                    } else {
+                        species
+                    }
+                };
+            }
+            if constructor != Value::Undefined {
+                let Value::Object(id) = constructor else {
+                    return Err(Error::new(ErrorKind::Type, "invalid array constructor").into());
+                };
+                if !self.is_constructible(id)? {
+                    return Err(
+                        Error::new(ErrorKind::Type, "array species must be a constructor").into(),
+                    );
+                }
+                return self.array_from_target(constructor, false, length);
+            }
+        }
+        self.array_from_target(Value::Undefined, false, length)
+    }
+
+    pub(super) fn concat_arrays(
+        &mut self,
+        receiver: Value,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let object = self.to_object(receiver)?;
+        let result = self.array_species_create(object, 0)?;
+        let mut next = 0_i64;
+        for value in std::iter::once(Value::Object(object)).chain(args) {
+            let spread = if let Value::Object(id) = value {
+                let flag =
+                    self.read_property(&value, &self.symbol_key(WellKnown::IsConcatSpreadable))?;
+                let spread = if flag == Value::Undefined {
+                    self.is_array_value(&value)?
+                } else {
+                    flag.truthy()
+                };
+                spread.then_some(id)
+            } else {
+                None
+            };
+            let count = match spread {
+                Some(id) => self.array_like_length(id)?,
+                None => 1,
+            };
+            if next + count > 9_007_199_254_740_991 {
+                return Err(
+                    Error::new(ErrorKind::Type, "concat exceeds the safe integer limit").into(),
+                );
+            }
+            if let Some(id) = spread {
+                for index in 0..count {
+                    let key = index_key(index);
+                    if self.has_property(id, &key)? {
+                        let element = self.read_property(&value, &key)?;
+                        self.create_data_property(result, index_key(next + index), element)?;
+                    }
+                }
+            } else {
+                self.create_data_property(result, index_key(next), value)?;
+            }
+            next += count;
+        }
+        self.assign_property_checked(result, "length".into(), Value::Number(next as f64), true)?;
+        Ok(Value::Object(result))
+    }
+
     pub(super) fn install_array_methods(&mut self, prototype: ObjectId) {
         use Method::*;
         for (name, method) in [
@@ -220,17 +373,20 @@ impl Realm {
                     Some(value) => self.array_slice_index(value, length)?,
                 };
                 let count = (end - start).max(0);
-                let array_length = u32::try_from(count)
-                    .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
-                self.charge(usize::try_from(count).unwrap_or(usize::MAX))?;
-                let result = self.object(ObjectKind::Array(array_length))?;
+                let result = self.array_species_create(object, count)?;
                 for (target, source) in (0..).zip(start..end) {
                     let key = index_key(source);
-                    if self.property_owner(object, &key)?.is_some() {
+                    if self.has_property(object, &key)? {
                         let value = self.read_property(&receiver, &key)?;
                         self.create_data_property(result, index_key(target), value)?;
                     }
                 }
+                self.assign_property_checked(
+                    result,
+                    "length".into(),
+                    Value::Number(count as f64),
+                    true,
+                )?;
                 Ok(Value::Object(result))
             }
             At => {
@@ -306,12 +462,12 @@ impl Realm {
             let right = length - left - 1;
             let left_key = index_key(left);
             let right_key = index_key(right);
-            let left_value = if self.property_owner(object, &left_key)?.is_some() {
+            let left_value = if self.has_property(object, &left_key)? {
                 Some(self.read_property(&receiver, &left_key)?)
             } else {
                 None
             };
-            let right_value = if self.property_owner(object, &right_key)?.is_some() {
+            let right_value = if self.has_property(object, &right_key)? {
                 Some(self.read_property(&receiver, &right_key)?)
             } else {
                 None
@@ -597,22 +753,21 @@ impl Realm {
             )
             .into());
         }
-        let result_length = u32::try_from(removed)
-            .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
+        let result = self.array_species_create(object, removed)?;
         let moves = if inserted == removed {
             removed
         } else {
             length - start
         };
         self.charge(usize::try_from(moves).unwrap_or(usize::MAX))?;
-        let result = self.object(ObjectKind::Array(result_length))?;
         for index in 0..removed {
             let key = index_key(start + index);
-            if self.property_owner(object, &key)?.is_some() {
+            if self.has_property(object, &key)? {
                 let value = self.read_property(&Value::Object(object), &key)?;
                 self.create_data_property(result, index_key(index), value)?;
             }
         }
+        self.assign_property_checked(result, "length".into(), Value::Number(removed as f64), true)?;
         let offset = inserted - removed;
         if offset < 0 {
             for index in start + removed..length {
@@ -675,7 +830,7 @@ impl Realm {
         let mut values = Vec::new();
         for index in 0..length {
             let key = index_key(index);
-            if self.property_owner(object, &key)?.is_some() {
+            if self.has_property(object, &key)? {
                 values.push(self.read_property(&receiver, &key)?);
             }
         }
@@ -706,13 +861,7 @@ impl Realm {
             self.assign_property_checked(object, index_key(index), value, true)?;
         }
         for index in count..length {
-            if !self.delete(Reference::Property(receiver.clone(), index_key(index))) {
-                return Err(Error::new(
-                    ErrorKind::Type,
-                    "cannot delete an array index during sort",
-                )
-                .into());
-            }
+            self.delete_array_index(object, index)?;
         }
         Ok(receiver)
     }
@@ -882,7 +1031,7 @@ impl Realm {
         for index in start..length {
             self.charge(1)?;
             let key = index_key(index);
-            if !includes && self.property_owner(object, &key)?.is_none() {
+            if !includes && !self.has_property(object, &key)? {
                 continue;
             }
             let value = self.read_property(&Value::Object(object), &key)?;
@@ -928,7 +1077,7 @@ impl Realm {
         while index >= 0 {
             self.charge(1)?;
             let key = index_key(index);
-            if self.property_owner(object, &key)?.is_some() {
+            if self.has_property(object, &key)? {
                 let value = self.read_property(&Value::Object(object), &key)?;
                 if value == needle {
                     return Ok(Value::Number(index as f64));
@@ -944,16 +1093,7 @@ impl Realm {
             Value::Undefined => 1.0,
             value => integer_or_zero(self.as_number(value)?),
         };
-        self.charge(usize::try_from(length.max(0)).unwrap_or(usize::MAX))?;
-        let mut values = Vec::new();
-        for index in 0..length {
-            let key = index_key(index);
-            if self.property_owner(object, &key)?.is_some() {
-                let value = self.read_property(&Value::Object(object), &key)?;
-                self.flatten_value(value, depth, &mut values)?;
-            }
-        }
-        self.array_from_values(values)
+        self.flatten_array(object, length, depth, None)
     }
 
     fn flat_map_array(
@@ -963,51 +1103,57 @@ impl Realm {
         callback: Value,
         this_arg: Value,
     ) -> RuntimeResult<Value> {
-        self.charge(usize::try_from(length.max(0)).unwrap_or(usize::MAX))?;
-        let mut values = Vec::new();
-        for index in 0..length {
-            let key = index_key(index);
-            if self.property_owner(object, &key)?.is_none() {
-                continue;
-            }
-            let value = self.read_property(&Value::Object(object), &key)?;
-            let mapped = self.call(
-                callback.clone(),
-                this_arg.clone(),
-                vec![value, Value::Number(index as f64), Value::Object(object)],
-            )?;
-            self.flatten_value(mapped, 1.0, &mut values)?;
-        }
-        self.array_from_values(values)
+        self.flatten_array(object, length, 1.0, Some((callback, this_arg)))
     }
 
-    fn flatten_value(
+    fn flatten_array(
         &mut self,
-        value: Value,
+        object: ObjectId,
+        length: i64,
         depth: f64,
-        output: &mut Vec<Value>,
-    ) -> RuntimeResult<()> {
-        if depth > 0.0
-            && let Value::Object(id) = value
-            && matches!(self.objects[id.0].kind, ObjectKind::Array(_))
-        {
-            let length = self.array_like_length(id)?;
-            self.charge(usize::try_from(length.max(0)).unwrap_or(usize::MAX))?;
-            for index in 0..length {
-                let key = index_key(index);
-                if self.property_owner(id, &key)?.is_some() {
-                    let element = self.read_property(&Value::Object(id), &key)?;
-                    self.flatten_value(element, depth - 1.0, output)?;
-                }
+        mapper: Option<(Value, Value)>,
+    ) -> RuntimeResult<Value> {
+        let output = self.array_species_create(object, 0)?;
+        let mut next = 0_i64;
+        // Explicit frames avoid consuming the native stack for cyclic input
+        // and keep each write observable before the next indexed read.
+        let mut frames = vec![(object, 0_i64, length, depth)];
+        while let Some((source, index, end, depth)) = frames.pop() {
+            if index >= end {
+                continue;
             }
-            return Ok(());
+            self.charge(1)?;
+            let top = frames.is_empty();
+            frames.push((source, index + 1, end, depth));
+            let key = index_key(index);
+            if !self.has_property(source, &key)? {
+                continue;
+            }
+            let mut value = self.read_property(&Value::Object(source), &key)?;
+            if top && let Some((callback, this_arg)) = &mapper {
+                value = self.call(
+                    callback.clone(),
+                    this_arg.clone(),
+                    vec![value, Value::Number(index as f64), Value::Object(source)],
+                )?;
+            }
+            if depth > 0.0
+                && let Value::Object(id) = value
+                && self.is_array_value(&value)?
+            {
+                if frames.len() >= self.limits.call_depth {
+                    return Err(Error::new(ErrorKind::Limit, "array nesting limit exceeded").into());
+                }
+                frames.push((id, 0, self.array_like_length(id)?, depth - 1.0));
+                continue;
+            }
+            if next >= 16_777_216 {
+                return Err(Error::new(ErrorKind::Range, "flattened array is too large").into());
+            }
+            self.create_data_property(output, index_key(next), value)?;
+            next += 1;
         }
-        self.charge(1)?;
-        if output.len() >= 16_777_216 {
-            return Err(Error::new(ErrorKind::Range, "flattened array is too large").into());
-        }
-        output.push(value);
-        Ok(())
+        Ok(Value::Object(output))
     }
 
     fn array_from_values(&mut self, values: Vec<Value>) -> RuntimeResult<Value> {
@@ -1032,20 +1178,16 @@ impl Realm {
         let visit_holes = matches!(method, Find | FindIndex | FindLast | FindLastIndex);
         let reverse = matches!(method, FindLast | FindLastIndex);
         let output = match method {
-            Map => {
-                let length = u32::try_from(length)
-                    .map_err(|_| Error::new(ErrorKind::Range, "invalid array length"))?;
-                Some(self.object(ObjectKind::Array(length))?)
-            }
-            Filter => Some(self.object(ObjectKind::Array(0))?),
+            Map => Some(self.array_species_create(object, length)?),
+            Filter => Some(self.array_species_create(object, 0)?),
             _ => None,
         };
-        let mut filtered = 0u32;
+        let mut filtered = 0_i64;
         for offset in 0..length {
             self.charge(1)?;
             let index = if reverse { length - offset - 1 } else { offset };
             let key = index_key(index);
-            if !visit_holes && self.property_owner(object, &key)?.is_none() {
+            if !visit_holes && !self.has_property(object, &key)? {
                 continue;
             }
             let value = self.read_property(&Value::Object(object), &key)?;
@@ -1066,14 +1208,10 @@ impl Realm {
                 Any if result.truthy() => return Ok(Value::Boolean(true)),
                 Every if !result.truthy() => return Ok(Value::Boolean(false)),
                 Map => {
-                    self.objects[output.unwrap().0]
-                        .properties
-                        .insert(key, result);
+                    self.create_data_property(output.unwrap(), key, result)?;
                 }
                 Filter if result.truthy() => {
-                    self.objects[output.unwrap().0]
-                        .properties
-                        .insert(index_key(i64::from(filtered)), value);
+                    self.create_data_property(output.unwrap(), index_key(filtered), value)?;
                     filtered += 1;
                 }
                 _ => {}
@@ -1083,12 +1221,7 @@ impl Realm {
             FindIndex | FindLastIndex => Value::Number(-1.0),
             Any => Value::Boolean(false),
             Every => Value::Boolean(true),
-            Map => Value::Object(output.unwrap()),
-            Filter => {
-                let output = output.unwrap();
-                self.objects[output.0].kind = ObjectKind::Array(filtered);
-                Value::Object(output)
-            }
+            Map | Filter => Value::Object(output.unwrap()),
             Find | FindLast | ForEach => Value::Undefined,
             _ => unreachable!(),
         })
@@ -1107,7 +1240,7 @@ impl Realm {
             self.charge(1)?;
             let index = if reverse { length - offset - 1 } else { offset };
             let key = index_key(index);
-            if self.property_owner(object, &key)?.is_none() {
+            if !self.has_property(object, &key)? {
                 continue;
             }
             let value = self.read_property(&Value::Object(object), &key)?;

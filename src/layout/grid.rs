@@ -277,7 +277,7 @@ impl GridTracks {
         }
     }
 
-    fn finish(&mut self, available: Option<f64>, gap: f64, alignment: Alignment) {
+    fn finish(&mut self, available: Option<f64>, gap: f64, alignment: Alignment, safe: bool) {
         let active = self.sizes.iter().filter(|track| !track.collapsed).count();
         let gaps = gap * active.saturating_sub(1) as f64;
         if let Some(available) = available {
@@ -374,7 +374,8 @@ impl GridTracks {
                 free = 0.0;
             }
         }
-        let (shift, extra_gap) = distribute_alignment(alignment, free, active);
+        let (shift, extra_gap) =
+            distribute_alignment(alignment, if safe { free.max(0.0) } else { free }, active);
         self.spacing = gap + extra_gap;
         self.content = natural;
         let mut offset = shift;
@@ -710,7 +711,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
             }
         }
-        columns.finish(available, gap, parent.justify_content);
+        columns.finish(
+            available,
+            gap,
+            parent.justify_content,
+            parent.safe_alignment(1),
+        );
         columns
     }
 
@@ -835,7 +841,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 true,
             );
         }
-        rows.finish(space.height, row_gap, parent.align_content);
+        rows.finish(
+            space.height,
+            row_gap,
+            parent.align_content,
+            parent.safe_alignment(0),
+        );
         if space.height.is_none() && parent.row_gap.percent != 0.0 {
             let actual_gap = parent.row_gap.resolve(rows.content).max(0.0);
             for (index, offset) in rows.offsets.iter_mut().enumerate() {
@@ -862,6 +873,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let x = mirror_area(x, width, space.width, reverse_x);
             let y = mirror_area(y, item_height, height, reverse_y);
             let height = item_height;
+            let vertical_flow = vertical;
             let (horizontal, vertical) = if vertical {
                 (item.style.align_self, item.style.justify_self)
             } else {
@@ -875,6 +887,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 slot.edges.margin[3],
                 slot.edges.margin[1],
                 justify,
+                if horizontal == Alignment::Auto {
+                    parent.safe_alignment(3)
+                } else {
+                    item.style.safe_alignment(if vertical_flow { 4 } else { 5 })
+                },
             );
             let subgrid = if let Subject::Element(node) = item.subject
                 && (item.style.subgrid_columns || item.style.subgrid_rows)
@@ -955,6 +972,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 slot.edges.margin[0],
                 slot.edges.margin[2],
                 align,
+                if vertical == Alignment::Auto {
+                    parent.safe_alignment(2)
+                } else {
+                    item.style.safe_alignment(if vertical_flow { 5 } else { 4 })
+                },
             );
             if let Some(mut child) = slot.element {
                 child.fragment.rect = child.fragment.rect.offset(x, y);
@@ -1148,8 +1170,10 @@ fn item_offset(
     before: Option<f64>,
     after: Option<f64>,
     alignment: Alignment,
+    safe: bool,
 ) -> f64 {
     let free = area - size - before.unwrap_or(0.0) - after.unwrap_or(0.0);
+    let free = if safe { free.max(0.0) } else { free };
     if before.is_none() || after.is_none() {
         before.unwrap_or(if after.is_none() {
             free.max(0.0) / 2.0

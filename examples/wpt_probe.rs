@@ -34,12 +34,9 @@ fn probe(
     timeout: Duration,
     output: &Path,
     ca: &Path,
+    viewport: Viewport,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let harness = matches!(kind, "testharness" | "test262");
-    let viewport = Viewport {
-        width: 800.0,
-        height: 600.0,
-    };
     let network = Network::default()
         .with_viewport(viewport)
         .with_conformance_test_ca(&std::fs::read(ca)?)?;
@@ -139,15 +136,14 @@ fn probe(
 fn main() {
     hayate::fonts::initialize();
     let mut arguments = std::env::args().skip(1);
-    let (Some(kind), Some(url), Some(timeout), Some(output), Some(ca), None) = (
-        arguments.next(),
+    let (Some(kind), Some(url), Some(timeout), Some(output), Some(ca)) = (
         arguments.next(),
         arguments.next(),
         arguments.next(),
         arguments.next(),
         arguments.next(),
     ) else {
-        eprintln!("usage: wpt_probe KIND URL TIMEOUT_SECONDS OUTPUT.png CA.pem");
+        eprintln!("usage: wpt_probe KIND URL TIMEOUT_SECONDS OUTPUT.png CA.pem [WIDTH HEIGHT]");
         std::process::exit(2);
     };
     let timeout: u64 = match timeout.parse() {
@@ -157,12 +153,27 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let dimensions: Vec<_> = arguments.map(|s| s.parse::<u32>().ok()).collect();
+    let (width, height) = match dimensions.as_slice() {
+        [] => (800, 600),
+        [Some(width @ 1..=8192), Some(height @ 1..=8192)] if width * height <= 16_777_216 => {
+            (*width, *height)
+        }
+        _ => {
+            eprintln!("expected a viewport of at most 8192 per side and 16777216 pixels");
+            std::process::exit(2);
+        }
+    };
     let result = probe(
         &kind,
         &url,
         Duration::from_secs(timeout),
         Path::new(&output),
         Path::new(&ca),
+        Viewport {
+            width: f64::from(width),
+            height: f64::from(height),
+        },
     )
     .unwrap_or_else(|error| json!({"status": "load_error", "reason": error.to_string()}));
     println!("{result}");

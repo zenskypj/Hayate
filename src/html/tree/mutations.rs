@@ -79,6 +79,12 @@ impl Document {
         let mut pending = vec![(root, cloned)];
         while let Some((original, copy)) = pending.pop() {
             forms.clone_control(original, copy);
+            if let Some(style) = self.inline_styles.get(&original).cloned() {
+                self.inline_styles.insert(copy, style);
+            }
+            if let Some(uri) = self.node_namespaces.get(&original).cloned() {
+                self.node_namespaces.insert(copy, uri);
+            }
             if let Some(&state) = self.option_selectedness.get(&original) {
                 self.option_selectedness.insert(copy, state);
             }

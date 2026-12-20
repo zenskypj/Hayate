@@ -3,9 +3,60 @@ use super::{
     Value, array_index, is_ascii, properties::Attributes, to_u32,
 };
 use crate::{
-    css::{Rule, parse_stylesheet, serialize_components},
+    css::{
+        Declaration, Rule, cssom, font_descriptors, nesting, parse_stylesheet, serialize_components,
+    },
     html::{CssomRule, CssomSheet, Document, NodeId, NodeKind},
 };
+
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum List {
+    Sheet(NodeId),
+    Rule(ObjectId),
+}
+
+type Prototypes = HashMap<&'static str, ObjectId>;
+
+#[derive(Clone, Debug)]
+pub(super) struct LiveRule {
+    kind: &'static str,
+    parent: Option<List>,
+    prelude: String,
+    pub(super) declarations: Vec<Declaration>,
+    style: Option<ObjectId>,
+    children: Vec<ObjectId>,
+}
+impl LiveRule {
+    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(List::Rule(id)) = self.parent {
+            mark.object(id)
+        }
+        if let Some(id) = self.style {
+            mark.object(id)
+        }
+        for &child in &self.children {
+            mark.object(child)
+        }
+    }
+    fn grouping(&self) -> bool {
+        !matches!(
+            self.kind,
+            "CSSNestedDeclarations"
+                | "CSSRule"
+                | "CSSPropertyRule"
+                | "CSSFontFaceRule"
+                | "CSSFontPaletteValuesRule"
+        )
+    }
+    pub(super) fn font_face(&self) -> bool {
+        self.kind == "CSSFontFaceRule"
+    }
+    fn style_rule(&self) -> bool {
+        self.kind == "CSSStyleRule"
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
@@ -17,10 +68,14 @@ pub(super) enum Method {
     InsertRule,
     DeleteRule,
     Item,
+    Selector(bool),
+    Style(bool),
+    Text(bool),
+    Parent(bool),
 }
 
 impl Realm {
-    pub(super) fn install_stylesheets(&mut self) -> (ObjectId, ObjectId) {
+    pub(super) fn install_stylesheets(&mut self) -> (ObjectId, Prototypes) {
         let prototype = self.builtin(ObjectKind::Ordinary);
         let constructor =
             self.function_builtin("CSSStyleSheet", 0, Native::CssSheet(Method::Constructor));
@@ -47,24 +102,98 @@ impl Realm {
         (prototype, rule_prototype)
     }
 
-    /// `CSSRule` / `CSSStyleRule` exist so that `instanceof` checks and the
-    /// `CSSRule.*_RULE` constants work; both constructors are illegal, as in
-    /// the CSSOM specification.
-    fn install_css_rule(&mut self) -> ObjectId {
-        let base = self.builtin(ObjectKind::Ordinary);
-        let base_constructor =
-            self.function_builtin("CSSRule", 0, Native::CssSheet(Method::IllegalConstructor));
-        self.link_constructor(base_constructor, base);
-        self.define_global("CSSRule", base_constructor);
-        let style = self.builtin(ObjectKind::Ordinary);
-        self.objects[style.0].prototype = Some(base);
-        let style_constructor = self.function_builtin(
-            "CSSStyleRule",
-            0,
-            Native::CssSheet(Method::IllegalConstructor),
-        );
-        self.link_constructor(style_constructor, style);
-        self.define_global("CSSStyleRule", style_constructor);
+    fn install_css_rule(&mut self) -> Prototypes {
+        let mut prototypes = HashMap::new();
+        let mut constructors = HashMap::new();
+        for (name, parent) in [
+            ("CSSRule", ""),
+            ("CSSGroupingRule", "CSSRule"),
+            ("CSSStyleRule", "CSSGroupingRule"),
+            ("CSSConditionRule", "CSSGroupingRule"),
+            ("CSSMediaRule", "CSSConditionRule"),
+            ("CSSSupportsRule", "CSSConditionRule"),
+            ("CSSContainerRule", "CSSConditionRule"),
+            ("CSSScopeRule", "CSSGroupingRule"),
+            ("CSSLayerBlockRule", "CSSGroupingRule"),
+            ("CSSStartingStyleRule", "CSSGroupingRule"),
+            ("CSSNestedDeclarations", "CSSRule"),
+            ("CSSPropertyRule", "CSSRule"),
+            ("CSSFontFaceRule", "CSSRule"),
+            ("CSSFontPaletteValuesRule", "CSSRule"),
+            ("CSSRuleList", ""),
+        ] {
+            let prototype = self.builtin(ObjectKind::Ordinary);
+            let ctor = self.function_builtin(name, 0, Native::CssSheet(Method::IllegalConstructor));
+            if !parent.is_empty() {
+                self.objects[prototype.0].prototype = Some(prototypes[parent]);
+                self.objects[ctor.0].prototype = Some(constructors[parent]);
+            }
+            self.link_constructor(ctor, prototype);
+            self.define_global(name, ctor);
+            self.symbol_property(
+                prototype,
+                self.symbol_key(super::symbols::WellKnown::ToStringTag),
+                Value::String(name.into()),
+                Attributes::data(false, false, true),
+            );
+            prototypes.insert(name, prototype);
+            constructors.insert(name, ctor);
+        }
+        let base = prototypes["CSSRule"];
+        let base_constructor = constructors["CSSRule"];
+        for (class, name, get, set) in [
+            (
+                "CSSRule",
+                "cssText",
+                Method::Text(false),
+                Some(Method::Text(true)),
+            ),
+            ("CSSRule", "parentRule", Method::Parent(false), None),
+            ("CSSRule", "parentStyleSheet", Method::Parent(true), None),
+            (
+                "CSSStyleRule",
+                "selectorText",
+                Method::Selector(false),
+                Some(Method::Selector(true)),
+            ),
+            (
+                "CSSStyleRule",
+                "style",
+                Method::Style(false),
+                Some(Method::Style(true)),
+            ),
+            (
+                "CSSFontFaceRule",
+                "style",
+                Method::Style(false),
+                Some(Method::Style(true)),
+            ),
+            (
+                "CSSNestedDeclarations",
+                "style",
+                Method::Style(false),
+                Some(Method::Style(true)),
+            ),
+        ] {
+            let getter = self.function_builtin(&format!("get {name}"), 0, Native::CssSheet(get));
+            let setter = set.map(|method| {
+                Value::Object(self.function_builtin(
+                    &format!("set {name}"),
+                    1,
+                    Native::CssSheet(method),
+                ))
+            });
+            self.define_accessor(prototypes[class], name, Value::Object(getter), setter, true);
+        }
+        for (name, method) in [
+            ("insertRule", Method::InsertRule),
+            ("deleteRule", Method::DeleteRule),
+        ] {
+            let function = self.function_builtin(name, 1, Native::CssSheet(method));
+            self.install_builtin_method(prototypes["CSSGroupingRule"], name, function);
+        }
+        let item = self.function_builtin("item", 1, Native::CssSheet(Method::Item));
+        self.install_builtin_method(prototypes["CSSRuleList"], "item", item);
         for (name, value) in [
             ("STYLE_RULE", 1.0),
             ("CHARSET_RULE", 2.0),
@@ -90,19 +219,7 @@ impl Realm {
                     .insert(name.into(), Attributes::data(false, false, false));
             }
         }
-        self.symbol_property(
-            base,
-            self.symbol_key(crate::js::runtime::symbols::WellKnown::ToStringTag),
-            Value::String("CSSRule".into()),
-            Attributes::data(false, false, true),
-        );
-        self.symbol_property(
-            style,
-            self.symbol_key(crate::js::runtime::symbols::WellKnown::ToStringTag),
-            Value::String("CSSStyleRule".into()),
-            Attributes::data(false, false, true),
-        );
-        style
+        prototypes
     }
 
     pub(super) fn construct_stylesheet(&mut self, options: Value) -> RuntimeResult<Value> {
@@ -275,9 +392,7 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         self.update_sheet_source(node)?;
-        let list = self.object(ObjectKind::CssRuleList(node))?;
-        let item = self.function_builtin("item", 1, Native::CssSheet(Method::Item));
-        self.install_builtin_method(list, "item", item);
+        let list = self.rule_list(List::Sheet(node))?;
         let id = self.object(ObjectKind::CssSheet(node))?;
         self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().stylesheet_prototype);
         let object = &mut self.objects[id.0];
@@ -302,9 +417,11 @@ impl Realm {
             return Ok(());
         }
         self.charge(1 + source.len())?;
+        self.forget_sheet_rules(node);
         let rules = parse_stylesheet(&source)
             .rules
             .iter()
+            .filter(|rule| valid_registration(rule))
             .map(cssom_rule)
             .collect();
         self.dom
@@ -316,9 +433,26 @@ impl Realm {
         Ok(())
     }
 
+    fn rule_list(&mut self, owner: List) -> RuntimeResult<ObjectId> {
+        let list = self.object(ObjectKind::CssRuleList(owner))?;
+        self.objects[list.0].prototype =
+            Some(self.dom.as_ref().unwrap().rule_prototypes["CSSRuleList"]);
+        Ok(list)
+    }
+    fn rule_count(&mut self, owner: List) -> RuntimeResult<usize> {
+        Ok(match owner {
+            List::Sheet(node) => {
+                self.update_sheet_source(node)?;
+                self.dom.as_ref().unwrap().document.cssom_sheets[&node]
+                    .rules
+                    .len()
+            }
+            List::Rule(rule) => self.live_rule(rule).children.len(),
+        })
+    }
     pub(super) fn css_rule_list_has_property(
         &mut self,
-        node: NodeId,
+        owner: List,
         key: &PropertyKey,
     ) -> RuntimeResult<bool> {
         if is_ascii(key.units(), "length") {
@@ -327,50 +461,455 @@ impl Realm {
         let Some(index) = array_index(key.units()) else {
             return Ok(false);
         };
-        self.update_sheet_source(node)?;
-        let sheet = &self.dom.as_ref().unwrap().document.cssom_sheets[&node];
-        Ok((index as usize) < sheet.rules.len())
+        Ok((index as usize) < self.rule_count(owner)?)
     }
-
     pub(super) fn css_rule_list_property(
         &mut self,
-        node: NodeId,
+        owner: List,
         key: &PropertyKey,
     ) -> RuntimeResult<Option<Value>> {
         if is_ascii(key.units(), "length") {
-            self.update_sheet_source(node)?;
-            let sheet = &self.dom.as_ref().unwrap().document.cssom_sheets[&node];
-            return Ok(Some(Value::Number(sheet.rules.len() as f64)));
+            return Ok(Some(Value::Number(self.rule_count(owner)? as f64)));
         }
         if let Some(index) = array_index(key.units()) {
-            return self.css_rule(node, index as usize);
+            return self.css_rule(owner, index as usize);
         }
         Ok(None)
     }
-
-    fn css_rule(&mut self, node: NodeId, index: usize) -> RuntimeResult<Option<Value>> {
+    pub(super) fn live_rule(&self, id: ObjectId) -> &LiveRule {
+        let ObjectKind::CssRule(rule) = &self.objects[id.0].kind else {
+            unreachable!()
+        };
+        rule
+    }
+    pub(super) fn live_rule_mut(&mut self, id: ObjectId) -> &mut LiveRule {
+        let ObjectKind::CssRule(rule) = &mut self.objects[id.0].kind else {
+            unreachable!()
+        };
+        rule
+    }
+    fn css_rule(&mut self, owner: List, index: usize) -> RuntimeResult<Option<Value>> {
+        let List::Sheet(node) = owner else {
+            let List::Rule(rule) = owner else {
+                unreachable!()
+            };
+            return Ok(self
+                .live_rule(rule)
+                .children
+                .get(index)
+                .copied()
+                .map(Value::Object));
+        };
         self.update_sheet_source(node)?;
-        let sheet = &self.dom.as_ref().unwrap().document.cssom_sheets[&node];
-        let Some(rule) = sheet.rules.get(index) else {
+        let dom = self.dom.as_ref().unwrap();
+        if let Some(id) = dom.style_rules.get(&(node, index)) {
+            return Ok(Some(Value::Object(*id)));
+        }
+        let Some(rule) = dom.document.cssom_sheets[&node].rules.get(index) else {
             return Ok(None);
         };
-        let CssomRule { text, selector } = rule.clone();
-        let object = self.object(ObjectKind::Ordinary)?;
-        self.objects[object.0].prototype = Some(self.dom.as_ref().unwrap().style_rule_prototype);
-        self.create_data_property(object, "type".into(), Value::Number(1.0))?;
-        self.create_data_property(
-            object,
-            "cssText".into(),
-            Value::String(text.as_str().into()),
-        )?;
-        if let Some(selector) = selector {
-            self.create_data_property(
-                object,
-                "selectorText".into(),
-                Value::String(selector.as_str().into()),
-            )?;
+        let source = rule.text.clone();
+        self.charge(1 + source.len())?;
+        let Some(parsed) = parse_stylesheet(&source).rules.pop() else {
+            return Ok(None);
+        };
+        let id = self.build_rule(owner, &parsed, 0, false)?;
+        self.dom
+            .as_mut()
+            .unwrap()
+            .style_rules
+            .insert((node, index), id);
+        Ok(Some(Value::Object(id)))
+    }
+    fn alloc_rule(
+        &mut self,
+        owner: List,
+        kind: &'static str,
+        prelude: String,
+        declarations: Vec<Declaration>,
+    ) -> RuntimeResult<ObjectId> {
+        let id = self.object(ObjectKind::CssRule(Box::new(LiveRule {
+            kind,
+            parent: Some(owner),
+            prelude,
+            declarations,
+            style: None,
+            children: Vec::new(),
+        })))?;
+        self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().rule_prototypes[kind]);
+        let code = match kind {
+            "CSSStyleRule" => 1,
+            "CSSFontFaceRule" => 5,
+            "CSSMediaRule" => 4,
+            "CSSSupportsRule" => 12,
+            _ => 0,
+        };
+        self.rule_constant(id, "type", Value::Number(code as f64));
+        if self.live_rule(id).grouping() {
+            let list = self.rule_list(List::Rule(id))?;
+            self.rule_constant(id, "cssRules", Value::Object(list));
         }
-        Ok(Some(Value::Object(object)))
+        Ok(id)
+    }
+    fn rule_constant(&mut self, id: ObjectId, name: &str, value: Value) {
+        let object = &mut self.objects[id.0];
+        object.properties.insert(name.into(), value);
+        object
+            .descriptors
+            .insert(name.into(), Attributes::data(false, true, true));
+    }
+    fn build_rule(
+        &mut self,
+        owner: List,
+        source: &Rule,
+        depth: u8,
+        nested: bool,
+    ) -> RuntimeResult<ObjectId> {
+        let (kind, prelude, block) = match source {
+            Rule::Qualified { prelude, block } => {
+                ("CSSStyleRule", cssom::selector_text(prelude, nested), block)
+            }
+            Rule::At {
+                name,
+                prelude,
+                block: Some(block),
+            } => {
+                if name.eq_ignore_ascii_case("font-face") {
+                    return self.alloc_rule(
+                        owner,
+                        "CSSFontFaceRule",
+                        "@font-face".into(),
+                        font_descriptors::face(block),
+                    );
+                }
+                if name.eq_ignore_ascii_case("font-palette-values")
+                    && let Some(palette) = font_descriptors::palette_name(prelude)
+                {
+                    let descriptors = font_descriptors::Palette::parse(block);
+                    let id = self.alloc_rule(
+                        owner,
+                        "CSSFontPaletteValuesRule",
+                        descriptors.text(prelude),
+                        Vec::new(),
+                    )?;
+                    for (key, value) in [
+                        ("name", palette),
+                        ("fontFamily", &descriptors.family),
+                        ("basePalette", &descriptors.base),
+                        ("overrideColors", &descriptors.overrides),
+                    ] {
+                        self.rule_constant(id, key, Value::String(value.into()));
+                    }
+                    return Ok(id);
+                }
+                if name.eq_ignore_ascii_case("property")
+                    && let Some(reg) = crate::css::Registration::from_rule(prelude, block)
+                {
+                    let id = self.alloc_rule(owner, "CSSPropertyRule", reg.rule_text(), vec![])?;
+                    self.rule_constant(id, "name", Value::String(reg.name.as_str().into()));
+                    self.rule_constant(id, "syntax", Value::String(reg.syntax.as_str().into()));
+                    self.rule_constant(id, "inherits", Value::Boolean(reg.inherits));
+                    self.rule_constant(
+                        id,
+                        "initialValue",
+                        reg.initial.as_ref().map_or(Value::Null, |value| {
+                            Value::String(serialize_components(value).as_str().into())
+                        }),
+                    );
+                    return Ok(id);
+                }
+                let kind = match name.to_ascii_lowercase().as_str() {
+                    "media" => "CSSMediaRule",
+                    "supports" => "CSSSupportsRule",
+                    "container" => "CSSContainerRule",
+                    "scope" => "CSSScopeRule",
+                    "layer" => "CSSLayerBlockRule",
+                    "starting-style" => "CSSStartingStyleRule",
+                    _ => return self.alloc_rule(owner, "CSSRule", serialize_rule(source), vec![]),
+                };
+                let condition = serialize_components(prelude);
+                (
+                    kind,
+                    format!("@{name} {}", condition.trim())
+                        .trim_end()
+                        .to_owned(),
+                    block,
+                )
+            }
+            _ => return self.alloc_rule(owner, "CSSRule", serialize_rule(source), vec![]),
+        };
+        let id = self.alloc_rule(owner, kind, prelude, vec![])?;
+        if depth >= 32 {
+            return Ok(id);
+        }
+        let style = kind == "CSSStyleRule";
+        let nested = (nested || style) && kind != "CSSScopeRule";
+        let mut can_declare = style;
+        for item in nesting::Items(block) {
+            let child = match item {
+                nesting::Item::Declarations(parts) => {
+                    let declarations = cssom::parse_components(parts);
+                    if declarations.is_empty() {
+                        continue;
+                    }
+                    if can_declare {
+                        self.live_rule_mut(id).declarations = declarations;
+                        continue;
+                    }
+                    if !(nested || kind == "CSSScopeRule") {
+                        continue;
+                    }
+                    self.alloc_rule(
+                        List::Rule(id),
+                        "CSSNestedDeclarations",
+                        String::new(),
+                        declarations,
+                    )?
+                }
+                nesting::Item::Nested {
+                    name,
+                    prelude,
+                    block,
+                } => {
+                    let rule = if let Some(name) = name {
+                        if nested && !is_nested_at_rule(name) {
+                            continue;
+                        }
+                        Rule::At {
+                            name: name.into(),
+                            prelude: prelude.to_vec(),
+                            block: Some(block.to_vec()),
+                        }
+                    } else {
+                        Rule::Qualified {
+                            prelude: prelude.to_vec(),
+                            block: block.to_vec(),
+                        }
+                    };
+                    self.build_rule(List::Rule(id), &rule, depth + 1, nested)?
+                }
+            };
+            can_declare = false;
+            self.live_rule_mut(id).children.push(child);
+        }
+        Ok(id)
+    }
+
+    fn rule_text(&self, id: ObjectId) -> String {
+        let rule = self.live_rule(id);
+        if rule.font_face() {
+            return format!("@font-face {{ {} }}", cssom::serialize(&rule.declarations));
+        }
+        if !rule.grouping() && rule.kind != "CSSNestedDeclarations" {
+            return rule.prelude.clone();
+        }
+        let declarations = cssom::serialize(&rule.declarations);
+        if rule.kind == "CSSNestedDeclarations" {
+            return declarations;
+        }
+        let mut text = format!("{} {{", rule.prelude);
+        if rule.style_rule() && rule.children.is_empty() {
+            if !declarations.is_empty() {
+                text.push(' ');
+                text.push_str(&declarations)
+            }
+            text.push_str(" }");
+        } else {
+            if !declarations.is_empty() {
+                text.push_str("\n  ");
+                text.push_str(&declarations)
+            }
+            for &child in &rule.children {
+                text.push_str("\n  ");
+                text.push_str(&self.rule_text(child));
+            }
+            text.push_str("\n}");
+        }
+        text
+    }
+
+    fn containing_sheet(&self, mut rule: ObjectId) -> Option<(NodeId, usize, ObjectId)> {
+        loop {
+            match self.live_rule(rule).parent? {
+                List::Rule(parent) => rule = parent,
+                List::Sheet(node) => {
+                    let dom = self.dom.as_ref()?;
+                    dom.document.cssom_sheets.get(&node)?;
+                    let index = dom
+                        .style_rules
+                        .iter()
+                        .find_map(|(&(n, i), &id)| (n == node && id == rule).then_some(i))?;
+                    return Some((node, index, rule));
+                }
+            }
+        }
+    }
+    pub(super) fn sync_rule(&mut self, rule: ObjectId) {
+        let Some((node, index, root)) = self.containing_sheet(rule) else {
+            return;
+        };
+        let text = self.rule_text(root);
+        let document = &mut self.dom.as_mut().unwrap().document;
+        if let Some(entry) = document
+            .cssom_sheets
+            .get_mut(&node)
+            .and_then(|sheet| sheet.rules.get_mut(index))
+        {
+            *entry = CssomRule { text };
+            document.revision = document.revision.wrapping_add(1);
+        }
+    }
+
+    fn forget_sheet_rules(&mut self, node: NodeId) {
+        self.dom
+            .as_mut()
+            .unwrap()
+            .style_rules
+            .retain(|&(n, _), _| n != node);
+    }
+    fn shift_sheet_rules(&mut self, node: NodeId, index: usize, insert: bool) {
+        let map = &mut self.dom.as_mut().unwrap().style_rules;
+        let mut shifted = vec![];
+        map.retain(|&(n, i), id| {
+            if n != node || i < index {
+                return true;
+            }
+            if insert || i > index {
+                shifted.push(((n, if insert { i + 1 } else { i - 1 }), *id))
+            }
+            false
+        });
+        map.extend(shifted);
+    }
+    fn rule_context(&self, mut parent: Option<List>) -> (u8, bool) {
+        let mut depth = 0u8;
+        let mut nested = None;
+        while let Some(List::Rule(id)) = parent {
+            depth += 1;
+            let rule = self.live_rule(id);
+            if nested.is_none() && (rule.style_rule() || rule.kind == "CSSScopeRule") {
+                nested = Some(rule.style_rule())
+            }
+            parent = rule.parent;
+        }
+        (depth, nested.unwrap_or(false))
+    }
+
+    fn rule_native(
+        &mut self,
+        id: ObjectId,
+        method: Method,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Value> {
+        let first = args.first().cloned().unwrap_or(Value::Undefined);
+        match method {
+            Method::Style(set)
+                if matches!(
+                    self.live_rule(id).kind,
+                    "CSSStyleRule" | "CSSNestedDeclarations" | "CSSFontFaceRule"
+                ) =>
+            {
+                if set {
+                    self.inline_style_assign(
+                        super::styles::Owner::Rule(id),
+                        &"cssText".into(),
+                        first,
+                    )?;
+                    return Ok(Value::Undefined);
+                }
+                if let Some(style) = self.live_rule(id).style {
+                    return Ok(Value::Object(style));
+                }
+                let style = self.object(ObjectKind::InlineStyle(super::styles::Owner::Rule(id)))?;
+                self.objects[style.0].prototype =
+                    Some(self.dom.as_ref().unwrap().computed_style_prototype);
+                self.live_rule_mut(id).style = Some(style);
+                Ok(Value::Object(style))
+            }
+            Method::Text(true) => Ok(Value::Undefined),
+            Method::Text(false) => {
+                let text = self.rule_text(id);
+                self.charge(1 + text.len())?;
+                Ok(Value::String(text.as_str().into()))
+            }
+            Method::Selector(set) if self.live_rule(id).style_rule() => {
+                if !set {
+                    return Ok(Value::String(self.live_rule(id).prelude.as_str().into()));
+                }
+                let selector = self.as_string(first)?.to_string_lossy();
+                self.charge(1 + selector.len())?;
+                let (_, nested) = self.rule_context(self.live_rule(id).parent);
+                if let Some(text) = cssom::valid_selector_text(&selector, nested) {
+                    self.live_rule_mut(id).prelude = text;
+                    self.sync_rule(id);
+                }
+                Ok(Value::Undefined)
+            }
+            Method::Parent(false) => Ok(match self.live_rule(id).parent {
+                Some(List::Rule(id)) => Value::Object(id),
+                _ => Value::Null,
+            }),
+            Method::Parent(true) => match self.containing_sheet(id) {
+                Some((node, ..)) => self.css_sheet(node),
+                None => Ok(Value::Null),
+            },
+            Method::InsertRule | Method::DeleteRule if self.live_rule(id).grouping() => {
+                if args.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "CSS rule argument required").into());
+                }
+                let insert = matches!(method, Method::InsertRule);
+                let text = if insert {
+                    self.as_string(first.clone())?.to_string_lossy()
+                } else {
+                    String::new()
+                };
+                let index = to_u32(self.as_number(if insert {
+                    args.get(1).cloned().unwrap_or(Value::Undefined)
+                } else {
+                    first
+                })?) as usize;
+                let count = self.live_rule(id).children.len();
+                if index > count || (!insert && index == count) {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "IndexSizeError".into(),
+                        "CSS rule index is out of range".into(),
+                    )?));
+                }
+                self.charge(1 + text.len() + (count - index) / 16)?;
+                let result = if insert {
+                    let (depth, nested) = self.rule_context(Some(List::Rule(id)));
+                    let mut rules = parse_stylesheet(&text).rules;
+                    let child = if depth < 32 && rules.len() == 1 && valid_rule(&rules[0], nested) {
+                        self.build_rule(List::Rule(id), &rules.pop().unwrap(), depth, nested)?
+                    } else if nested
+                        && rules.is_empty()
+                        && let declarations = cssom::parse(&text)
+                        && !declarations.is_empty()
+                    {
+                        self.alloc_rule(
+                            List::Rule(id),
+                            "CSSNestedDeclarations",
+                            String::new(),
+                            declarations,
+                        )?
+                    } else {
+                        return Err(Fault::Throw(self.dom_exception(
+                            "SyntaxError".into(),
+                            "Invalid nested rule".into(),
+                        )?));
+                    };
+                    self.live_rule_mut(id).children.insert(index, child);
+                    Value::Number(index as f64)
+                } else {
+                    let removed = self.live_rule_mut(id).children.remove(index);
+                    self.live_rule_mut(removed).parent = None;
+                    Value::Undefined
+                };
+                self.sync_rule(id);
+                Ok(result)
+            }
+            _ => Err(Error::new(ErrorKind::Type, "Invalid rule operation").into()),
+        }
     }
 
     pub(super) fn css_sheet_native(
@@ -384,6 +923,9 @@ impl Realm {
         };
         if matches!(method, Method::IllegalConstructor) {
             return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
+        }
+        if matches!(self.objects[id.0].kind, ObjectKind::CssRule(_)) {
+            return self.rule_native(id, method, args);
         }
         if let Method::Disabled(set) = method
             && let ObjectKind::CssSheet(node) = self.objects[id.0].kind
@@ -432,7 +974,7 @@ impl Realm {
                 let text = self.as_string(first)?.to_string_lossy();
                 self.charge(1 + text.len())?;
                 let mut rules = parse_stylesheet(&text).rules;
-                if rules.len() != 1 {
+                if rules.len() != 1 || !valid_rule(&rules[0], false) {
                     return Err(Fault::Throw(self.dom_exception(
                         "SyntaxError".into(),
                         "Expected one CSS rule".into(),
@@ -457,6 +999,7 @@ impl Realm {
             )?));
         }
         self.charge(1 + (sheet.rules.len() - index) / 16)?;
+        self.shift_sheet_rules(node, index, rule.is_some());
         let document = &mut self.dom.as_mut().unwrap().document;
         let sheet = document.cssom_sheets.get_mut(&node).unwrap();
         let result = if let Some(rule) = rule {
@@ -485,8 +1028,10 @@ impl Realm {
         }
         let source = self.as_string(value)?.to_string_lossy();
         self.charge(1 + source.len())?;
+        self.forget_sheet_rules(node);
         let rules = parse_stylesheet(&source).rules.iter()
             .filter(|rule| !matches!(rule, Rule::At { name, .. } if name.eq_ignore_ascii_case("import")))
+            .filter(|rule|valid_registration(rule))
             .map(cssom_rule)
             .collect();
         let document = &mut self.dom.as_mut().unwrap().document;
@@ -502,15 +1047,52 @@ impl Realm {
     }
 }
 
+fn is_nested_at_rule(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "media" | "supports" | "layer" | "scope" | "container" | "starting-style"
+    )
+}
+fn valid_registration(rule: &Rule) -> bool {
+    match rule {
+        Rule::At {
+            name,
+            prelude,
+            block,
+        } if name.eq_ignore_ascii_case("font-face") => {
+            block.is_some() && serialize_components(prelude).trim().is_empty()
+        }
+        Rule::At {
+            name,
+            prelude,
+            block,
+        } if name.eq_ignore_ascii_case("font-palette-values") => {
+            block.is_some() && font_descriptors::palette_name(prelude).is_some()
+        }
+        Rule::At {
+            name,
+            prelude,
+            block,
+        } if name.eq_ignore_ascii_case("property") => block
+            .as_ref()
+            .and_then(|v| crate::css::Registration::from_rule(prelude, v))
+            .is_some(),
+        _ => true,
+    }
+}
+fn valid_rule(rule: &Rule, nested: bool) -> bool {
+    match rule {
+        Rule::Qualified { prelude, .. } => {
+            cssom::valid_selector_text(&serialize_components(prelude), nested).is_some()
+        }
+        Rule::At { name, .. } => (!nested || is_nested_at_rule(name)) && valid_registration(rule),
+        _ => false,
+    }
+}
+
 fn cssom_rule(rule: &Rule) -> CssomRule {
     CssomRule {
         text: serialize_rule(rule),
-        selector: match rule {
-            Rule::Qualified { prelude, .. } => {
-                Some(serialize_components(prelude).trim().to_owned())
-            }
-            _ => None,
-        },
     }
 }
 

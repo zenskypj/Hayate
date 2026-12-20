@@ -239,13 +239,19 @@ fn color_mix_supports_linear_perceptual_and_polar_interpolation() {
 
 #[test]
 fn color_mix_carries_powerless_hues_and_uses_premultiplied_alpha() {
+    // Only conversion produces a missing hue. A hue authored in the
+    // interpolation space is retained even at zero chroma.
     assert_eq!(
-        color("color-mix(in oklch, oklch(.4 0 10), oklch(.6 .2 120))"),
+        color("color-mix(in oklch, oklab(.4 0 0), oklch(.6 .2 120))"),
         color("oklch(.5 .1 120)")
     );
     assert_eq!(
+        color("color-mix(in oklch, oklch(.4 0 10), oklch(.6 .2 120))"),
+        color("oklch(.5 .1 65)")
+    );
+    assert_eq!(
         color("color-mix(in lch, lch(40 0 10), lch(60 20 120))"),
-        color("lch(50 10 120)")
+        color("lch(50 10 65)")
     );
     assert_eq!(
         color("color-mix(in hsl, hsl(0 0% 50%), red)"),
@@ -428,6 +434,8 @@ fn css_supports_reports_function_grammar_and_type_errors_honestly() {
             ['color','color(xyz-d50 .2 .3 .4)'], ['color','color(xyz-d65 .2 .3 .4)'],
             ['color','color-mix(in oklch longer hue,red,blue)'],
             ['color','color-mix(in lab,red 25%,blue)'],
+            ['color','rgb(from red r g b)'], ['color','oklab(.5 none none)'],
+            ['color','color-mix(in oklab,red 0%,blue 0%)'],
             ['width','round(up,23px,10px)'], ['width','mod(23px,10px)'],
             ['width','rem(23px,10px)'], ['width','abs(-23px)'],
             ['width','hypot(3px,4px)'], ['width','calc(sign(-5px) * 10px)'],
@@ -446,10 +454,11 @@ fn css_supports_reports_function_grammar_and_type_errors_honestly() {
             ['color','color(--profile 1 0 0)'], ['color','color(srgb 1 0)'],
             ['color','rgb(10,20%,30)'], ['color','color-mix(in srgb longer hue,red,blue)'],
             ['color','color-mix(in oklch clockwise hue,red,blue)'],
-            ['color','color-mix(in oklab,red 0%,blue 0%)'],
+            ['color','color-mix(in oklab,red,blue,)'],
             ['color','color-mix(in oklab,red 101%,blue)'],
             ['color','color-mix(in --profile,red,blue)'],
-            ['color','rgb(from red r g b)'], ['color','oklab(.5 none none)'],
+            ['color','rgb(from red r g)'], ['color','rgb(from red h g b)'],
+            ['color','oklab(.5 none)'], ['color','rgb(none,0,0)'],
             ['width','round(sideways,20px,5px)'], ['width','round(20px)'],
             ['width','mod(20px)'], ['width','abs(1px,2px)'], ['width','hypot()'],
             ['width','hypot(10px,20%)'], ['width','round(50% - 10px,5px)'],
@@ -474,7 +483,7 @@ fn unsupported_color_and_math_values_preserve_earlier_cascade_declarations() {
         "hwb(0,0%,0%)",
         "color(--unknown 1 0 0)",
         "color-mix(in hsl random hue,red,blue)",
-        "oklab(.5 none none)",
+        "oklab(.5 none)",
     ] {
         assert_eq!(
             style(&format!("color:rebeccapurple;color:{input}")).color,
@@ -512,7 +521,7 @@ fn modern_css_functions_flow_through_supports_custom_properties_cssom_and_live_u
         const target = document.getElementById('target');
         const live = getComputedStyle(target);
         if (live.width !== '30px') throw 'supports/cascade: ' + live.width;
-        if (!live.color.startsWith('rgb(')) throw 'paint color serialization: ' + live.color;
+        if (live.color !== 'oklch(0.6 0.2 30)') throw 'computed color serialization: ' + live.color;
         target.style.setProperty('width','hypot(3px,4px)');
         target.style.setProperty('color','hwb(120 0% 0%)');
         if (live.width !== '5px' || live.color !== 'rgb(0, 255, 0)') throw 'live CSSOM: ' + live.width + '/' + live.color;

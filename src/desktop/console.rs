@@ -179,7 +179,7 @@ extern "C" fn response(dialog: *mut Widget, value: c_int, data: *mut c_void) {
             3 => {
                 let paused = !panel.paused.get();
                 panel.paused.set(paused);
-                gtk_button_set_label(
+                set_action_label(
                     panel.pause,
                     if paused { c"再開" } else { c"一時停止" }.as_ptr(),
                 );

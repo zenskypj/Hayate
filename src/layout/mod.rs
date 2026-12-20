@@ -24,11 +24,13 @@ use crate::{
     resources::Resources,
 };
 
+pub(crate) use geometry::{
+    Affine, CssImagePaint, TextAlignment, box_matrix, fit_rect, transform_matrix,
+};
 pub use geometry::{
     BoxPaint, Fragment, FragmentKind, ImagePaint, LayoutPage, Rect, TextMeasurer, TextMetrics,
     TextPaint,
 };
-pub(crate) use geometry::{CssImagePaint, TextAlignment, box_matrix, fit_rect};
 pub(crate) use svg::Images as SvgImages;
 
 const MAX_LAYOUT_DEPTH: usize = 256;
@@ -1029,10 +1031,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
     fn intrinsic_text(&mut self, text: &str, style: &ComputedStyle) -> Intrinsic {
         let mut result = Intrinsic::default();
         let emergency = inline::overflow_wrap(style) == crate::css::OverflowWrap::Anywhere;
-        let nowrap = matches!(
-            style.white_space,
-            crate::css::WhiteSpace::NoWrap | crate::css::WhiteSpace::Pre
-        );
+        let nowrap = style.white_space.nowrap();
         let text = style.text_transform.transform(text);
         let collapse = |input: &str| {
             input
@@ -1050,15 +1049,29 @@ impl<M: TextMeasurer> Engine<'_, M> {
         };
         for line in text.lines() {
             let collapsed;
-            let line = if style.white_space == WhiteSpace::PreLine {
+            let line = if style.white_space.preserves_breaks_only() {
                 collapsed = collapse(line);
                 &collapsed
             } else {
                 line
             };
-            result.max = result
-                .max
-                .max(self.measure.measure(&style.font, line).advance);
+            let width = if style.white_space.preserves_spaces() && line.contains('\t') {
+                let space = self.measure.measure(&style.font, " ").advance;
+                let ch = self.measure.measure(&style.font, "0").advance;
+                let mut runs = line.split('\t');
+                let first = self
+                    .measure
+                    .measure(&style.font, runs.next().unwrap())
+                    .advance;
+                runs.fold(first, |width, run| {
+                    width
+                        + style.tab_size.advance(width, space, ch)
+                        + self.measure.measure(&style.font, run).advance
+                })
+            } else {
+                self.measure.measure(&style.font, line).advance
+            };
+            result.max = result.max.max(width);
             if nowrap {
                 continue;
             }
@@ -1070,14 +1083,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
             );
             let mut previous = 0;
             for end in ends {
-                result.min = result.min.max(
-                    self.measure
-                        .measure(
-                            &style.font,
-                            line[previous..end].trim_end_matches(inline::css_space),
-                        )
-                        .advance,
-                );
+                let part = &line[previous..end];
+                if style.white_space == WhiteSpace::BreakSpaces {
+                    for unit in part.split_inclusive(' ') {
+                        result.min = result
+                            .min
+                            .max(self.measure.measure(&style.font, unit).advance);
+                    }
+                } else {
+                    result.min = result.min.max(
+                        self.measure
+                            .measure(&style.font, part.trim_end_matches(inline::css_space))
+                            .advance,
+                    );
+                }
                 previous = end;
             }
         }
@@ -1160,6 +1179,17 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .or(specified)
             .unwrap_or_else(|| match style.width {
                 Size::MinContent | Size::MaxContent => self.intrinsic(node, depth + 1).max + frame,
+                Size::FitContentLimit(limit) => {
+                    let content = self.intrinsic(node, depth + 1);
+                    let cap = box_dimension(
+                        Size::Length(limit),
+                        Some(space.width),
+                        frame,
+                        style.box_sizing,
+                    )
+                    .unwrap_or(available);
+                    (content.max + frame).min(cap).max(content.min + frame)
+                }
                 Size::FitContent | Size::Auto | Size::Length(_)
                     if shrink || style.width == Size::FitContent =>
                 {
@@ -1256,7 +1286,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let style = self.style(id);
         let containing = forms::ancestors(self.document, id).find(|&ancestor| {
             let style_at_ancestor = self.style(ancestor);
-            !style_at_ancestor.transform.is_empty()
+            style_at_ancestor.has_transform()
                 || (style.position != Position::Fixed
                     && style_at_ancestor.position != Position::Static)
         });
@@ -1842,24 +1872,41 @@ impl<M: TextMeasurer> Engine<'_, M> {
         paint.dark_scrollbar = style.color_scheme.is_dark();
         paint.isolate = style.isolate;
         paint.radius = style.radius;
-        if !style.background_clip_text {
-            paint.gradient = style.background_image.clone();
-        }
-        if style.visible && !style.background_clip_text && style.background_bitmap.source.is_some()
-        {
-            paint.background_bitmap = Some(Box::new(CssImagePaint {
-                style: style.background_bitmap.clone(),
-                bitmap: None,
-            }));
+        paint.background_clip = style.background_color_clip();
+        if style.visible {
+            paint.gradient = style
+                .background_image
+                .clone()
+                .filter(|_| !style.background_clip_text);
+            paint.background_layers = style
+                .paint_layers()
+                .map(|layer| CssImagePaint {
+                    style: layer.image,
+                    gradient: layer.gradient,
+                    origin: layer.origin,
+                    clip: layer.clip,
+                    fixed: layer
+                        .fixed
+                        .then_some((self.viewport.width, self.viewport.height)),
+                    bitmap: None,
+                })
+                .collect();
         }
         if style.mask_image.source.is_some() {
             paint.mask_image = Some(Box::new(CssImagePaint {
                 style: style.mask_image.clone(),
+                gradient: None,
+                origin: crate::css::BackgroundBox::Border,
+                clip: crate::css::BackgroundBox::Border,
+                fixed: None,
                 bitmap: None,
             }));
         }
         paint.shadows.clone_from(&style.box_shadows);
-        paint.transform = style.transform.clone();
+        paint.transform = style
+            .individual_transforms()
+            .chain(style.transform.iter().copied())
+            .collect();
         paint.transform_origin = style.transform_origin;
         if style.position != Position::Static
             || self.document.node(id).parent.is_some_and(|parent| {
@@ -2295,6 +2342,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn children(&self, id: NodeId) -> Vec<NodeId> {
+        if self.styles.get(&id).is_some_and(|s| s.skips_contents()) {
+            return Vec::new();
+        }
         let node = self.document.node(id);
         if forms::is_html(node, "details") && node.attribute("open").is_none() {
             return node
@@ -2381,12 +2431,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
         for child in self.children(id) {
             self.split_inline_at_blocks(child, depth, &mut children);
         }
-        let positioned_padding =
-            if parent.position != Position::Static || !parent.transform.is_empty() {
-                padding
-            } else {
-                [0.0; 4]
-            };
+        let positioned_padding = if parent.position != Position::Static || parent.has_transform() {
+            padding
+        } else {
+            [0.0; 4]
+        };
         self.flow_children(
             id,
             children,
@@ -2594,7 +2643,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                                 paint: (style.position == Position::Static
                                     && !style.clips_overflow()
                                     && style.opacity == 1.0
-                                    && style.transform.is_empty())
+                                    && !style.has_transform())
                                 .then_some(&mut floated),
                                 x: 0.0,
                                 y: top,
@@ -2653,13 +2702,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let style = self.style(id);
                 let initial = forms::ancestors(self.document, id).all(|ancestor| {
                     let ancestor = self.style(ancestor);
-                    ancestor.transform.is_empty()
+                    !ancestor.has_transform()
                         && (style.position == Position::Fixed
                             || ancestor.position == Position::Static)
                 });
                 let containing_height = if initial {
                     Some(self.viewport.height)
-                } else if parent.position != Position::Static || !parent.transform.is_empty() {
+                } else if parent.position != Position::Static || parent.has_transform() {
                     space.height.or_else(|| {
                         let edges = Self::edges(parent, space.width);
                         let minimum = box_dimension(

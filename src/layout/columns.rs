@@ -227,7 +227,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             && matches!(&fragment.kind, FragmentKind::Box(paint)
                 if !paint.clip && paint.clip_rect.is_none() && paint.transform.is_empty()
                     && paint.filters.is_empty() && paint.shadows.is_empty() && paint.mask_image.is_none()
-                    && paint.opacity == 1.0 && paint.background_bitmap.is_none()
+                    && paint.opacity == 1.0 && paint.background_layers.is_empty()
                     && paint.radius.iter().flatten().all(|radius| radius.pixels == 0.0 && radius.percent == 0.0))
             && style.as_ref().is_some_and(|style| {
                 matches!(style.display, Display::Block | Display::FlowRoot)

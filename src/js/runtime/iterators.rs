@@ -1,5 +1,7 @@
+mod zip;
+
 use super::{
-    Error, ErrorKind, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
+    Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
     properties::Attributes, symbols::WellKnown,
 };
 
@@ -11,7 +13,13 @@ pub(super) enum Method {
     String,
     Next,
     Identity,
+    PrototypeGet(bool),
+    PrototypeSet(bool),
     From,
+    WrapNext,
+    WrapReturn,
+    Zip,
+    ZipKeyed,
     Map,
     Filter,
     Take,
@@ -38,7 +46,8 @@ pub(super) enum Method {
 /// or of the wrapper produced by `Iterator.from`.
 #[derive(Clone, Debug)]
 pub(super) enum HelperKind {
-    Identity,
+    Running,
+    Zip,
     Map(Value),
     Filter(Value),
     Take(f64),
@@ -57,19 +66,21 @@ pub(super) struct HelperState {
     inner: Option<(ObjectId, Value)>,
     sources: Vec<Value>,
     buffer: Vec<Value>,
+    zip: Option<Box<zip::State>>,
     started: bool,
     index: f64,
 }
 
 impl HelperState {
-    fn wrapping(kind: HelperKind, object: ObjectId, next: Value) -> Self {
+    fn new(kind: HelperKind) -> Self {
         Self {
             kind,
-            source: Some((object, next)),
+            source: None,
             inner: None,
+            zip: None,
+            started: false,
             sources: Vec::new(),
             buffer: Vec::new(),
-            started: false,
             index: 0.0,
         }
     }
@@ -93,6 +104,7 @@ pub(super) enum Cursor {
         offset: usize,
     },
     Helper(Box<HelperState>),
+    Wrapper(Iterator),
 }
 
 #[derive(Debug)]
@@ -103,6 +115,9 @@ pub(super) struct Iterator {
 
 impl HelperState {
     fn trace(&self, mark: &mut super::gc::Mark) {
+        if let Some(zip) = &self.zip {
+            zip.trace(mark);
+        }
         match &self.kind {
             HelperKind::Map(callback)
             | HelperKind::Filter(callback)
@@ -134,6 +149,10 @@ impl Cursor {
             }
             Self::String { .. } => {}
             Self::Helper(state) => state.trace(mark),
+            Self::Wrapper(source) => {
+                mark.object(source.object);
+                mark.value(&source.next);
+            }
         }
     }
 }
@@ -169,12 +188,34 @@ impl Realm {
         let constructor = self.function_builtin("Iterator", 0, Native::Iterator(Method::Iterator));
         self.link_constructor(constructor, prototype);
         self.define_global("Iterator", constructor);
-        self.symbol_property(
-            prototype,
-            self.symbol_key(WellKnown::ToStringTag),
-            Value::String("Iterator".into()),
-            Attributes::data(false, false, true),
-        );
+        self.intrinsics.iterator_constructor = Some(constructor);
+        self.objects[prototype.0]
+            .properties
+            .shift_remove(&"constructor".into());
+        for (key, name, tag) in [
+            ("constructor".into(), "constructor", false),
+            (
+                self.symbol_key(WellKnown::ToStringTag),
+                "[Symbol.toStringTag]",
+                true,
+            ),
+        ] {
+            let get = self.function_builtin(
+                &format!("get {name}"),
+                0,
+                Native::Iterator(Method::PrototypeGet(tag)),
+            );
+            let set = self.function_builtin(
+                &format!("set {name}"),
+                1,
+                Native::Iterator(Method::PrototypeSet(tag)),
+            );
+            let mut descriptor = Attributes::accessor(Value::Object(get), Value::Object(set));
+            descriptor.enumerable = false;
+            self.objects[prototype.0]
+                .descriptors
+                .insert(key, descriptor);
+        }
         for (name, length, method) in [
             ("map", 1, Method::Map),
             ("filter", 1, Method::Filter),
@@ -199,18 +240,30 @@ impl Realm {
         self.install_builtin_method(constructor, "from", from);
         let concat = self.function_builtin("concat", 0, Native::Iterator(Method::Concat));
         self.install_builtin_method(constructor, "concat", concat);
+        for (name, method) in [("zip", Method::Zip), ("zipKeyed", Method::ZipKeyed)] {
+            let function = self.function_builtin(name, 1, Native::Iterator(method));
+            self.install_builtin_method(constructor, name, function);
+        }
+        let wrapper = self.builtin(ObjectKind::Ordinary);
+        self.objects[wrapper.0].prototype = Some(prototype);
+        self.intrinsics.iterator_wrapper_prototype = Some(wrapper);
+        for (name, method) in [("next", Method::WrapNext), ("return", Method::WrapReturn)] {
+            let function = self.function_builtin(name, 0, Native::Iterator(method));
+            self.install_builtin_method(wrapper, name, function);
+        }
         let helper = self.builtin(ObjectKind::Ordinary);
         self.objects[helper.0].prototype = Some(prototype);
         self.intrinsics.helper_prototype = Some(helper);
         for (name, length, method) in [
             ("next", 0, Method::Next),
-            ("return", 1, Method::Return),
+            ("return", 0, Method::Return),
             ("throw", 1, Method::Throw),
         ] {
             let function = self.function_builtin(name, length, Native::Iterator(method));
             self.install_builtin_method(helper, name, function);
         }
-        let dispose = self.function_builtin("@@dispose", 0, Native::Iterator(Method::Dispose));
+        let dispose =
+            self.function_builtin("[Symbol.dispose]", 0, Native::Iterator(Method::Dispose));
         self.symbol_property(
             prototype,
             self.symbol_key(WellKnown::Dispose),
@@ -260,6 +313,33 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         match method {
             Method::Identity => return Ok(receiver),
+            Method::PrototypeGet(tag) => {
+                return Ok(if tag {
+                    Value::String("Iterator".into())
+                } else {
+                    Value::Object(self.intrinsics.iterator_constructor.unwrap())
+                });
+            }
+            Method::PrototypeSet(tag) => {
+                let Value::Object(id) = receiver else {
+                    return Err(iterator_error());
+                };
+                if Some(id) == self.intrinsics.iterator_prototype {
+                    return Err(iterator_error());
+                }
+                let key = if tag {
+                    self.symbol_key(WellKnown::ToStringTag)
+                } else {
+                    "constructor".into()
+                };
+                let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
+                if self.own_property_enumerability(id, &key)?.is_some() {
+                    self.assign_property_checked(id, key, value, true)?;
+                } else {
+                    self.create_data_property(id, key, value)?;
+                }
+                return Ok(Value::Undefined);
+            }
             Method::Iterator => {
                 return Err(Error::new(ErrorKind::Type, "Iterator is not a constructor").into());
             }
@@ -294,82 +374,94 @@ impl Realm {
             }
             Method::From => {
                 let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
-                if value.nullish() {
-                    return Err(
-                        Error::new(ErrorKind::Type, "Iterator.from requires an object").into(),
-                    );
+                let source = self.flattenable_iterator(value, true)?;
+                if self.prototype_chain_contains(
+                    source.object,
+                    self.intrinsics.iterator_prototype.unwrap(),
+                )? {
+                    return Ok(Value::Object(source.object));
                 }
-                let iterable = self.read_property(&value, &self.symbol_key(WellKnown::Iterator))?;
-                let source = if self.callable(&iterable) {
-                    let produced = self.call(iterable, value, Vec::new())?;
-                    let Value::Object(object) = produced else {
-                        return Err(iterator_error());
-                    };
-                    let next = self.read_property(&Value::Object(object), &"next".into())?;
-                    if !self.callable(&next) {
-                        return Err(iterator_error());
-                    }
-                    Iterator { object, next }
-                } else {
-                    self.iterator_direct(value)?
+                let id = self.object(ObjectKind::Iterator(Cursor::Wrapper(source)))?;
+                self.objects[id.0].prototype = self.intrinsics.iterator_wrapper_prototype;
+                return Ok(Value::Object(id));
+            }
+            Method::WrapNext | Method::WrapReturn => {
+                let Value::Object(id) = receiver else {
+                    return Err(iterator_error());
                 };
-                return self.helper_cursor(HelperKind::Identity, source);
+                let ObjectKind::Iterator(Cursor::Wrapper(source)) = &self.objects[id.0].kind else {
+                    return Err(iterator_error());
+                };
+                let receiver = Value::Object(source.object);
+                let callee = if matches!(method, Method::WrapNext) {
+                    source.next.clone()
+                } else {
+                    let method = self.read_property(&receiver, &"return".into())?;
+                    if method.nullish() {
+                        return self.iterator_done();
+                    }
+                    method
+                };
+                return self.call(callee, receiver, Vec::new());
+            }
+            Method::Zip | Method::ZipKeyed => {
+                return self.iterator_zip(arguments, matches!(method, Method::ZipKeyed));
             }
             Method::Join => {
-                let separator = arguments.first().cloned().unwrap_or(Value::Undefined);
-                let separator = if separator == Value::Undefined {
-                    ",".to_owned()
-                } else {
-                    self.as_string(separator)?.to_string_lossy()
+                let Value::Object(id) = receiver else {
+                    return Err(iterator_error());
+                };
+                let separator = match arguments.into_iter().next() {
+                    None | Some(Value::Undefined) => JsString::from(","),
+                    Some(value) => self
+                        .as_string(value)
+                        .inspect_err(|_| self.close_masked(id))?,
                 };
                 let mut iterator = self.iterator_direct(receiver)?;
-                let mut result = String::new();
+                let mut units = Vec::new();
                 let mut first = true;
                 while let Some(value) = iterator.next(self)? {
-                    let text = match self.as_string(value) {
-                        Ok(text) => text.to_string_lossy(),
-                        Err(fault) => {
-                            let _ = iterator.close(self);
-                            return Err(fault);
-                        }
-                    };
-                    if first {
-                        first = false;
-                        result.push_str(&text);
-                    } else {
-                        result.push_str(&separator);
-                        result.push_str(&text);
+                    if !first {
+                        units.extend_from_slice(separator.units());
+                    }
+                    first = false;
+                    if !value.nullish() {
+                        let text = self
+                            .as_string(value)
+                            .or_else(|fault| iterator.close_abrupt(self, fault))?;
+                        units.extend_from_slice(text.units());
+                    }
+                    if units.len() > self.limits.value_units() {
+                        return Err(
+                            Error::new(ErrorKind::Limit, "iterator result is too long").into()
+                        );
                     }
                 }
-                return Ok(Value::String(result.as_str().into()));
+                return Ok(Value::String(JsString::from_units(units)));
             }
             Method::Includes => {
+                let Value::Object(id) = receiver else {
+                    return Err(iterator_error());
+                };
                 let search = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let skipped = match arguments.get(1).cloned().unwrap_or(Value::Undefined) {
                     Value::Undefined => 0.0,
-                    Value::Number(skipped) => {
-                        if skipped.is_nan() || skipped.fract() != 0.0 {
-                            return Err(Error::new(
-                                ErrorKind::Type,
-                                "skippedElements must be an integral number",
-                            )
-                            .into());
-                        }
-                        if skipped < 0.0
-                            || (skipped.is_finite() && skipped > 9_007_199_254_740_991.0)
-                        {
+                    Value::Number(n) if n.is_infinite() || n.fract() == 0.0 => {
+                        if n < 0.0 || (n.is_finite() && n > 9_007_199_254_740_991.0) {
+                            self.close_masked(id);
                             return Err(Error::new(
                                 ErrorKind::Range,
                                 "skippedElements is out of range",
                             )
                             .into());
                         }
-                        skipped
+                        n
                     }
                     _ => {
+                        self.close_masked(id);
                         return Err(Error::new(
                             ErrorKind::Type,
-                            "skippedElements must be a number",
+                            "skippedElements must be integral",
                         )
                         .into());
                     }
@@ -377,7 +469,7 @@ impl Realm {
                 let mut iterator = self.iterator_direct(receiver)?;
                 let mut count = 0.0;
                 while count < skipped {
-                    if iterator.next(self)?.is_none() {
+                    if !iterator.skip_value(self)? {
                         return Ok(Value::Boolean(false));
                     }
                     count += 1.0;
@@ -398,13 +490,8 @@ impl Realm {
             }
             Method::Dispose => {
                 let return_method = self.read_property(&receiver, &"return".into())?;
-                if self.callable(&return_method) {
-                    let result = self.call(return_method, receiver, Vec::new())?;
-                    if !matches!(result, Value::Object(_)) {
-                        return Err(
-                            Error::new(ErrorKind::Type, "return must return an object").into()
-                        );
-                    }
+                if !return_method.nullish() {
+                    self.call(return_method, receiver, Vec::new())?;
                 }
                 return Ok(Value::Undefined);
             }
@@ -425,32 +512,24 @@ impl Realm {
                 return Err(Error::new(ErrorKind::Thrown, message.to_string_lossy()).into());
             }
             Method::Concat => {
-                let state = HelperState {
-                    kind: HelperKind::Concat,
-                    source: None,
-                    inner: None,
-                    sources: arguments,
-                    buffer: Vec::new(),
-                    started: false,
-                    index: 0.0,
-                };
-                let value = self.new_cursor(Cursor::Helper(Box::new(state)))?;
-                if let Value::Object(id) = value
-                    && let Some(prototype) = self.intrinsics.helper_prototype
-                {
-                    self.objects[id.0].prototype = Some(prototype);
+                let mut state = HelperState::new(HelperKind::Concat);
+                for value in arguments {
+                    if !matches!(value, Value::Object(_)) {
+                        return Err(iterator_error());
+                    }
+                    let method =
+                        self.read_property(&value, &self.symbol_key(WellKnown::Iterator))?;
+                    if !self.callable(&method) {
+                        return Err(iterator_error());
+                    }
+                    state.sources.push(value);
+                    state.buffer.push(method);
                 }
-                return Ok(value);
+                return self.make_helper(state);
             }
             Method::Map | Method::Filter | Method::FlatMap => {
+                let callback = self.callback_argument(&receiver, &arguments)?;
                 let source = self.iterator_direct(receiver)?;
-                let callback = match self.callback_argument(&arguments) {
-                    Ok(callback) => callback,
-                    Err(fault) => {
-                        let _ = source.close(self);
-                        return Err(fault);
-                    }
-                };
                 let kind = match method {
                     Method::Map => HelperKind::Map(callback),
                     Method::Filter => HelperKind::Filter(callback),
@@ -464,9 +543,13 @@ impl Realm {
                 };
                 let limit = arguments.first().cloned().unwrap_or(Value::Undefined);
                 let limit = match self.as_number(limit) {
+                    Err(fault) => {
+                        self.close_masked(object);
+                        return Err(fault);
+                    }
                     Ok(limit)
                         if !limit.is_nan()
-                            && limit >= 0.0
+                            && limit.trunc() >= 0.0
                             && !(limit.is_finite() && limit > 9_007_199_254_740_991.0) =>
                     {
                         limit.trunc()
@@ -501,7 +584,7 @@ impl Realm {
                     {
                         *size
                     }
-                    Some(Value::Number(_)) => {
+                    Some(Value::Number(n)) if n.is_finite() && n.fract() == 0.0 => {
                         self.close_masked(object);
                         return Err(
                             Error::new(ErrorKind::Range, "size must be in 1..2^32-1").into()
@@ -558,7 +641,7 @@ impl Realm {
                 return self.array_values(values.into_iter());
             }
             Method::ForEach => {
-                let callback = self.callback_argument(&arguments)?;
+                let callback = self.callback_argument(&receiver, &arguments)?;
                 let mut iterator = self.iterator_direct(receiver)?;
                 let mut index = 0.0;
                 while let Some(value) = iterator.next(self)? {
@@ -566,13 +649,14 @@ impl Realm {
                         callback.clone(),
                         Value::Undefined,
                         vec![value, Value::Number(index)],
-                    )?;
+                    )
+                    .or_else(|fault| iterator.close_abrupt(self, fault))?;
                     index += 1.0;
                 }
                 return Ok(Value::Undefined);
             }
             Method::Some | Method::Every | Method::Find => {
-                let callback = self.callback_argument(&arguments)?;
+                let callback = self.callback_argument(&receiver, &arguments)?;
                 let mut iterator = self.iterator_direct(receiver)?;
                 let mut index = 0.0;
                 while let Some(value) = iterator.next(self)? {
@@ -581,7 +665,8 @@ impl Realm {
                             callback.clone(),
                             Value::Undefined,
                             vec![value.clone(), Value::Number(index)],
-                        )?
+                        )
+                        .or_else(|fault| iterator.close_abrupt(self, fault))?
                         .truthy();
                     index += 1.0;
                     let stop = match method {
@@ -606,7 +691,7 @@ impl Realm {
                 });
             }
             Method::Reduce => {
-                let callback = self.callback_argument(&arguments)?;
+                let callback = self.callback_argument(&receiver, &arguments)?;
                 let mut iterator = self.iterator_direct(receiver)?;
                 let provided = arguments.len() >= 2;
                 let mut accumulator = arguments.get(1).cloned().unwrap_or(Value::Undefined);
@@ -614,11 +699,13 @@ impl Realm {
                 let mut index = 0.0;
                 while let Some(value) = iterator.next(self)? {
                     if seeded {
-                        accumulator = self.call(
-                            callback.clone(),
-                            Value::Undefined,
-                            vec![accumulator, value, Value::Number(index)],
-                        )?;
+                        accumulator = self
+                            .call(
+                                callback.clone(),
+                                Value::Undefined,
+                                vec![accumulator, value, Value::Number(index)],
+                            )
+                            .or_else(|fault| iterator.close_abrupt(self, fault))?;
                     } else {
                         accumulator = value;
                         seeded = true;
@@ -642,32 +729,43 @@ impl Realm {
             return Err(iterator_error());
         };
         let next = self.read_property(&Value::Object(object), &"next".into())?;
-        if !self.callable(&next) {
-            return Err(iterator_error());
-        }
         Ok(Iterator { object, next })
     }
 
-    fn callback_argument(&mut self, arguments: &[Value]) -> RuntimeResult<Value> {
+    fn flattenable_iterator(&mut self, value: Value, strings: bool) -> RuntimeResult<Iterator> {
+        if !(matches!(value, Value::Object(_)) || strings && matches!(value, Value::String(_))) {
+            return Err(iterator_error());
+        }
+        let method = self.read_property(&value, &self.symbol_key(WellKnown::Iterator))?;
+        if method.nullish() {
+            self.iterator_direct(value)
+        } else {
+            self.iterate_with_method(value, method)
+        }
+    }
+
+    fn callback_argument(&mut self, receiver: &Value, arguments: &[Value]) -> RuntimeResult<Value> {
+        let Value::Object(object) = receiver else {
+            return Err(iterator_error());
+        };
         let callback = arguments.first().cloned().unwrap_or(Value::Undefined);
         if !self.callable(&callback) {
+            self.close_masked(*object);
             return Err(Error::new(ErrorKind::Type, "iterator helper requires a function").into());
         }
         Ok(callback)
     }
 
     fn helper_cursor(&mut self, kind: HelperKind, source: Iterator) -> RuntimeResult<Value> {
-        let value = self.new_cursor(Cursor::Helper(Box::new(HelperState::wrapping(
-            kind,
-            source.object,
-            source.next,
-        ))))?;
-        if let Value::Object(id) = value
-            && let Some(prototype) = self.intrinsics.helper_prototype
-        {
-            self.objects[id.0].prototype = Some(prototype);
-        }
-        Ok(value)
+        let mut state = HelperState::new(kind);
+        state.source = Some((source.object, source.next));
+        self.make_helper(state)
+    }
+
+    fn make_helper(&mut self, state: HelperState) -> RuntimeResult<Value> {
+        let id = self.object(ObjectKind::Iterator(Cursor::Helper(Box::new(state))))?;
+        self.objects[id.0].prototype = self.intrinsics.helper_prototype;
+        Ok(Value::Object(id))
     }
 
     fn iterator_done(&mut self) -> RuntimeResult<Value> {
@@ -688,50 +786,55 @@ impl Realm {
         let _ = self.call(method, receiver, Vec::new());
     }
 
-    fn close_helper(&mut self, id: ObjectId) -> RuntimeResult<()> {
-        let state = match &mut self.objects[id.0].kind {
-            ObjectKind::Iterator(Cursor::Helper(state)) => std::mem::replace(
-                &mut **state,
-                HelperState {
-                    kind: HelperKind::Done,
-                    source: None,
-                    inner: None,
-                    sources: Vec::new(),
-                    buffer: Vec::new(),
-                    started: false,
-                    index: 0.0,
-                },
-            ),
-            _ => return Ok(()),
+    fn enter_helper(&mut self, id: ObjectId) -> RuntimeResult<HelperState> {
+        let ObjectKind::Iterator(Cursor::Helper(slot)) = &mut self.objects[id.0].kind else {
+            return Err(iterator_error());
         };
-        let inner = state.inner.clone().or(state.source.clone());
-        if let Some((object, next)) = inner {
-            let iterator = Iterator { object, next };
-            iterator.close(self)?;
+        if matches!(slot.kind, HelperKind::Running) {
+            return Err(Error::new(ErrorKind::Type, "iterator helper is already running").into());
         }
-        Ok(())
+        Ok(std::mem::replace(
+            &mut **slot,
+            HelperState::new(HelperKind::Running),
+        ))
+    }
+
+    fn leave_helper(&mut self, id: ObjectId, state: HelperState) {
+        if let ObjectKind::Iterator(Cursor::Helper(slot)) = &mut self.objects[id.0].kind {
+            **slot = state;
+        }
+    }
+
+    fn close_helper(&mut self, id: ObjectId) -> RuntimeResult<()> {
+        let mut state = self.enter_helper(id)?;
+        // Before the first yield, return() completes the generator before
+        // invoking user-supplied return methods on the sources.
+        if !state.started {
+            self.leave_helper(id, HelperState::new(HelperKind::Done));
+        }
+        let mut result = Ok(());
+        if let Some(mut zip) = state.zip.take() {
+            result = zip.close(self, result);
+        }
+        for (object, next) in state.inner.into_iter().chain(state.source) {
+            let iterator = Iterator { object, next };
+            result = match result {
+                Ok(()) => iterator.close(self),
+                Err(fault) => iterator.close_abrupt(self, fault),
+            };
+        }
+        self.leave_helper(id, HelperState::new(HelperKind::Done));
+        result
     }
 
     fn helper_next(&mut self, cursor: ObjectId) -> RuntimeResult<Option<Value>> {
-        let mut state = match &mut self.objects[cursor.0].kind {
-            ObjectKind::Iterator(Cursor::Helper(state)) => std::mem::replace(
-                &mut **state,
-                HelperState {
-                    kind: HelperKind::Done,
-                    source: None,
-                    inner: None,
-                    sources: Vec::new(),
-                    buffer: Vec::new(),
-                    started: false,
-                    index: 0.0,
-                },
-            ),
-            _ => return Err(iterator_error()),
-        };
+        let mut state = self.enter_helper(cursor)?;
+        state.started = true;
         let outcome = self.advance_helper(&mut state);
-        if let ObjectKind::Iterator(Cursor::Helper(slot)) = &mut self.objects[cursor.0].kind {
-            **slot = state;
+        if !matches!(outcome, Ok(Some(_))) || matches!(state.kind, HelperKind::Done) {
+            state = HelperState::new(HelperKind::Done);
         }
+        self.leave_helper(cursor, state);
         outcome
     }
 
@@ -740,21 +843,8 @@ impl Realm {
             let kind = state.kind.clone();
             match kind {
                 HelperKind::Done => return Ok(None),
-                HelperKind::Identity => {
-                    let Some(source) = state.source.clone() else {
-                        state.kind = HelperKind::Done;
-                        return Ok(None);
-                    };
-                    let mut iterator = Iterator {
-                        object: source.0,
-                        next: source.1,
-                    };
-                    let value = iterator.next(self)?;
-                    if value.is_none() {
-                        state.kind = HelperKind::Done;
-                    }
-                    return Ok(value);
-                }
+                HelperKind::Running => return Err(iterator_error()),
+                HelperKind::Zip => return state.zip.as_mut().unwrap().next(self),
                 HelperKind::Map(callback) => {
                     let Some(source) = state.source.clone() else {
                         state.kind = HelperKind::Done;
@@ -811,6 +901,9 @@ impl Realm {
                 HelperKind::Take(limit) => {
                     if state.index >= limit {
                         state.kind = HelperKind::Done;
+                        if let Some((object, next)) = state.source.take() {
+                            Iterator { object, next }.close(self)?;
+                        }
                         return Ok(None);
                     }
                     let Some(source) = state.source.clone() else {
@@ -839,7 +932,7 @@ impl Realm {
                         next: source.1,
                     };
                     while state.index < count {
-                        if iterator.next(self)?.is_none() {
+                        if !iterator.skip_value(self)? {
                             state.kind = HelperKind::Done;
                             return Ok(None);
                         }
@@ -924,7 +1017,8 @@ impl Realm {
                         state.kind = HelperKind::Done;
                         return Ok(None);
                     };
-                    let iterator = self.iterate(item)?;
+                    let iterator =
+                        self.iterate_with_method(item, state.buffer[position].clone())?;
                     state.inner = Some((iterator.object, iterator.next));
                 },
                 HelperKind::FlatMap(callback) => {
@@ -933,10 +1027,14 @@ impl Realm {
                             object: inner.0,
                             next: inner.1,
                         };
-                        if let Some(value) = iterator.next(self)? {
-                            return Ok(Some(value));
+                        match iterator.next(self) {
+                            Ok(Some(value)) => return Ok(Some(value)),
+                            Ok(None) => state.inner = None,
+                            Err(fault) => {
+                                let (object, next) = state.source.take().unwrap();
+                                return Iterator { object, next }.close_abrupt(self, fault);
+                            }
                         }
-                        state.inner = None;
                     }
                     let Some(source) = state.source.clone() else {
                         state.kind = HelperKind::Done;
@@ -960,7 +1058,10 @@ impl Realm {
                             return Err(fault);
                         }
                     };
-                    let inner = self.iterate(produced)?;
+                    let inner = match self.flattenable_iterator(produced, false) {
+                        Ok(inner) => inner,
+                        Err(fault) => return iterator.close_abrupt(self, fault),
+                    };
                     state.inner = Some((inner.object, inner.next));
                 }
             }
@@ -1146,6 +1247,15 @@ impl Iterator {
         Ok(Some(result))
     }
 
+    fn skip_value(&mut self, realm: &mut Realm) -> RuntimeResult<bool> {
+        realm.charge(1)?;
+        let result = realm.call(self.next.clone(), Value::Object(self.object), Vec::new())?;
+        if !matches!(result, Value::Object(_)) {
+            return Err(iterator_error());
+        }
+        Ok(!realm.read_property(&result, &"done".into())?.truthy())
+    }
+
     pub(super) fn next(&mut self, realm: &mut Realm) -> RuntimeResult<Option<Value>> {
         realm.charge(1)?;
         if let Value::Object(next) = self.next
@@ -1164,6 +1274,15 @@ impl Iterator {
             return Ok(None);
         }
         realm.read_property(&result, &"value".into()).map(Some)
+    }
+
+    fn close_abrupt<T>(&self, realm: &mut Realm, fault: Fault) -> RuntimeResult<T> {
+        if let Err(Fault::Error(error)) = self.close(realm)
+            && error.kind == ErrorKind::Limit
+        {
+            return Err(error.into());
+        }
+        Err(fault)
     }
 
     pub(super) fn close(&self, realm: &mut Realm) -> RuntimeResult<()> {

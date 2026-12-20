@@ -80,6 +80,7 @@ pub(in crate::js::runtime) struct State {
     pub finished: ObjectId,
     pub ready: ObjectId,
     style_node: NodeId,
+    previous_style: Option<String>,
 }
 
 const APPLIED: [&str; 8] = [
@@ -213,6 +214,14 @@ impl Realm {
                     finished,
                     ready,
                     style_node,
+                    previous_style: self
+                        .dom
+                        .as_ref()
+                        .unwrap()
+                        .document
+                        .node(node)
+                        .attribute("style")
+                        .map(str::to_owned),
                 };
                 self.apply_animation_style(node, &state, easing);
                 let object = self.object(ObjectKind::Animation(Box::new(state)))?;
@@ -403,8 +412,35 @@ impl Realm {
                 if state.play_state == PlayState::Idle {
                     return Ok(());
                 }
-                for property in APPLIED {
-                    self.remove_style_property(node, property);
+                // Only undo this effect's longhands. Preserve declarations
+                // the author changed while the animation was running.
+                let current = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .attribute("style");
+                if let Some(text) = current {
+                    let mut declarations = crate::css::cssom::parse(text);
+                    if crate::css::cssom::get(&declarations, "animation-name")
+                        .is_some_and(|(name, _)| name == state.name)
+                    {
+                        let original = state.previous_style.as_deref();
+                        let before = crate::css::cssom::parse(original.unwrap_or_default());
+                        for name in APPLIED.map(kebab) {
+                            crate::css::cssom::remove(&mut declarations, &name);
+                            if let Some(d) = before.iter().find(|d| d.name == name) {
+                                declarations.push(d.clone());
+                            }
+                        }
+                        let attr = if declarations == before {
+                            original.map(str::to_owned)
+                        } else {
+                            Some(crate::css::cssom::serialize(&declarations))
+                        };
+                        self.set_dom_attribute(node, "style".into(), attr);
+                    }
                 }
                 let style_node = self.animation_state(id)?.style_node;
                 self.dom.as_mut().unwrap().document.detach(style_node);
@@ -690,10 +726,6 @@ impl Realm {
             self.assign_property(style, property.into(), Value::String(value.as_str().into()))
                 .ok();
         }
-    }
-
-    fn remove_style_property(&mut self, node: NodeId, property: &str) {
-        self.set_style_property(node, property, String::new());
     }
 }
 

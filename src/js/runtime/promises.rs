@@ -1,8 +1,8 @@
 use std::{collections::VecDeque, mem};
 
 use super::{
-    Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
-    error_name,
+    Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, PropertyKey, Realm, RuntimeResult,
+    Value, error_name,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -16,12 +16,13 @@ pub(super) enum Method {
     Finally,
     All,
     AllSettled,
+    AllKeyed,
+    AllSettledKeyed,
     Any,
     Race,
     WithResolvers,
     Try,
     QueueMicrotask,
-    AggregateError,
     Settle(ObjectId, bool),
     Capture(ObjectId),
     FinallyHandler(ObjectId, ObjectId, bool),
@@ -50,7 +51,7 @@ pub(super) enum Internal {
         // Keep this rare triple of Values out of every ObjectKind slot.
         capability: Box<Capability>,
     },
-    Item(Option<(ObjectId, u32)>),
+    Item(Option<(ObjectId, PropertyKey)>),
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +218,8 @@ impl Realm {
             (constructor, "reject", Method::Reject, 1),
             (constructor, "all", Method::All, 1),
             (constructor, "allSettled", Method::AllSettled, 1),
+            (constructor, "allKeyed", Method::AllKeyed, 1),
+            (constructor, "allSettledKeyed", Method::AllSettledKeyed, 1),
             (constructor, "any", Method::Any, 1),
             (constructor, "race", Method::Race, 1),
             (constructor, "withResolvers", Method::WithResolvers, 0),
@@ -226,56 +229,30 @@ impl Realm {
             (prototype, "finally", Method::Finally, 1),
         ] {
             let function = self.promise_builtin(method, name, length);
-            self.objects[owner.0]
-                .properties
-                .insert(name.into(), Value::Object(function));
-            self.objects[owner.0].descriptors.insert(
-                name.into(),
-                super::properties::Attributes::data(true, false, true),
-            );
+            self.install_builtin_method(owner, name, function);
         }
-        self.objects[constructor.0].descriptors.insert(
-            "prototype".into(),
-            super::properties::Attributes::data(false, false, false),
-        );
-        self.objects[prototype.0].descriptors.insert(
-            "constructor".into(),
-            super::properties::Attributes::data(true, false, true),
+        self.symbol_property(
+            prototype,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("Promise".into()),
+            super::properties::Attributes::data(false, false, true),
         );
         let queue_microtask = self.promise_builtin(Method::QueueMicrotask, "queueMicrotask", 1);
         self.define_global("queueMicrotask", queue_microtask);
-
-        let aggregate_error = self.promise_builtin(Method::AggregateError, "AggregateError", 2);
-        let aggregate_prototype = self.builtin(ObjectKind::Ordinary);
-        self.objects[aggregate_prototype.0].prototype = self
-            .intrinsics
-            .error_constructors
-            .get("Error")
-            .and_then(|&id| match self.object_property(id, &"prototype".into()) {
-                Some(Value::Object(prototype)) => Some(prototype),
-                _ => None,
-            });
-        self.objects[aggregate_prototype.0]
-            .properties
-            .insert("name".into(), Value::String("AggregateError".into()));
-        self.link_constructor(aggregate_error, aggregate_prototype);
-        self.define_global("AggregateError", aggregate_error);
-        self.intrinsics
-            .error_constructors
-            .insert("AggregateError", aggregate_error);
     }
 
-    fn promise_builtin(&mut self, method: Method, name: &str, length: u32) -> ObjectId {
-        let id = self.builtin(ObjectKind::Native(Native::Promise(method)));
-        let props = &mut self.objects[id.0].properties;
-        props.insert("name".into(), Value::String(name.into()));
-        props.insert("length".into(), Value::Number(f64::from(length)));
-        id
+    fn promise_builtin(&mut self, method: Method, name: &str, length: u8) -> ObjectId {
+        self.function_builtin(name, length, Native::Promise(method))
     }
 
     fn promise_function(&mut self, method: Method) -> RuntimeResult<Value> {
         self.allocate()?;
-        Ok(Value::Object(self.promise_builtin(method, "", 1)))
+        let length = if matches!(method, Method::Capture(_)) {
+            2
+        } else {
+            1
+        };
+        Ok(Value::Object(self.promise_builtin(method, "", length)))
     }
 
     pub(super) fn callable(&self, value: &Value) -> bool {
@@ -337,9 +314,6 @@ impl Realm {
         }
         let capture = self.object(ObjectKind::PromiseInternal(Internal::Capture(None)))?;
         let executor = self.promise_function(Method::Capture(capture))?;
-        if let Value::Object(id) = executor {
-            self.set_property(id, "length".into(), Value::Number(2.0))?;
-        }
         let promise = self.construct(constructor, vec![executor])?;
         let ObjectKind::PromiseInternal(Internal::Capture(Some((resolve, reject)))) =
             &self.objects[capture.0].kind
@@ -744,15 +718,18 @@ impl Realm {
                 };
                 self.invoke_then(receiver, callbacks)
             }
-            Method::All | Method::AllSettled | Method::Any | Method::Race => {
-                self.combine(method, receiver, first())
-            }
+            Method::All
+            | Method::AllSettled
+            | Method::AllKeyed
+            | Method::AllSettledKeyed
+            | Method::Any
+            | Method::Race => self.combine(method, receiver, first()),
             Method::WithResolvers => {
                 let capability = self.capability(receiver)?;
                 let result = self.object(ObjectKind::Ordinary)?;
-                self.set_property(result, "promise".into(), capability.promise)?;
-                self.set_property(result, "resolve".into(), capability.resolve)?;
-                self.set_property(result, "reject".into(), capability.reject)?;
+                self.create_data_property(result, "promise".into(), capability.promise)?;
+                self.create_data_property(result, "resolve".into(), capability.resolve)?;
+                self.create_data_property(result, "reject".into(), capability.reject)?;
                 Ok(Value::Object(result))
             }
             Method::Try => {
@@ -782,22 +759,6 @@ impl Realm {
                 }
                 self.enqueue(Job::Callback(callback))?;
                 Ok(Value::Undefined)
-            }
-            Method::AggregateError => {
-                let mut items = self.iterate(first())?;
-                let list = self.object(ObjectKind::Array(0))?;
-                let mut index = 0;
-                while let Some(value) = items.next(self)? {
-                    self.set_property(list, index.to_string().as_str().into(), value)?;
-                    index += 1;
-                }
-                let given = second();
-                let message = if given == Value::Undefined {
-                    JsString::from("")
-                } else {
-                    self.as_string(given)?
-                };
-                self.aggregate_error(list, &message.to_string_lossy())
             }
             Method::Settle(id, rejected) => {
                 let ObjectKind::PromiseInternal(Internal::Resolution(promise)) =
@@ -862,6 +823,54 @@ impl Realm {
         }
     }
 
+    fn register_collection_item(
+        &mut self,
+        collection: ObjectId,
+        key: PropertyKey,
+        promise: Value,
+    ) -> RuntimeResult<()> {
+        let slot = self.object(ObjectKind::PromiseInternal(Internal::Item(Some((
+            collection, key,
+        )))))?;
+        let ObjectKind::PromiseInternal(Internal::Collection {
+            mode,
+            remaining,
+            capability,
+            ..
+        }) = &mut self.objects[collection.0].kind
+        else {
+            unreachable!()
+        };
+        *remaining += 1;
+        let on_fulfilled = matches!(mode, Method::Any).then(|| capability.resolve.clone());
+        let on_rejected =
+            matches!(mode, Method::All | Method::AllKeyed).then(|| capability.reject.clone());
+        let fulfilled = match on_fulfilled {
+            Some(callback) => callback,
+            None => self.promise_function(Method::Collect(slot, false))?,
+        };
+        let rejected = match on_rejected {
+            Some(callback) => callback,
+            None => self.promise_function(Method::Collect(slot, true))?,
+        };
+        self.invoke_then(promise, vec![fulfilled, rejected])?;
+        Ok(())
+    }
+
+    fn new_collection(
+        &mut self,
+        mode: Method,
+        output: ObjectId,
+        capability: &Capability,
+    ) -> RuntimeResult<ObjectId> {
+        self.object(ObjectKind::PromiseInternal(Internal::Collection {
+            mode,
+            output,
+            remaining: 1,
+            capability: Box::new(capability.clone()),
+        }))
+    }
+
     fn combine(
         &mut self,
         method: Method,
@@ -875,6 +884,28 @@ impl Realm {
                 return Err(
                     Error::new(ErrorKind::Type, "constructor.resolve must be callable").into(),
                 );
+            }
+            if matches!(method, Method::AllKeyed | Method::AllSettledKeyed) {
+                let Value::Object(object) = input else {
+                    return Err(
+                        Error::new(ErrorKind::Type, "expected an object of promises").into(),
+                    );
+                };
+                let keys = self.own_keys(object, false)?;
+                let output = self.object(ObjectKind::Ordinary)?;
+                self.objects[output.0].prototype = None;
+                let collection = self.new_collection(method, output, &capability)?;
+                for key in keys {
+                    if self.own_property_enumerability(object, &key)? != Some(true) {
+                        continue;
+                    }
+                    let item = self.read_property(&input, &key)?;
+                    // Reserve keys in input order, independent of settlement order.
+                    self.create_data_property(output, key.clone(), Value::Undefined)?;
+                    let promise = self.call(resolve.clone(), constructor.clone(), vec![item])?;
+                    self.register_collection_item(collection, key, promise)?;
+                }
+                return self.collection_item_finished(collection);
             }
             let mut items = self.iterate(input)?;
             let mut done = false;
@@ -892,37 +923,16 @@ impl Realm {
                     return Ok(());
                 }
                 let output = self.object(ObjectKind::Array(0))?;
-                let collection =
-                    self.object(ObjectKind::PromiseInternal(Internal::Collection {
-                        mode: method,
-                        output,
-                        remaining: 1,
-                        capability: Box::new(capability.clone()),
-                    }))?;
-                let mut index = 0;
+                let collection = self.new_collection(method, output, &capability)?;
+                let mut index = 0_usize;
                 while let Some(item) = items.next(self).inspect_err(|_| done = true)? {
                     let promise = self.call(resolve.clone(), constructor.clone(), vec![item])?;
-                    let slot = self.object(ObjectKind::PromiseInternal(Internal::Item(Some((
-                        collection, index,
-                    )))))?;
-                    let ObjectKind::PromiseInternal(Internal::Collection { remaining, .. }) =
-                        &mut self.objects[collection.0].kind
-                    else {
-                        unreachable!()
-                    };
-                    *remaining += 1;
+                    self.register_collection_item(
+                        collection,
+                        index.to_string().as_str().into(),
+                        promise,
+                    )?;
                     index += 1;
-                    let fulfilled = if matches!(method, Method::Any) {
-                        capability.resolve.clone()
-                    } else {
-                        self.promise_function(Method::Collect(slot, false))?
-                    };
-                    let rejected = if matches!(method, Method::All) {
-                        capability.reject.clone()
-                    } else {
-                        self.promise_function(Method::Collect(slot, true))?
-                    };
-                    self.invoke_then(promise, vec![fulfilled, rejected])?;
                 }
                 done = true;
                 self.collection_item_finished(collection)
@@ -957,7 +967,7 @@ impl Realm {
         let ObjectKind::PromiseInternal(Internal::Item(slot)) = &mut self.objects[id.0].kind else {
             unreachable!()
         };
-        let Some((collection, index)) = slot.take() else {
+        let Some((collection, key)) = slot.take() else {
             return Ok(());
         };
         let ObjectKind::PromiseInternal(Internal::Collection { mode, output, .. }) =
@@ -966,18 +976,18 @@ impl Realm {
             unreachable!()
         };
         let (mode, output) = (*mode, *output);
-        if matches!(mode, Method::AllSettled) {
+        if matches!(mode, Method::AllSettled | Method::AllSettledKeyed) {
             let record = self.object(ObjectKind::Ordinary)?;
             let status = if rejected { "rejected" } else { "fulfilled" };
-            self.set_property(record, "status".into(), Value::String(status.into()))?;
-            self.set_property(
+            self.create_data_property(record, "status".into(), Value::String(status.into()))?;
+            self.create_data_property(
                 record,
                 if rejected { "reason" } else { "value" }.into(),
                 value,
             )?;
             value = Value::Object(record);
         }
-        self.set_property(output, index.to_string().as_str().into(), value)?;
+        self.create_data_property(output, key, value)?;
         self.collection_item_finished(collection)
     }
 
@@ -1020,7 +1030,7 @@ impl Realm {
     fn aggregate_error(&mut self, errors: ObjectId, message: &str) -> RuntimeResult<Value> {
         let value = self.error_object("AggregateError", message)?;
         if let Value::Object(id) = value {
-            self.set_property(id, "errors".into(), Value::Object(errors))?;
+            self.error_field(id, "errors", Value::Object(errors));
         }
         Ok(value)
     }

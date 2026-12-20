@@ -414,6 +414,7 @@ impl Realm {
             }
             ObjectKind::Promise(state) => state.trace(mark),
             ObjectKind::PromiseInternal(internal) => internal.trace(mark),
+            ObjectKind::Disposable(stack) => stack.trace(mark),
             ObjectKind::Resumable(state) => state.trace(mark),
             ObjectKind::Stream(stream) => stream.trace(mark),
             ObjectKind::StreamReader(reader) => {
@@ -459,6 +460,9 @@ impl Realm {
             }
             ObjectKind::Dead => debug_assert!(false, "traced a collected object"),
             ObjectKind::Native(native) => native.trace(mark),
+            ObjectKind::InlineStyle(super::styles::Owner::Rule(rule))
+            | ObjectKind::CssRuleList(super::stylesheet::List::Rule(rule)) => mark.object(*rule),
+            ObjectKind::CssRule(rule) => rule.trace(mark),
             // Kinds whose references live only in properties or host tables.
             ObjectKind::Temporal(_)
             | ObjectKind::Global
@@ -502,7 +506,7 @@ impl Realm {
             | ObjectKind::Performance(_)
             | ObjectKind::Date(_)
             | ObjectKind::DomPoint(_, _)
-            | ObjectKind::Error
+            | ObjectKind::Error(_)
             | ObjectKind::FetchHeaders(_)
             | ObjectKind::Array(_)
             | ObjectKind::TextEncoder
@@ -711,6 +715,7 @@ impl Native {
                 | super::dom::animation::Method::PlaybackEvent(id, _),
             ) => mark.object(*id),
             Self::Promise(method) => method.trace(mark),
+            Self::Disposable(_, method) => method.trace(mark),
             Self::Resumable(super::resumable::Method::Resume(id, _)) => mark.object(*id),
             Self::Resumable(_) => {}
             Self::DialogCloseEvent(id) => mark.object(*id),

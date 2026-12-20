@@ -312,7 +312,7 @@ pub(super) enum Pending {
 fn confirm(state: &mut State, plan: Pending, message: String) {
     state.agent.pending_local = Some(plan);
     state.agent.show_review(&message, false, None);
-    unsafe { gtk_button_set_label(state.agent.approve, c"実行".as_ptr()) };
+    unsafe { set_action_label(state.agent.approve, c"実行".as_ptr()) };
 }
 
 fn run(state: &mut State, cmd: Command, chained: bool) -> Result<(), String> {

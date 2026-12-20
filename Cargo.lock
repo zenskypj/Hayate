@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "hayate"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "adblock",
  "aes",
@@ -1297,6 +1297,7 @@ dependencies = [
  "pollster",
  "prost",
  "psl",
+ "read-fonts 0.47.0",
  "pulldown-cmark",
  "regex",
  "resvg",

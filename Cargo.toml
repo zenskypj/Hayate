@@ -1,6 +1,6 @@
 [package]
 name = "hayate"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MPL-2.0"
@@ -32,6 +32,7 @@ temporal_rs = { version = "=0.2.6", default-features = false, features = ["compi
 png = "=0.18.1"
 prost = "=0.14.6"
 psl = "=2.1.270"
+read-fonts = "=0.47.0"
 regex = "=1.13.1"
 fancy-regex = { version = "=0.21.0", default-features = false, features = ["std", "unicode", "perf"] }
 flate2 = { version = "=1.1.11", default-features = false }

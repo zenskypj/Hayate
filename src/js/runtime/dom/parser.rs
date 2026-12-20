@@ -60,7 +60,7 @@ impl Realm {
         self.charge(1 + source.len() / 8)?;
         let parsed = match kind.as_str() {
             "text/html" => crate::html::parse_input(&source, None, true),
-            "text/xml" | "application/xml" | "image/svg+xml" => {
+            "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => {
                 match crate::html::parse_xhtml(&source) {
                     Ok(document) => document,
                     Err(error) => return self.parser_error_document(&error.to_string()),
@@ -72,7 +72,7 @@ impl Realm {
                 );
             }
         };
-        let document = self.import_document(&parsed)?;
+        let document = self.import_document(&parsed, &kind)?;
         Ok(Value::Object(document))
     }
 
@@ -102,12 +102,24 @@ impl Realm {
         self.dom_wrapper(root).map(Value::Object)
     }
 
-    fn import_document(&mut self, source: &Document) -> RuntimeResult<ObjectId> {
+    fn import_document(&mut self, source: &Document, mime: &str) -> RuntimeResult<ObjectId> {
         let root = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
+        let dom = self.dom.as_mut().unwrap();
+        dom.document_mimes.insert(root, mime.to_owned());
+        if !source.is_html() {
+            dom.xml_documents.insert(root);
+        }
         let mut pending = vec![(Document::ROOT, root)];
         while let Some((from, onto)) = pending.pop() {
             for &child in &source.node(from).children {
                 let node = self.create_dom_node(source.node(child).kind.clone(), onto)?;
+                if let Some(uri) = source.node_namespace(child) {
+                    self.dom
+                        .as_mut()
+                        .unwrap()
+                        .document
+                        .set_node_namespace(node, uri);
+                }
                 let insert = self.dom.as_mut().unwrap().document.insert_dom(
                     onto,
                     Some(node),

@@ -226,7 +226,7 @@ impl Realm {
             "DataCloneError" => 25,
             _ => 0,
         };
-        let id = self.object(ObjectKind::Error)?;
+        let id = self.object(ObjectKind::Error(name.clone()))?;
         let prototype = self
             .abort_interfaces()
             .map(|interfaces| interfaces.exception)

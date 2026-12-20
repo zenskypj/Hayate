@@ -439,7 +439,11 @@ impl Realm {
                     self.set_property(
                         estimate,
                         "quota".into(),
-                        Value::Number(crate::browser::storage::QUOTA as f64),
+                        Value::Number(
+                            (crate::browser::storage::QUOTA
+                                + crate::browser::storage::indexed::QUOTA)
+                                as f64,
+                        ),
                     )?;
                     self.set_property(estimate, "usage".into(), Value::Number(usage as f64))?;
                     self.resolve_host(promise, Value::Object(estimate))?;

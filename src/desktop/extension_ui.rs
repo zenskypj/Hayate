@@ -149,7 +149,7 @@ impl Widgets {
                 gtk_widget_destroy(self.panel);
             }
             let panel = gtk_box_new(BOX_VERTICAL, 6);
-            let manage = gtk_button_new_with_label(c"拡張機能を管理".as_ptr());
+            let manage = action_button(c"拡張機能を管理");
             gtk_box_pack_start(panel, manage, 0, 0, 0);
             connect(manage, c"clicked", manage_extensions as *const c_void, data);
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
@@ -187,7 +187,7 @@ impl Widgets {
                 } else {
                     c"有効にする"
                 };
-                let toggle = gtk_button_new_with_label(title.as_ptr());
+                let toggle = action_button(title);
                 gtk_box_pack_start(row, label, 1, 1, 0);
                 gtk_box_pack_start(row, toggle, 0, 0, 0);
                 gtk_box_pack_start(list, row, 0, 0, 0);

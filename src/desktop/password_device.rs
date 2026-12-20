@@ -6,6 +6,9 @@ mod platform;
 #[cfg(windows)]
 #[path = "password_device/windows.rs"]
 mod platform;
+#[cfg(any(windows, test))]
+#[path = "password_device/prompt.rs"]
+mod prompt;
 
 #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 mod platform {

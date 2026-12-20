@@ -33,7 +33,7 @@ impl Widgets {
             let panel = gtk_box_new(BOX_VERTICAL, 6);
             gtk_container_add(popover, panel);
             let entry = gtk_entry_new();
-            gtk_entry_set_placeholder_text(entry, c"タブのタイトルやアドレスを検索".as_ptr());
+            entry_hint(entry, c"タブのタイトルやアドレスを検索");
             gtk_entry_set_max_length(entry, 256);
             gtk_entry_set_width_chars(entry, 18);
             atk_object_set_name(gtk_widget_get_accessible(entry), c"タブを検索".as_ptr());

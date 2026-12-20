@@ -2,14 +2,15 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
 };
 
 use super::{
     Component, Declaration, Rule, Stylesheet, Token,
     layers::{LayerId, Layers, layer_block, layer_statement},
     media::media_matches,
-    parse_declarations, parse_stylesheet,
-    selectors::{Selector, Specificity, Subject, class_bit, parse_selector_list},
+    nesting, parse_declarations, parse_stylesheet,
+    selectors::{Selector, Specificity, Subject, class_bit, nested_selectors, parse_selector_list},
     syntax::{group, rules_from_components},
 };
 use crate::html::{Document, Namespace, NodeId, forms::FormState};
@@ -54,6 +55,7 @@ pub struct Cascade {
     pub(crate) has_generated_rules: bool,
     pub(crate) has_placeholder_rules: bool,
     pub(crate) has_marker_rules: bool,
+    pub(super) registrations: HashMap<String, super::Registration>,
     pub(super) keyframes: HashMap<String, Vec<(f64, Declaration)>>,
     pub(crate) animation_time: Option<f64>,
     pub(crate) transitions: Option<Rc<RefCell<super::TransitionState>>>,
@@ -176,7 +178,10 @@ impl SheetInputs {
         }
         Self {
             viewport,
-            font_context: resources.web_fonts.as_ref().map(|fonts| fonts.id),
+            font_context: document
+                .script_fonts
+                .context()
+                .or_else(|| resources.web_fonts.as_ref().map(|fonts| fonts.id)),
             isolated: resources.isolate_stylesheets,
             inline_container_units,
             sheets,
@@ -541,7 +546,7 @@ impl Subjects {
             && let crate::html::NodeKind::Element { attributes, .. } = &node.kind
         {
             for attribute in attributes {
-                if let Some(matches) = lookup(&self.attributes, &attribute.name) {
+                if let Some(matches) = lookup(&self.attributes, attribute.local_name()) {
                     rules.extend(matches);
                 }
             }
@@ -559,12 +564,18 @@ enum Origin {
     Author,
 }
 
+fn is_group(name: &str) -> bool {
+    ["layer", "media", "supports", "container"]
+        .iter()
+        .any(|group| name.eq_ignore_ascii_case(group))
+}
+
 #[derive(Debug)]
 struct StyleRule {
     queries: Vec<ContainerQuery>,
     origin: Origin,
     layer: LayerId,
-    selectors: Vec<Selector>,
+    selectors: Arc<[Selector]>,
     declarations: Vec<Declaration>,
 }
 
@@ -713,46 +724,15 @@ impl Cascade {
                 }
                 Rule::Qualified { prelude, block } => {
                     if let Some(selectors) = parse_selector_list(prelude) {
-                        for (ordinal, selector) in selectors.iter().enumerate() {
-                            self.subjects.entry(selector.pseudo).or_default().add(
-                                selector,
-                                self.rules.len(),
-                                ordinal,
-                            );
-                            match selector.pseudo {
-                                Some(super::PseudoElement::Placeholder) => {
-                                    self.has_placeholder_rules = true
-                                }
-                                Some(super::PseudoElement::Marker) => self.has_marker_rules = true,
-                                Some(_) => self.has_generated_rules = true,
-                                None => {}
-                            }
-                        }
-                        let declarations = parse_declarations(block);
-                        self.has_container_queries |= declarations
-                            .iter()
-                            .any(|item| uses_container_units(&item.value));
-                        self.rules.push(StyleRule {
-                            queries: self.building_queries.clone(),
-                            origin,
-                            layer: parent,
-                            selectors,
-                            declarations,
-                        });
+                        self.collect_style_block(block, origin, parent, &selectors.into(), 0);
                     }
                 }
                 Rule::At {
                     name,
                     prelude,
-                    block,
+                    block: None,
                 } if name.eq_ignore_ascii_case("layer") => {
-                    if let Some(block) = block {
-                        if let Some(name) = layer_block(prelude)
-                            && let Some(layer) = self.layers[origin as usize].declare(parent, &name)
-                        {
-                            self.collect(&rules_from_components(block.clone()), origin, layer);
-                        }
-                    } else if let Some(names) = layer_statement(prelude) {
+                    if let Some(names) = layer_statement(prelude) {
                         for name in names {
                             self.layers[origin as usize].named(parent, &name);
                         }
@@ -762,32 +742,11 @@ impl Cascade {
                     name,
                     prelude,
                     block: Some(block),
-                } if name.eq_ignore_ascii_case("container") => {
-                    let first = prelude
-                        .iter()
-                        .position(|part| !matches!(part, Component::Token(Token::Whitespace)));
-                    if let Some(first) = first {
-                        let (name, start) = match &prelude[first] {
-                            Component::Token(Token::Ident(name))
-                                if !name.eq_ignore_ascii_case("not") =>
-                            {
-                                (Some(name.clone()), first + 1)
-                            }
-                            _ => (None, first),
-                        };
-                        if !prelude[start..]
-                            .iter()
-                            .any(|part| matches!(part, Component::Block { .. }))
-                        {
-                            continue;
-                        }
-                        self.has_container_queries = true;
-                        self.building_queries.push(ContainerQuery {
-                            name,
-                            prelude: prelude[start..].to_vec(),
-                        });
-                        self.collect(&rules_from_components(block.clone()), origin, parent);
-                        self.building_queries.pop();
+                } if name.eq_ignore_ascii_case("property") => {
+                    if let Some(entry) = super::Registration::from_rule(prelude, block) {
+                        self.registrations.insert(entry.name.clone(), entry);
+                        self.custom_cache.get_mut().clear();
+                        self.style_cache.get_mut().clear();
                     }
                 }
                 Rule::At {
@@ -846,14 +805,8 @@ impl Cascade {
                     name,
                     prelude,
                     block: Some(block),
-                } if (name.eq_ignore_ascii_case("media")
-                    && self
-                        .viewport
-                        .is_some_and(|viewport| media_matches(prelude, viewport)))
-                    || (name.eq_ignore_ascii_case("supports")
-                        && super::supports::matches(prelude)) =>
-                {
-                    self.collect(&rules_from_components(block.clone()), origin, parent);
+                } if is_group(name) => {
+                    self.collect_group(name, prelude, block, origin, parent, None);
                 }
                 Rule::At { name, .. }
                     if ![
@@ -863,6 +816,7 @@ impl Cascade {
                         "layer",
                         "keyframes",
                         "font-face",
+                        "font-palette-values",
                         "import",
                         "charset",
                     ]
@@ -873,6 +827,132 @@ impl Cascade {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn collect_style_block(
+        &mut self,
+        block: &[Component],
+        origin: Origin,
+        parent: LayerId,
+        selectors: &Arc<[Selector]>,
+        depth: u8,
+    ) {
+        for item in nesting::Items(block) {
+            match item {
+                nesting::Item::Declarations(values) => {
+                    let declarations = parse_declarations(values);
+                    if declarations.is_empty() {
+                        continue;
+                    }
+                    for (ordinal, selector) in selectors.iter().enumerate() {
+                        self.subjects.entry(selector.pseudo).or_default().add(
+                            selector,
+                            self.rules.len(),
+                            ordinal,
+                        );
+                        match selector.pseudo {
+                            Some(super::PseudoElement::Placeholder) => {
+                                self.has_placeholder_rules = true
+                            }
+                            Some(super::PseudoElement::Marker) => self.has_marker_rules = true,
+                            Some(_) => self.has_generated_rules = true,
+                            None => {}
+                        }
+                    }
+                    self.has_container_queries |= declarations
+                        .iter()
+                        .any(|item| uses_container_units(&item.value));
+                    self.rules.push(StyleRule {
+                        queries: self.building_queries.clone(),
+                        origin,
+                        layer: parent,
+                        selectors: Arc::clone(selectors),
+                        declarations,
+                    });
+                }
+                nesting::Item::Nested {
+                    name: None,
+                    prelude,
+                    block,
+                } if depth < 32 => {
+                    if let Some(nested) = nested_selectors(prelude, selectors) {
+                        self.collect_style_block(block, origin, parent, &nested.into(), depth + 1);
+                    }
+                }
+                nesting::Item::Nested {
+                    name: Some(name),
+                    prelude,
+                    block,
+                } if depth < 32 && is_group(name) => {
+                    self.collect_group(
+                        name,
+                        prelude,
+                        block,
+                        origin,
+                        parent,
+                        Some((selectors, depth + 1)),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_group(
+        &mut self,
+        name: &str,
+        prelude: &[Component],
+        block: &[Component],
+        origin: Origin,
+        parent: LayerId,
+        style: Option<(&Arc<[Selector]>, u8)>,
+    ) {
+        let collect = |cascade: &mut Self, layer| {
+            if let Some((selectors, depth)) = style {
+                cascade.collect_style_block(block, origin, layer, selectors, depth);
+            } else {
+                cascade.collect(&rules_from_components(block.to_vec()), origin, layer);
+            }
+        };
+        if name.eq_ignore_ascii_case("layer") {
+            if let Some(name) = layer_block(prelude)
+                && let Some(layer) = self.layers[origin as usize].declare(parent, &name)
+            {
+                collect(self, layer);
+            }
+        } else if name.eq_ignore_ascii_case("container") {
+            let first = prelude
+                .iter()
+                .position(|part| !matches!(part, Component::Token(Token::Whitespace)));
+            if let Some(first) = first {
+                let (name, start) = match &prelude[first] {
+                    Component::Token(Token::Ident(name)) if !name.eq_ignore_ascii_case("not") => {
+                        (Some(name.clone()), first + 1)
+                    }
+                    _ => (None, first),
+                };
+                if !prelude[start..]
+                    .iter()
+                    .any(|part| matches!(part, Component::Block { .. }))
+                {
+                    return;
+                }
+                self.has_container_queries = true;
+                self.building_queries.push(ContainerQuery {
+                    name,
+                    prelude: prelude[start..].to_vec(),
+                });
+                collect(self, parent);
+                self.building_queries.pop();
+            }
+        } else if (name.eq_ignore_ascii_case("media")
+            && self
+                .viewport
+                .is_some_and(|viewport| media_matches(prelude, viewport)))
+            || (name.eq_ignore_ascii_case("supports") && super::supports::matches(prelude))
+        {
+            collect(self, parent);
         }
     }
 
@@ -989,6 +1069,38 @@ impl Cascade {
                 _ => None,
             } {
                 hint("color", value);
+            }
+            if tag == "font" {
+                if let Some(size) = element.attribute("size") {
+                    let size = size.trim_start();
+                    let digits = size
+                        .trim_start_matches(['+', '-'])
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()
+                        .unwrap_or("");
+                    if let Ok(index) = digits.parse::<i32>() {
+                        let index = if size.starts_with('+') {
+                            3i32.saturating_add(index)
+                        } else if size.starts_with('-') {
+                            3 - index
+                        } else {
+                            index
+                        };
+                        let keywords = [
+                            "x-small",
+                            "small",
+                            "medium",
+                            "large",
+                            "x-large",
+                            "xx-large",
+                            "xxx-large",
+                        ];
+                        hint("font-size", keywords[(index.clamp(1, 7) - 1) as usize]);
+                    }
+                }
+                if let Some(face) = element.attribute("face") {
+                    hint("font-family", face);
+                }
             }
             if let Some(align) = element.attribute("align") {
                 let align = align.trim().to_ascii_lowercase();
@@ -1151,28 +1263,29 @@ impl Cascade {
             && pseudo.is_none()
             && let Some(inline) = document.node(node).attribute("style")
         {
-            candidates.extend(
-                parse_declarations(&group(inline))
-                    .into_iter()
-                    .map(|declaration| {
-                        (
-                            Priority::new(
-                                &declaration,
-                                Origin::Author,
-                                true,
-                                &[],
-                                Specificity::default(),
-                            ),
-                            Entry {
-                                declaration: std::borrow::Cow::Owned(declaration),
-                                origin: Origin::Author,
-                                normal_layer: &[],
-                                inline: true,
-                                rule: None,
-                            },
-                        )
-                    }),
-            );
+            let declarations = document
+                .inline_styles
+                .get(&node)
+                .map(|parsed| parsed.to_vec())
+                .unwrap_or_else(|| parse_declarations(&group(inline)));
+            candidates.extend(declarations.into_iter().map(|declaration| {
+                (
+                    Priority::new(
+                        &declaration,
+                        Origin::Author,
+                        true,
+                        &[],
+                        Specificity::default(),
+                    ),
+                    Entry {
+                        declaration: std::borrow::Cow::Owned(declaration),
+                        origin: Origin::Author,
+                        normal_layer: &[],
+                        inline: true,
+                        rule: None,
+                    },
+                )
+            }));
         }
         candidates.sort_by_key(|(priority, _)| *priority);
         if let Some(started) = started {

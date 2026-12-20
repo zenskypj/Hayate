@@ -38,13 +38,14 @@ fn iterator_from_concat_and_prototype_identity_match_the_language() {
             r#"
         const fromIterable = Iterator.from([1, 2]).map((value) => value + 1).toArray();
         const fromIterator = Iterator.from([1, 2].values()).toArray();
-        const concatenated = Iterator.concat([1, 2], 'ab', [3]).toArray();
+        const concatenated = Iterator.concat([1, 2], Object('ab'), [3]).toArray();
         const errors = [];
         for (const use of [
             () => [1].values().map(),
             () => [1].values().take(-1),
             () => [].values().reduce((total, value) => total + value),
             () => Iterator.from(null),
+            () => Iterator.concat('ab'),
         ]) {
             try { use(); errors.push('none'); } catch (error) { errors.push(error.name); }
         }
@@ -54,7 +55,7 @@ fn iterator_from_concat_and_prototype_identity_match_the_language() {
             object instanceof Iterator && typeof Iterator === 'function' &&
             Object.prototype.toString.call(object) === '[object Iterator Helper]' &&
             object.next().value === 1 &&
-            errors.join(',') === 'TypeError,RangeError,TypeError,TypeError'
+            errors.join(',') === 'TypeError,RangeError,TypeError,TypeError,TypeError'
         "#,
         ),
         Value::Boolean(true)

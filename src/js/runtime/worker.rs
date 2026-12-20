@@ -46,6 +46,7 @@ pub(super) enum Method {
     BlobSlice,
     BlobText,
     BlobTextStream,
+    BlobStream,
     File,
     Worker,
     IllegalConstructor,
@@ -221,6 +222,7 @@ impl Realm {
             ("slice", Method::BlobSlice),
             ("text", Method::BlobText),
             ("textStream", Method::BlobTextStream),
+            ("stream", Method::BlobStream),
         ] {
             self.install_worker_method(prototype, name, 0, method);
         }
@@ -236,6 +238,9 @@ impl Realm {
         let file_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[file_prototype.0].prototype = Some(prototype);
         self.link_constructor(file, file_prototype);
+        self.intrinsics
+            .clone_prototypes
+            .insert("File", file_prototype);
         self.symbol_property(
             file_prototype,
             self.symbol_key(WellKnown::ToStringTag),
@@ -379,7 +384,7 @@ impl Realm {
         self.new_blob(bytes.into(), mime)
     }
 
-    fn new_blob(&mut self, bytes: Arc<[u8]>, mime: String) -> RuntimeResult<ObjectId> {
+    pub(super) fn new_blob(&mut self, bytes: Arc<[u8]>, mime: String) -> RuntimeResult<ObjectId> {
         let size = bytes.len();
         if self.workers.blob_bytes.saturating_add(size) > MAX_BYTES * 4 {
             return Err(Error::new(ErrorKind::Range, "Blob storage is full").into());
@@ -568,6 +573,13 @@ impl Realm {
                 };
                 self.settle_host_promise(promise, result)?;
                 return Ok(Value::Object(promise));
+            }
+            Method::BlobStream => {
+                let bytes = self.blob_data(receiver)?;
+                self.charge(1 + bytes.len() / 8)?;
+                return self
+                    .buffered_stream(bytes.to_vec(), None)
+                    .map(Value::Object);
             }
             Method::BlobTextStream => {
                 let bytes = self.blob_data(receiver)?;
@@ -1012,6 +1024,8 @@ fn run_worker(
     realm.install_file_reader_sync();
     realm.workers.events = Some(events);
     realm.install_worker_global_scope();
+    realm.install_geometry();
+    realm.install_typed_om();
     realm.install_stream_extras();
     realm.install_worker_canvas();
     realm.install_blob_api();
@@ -1042,6 +1056,7 @@ fn run_worker(
             let _ = realm.set_property(prototype, name.into(), Value::Object(function));
         }
     }
+    realm.install_indexed_db(transport.as_ref().map(FetchContext::indexed_storage));
     if let Some(context) = transport {
         let base = context.document_url().clone();
         realm.install_fetch(context);

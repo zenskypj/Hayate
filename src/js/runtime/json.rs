@@ -18,6 +18,12 @@ pub(super) enum Method {
 impl Realm {
     pub(super) fn install_json(&mut self) {
         let json = self.builtin(ObjectKind::Ordinary);
+        self.symbol_property(
+            json,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("JSON".into()),
+            Attributes::data(false, false, true),
+        );
         for (name, method, length) in [
             ("parse", Method::Parse, 2),
             ("stringify", Method::Stringify, 3),

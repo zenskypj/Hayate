@@ -148,4 +148,4 @@ mod tests {
 pub mod ui;
 pub(crate) use web::installed_names;
 mod web;
-pub(crate) use web::{DOCUMENT_FONT_LIMIT, FONT_LIMIT, FontFace, FontFile, WebFonts};
+pub(crate) use web::{DOCUMENT_FONT_LIMIT, FONT_LIMIT, FontFace, FontFile, ScriptFonts, WebFonts};

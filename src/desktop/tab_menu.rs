@@ -80,11 +80,11 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 (
                     "他のタブを閉じる",
                     close_others as Handler,
-                    state
-                        .tabs
-                        .iter()
-                        .enumerate()
-                        .any(|(other, tab)| other != index && !tab.organization.pinned),
+                    state.tabs.iter().enumerate().any(|(other, tab)| {
+                        other != index
+                            && !tab.organization.pinned
+                            && state.same_workspace(index, other)
+                    }),
                 ),
                 (
                     if state.tab_bar.position() == crate::browser::settings::TabBarPosition::Top {
@@ -93,9 +93,9 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                         "下側のタブを閉じる"
                     },
                     close_right as Handler,
-                    state.tabs[index + 1..]
-                        .iter()
-                        .any(|tab| !tab.organization.pinned),
+                    (index + 1..state.tabs.len()).any(|other| {
+                        !state.tabs[other].organization.pinned && state.same_workspace(index, other)
+                    }),
                 ),
             ] {
                 let item = menu_item(title);
@@ -104,7 +104,7 @@ pub(super) extern "C" fn keyboard(selector: *mut Widget, data: *mut c_void) -> c
                 connect(item, c"clicked", handler as *const c_void, data);
             }
             let group_name = gtk_entry_new();
-            gtk_entry_set_placeholder_text(group_name, c"グループ名".as_ptr());
+            entry_hint(group_name, c"グループ名");
             if let Some(group) = &tab.organization.group {
                 gtk_entry_set_text(group_name, super::ctext(group).as_ptr());
             }
@@ -203,20 +203,27 @@ extern "C" fn close(_: *mut Widget, data: *mut c_void) {
 extern "C" fn close_others(_: *mut Widget, data: *mut c_void) {
     with_tab(data, |state, index| {
         state.select_tab(index);
-        for other in (0..state.tabs.len()).rev().filter(|&other| other != index) {
-            if !state.tabs[other].organization.pinned {
-                state.close_at(other);
-            }
-        }
+        close_siblings(state, index, 0);
     });
 }
 
 extern "C" fn close_right(_: *mut Widget, data: *mut c_void) {
     with_tab(data, |state, index| {
-        for other in ((index + 1)..state.tabs.len()).rev() {
-            if !state.tabs[other].organization.pinned {
-                state.close_at(other);
-            }
-        }
+        close_siblings(state, index, index + 1);
     });
+}
+
+fn close_siblings(state: &mut State, index: usize, start: usize) {
+    // Collect before closing, since removing a preceding tab shifts the source index.
+    let targets = (start..state.tabs.len())
+        .rev()
+        .filter(|&other| {
+            other != index
+                && !state.tabs[other].organization.pinned
+                && state.same_workspace(index, other)
+        })
+        .collect::<Vec<_>>();
+    for other in targets {
+        state.close_at(other);
+    }
 }

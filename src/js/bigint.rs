@@ -12,6 +12,18 @@ pub struct BigInt {
     limbs: Arc<[u32]>,
 }
 
+pub(super) mod persistent {
+    use super::BigInt;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<S: Serializer>(v: &BigInt, s: S) -> Result<S::Ok, S::Error> {
+        (v.negative, &v.limbs).serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BigInt, D::Error> {
+        let (negative, limbs) = <(bool, Vec<u32>)>::deserialize(d)?;
+        Ok(BigInt::from_magnitude(limbs, negative))
+    }
+}
+
 impl Default for BigInt {
     fn default() -> Self {
         Self::zero()

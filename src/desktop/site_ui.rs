@@ -254,6 +254,7 @@ impl Widgets {
                     let name = gtk_label_new(label(kind).as_ptr());
                     gtk_label_set_xalign(name, 0.0);
                     let combo = gtk_combo_box_text_new();
+                    gtk_widget_set_tooltip_text(combo, label(kind).as_ptr());
                     atk_object_set_name(gtk_widget_get_accessible(combo), label(kind).as_ptr());
                     for option in [c"確認する", c"許可", c"ブロック", c"このページだけ許可"]
                     {
@@ -1261,7 +1262,7 @@ impl State {
             }
         };
         unsafe {
-            gtk_button_set_label(self.site_permissions.capture_button, label.as_ptr());
+            set_action_label(self.site_permissions.capture_button, label.as_ptr());
             gtk_widget_set_visible(self.site_permissions.capture_button, 1);
         }
         *self.capture_slot(display) = Some((owner, capture));

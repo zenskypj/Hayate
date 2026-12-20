@@ -255,6 +255,9 @@ fn compile_pattern(pattern: &str, flags: &str) -> Result<Arc<Regex>, Error> {
 }
 
 impl Pattern {
+    pub(super) fn serialized_pattern(&self) -> (&str, &str) {
+        (&self.source, &self.flags)
+    }
     pub(super) fn serialized_size(&self) -> usize {
         self.source.len().saturating_add(self.flags.len())
     }

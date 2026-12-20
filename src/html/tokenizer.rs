@@ -554,7 +554,7 @@ fn numeric_reference(input: &str) -> Option<(usize, char)> {
     Some((count, value))
 }
 
-fn named_reference(input: &str, attribute: bool) -> Option<(usize, &'static str)> {
+pub(super) fn named_reference(input: &str, attribute: bool) -> Option<(usize, &'static str)> {
     let length = input
         .bytes()
         .take(MAX_ENTITY_NAME)

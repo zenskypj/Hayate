@@ -67,7 +67,7 @@ impl State {
                         self.can_request_discard(index),
                     ),
                 ] {
-                    let button = gtk_button_new_with_label(text.as_ptr());
+                    let button = action_button(text);
                     gtk_widget_set_sensitive(button, i32::from(sensitive));
                     let data = Box::into_raw(Box::new(RowAction {
                         tab: tab.id,

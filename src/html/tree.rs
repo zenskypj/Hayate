@@ -159,7 +159,6 @@ pub(crate) struct CssomSheet {
 #[derive(Clone, Debug)]
 pub(crate) struct CssomRule {
     pub text: String,
-    pub selector: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -271,6 +270,7 @@ pub struct Document {
     nodes: Vec<Node>,
     pub(crate) revision: u64,
     pub quirks_mode: bool,
+    pub(crate) target: Option<NodeId>,
     html: bool,
     observers: Option<Box<observers::Observers>>,
     cursors: Vec<std::sync::Weak<std::sync::Mutex<LiveCursor>>>,
@@ -278,6 +278,11 @@ pub struct Document {
     pub(crate) script_images: std::collections::BTreeSet<NodeId>,
     pub(crate) constructed_stylesheets: std::collections::HashMap<NodeId, (Option<String>, bool)>,
     pub(crate) adopted_style_sheets: Vec<NodeId>,
+    pub(crate) registered_properties: std::collections::HashMap<String, crate::css::Registration>,
+    /// CSSOM writes reflect canonical attribute text but computed style uses
+    /// the original parsed values, including unrounded color coordinates.
+    pub(crate) script_fonts: crate::fonts::ScriptFonts,
+    pub(crate) inline_styles: HashMap<NodeId, Arc<[crate::css::Declaration]>>,
     pub(crate) cssom_sheets: std::collections::HashMap<NodeId, CssomSheet>,
     pub(super) option_selectedness: std::collections::HashMap<NodeId, (bool, bool)>,
     pub(crate) canvas_styles: std::collections::HashMap<NodeId, super::canvas::CanvasTextStyle>,
@@ -301,6 +306,7 @@ impl Clone for Document {
             translations: Default::default(),
             revision: self.revision,
             quirks_mode: self.quirks_mode,
+            target: self.target,
             html: self.html,
             observers: None,
             cursors: Vec::new(),
@@ -308,7 +314,10 @@ impl Clone for Document {
             script_images: self.script_images.clone(),
             constructed_stylesheets: self.constructed_stylesheets.clone(),
             adopted_style_sheets: self.adopted_style_sheets.clone(),
+            registered_properties: self.registered_properties.clone(),
             cssom_sheets: self.cssom_sheets.clone(),
+            script_fonts: self.script_fonts.clone(),
+            inline_styles: self.inline_styles.clone(),
             option_selectedness: self.option_selectedness.clone(),
             canvas_styles: self.canvas_styles.clone(),
             media_track: self.media_track.clone(),
@@ -341,6 +350,7 @@ impl Document {
                 children: Vec::new(),
             }],
             quirks_mode: false,
+            target: None,
             html: true,
             revision: 0,
             observers: None,
@@ -349,7 +359,10 @@ impl Document {
             script_images: Default::default(),
             constructed_stylesheets: Default::default(),
             adopted_style_sheets: Vec::new(),
+            registered_properties: Default::default(),
             cssom_sheets: Default::default(),
+            script_fonts: Default::default(),
+            inline_styles: Default::default(),
             option_selectedness: Default::default(),
             canvas_styles: Default::default(),
             media_track: None,
@@ -527,6 +540,11 @@ impl Document {
             .map(|positions| positions[usize::from(of_type) * 2 + usize::from(reverse)])
     }
 
+    pub(crate) fn set_xml_mode(&mut self) {
+        self.html = false;
+        self.quirks_mode = false;
+    }
+
     pub(super) fn new_xml() -> Self {
         Self {
             html: false,
@@ -644,6 +662,32 @@ impl Document {
             })
             .collect();
         text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Resolve the indicated part on navigation. The target is a node, not
+    /// an ID selector that would also match duplicates or detached clones.
+    pub(crate) fn set_fragment_target(&mut self, fragment: Option<&str>) {
+        let find = |name: &str| {
+            self.element_by_id(name).or_else(|| {
+                self.walk(Self::ROOT).find_map(|(id, node)| {
+                    (node.namespace() == Some(Namespace::Html)
+                        && node.name() == Some("a")
+                        && node.attribute("name") == Some(name))
+                    .then_some(id)
+                })
+            })
+        };
+        let target = fragment.filter(|f| !f.is_empty()).and_then(|f| {
+            find(f).or_else(|| {
+                f.contains('%')
+                    .then(|| super::decode_fragment(f))
+                    .and_then(|name| find(&name))
+            })
+        });
+        if self.target != target {
+            self.target = target;
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     pub fn element_by_id(&self, value: &str) -> Option<NodeId> {
@@ -895,7 +939,11 @@ impl Document {
         };
         // Identical writes still notify observers and custom elements. Avoid
         // invalidating style and geometry unless the attribute has side effects.
+        let replaced_style = changed.name == "style"
+            && changed.namespace.is_none()
+            && self.inline_styles.remove(&node).is_some();
         if removed
+            || replaced_style
             || old_value.as_ref() != Some(&changed.value)
             || matches!(changed.name.as_str(), "width" | "height" | "selected")
         {

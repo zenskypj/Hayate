@@ -352,8 +352,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
         } else {
             0.0
         };
-        let (cross_start, extra_cross_gap) =
-            distribute_alignment(align_content, free_cross, lines.len());
+        let (cross_start, extra_cross_gap) = distribute_alignment(
+            align_content,
+            if style.safe_alignment(0) {
+                free_cross.max(0.0)
+            } else {
+                free_cross
+            },
+            lines.len(),
+        );
         let mut cross_cursor = cross_start;
         let wrap_reverse = (style.flex_wrap == FlexWrap::WrapReverse) ^ axis.reverse_cross;
         let mut fragments = Vec::new();
@@ -385,7 +392,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             };
             let (mut main_cursor, extra_gap) = distribute_alignment(
                 style.justify_content,
-                if auto > 0 {
+                if style.safe_alignment(1) && free_main < 0. {
+                    0.
+                } else if auto > 0 {
                     free_main.min(0.0)
                 } else {
                     free_main
@@ -452,7 +461,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         };
                     }
                 } else {
-                    if align == Alignment::Baseline {
+                    let safe = if item.style.align_self == Alignment::Auto {
+                        style.safe_alignment(2)
+                    } else {
+                        item.style.safe_alignment(4)
+                    };
+                    if align == Alignment::Baseline || (safe && cross_free < 0.) {
                         cross_free = 0.0;
                     }
                     cross_offset += match align {

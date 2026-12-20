@@ -246,7 +246,7 @@ impl Realm {
             .unwrap_or_else(default_locale))
     }
 
-    fn collator_parse_locale(&mut self, value: Value) -> RuntimeResult<Locale> {
+    pub(super) fn collator_parse_locale(&mut self, value: Value) -> RuntimeResult<Locale> {
         if let Value::Object(id) = &value
             && let ObjectKind::IntlLocale(locale) = &self.objects[id.0].kind
         {
@@ -269,7 +269,7 @@ impl Realm {
         }
     }
 
-    fn collator_option(
+    pub(super) fn collator_option(
         &mut self,
         options: &Option<Value>,
         key: &str,
@@ -281,9 +281,7 @@ impl Realm {
         }
         let value = self.as_string(value)?.to_string_lossy();
         if !allowed.is_empty() && !allowed.contains(&value.as_str()) {
-            return Err(
-                Error::new(ErrorKind::Range, format!("invalid collator option {key}")).into(),
-            );
+            return Err(Error::new(ErrorKind::Range, format!("invalid Intl option {key}")).into());
         }
         Ok(Some(value))
     }
