@@ -69,6 +69,14 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             <!doctype html><title>Next</title>
                             <style>body{margin:0}input{display:block;width:200px;height:60px}</style>
                             <form action="/result"><input name="q" value="Start"></form>"""
+                        else if (request.startsWith("GET /wide ")) """
+                            <!doctype html><style>body{margin:0}main{width:960px;height:720px}</style><main></main>"""
+                        else if (request.startsWith("GET /phone ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+                            <style>body{margin:0}div{height:80px;width:100%;background:red}
+                            @media (max-width:400px) and (pointer:coarse) and (hover:none){div{background:#00aa44}}
+                            @media (pointer:fine){div{background:red}}</style><div></div>
+                            <script>document.title = [innerWidth, devicePixelRatio, navigator.maxTouchPoints].join('-')</script>"""
                         else if (request.startsWith("GET /result?q=Android ")) "<title>Submitted</title>OK"
                         else """<!doctype html><title>Before</title>
                             <style>body{margin:0}a{display:block;background:#00aa44;height:80px}</style>
@@ -86,7 +94,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                 val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
                 val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
                     .put("submit", op == "edit")
-                    .put("w", 360).put("h", 640).put("x", 12).put("y", 40)
+                    .put("density", 3).put("w", 360).put("h", 640).put("x", 12).put("y", 40)
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
             }
@@ -105,6 +113,14 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(field.optString("field") == "Start") { field }
             val submitted = send("edit", "Android").first
             check(submitted.optString("title") == "Submitted") { submitted }
+            val wide = checkNotNull(send("load", url + "wide").second)
+            check(wide.layoutWidth == 980f && wide.contentWidth == 980f)
+            val (phone, mobile) = send("load", url + "phone")
+            check(phone.optString("title") == "360-3-5") { phone }
+            checkNotNull(mobile)
+            check(mobile.layoutWidth == 360f)
+            mobile.picture.draw(Canvas(bitmap))
+            check(bitmap.getPixel(330, 40) == 0xff00aa44.toInt()) { "touch media queries" }
             check(send("extensions").first.has("extensions"))
             check(send("load", "file:///invalid").first.has("error"))
             check(!send("clear").first.has("error"))

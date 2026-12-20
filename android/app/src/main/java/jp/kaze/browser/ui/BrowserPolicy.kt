@@ -80,3 +80,11 @@ internal fun cleanTemporaryFiles(files: File, cache: File) {
     clear(File(files, "uploads"), "upload-", "tmp")
     clear(File(files, "web-fonts"), "hayate-webfont-", "ttf", "otf")
 }
+
+// Always use the layout width returned by the engine. The initial request
+// can be narrower than a fixed-width page's final CSS viewport.
+internal fun pageScale(viewWidth: Int, layoutWidth: Float, density: Float): Float =
+    if (viewWidth > 0 && layoutWidth.isFinite() && layoutWidth > 0f) viewWidth / layoutWidth else density
+
+internal fun horizontalRange(viewWidth: Int, contentWidth: Float, scale: Float): Int =
+    kotlin.math.round(contentWidth * scale - viewWidth).toInt().coerceAtLeast(0)

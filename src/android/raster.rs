@@ -306,13 +306,18 @@ impl DisplayList {
             self.float(v)
         }
     }
-    fn image(&mut self, r: Rect, image: &RasterImage) {
+    fn image(&mut self, r: Rect, image: &RasterImage, clip: Rect, repeat: u32) {
+        if r.width <= 0. || r.height <= 0. || clip.width <= 0. || clip.height <= 0. {
+            return;
+        }
         let pixels = image.frame_pixels(Some(std::time::Instant::now()));
         if self.0.len() + pixels.len() > 32 * 1024 * 1024 {
             return;
         }
         self.int(4);
         self.rect(r);
+        self.rect(clip);
+        self.int(repeat);
         self.int(image.pixel_width);
         self.int(image.pixel_height);
         for p in pixels.chunks_exact(4) {
@@ -330,6 +335,12 @@ impl DisplayList {
             let r = f.rect;
             match &f.kind {
                 FragmentKind::Box(b) => {
+                    if b.opacity <= 0.
+                        || b.clip_rect
+                            .is_some_and(|clip| clip.width <= 0. || clip.height <= 0.)
+                    {
+                        continue;
+                    }
                     self.int(1);
                     let m = crate::layout::box_matrix(r, b);
                     for v in [m.a, m.b, m.c, m.d, m.e, m.f, r.x, r.y, b.opacity] {
@@ -337,6 +348,10 @@ impl DisplayList {
                     }
                     let local = Rect { x: 0., y: 0., ..r };
                     self.rect(local);
+                    self.int(b.clip_rect.is_some() as u32);
+                    if let Some(clip) = b.clip_rect {
+                        self.rect(clip);
+                    }
                     self.float(b.radius[0][0].resolve(r.width));
                     self.color(b.background);
                     self.int(b.clip as u32);
@@ -344,7 +359,13 @@ impl DisplayList {
                         self.float(b.border_width[i]);
                         self.color(b.border_color[i])
                     }
-                    if let Some(g) = &b.gradient {
+                    if let Some(g) = b
+                        .background_layers
+                        .iter()
+                        .find_map(|layer| layer.gradient.as_ref())
+                        .or(b.gradient.as_ref())
+                        .filter(|g| !g.stops.is_empty())
+                    {
                         self.int(g.stops.len() as u32);
                         self.float(g.angle);
                         for &(pos, c) in &g.stops {
@@ -355,10 +376,19 @@ impl DisplayList {
                         self.int(0)
                     }
                     for layer in b.background_layers.iter().rev() {
+                        if layer.clip == crate::css::BackgroundBox::Text {
+                            continue;
+                        }
                         if let Some(image) = &layer.bitmap {
+                            let [x, y] = layer
+                                .style
+                                .repeat
+                                .map(|axis| u32::from(axis != crate::css::Repeat::NoRepeat));
                             self.image(
                                 layer.destination(local, (image.width as _, image.height as _)),
                                 image,
+                                local,
+                                x | (y << 1),
                             )
                         }
                     }
@@ -375,22 +405,44 @@ impl DisplayList {
                     self.int(path.len() as _);
                     self.0.extend(path.as_bytes());
                     self.float(t.font.letter_spacing);
+                    self.float(t.font.word_spacing);
+                    self.int(t.searchable as _);
+                    self.int(t.search_space_before as _);
                     self.int(t.underline as _);
-                    self.color(t.color);
+                    self.color(
+                        t.gradient
+                            .as_ref()
+                            .and_then(|g| g.stops.first())
+                            .map_or(t.color, |entry| entry.1),
+                    );
                     self.color(t.background);
                     self.int(t.text.len() as _);
                     self.0.extend(t.text.as_bytes());
                 }
-                FragmentKind::Image(i) if i.visible && i.media.is_some() => {
-                    self.image(r, &i.image);
-                    self.int(5);
-                    self.rect(r);
+                FragmentKind::Image(i) if i.visible => {
+                    let mut dst = crate::layout::fit_rect(
+                        r,
+                        (i.image.width as _, i.image.height as _),
+                        i.fit,
+                    );
+                    dst.x += i.position[0].resolve(r.width - dst.width);
+                    dst.y += i.position[1].resolve(r.height - dst.height);
+                    self.image(dst, &i.image, r, 0);
+                    if i.media.is_some() {
+                        self.int(5);
+                        self.rect(r);
+                    }
                 }
-                FragmentKind::Image(i) if i.visible => self.image(
-                    crate::layout::fit_rect(r, (i.image.width as _, i.image.height as _), i.fit),
-                    &i.image,
+                FragmentKind::TiledBackground(i) => self.image(
+                    Rect {
+                        width: i.width as _,
+                        height: i.height as _,
+                        ..r
+                    },
+                    i,
+                    r,
+                    3,
                 ),
-                FragmentKind::TiledBackground(i) => self.image(r, i),
                 _ => {}
             }
         }

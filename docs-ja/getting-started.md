@@ -12,11 +12,11 @@
 
 ## Android デバッグ版を試す
 
-[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.2-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.2.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.3-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.3.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
 
 **標準ブラウザにする**　右下の ⋮ → 設定 → 標準ブラウザに設定 → Hayate を選びます。Android 8・9 では端末の「ブラウザアプリ」から選びます。
 
-下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.2/android)
+下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.3/android)
 
 ## Windows・Linux 版を検証して起動する
 

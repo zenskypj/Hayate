@@ -46,6 +46,7 @@ enum Discrete {
     PrefersContrast,
     Hover,
     Pointer,
+    CoarsePointer,
     Scripting,
 }
 
@@ -73,7 +74,7 @@ impl Discrete {
             (Self::Hover, "none") => false,
             (Self::Hover, "hover") => true,
             (Self::Pointer, "none") => false,
-            (Self::Pointer, "fine" | "coarse") => true,
+
             (Self::Scripting, "none") => false,
             (Self::Scripting, "enabled") => true,
             _ => return None,
@@ -86,7 +87,9 @@ impl Discrete {
             Self::PrefersColorScheme => dark,
             Self::PrefersReducedMotion => prefers_reduced_motion(),
             Self::PrefersContrast => false,
-            Self::Hover | Self::Pointer | Self::Scripting => true,
+            Self::Hover => !touch_input(),
+            Self::CoarsePointer => touch_input(),
+            Self::Pointer | Self::Scripting => true,
         }
     }
 }
@@ -281,6 +284,17 @@ impl Quantity {
     }
 }
 
+fn touch_input() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::touch_input()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
 fn whitespace(part: &Component) -> bool {
     matches!(part, Component::Token(Token::Whitespace))
 }
@@ -410,6 +424,12 @@ fn parse_feature(parts: &[&Component]) -> Option<Query> {
     match parts {
         [name] => {
             let name = ident(name)?;
+            if let Some(feature @ (Discrete::Hover | Discrete::Pointer)) = Discrete::parse(&name) {
+                return Some(Query {
+                    condition: Condition::Discrete(feature, true),
+                    text: name,
+                });
+            }
             if name == "orientation" {
                 return Some(Query {
                     condition: Condition::Constant(Some(true)),
@@ -439,7 +459,11 @@ fn parse_feature(parts: &[&Component]) -> Option<Query> {
             if let Some(discrete) = Discrete::parse(&name) {
                 let [value] = value else { return None };
                 let word = ident(value)?;
-                let requested = discrete.parse_value(&word)?;
+                let (discrete, requested) = match (discrete, word.as_str()) {
+                    (Discrete::Pointer, "coarse") => (Discrete::CoarsePointer, true),
+                    (Discrete::Pointer, "fine") => (Discrete::CoarsePointer, false),
+                    _ => (discrete, discrete.parse_value(&word)?),
+                };
                 return Some(Query {
                     condition: Condition::Discrete(discrete, requested),
                     text: format!("{name}: {word}"),
@@ -585,6 +609,8 @@ mod tests {
         let dark = MediaQueries::parse("(prefers-color-scheme: dark)");
         let light = MediaQueries::parse("(prefers-color-scheme: light)");
         let hover = MediaQueries::parse("(hover: hover)");
+        assert!(MediaQueries::parse("(pointer: fine) and (hover)").matches(Viewport::default()));
+        assert!(!MediaQueries::parse("(any-pointer: coarse)").matches(Viewport::default()));
         let viewport = Viewport::default();
         assert!(dark.matches_with_color_scheme(viewport, true));
         assert!(!light.matches_with_color_scheme(viewport, true));

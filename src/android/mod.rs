@@ -42,6 +42,13 @@ use std::{
 };
 use url::Url;
 
+pub(crate) fn touch_input() -> bool {
+    TOUCH.get()
+}
+pub(crate) fn density() -> f64 {
+    DENSITY.get()
+}
+
 pub(crate) static PROTECT: AtomicBool = AtomicBool::new(true);
 pub(crate) static BLOCKED: AtomicUsize = AtomicUsize::new(0);
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -52,6 +59,7 @@ struct Tab {
     field: Option<NodeId>,
     download: Option<browser::download::Download>,
     scroll: f64,
+    layout_width: Option<f64>,
 }
 struct Session {
     network: Network,
@@ -61,6 +69,8 @@ struct Session {
 }
 thread_local! {
     // A single JVM worker owns every DOM. No native pointers cross JNI.
+    static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static DENSITY: std::cell::Cell<f64> = const { std::cell::Cell::new(1.) };
     static SESSION: RefCell<Option<Session>>=const { RefCell::new(None) };
 }
 static ACTIVE: Mutex<Option<(i64, Arc<AtomicBool>)>> = Mutex::new(None);
@@ -127,6 +137,10 @@ pub extern "system" fn Java_jp_kaze_browser_ui_NativeEngine_dispatch(
 
 fn packet(mut meta: Value, layout: Option<&LayoutPage>) -> Vec<u8> {
     meta["blocked"] = json!(BLOCKED.load(Ordering::Relaxed));
+    if let Some(layout) = layout {
+        meta["width"] = json!(layout.container.width);
+        meta["contentWidth"] = json!(layout.content_width());
+    }
     let header = meta.to_string();
     let mut out = DisplayList::default();
     out.int(header.len() as u32);
@@ -193,9 +207,12 @@ impl Session {
             }
             _ => {}
         }
-        let viewport = Viewport {
-            width: req["w"].as_f64().unwrap_or(360.),
-            height: req["h"].as_f64().unwrap_or(640.),
+        let desktop = req["desktop"] == true;
+        TOUCH.set(!desktop);
+        DENSITY.set(req["density"].as_f64().unwrap_or(1.).clamp(0.5, 8.));
+        let device = Viewport {
+            width: req["w"].as_f64().unwrap_or(360.).clamp(1., 16384.),
+            height: req["h"].as_f64().unwrap_or(640.).clamp(1., 16384.),
         };
         let tab = self.tabs.entry(id).or_insert_with(|| Tab {
             network: self.network.new_tab(),
@@ -204,7 +221,13 @@ impl Session {
             field: None,
             download: None,
             scroll: 0.,
+            layout_width: None,
         });
+        if matches!(op, "load" | "resize") {
+            tab.layout_width = None;
+        }
+        let mut viewport =
+            crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
         let network = tab
             .network
             .with_viewport(viewport)
@@ -253,16 +276,23 @@ impl Session {
                 });
             return Ok(packet(json!({"link": url}), None));
         }
+        if !desktop && matches!(op, "load" | "resize") {
+            tab.layout_width = crate::layout::mobile::width_hint(page.document(), device.width);
+            viewport =
+                crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
+        }
         page.set_viewport(viewport);
         let previous = page.url().clone();
         if op == "scroll" {
+            let old_scroll = tab.scroll;
             tab.scroll = req["scroll"].as_f64().unwrap_or_default();
             page.scripts().set_viewport_scroll(tab.scroll);
             page.prioritize_images(&network, tab.layout.as_ref(), viewport, tab.scroll);
             if let Some(layout) = &mut tab.layout {
                 page.scripts()
                     .sample_viewport_intersections(layout, viewport);
-                let repaint = layout.update_sticky(viewport, tab.scroll);
+                let repaint = layout.move_fixed(tab.scroll - old_scroll)
+                    | layout.update_sticky(viewport, tab.scroll);
                 return Ok(packet(
                     json!({"pending":pending(page), "title":page.title(), "url":page.url(), "height":layout.container.height}),
                     repaint.then_some(layout),
@@ -455,6 +485,7 @@ impl Session {
             meta = json!({});
             tab.field = None;
         }
+        let navigated = submission.is_some() || link.is_some();
         if let Some(form) = submission {
             *page = network.submit(form, cancel)?;
             tab.field = None;
@@ -473,6 +504,16 @@ impl Session {
                 };
             tab.field = None;
         }
+        if navigated {
+            tab.layout_width = if desktop {
+                None
+            } else {
+                crate::layout::mobile::width_hint(page.document(), device.width)
+            };
+            viewport =
+                crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
+            page.set_viewport(viewport);
+        }
         page.sync_script_url();
         if *page.url() != previous {
             tab.scroll = 0.;
@@ -481,7 +522,18 @@ impl Session {
             tab.scroll = scroll;
             meta["scroll"] = json!(scroll);
         }
-        let (mut layout, retry) = page.render_layout(viewport, &mut RasterMeasurer::new()?, 1.);
+        let mut measurer = RasterMeasurer::new()?;
+        let (mut layout, mut retry) = page.render_layout(viewport, &mut measurer, 1.);
+        if !desktop
+            && tab.layout_width.is_none()
+            && let Some(w) = layout.legacy_width()
+        {
+            tab.layout_width = Some(w);
+            viewport = crate::layout::mobile::viewport(device, w);
+            page.set_viewport(viewport);
+            (layout, retry) = page.render_layout(viewport, &mut measurer, 1.);
+        }
+        layout.move_fixed(tab.scroll);
         layout.update_sticky(viewport, tab.scroll);
         page.prioritize_images(&network, Some(&layout), viewport, tab.scroll);
         meta["title"] = json!(page.title());

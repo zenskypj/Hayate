@@ -27,6 +27,8 @@ internal class Tab(val id: Long) {
     var matchIndex by mutableIntStateOf(0)
     var matches by mutableStateOf<List<Int>>(emptyList())
     var scroll = 0
+    var horizontalScroll = 0
+    var rendering = false
     var pendingScroll: Float? = null
     var zoom by mutableFloatStateOf(1f)
     var desktop by mutableStateOf(false)
@@ -273,6 +275,7 @@ internal class BrowserState(private val context: Context) {
         tab.media?.delete()
         tab.media = null
         tab.revision++
+        tab.rendering = false
         tab.pending = false
         if (tab.loading) {
             NativeEngine.cancel(tab.id)
@@ -290,6 +293,7 @@ internal class BrowserState(private val context: Context) {
         }
         tab.url = input.trim()
         tab.title = ""
+        tab.horizontalScroll = 0
         tab.scroll = restoreScroll
         tab.pendingScroll = null
         tab.zoom = 1f
@@ -403,28 +407,33 @@ internal class BrowserState(private val context: Context) {
         send(current, request("edit", value).put("submit", submit))
     }
 
-    fun scroll(tab: Tab, top: Float) {
+    fun scroll(tab: Tab, top: Float): Boolean {
+        if (tab.rendering) return false
         if (!disposed && tab == current && !tab.loading && tab.frame != null && tab.field == null && tab.media == null)
             send(tab, request("scroll").put("scroll", top))
+        return true
     }
 
     fun tick(tab: Tab) {
-        if (!disposed && tab == current && tab.pending && !tab.loading && tab.field == null && tab.media == null)
+        if (!disposed && tab == current && tab.pending && !tab.rendering && !tab.loading && tab.field == null && tab.media == null)
             send(tab, request("tick"))
     }
 
     private fun send(tab: Tab, body: JSONObject, upload: File? = null) {
         val ticket = ++tab.revision
+        tab.rendering = true
         val op = body.getString("op")
         tab.loading = op !in setOf("tick", "resize", "scroll")
         tab.pending = false
         val width = tab.width
         val height = tab.height
+        body.put("density", context.resources.displayMetrics.density.toDouble())
         body.put("w", width).put("h", height).put("desktop", tab.desktop)
         NativeEngine.request(tab.id, body) { meta, frame ->
             upload?.delete()
             if (disposed || tab.revision != ticket) return@request
             tab.loading = false
+            tab.rendering = false
             blocked = meta.optInt("blocked")
             if (meta.has("error")) {
                 tab.error = meta.getString("error")
@@ -448,6 +457,7 @@ internal class BrowserState(private val context: Context) {
                 if (changed && op != "load") {
                     tab.back.add(tab.url to (tab.scroll / tab.zoom).toInt())
                     tab.forward.clear()
+                    tab.horizontalScroll = 0
                     tab.scroll = 0
                     tab.zoom = 1f
                     tab.finding = false

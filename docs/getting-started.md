@@ -12,11 +12,11 @@
 
 ## Try the Android debug build
 
-Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.2-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.2.txt), then open it to install. Avoid sensitive data in this debug build.
+Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.3-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.3.txt), then open it to install. Avoid sensitive data in this debug build.
 
 **Set as default**　Open ⋮ → 設定 (Settings) → 標準ブラウザに設定 (Set as default browser) and select Hayate. On Android 8–9, choose Hayate under Browser app in system settings.
 
-Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.2/android)
+Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.3/android)
 
 ## Verify and start on Windows or Linux
 

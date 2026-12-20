@@ -19,10 +19,10 @@ import kotlin.math.roundToInt
 internal class NativePage(context: Context, private val state: BrowserState, private val tab: Tab) : View(context) {
     private val scroller = OverScroller(context)
     private var frame: Frame? = null
-    private var base = resources.displayMetrics.density
+    private val base get() = pageScale(width, frame?.layoutWidth ?: 0f, density)
     private val scale get() = base * tab.zoom
     private val maxY get() = (((frame?.height ?: 0f) * scale).roundToInt() - height).coerceAtLeast(0)
-    private val maxX get() = (tab.width * scale - width).roundToInt().coerceAtLeast(0)
+    private val maxX get() = horizontalRange(width, frame?.contentWidth ?: 0f, scale)
 
     private val density = resources.displayMetrics.density
     private val overlay = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -42,12 +42,14 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     fun display(next: Frame?, title: String, hits: List<Int>, index: Int) {
         contentDescription = title
         if (frame !== next) {
+            val oldScale = scale
             frame = next
             if (next == null) scroller.forceFinished(true)
-            val y = tab.pendingScroll?.let { (it * scale).roundToInt() } ?: tab.scroll
+            val y = tab.pendingScroll?.let { (it * scale).roundToInt() }
+                ?: if (oldScale != scale && scrollY > 0) (scrollY * scale / oldScale).roundToInt() else tab.scroll
             tab.pendingScroll = null
             if (next == null) scrollTo(0, 0)
-            else if (height > 0) move(scrollX, y)
+            else if (height > 0) move(tab.horizontalScroll, y)
             invalidate()
         }
         if (matches != hits || selected != index) {
@@ -62,15 +64,23 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        base = if (tab.desktop) w.coerceAtLeast(1) / 1080f else resources.displayMetrics.density
-        state.viewport(tab, (w / base).roundToInt(), (h / base).roundToInt())
-        if (frame != null) move(scrollX, tab.scroll)
+        val cssWidth = if (tab.desktop) 1080 else (w / density).roundToInt()
+        if (w > 0) state.viewport(tab, cssWidth, (h.toFloat() * cssWidth / w).roundToInt())
+        if (frame != null) move(tab.horizontalScroll, tab.scroll)
     }
 
-    private val reportScroll = Runnable { state.scroll(tab, scrollY / scale) }
+    private var scrollQueued = false
+    private val reportScroll = object : Runnable {
+        override fun run() {
+            if (isAttachedToWindow && frame != null && !state.scroll(tab, scrollY / scale))
+                postDelayed(this, 50)
+            else scrollQueued = false
+        }
+    }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(reportScroll)
+        scrollQueued = false
         super.onDetachedFromWindow()
     }
 
@@ -78,9 +88,9 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         val previous = scrollY
         scrollTo(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
         tab.scroll = scrollY
+        tab.horizontalScroll = scrollX
         if (previous != scrollY && frame != null) {
-            removeCallbacks(reportScroll)
-            postDelayed(reportScroll, 100)
+            if (!scrollQueued) { scrollQueued = true; postDelayed(reportScroll, 50) }
         }
     }
 
@@ -147,7 +157,8 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         val gesture = if (state.gestures && !tab.loading && frame != null && tab == state.current)
             pageGesture(originX / density, width / density, (event.x - originX) / density,
                 (event.y - originY) / density, atTop, tab.zoom > 1f, multi)?.takeUnless {
-                    (it == PageGesture.BACK && tab.back.isEmpty()) ||
+                    (it != PageGesture.REFRESH && maxX > 1) ||
+                        (it == PageGesture.BACK && tab.back.isEmpty()) ||
                         (it == PageGesture.FORWARD && tab.forward.isEmpty())
                 } else null
         if (armed != gesture) {

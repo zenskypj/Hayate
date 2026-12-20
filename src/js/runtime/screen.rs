@@ -153,6 +153,9 @@ impl Realm {
                 Value::Number(0.0)
             }
             Method::ColorDepth => Value::Number(24.0),
+            #[cfg(target_os = "android")]
+            Method::DevicePixelRatio => Value::Number(crate::android::density()),
+            #[cfg(not(target_os = "android"))]
             Method::DevicePixelRatio => Value::Number(1.0),
             Method::OuterWidth => Value::Number(width),
             Method::OuterHeight => Value::Number(height),

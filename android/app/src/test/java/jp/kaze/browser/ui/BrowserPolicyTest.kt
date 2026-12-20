@@ -87,4 +87,24 @@ class BrowserPolicyTest {
         assertFalse(media.exists())
         assertTrue(other.exists())
     }
+
+    @Test fun mobileAndFixedPagesUseTheirActualLayoutWidth() {
+        assertEquals(3f, pageScale(1080, 360f, 3f), 0.001f)
+        assertEquals(1080f, 980f * pageScale(1080, 980f, 3f), 0.001f)
+        assertEquals(2.75f, pageScale(0, 0f, 2.75f), 0.001f)
+        for (width in listOf(320, 360, 390, 412, 768)) {
+            val pixels = width * 3
+            val scale = pageScale(pixels, width.toFloat(), 3f)
+            assertEquals(0, horizontalRange(pixels, width.toFloat(), scale))
+            assertEquals(120, horizontalRange(pixels, width + 40f, scale))
+        }
+    }
+
+    @Test fun zoomAndRotationKeepTheRightEdgeReachable() {
+        val portrait = pageScale(1080, 980f, 3f)
+        val landscape = pageScale(2160, 980f, 3f)
+        assertEquals(0, horizontalRange(1080, 980f, portrait))
+        assertEquals(1080, horizontalRange(1080, 980f, portrait * 2f))
+        assertEquals(2160, horizontalRange(2160, 980f, landscape * 2f))
+    }
 }

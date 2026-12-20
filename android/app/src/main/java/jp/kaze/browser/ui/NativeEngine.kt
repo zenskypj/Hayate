@@ -2,6 +2,7 @@ package jp.kaze.browser.ui
 
 import android.graphics.*
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withSave
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -72,7 +73,10 @@ internal object NativeEngine {
                 if (bytes.isEmpty()) return@execute
                 val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                 val meta = JSONObject(data.string())
-                val frame = if (data.hasRemaining()) Frame(data, meta.getDouble("height").toFloat()) else null
+                val frame = if (data.hasRemaining()) Frame(
+                    data, meta.getDouble("height").toFloat(), meta.getDouble("width").toFloat(),
+                    meta.getDouble("contentWidth").toFloat()
+                ) else null
                 main.post { callback(meta, frame) }
             } catch (e: Exception) {
                 main.post { callback(JSONObject().put("error", e.message ?: "表示できません"), null) }
@@ -108,7 +112,9 @@ private fun ByteBuffer.rect() = RectF(float, float, float, float)
 
 // Record once on the engine worker. Scrolling replays the immutable picture
 // without parsing HTML, crossing JNI or rebuilding bitmaps on the UI thread.
-internal class Frame(data: ByteBuffer, val height: Float) {
+internal class Frame(
+    data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float
+) {
     val picture = Picture()
     val text = StringBuilder()
     private val offsets = ArrayList<Int>()
@@ -118,7 +124,7 @@ internal class Frame(data: ByteBuffer, val height: Float) {
         return bounds.getOrNull(if (index >= 0) index else -index - 2)
     }
     init {
-        val canvas = picture.beginRecording(8192, height.toInt().coerceIn(1, 2_000_000))
+        val canvas = picture.beginRecording(ceil(contentWidth).toInt().coerceIn(1, 16384), ceil(height).toInt().coerceIn(1, 2_000_000))
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG)
         val matrix = Matrix()
         canvas.drawColor(Color.WHITE)
@@ -138,6 +144,7 @@ internal class Frame(data: ByteBuffer, val height: Float) {
                     canvas.translate(data.float, data.float)
                     val opacity = data.float.coerceIn(0f, 1f)
                     val box = data.rect()
+                    if (data.int != 0) canvas.clipRect(data.rect())
                     val radius = data.float
                     val background = data.int
                     val clip = data.int != 0
@@ -182,7 +189,15 @@ internal class Frame(data: ByteBuffer, val height: Float) {
                             }
                         }
                     }
-                    if (clip) canvas.clipRect(box)
+                    if (clip) {
+                        val inner = RectF(borders[3].first, borders[0].first,
+                            box.right - borders[1].first, box.bottom - borders[2].first)
+                        if (radius > 0f) {
+                            val path = Path()
+                            path.addRoundRect(inner, radius, radius, Path.Direction.CW)
+                            canvas.clipPath(path)
+                        } else canvas.clipRect(inner)
+                    }
                 }
                 2 -> { canvas.restore(); canvas.restore() }
                 3 -> {
@@ -190,6 +205,10 @@ internal class Frame(data: ByteBuffer, val height: Float) {
                     val baseline = data.float
                     paint.font(data.float, data.int, data.string())
                     paint.letterSpacing = data.float / max(1f, paint.textSize)
+                    val wordSpacing = data.float
+                    if (android.os.Build.VERSION.SDK_INT >= 29) paint.wordSpacing = wordSpacing
+                    val searchable = data.int != 0
+                    val spaceBefore = data.int != 0
                     paint.isUnderlineText = data.int != 0
                     val color = data.int
                     paint.color = data.int
@@ -197,21 +216,40 @@ internal class Frame(data: ByteBuffer, val height: Float) {
                     paint.color = color
                     val run = data.string()
                     canvas.drawText(run, r.left, r.top + baseline, paint)
-                    if (run.isNotEmpty() && paint.alpha > 0) {
+                    if (searchable && run.isNotEmpty() && paint.alpha > 0) {
                         @Suppress("DEPRECATION")
                         canvas.getMatrix(matrix)
                         matrix.mapRect(r)
+                        if (spaceBefore && text.isNotEmpty()) text.append(' ')
                         offsets.add(text.length)
                         bounds.add(r)
-                        text.append(run).append(' ')
+                        text.append(run)
                     }
                 }
                 4 -> {
                     val rect = data.rect()
+                    val clip = data.rect()
+                    val repeat = data.int
                     val bitmap = createBitmap(data.int, data.int, Bitmap.Config.ARGB_8888)
                     bitmap.copyPixelsFromBuffer(data)
                     paint.alpha = 255
-                    canvas.drawBitmap(bitmap, null, rect, paint)
+                    canvas.withSave {
+                        canvas.clipRect(clip)
+                        if (repeat == 0) {
+                            canvas.drawBitmap(bitmap, null, rect, paint)
+                        } else {
+                            // Limit a non-repeating axis to its single tile.
+                            if (repeat and 1 == 0) canvas.clipRect(rect.left, clip.top, rect.right, clip.bottom)
+                            if (repeat and 2 == 0) canvas.clipRect(clip.left, rect.top, clip.right, rect.bottom)
+                            val shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                            matrix.setScale(rect.width() / bitmap.width, rect.height() / bitmap.height)
+                            matrix.postTranslate(rect.left, rect.top)
+                            shader.setLocalMatrix(matrix)
+                            paint.shader = shader
+                            canvas.drawRect(clip, paint)
+                            paint.shader = null
+                        }
+                    }
                 }
                 5 -> {
                     val area = data.rect()

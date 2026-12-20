@@ -5,6 +5,8 @@ mod geometry;
 mod grid;
 mod inline;
 mod lists;
+#[cfg(any(test, target_os = "android"))]
+pub(crate) mod mobile;
 mod ruby;
 pub(crate) mod svg;
 mod table;

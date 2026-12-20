@@ -3113,7 +3113,14 @@ impl Realm {
             ("webdriver", Value::Boolean(false)),
             ("hardwareConcurrency", Value::Number(8.0)),
             ("deviceMemory", Value::Number(8.0)),
-            ("maxTouchPoints", Value::Number(0.0)),
+            (
+                "maxTouchPoints",
+                Value::Number(if cfg!(target_os = "android") && identity.mobile {
+                    5.0
+                } else {
+                    0.0
+                }),
+            ),
             ("language", Value::String(language.as_str().into())),
             ("languages", languages),
             (
