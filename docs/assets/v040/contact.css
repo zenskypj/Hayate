@@ -1,0 +1,42 @@
+#contact { border-top: 1px solid var(--rule) }
+.contact-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(2rem, 6vw, 5rem);
+  max-width: 960px;
+  margin: 2.5rem auto 0;
+  text-align: left;
+}
+.contact-grid h3 { margin-top: 1.5rem; font-size: 1rem }
+.contact-grid a { color: var(--blue); text-decoration: underline; text-underline-offset: .2em }
+.contact-grid bdi { user-select: all }
+#contact-form { min-width: 0 }
+#contact-form label { display: block; font-weight: 600 }
+#contact-form select, #contact-form textarea {
+  display: block;
+  width: 100%;
+  margin: .4rem 0 1rem;
+  padding: .65rem .85rem;
+  border: 1px solid #728097;
+  border-radius: .6rem;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+#contact-form textarea { resize: vertical }
+#contact-help { font-size: .9rem }
+#contact-form button {
+  margin-top: 1rem;
+  border: 0;
+  border-radius: 2rem;
+  padding: .7rem 1.4rem;
+  font: inherit;
+  font-weight: 700;
+  color: var(--paper);
+  background: var(--yellow);
+  cursor: pointer;
+}
+#contact-form button:hover { background: white }
+@media (max-width: 780px) {
+  .contact-grid { grid-template-columns: 1fr }
+}

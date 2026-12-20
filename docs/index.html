@@ -11,6 +11,7 @@
   <link rel="alternate" hreflang="en" href="./en/">
   <link rel="stylesheet" href="./assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="./assets/v040/demo.css?v=041">
+  <link rel="stylesheet" href="./assets/v040/contact.css">
 </head>
 <body>
 <a class="skip" href="#main">本文へ</a>
@@ -24,6 +25,7 @@
       <a href="#today">機能一覧</a>
       <a href="#history">歩み</a>
       <a href="#guide">ガイド</a>
+      <a href="#contact">ご意見</a>
       <a class="language" href="./en/" lang="en">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
         English
@@ -387,8 +389,35 @@
     </ul>
     <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/README.md">ドキュメントの目次へ ↗</a>
   </section>
+  <section id="contact" class="wrap" aria-labelledby="contact-title">
+    <p class="eyebrow">CONTACT</p>
+    <h2 id="contact-title">ブラウザーやウェブへの声をお聞かせください</h2>
+    <div class="contact-grid">
+      <div>
+        <p>Hayate や他社のブラウザーについて、質問や疑問、使いづらい点、不満、機能のご要望をお寄せください。ウェブ全体への期待や、こんなことができたらというアイデアも歓迎します。</p>
+        <h3>ご意見・ご質問の送付先</h3>
+        <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a>
+        <h3>公式SNS</h3>
+        <a href="https://mk-juice.dev/@zspj" rel="me">Misskey ↗</a>
+        <p>連合アドレス <bdi>@zspj@mk-juice.dev</bdi></p>
+      </div>
+      <form id="contact-form" hidden>
+        <label for="contact-topic">話題</label>
+        <select id="contact-topic">
+          <option>Hayate Browser</option>
+          <option>他社のブラウザー</option>
+          <option>ウェブ全体</option>
+        </select>
+        <label for="contact-body">ご意見・ご質問</label>
+        <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
+        <p id="contact-help">メールアプリで下書きを確認して送信してください。アプリが開かない場合は、本文をコピーして記載のメールアドレスにお送りください。</p>
+        <button type="submit">メールアプリで下書きを開く</button>
+      </form>
+    </div>
+  </section>
 </main>
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="./archive/v0.3.41/">v0.3.x 最終版アーカイブ</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>
 <script src="./assets/v040/demo.js?v=041en"></script>
+<script src="./assets/v040/contact.js"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@
   <link rel="alternate" hreflang="ja" href="../">
   <link rel="stylesheet" href="../assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="../assets/v040/demo.css?v=041">
+  <link rel="stylesheet" href="../assets/v040/contact.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -24,6 +25,7 @@
       <a href="#today">Features</a>
       <a href="#history">History</a>
       <a href="#guide">Guides</a>
+      <a href="#contact">Feedback</a>
       <a class="language" href="../" lang="ja">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
         日本語
@@ -387,8 +389,35 @@
     </ul>
     <a class="textlink" href="https://github.com/zenskypj/Hayate/blob/main/docs/README.md">Full documentation index ↗</a>
   </section>
+  <section id="contact" class="wrap" aria-labelledby="contact-title">
+    <p class="eyebrow">CONTACT</p>
+    <h2 id="contact-title">What would you change about browsers or the web?</h2>
+    <div class="contact-grid">
+      <div>
+        <p>Send us your questions, frustrations and feature requests about Hayate or any other browser. We’d also love to hear your hopes for the web and what you wish you could do online.</p>
+        <h3>Email us</h3>
+        <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a>
+        <h3>Official social account</h3>
+        <a href="https://mk-juice.dev/@zspj" rel="me">Misskey ↗</a>
+        <p>Fediverse address <bdi>@zspj@mk-juice.dev</bdi></p>
+      </div>
+      <form id="contact-form" hidden>
+        <label for="contact-topic">Topic</label>
+        <select id="contact-topic">
+          <option>Hayate Browser</option>
+          <option>Other browsers</option>
+          <option>The web</option>
+        </select>
+        <label for="contact-body">Your message</label>
+        <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
+        <p id="contact-help">Review and send the draft in your email app. If it doesn’t open, copy your message and email it to the address shown here.</p>
+        <button type="submit">Open draft in email app</button>
+      </form>
+    </div>
+  </section>
 </main>
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="../archive/v0.3.41/en/">Final v0.3.x site</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">Report a problem ↗</a></div></footer>
 <script src="../assets/v040/demo.js?v=041en"></script>
+<script src="../assets/v040/contact.js"></script>
 </body>
 </html>
