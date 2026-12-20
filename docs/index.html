@@ -11,7 +11,7 @@
   <link rel="alternate" hreflang="en" href="./en/">
   <link rel="stylesheet" href="./assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="./assets/v040/demo.css?v=041">
-  <link rel="stylesheet" href="./assets/v040/contact.css?v=timeline3">
+  <link rel="stylesheet" href="./assets/v040/contact.css?v=services1">
 </head>
 <body>
 <a class="skip" href="#main">本文へ</a>
@@ -404,10 +404,10 @@
   </section>
   <section id="contact" class="wrap" aria-labelledby="contact-title">
     <p class="eyebrow">CONTACT</p>
-    <h2 id="contact-title">ブラウザーやウェブへの声をお聞かせください</h2>
+    <h2 id="contact-title">ブラウザー・検索エンジン・ウェブへのご意見</h2>
     <div class="contact-grid">
       <div>
-        <p>Hayate や他社のブラウザーについて、質問や疑問、使いづらい点、不満、機能のご要望をお寄せください。ウェブ全体への期待や、こんなことができたらというアイデアも歓迎します。</p>
+        <p>Hayate や他社のブラウザー、HeSearch をはじめとする検索エンジンについて、質問や疑問、使いづらい点、不満、機能のご要望をお寄せください。ウェブ全体への期待や、こんなことができたらというアイデアも歓迎します。</p>
         <h3>ご意見・ご質問の送付先</h3>
         <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a> <button type="button" hidden data-copy="contact-email" aria-label="メールアドレスをコピー"></button><span role="status"></span>
       </div>
@@ -415,13 +415,14 @@
         <label for="contact-topic">話題</label>
         <select id="contact-topic">
           <option>Hayate Browser</option>
-          <option>他社のブラウザー</option>
+          <option data-picker="browser">他社のブラウザー</option>
+          <option data-picker="engine">検索エンジン</option>
           <option>ウェブ全体</option>
         </select>
-        <fieldset id="browser-fields" hidden disabled>
+        <fieldset class="service-fields" id="browser-fields" hidden disabled>
           <legend>ブラウザー名</legend>
           <div id="browser-picker">
-            <label for="browser-search">
+            <label class="service-filter" for="browser-search">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
               <input id="browser-search" type="search" autocomplete="off" aria-label="名前で絞り込み"
                 placeholder="名前で検索" aria-controls="browser-list">
@@ -436,6 +437,25 @@
               aria-label="ブラウザー名を入力" placeholder="ブラウザー名を入力">
           </div>
           <label class="contact-choice"><input type="checkbox" id="browser-other"> その他のブラウザー（自由記入）</label>
+        </fieldset>
+        <fieldset class="service-fields" id="engine-fields" hidden disabled>
+          <legend>検索エンジン名</legend>
+          <div id="engine-picker">
+            <label class="service-filter" for="engine-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="engine-search" type="search" autocomplete="off" aria-label="名前で絞り込み"
+                placeholder="名前で検索" aria-controls="engine-list">
+              <span id="engine-count" role="status"></span>
+            </label>
+            <select id="engine-list" aria-label="検索エンジンを選択" required>
+              <option value="">一覧から選択</option>
+            </select>
+          </div>
+          <div id="custom-engine" hidden>
+            <input type="text" id="engine-name" maxlength="120" required disabled
+              aria-label="検索エンジン名を入力" placeholder="検索エンジン名を入力">
+          </div>
+          <label class="contact-choice"><input type="checkbox" id="engine-other"> その他の検索エンジン（自由記入）</label>
         </fieldset>
         <label for="contact-body">ご意見・ご質問</label>
         <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
@@ -453,7 +473,8 @@
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="./archive/v0.3.41/">v0.3.x 最終版アーカイブ</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">不具合を報告 ↗</a></div></footer>
 <script src="./assets/v040/demo.js?v=041en"></script>
 <script src="./assets/v040/browsers.js?v=1"></script>
-<script src="./assets/v040/contact.js?v=timeline3"></script>
+<script src="./assets/v040/search-engines.js?v=1"></script>
+<script src="./assets/v040/contact.js?v=services1"></script>
 <script defer src="https://mk-juice.dev/embed.js"></script>
 </body>
 </html>

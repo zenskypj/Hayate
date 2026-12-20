@@ -11,7 +11,7 @@
   <link rel="alternate" hreflang="ja" href="../">
   <link rel="stylesheet" href="../assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="../assets/v040/demo.css?v=041">
-  <link rel="stylesheet" href="../assets/v040/contact.css?v=timeline3">
+  <link rel="stylesheet" href="../assets/v040/contact.css?v=services1">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -404,10 +404,10 @@
   </section>
   <section id="contact" class="wrap" aria-labelledby="contact-title">
     <p class="eyebrow">CONTACT</p>
-    <h2 id="contact-title">What would you change about browsers or the web?</h2>
+    <h2 id="contact-title">What would you change about browsers, search engines or the web?</h2>
     <div class="contact-grid">
       <div>
-        <p>Send us your questions, frustrations and feature requests about Hayate or any other browser. We’d also love to hear your hopes for the web and what you wish you could do online.</p>
+        <p>Send us your questions, frustrations and feature requests about browsers and search engines, including Hayate and HeSearch. We’d also love to hear your hopes for the web and what you wish you could do online.</p>
         <h3>Email us</h3>
         <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a> <button type="button" hidden data-copy="contact-email" aria-label="Copy email address"></button><span role="status"></span>
       </div>
@@ -415,13 +415,14 @@
         <label for="contact-topic">Topic</label>
         <select id="contact-topic">
           <option>Hayate Browser</option>
-          <option>Other browsers</option>
+          <option data-picker="browser">Other browsers</option>
+          <option data-picker="engine">Search engines</option>
           <option>The web</option>
         </select>
-        <fieldset id="browser-fields" hidden disabled>
+        <fieldset class="service-fields" id="browser-fields" hidden disabled>
           <legend>Browser name</legend>
           <div id="browser-picker">
-            <label for="browser-search">
+            <label class="service-filter" for="browser-search">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
               <input id="browser-search" type="search" autocomplete="off" aria-label="Filter by name"
                 placeholder="Search by name" aria-controls="browser-list">
@@ -436,6 +437,25 @@
               aria-label="Enter browser name" placeholder="Enter browser name">
           </div>
           <label class="contact-choice"><input type="checkbox" id="browser-other"> Other browser (free text)</label>
+        </fieldset>
+        <fieldset class="service-fields" id="engine-fields" hidden disabled>
+          <legend>Search engine name</legend>
+          <div id="engine-picker">
+            <label class="service-filter" for="engine-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="engine-search" type="search" autocomplete="off" aria-label="Filter by name"
+                placeholder="Search by name" aria-controls="engine-list">
+              <span id="engine-count" role="status"></span>
+            </label>
+            <select id="engine-list" aria-label="Choose a search engine" required>
+              <option value="">Select a search engine</option>
+            </select>
+          </div>
+          <div id="custom-engine" hidden>
+            <input type="text" id="engine-name" maxlength="120" required disabled
+              aria-label="Enter search engine name" placeholder="Enter search engine name">
+          </div>
+          <label class="contact-choice"><input type="checkbox" id="engine-other"> Other search engine (free text)</label>
         </fieldset>
         <label for="contact-body">Your message</label>
         <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
@@ -453,7 +473,8 @@
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="../archive/v0.3.41/en/">Final v0.3.x site</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">Report a problem ↗</a></div></footer>
 <script src="../assets/v040/demo.js?v=041en"></script>
 <script src="../assets/v040/browsers.js?v=1"></script>
-<script src="../assets/v040/contact.js?v=timeline3"></script>
+<script src="../assets/v040/search-engines.js?v=1"></script>
+<script src="../assets/v040/contact.js?v=services1"></script>
 <script defer src="https://mk-juice.dev/embed.js"></script>
 </body>
 </html>

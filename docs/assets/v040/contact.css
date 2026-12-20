@@ -37,14 +37,14 @@
   border: 0;
 }
 #contact-form legend { padding: 0; max-width: 100%; font-weight: 600 }
-#contact-form #browser-fields {
+#contact-form .service-fields {
   background: var(--surface);
   padding: .75rem clamp(.75rem, 2vw, 1rem) .4rem;
   border: 1px solid var(--rule);
   border-radius: .75rem;
 }
-#browser-fields legend { padding-inline: .3rem; color: var(--blue) }
-#contact-form label[for=browser-search] {
+.service-fields legend { padding-inline: .3rem; color: var(--blue) }
+#contact-form label.service-filter {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -55,9 +55,9 @@
   border-radius: .6rem;
   color: var(--muted);
 }
-#browser-picker svg { width: 1.1rem; height: 1.1rem }
-#browser-count { font-size: .85rem; font-weight: 400; margin-left: auto }
-#contact-form #browser-search {
+.service-filter svg { width: 1.1rem; height: 1.1rem }
+.service-filter [role=status] { font-size: .85rem; font-weight: 400; margin-left: auto }
+#contact-form .service-filter input[type=search] {
   flex: 1 1 6em;
   width: 0;
   margin: 0;
@@ -67,13 +67,13 @@
   font-weight: 400;
   outline: none;
 }
-#browser-search::placeholder { color: var(--muted) }
-#contact-form label[for=browser-search]:focus-within { outline: 2px solid var(--blue); outline-offset: 2px }
-#contact-form #browser-list, #contact-form #browser-name {
+.service-filter input[type=search]::placeholder { color: var(--muted) }
+#contact-form label.service-filter:focus-within { outline: 2px solid var(--blue); outline-offset: 2px }
+#contact-form .service-fields select, #contact-form .service-fields input[type=text] {
   background: var(--paper);
   margin: .65rem 0 .25rem;
 }
-#contact-form #browser-name { margin-top: 0 }
+#contact-form .service-fields input[type=text] { margin-top: 0 }
 #contact-form .contact-choice {
   display: flex;
   align-items: center;

@@ -18,62 +18,85 @@
   const email = document.getElementById('contact-email')
 
   const ja = document.documentElement.lang === 'ja'
-  const fields = document.getElementById('browser-fields')
-  const search = document.getElementById('browser-search')
-  const list = document.getElementById('browser-list')
-  const count = document.getElementById('browser-count')
-  const other = document.getElementById('browser-other')
-  const custom = document.getElementById('browser-name')
-  const prompt = list.options[0].text
-
   function normalize(text) {
     return text.normalize('NFKD').toLowerCase()
       .replace(/[\u0300-\u036f\s._!+-]/g, '')
       .replace(/[ぁ-ゖ]/g, char => String.fromCharCode(char.charCodeAt(0) + 96))
   }
 
-  const browsers = contactBrowserNames.map(entry => ({
-    name: entry.split('|')[0],
-    key: normalize(entry)
-  }))
+  function setupPicker(id, entries) {
+    const fields = document.getElementById(id + '-fields')
+    const search = document.getElementById(id + '-search')
+    const list = document.getElementById(id + '-list')
+    const count = document.getElementById(id + '-count')
+    const other = document.getElementById(id + '-other')
+    const custom = document.getElementById(id + '-name')
+    const prompt = list.options[0].text
+    const items = entries.map(({entry, group}) => ({
+      name: entry.split('|')[0], key: normalize(entry), group,
+      aliases: (entry.split('|')[1] || '').split(' ').map(normalize)
+    }))
 
-  function filterBrowsers() {
-    const query = normalize(search.value)
-    const matches = browsers.filter(browser => browser.key.includes(query))
-    const previous = list.value
-    const options = document.createDocumentFragment()
-    for (const {name} of matches) options.append(new Option(name, name))
-    list.length = 1
-    list.append(options)
-    list.options[0].text = matches.length ? prompt : (ja ? '該当なし' : 'No matches')
-    count.textContent = ja ? matches.length + '件' : String(matches.length)
-    const exact = matches.find(browser => normalize(browser.name) === query)
-    if (exact) list.value = exact.name
-    else if (matches.length === 1) list.selectedIndex = 1
-    else if (matches.some(browser => browser.name === previous)) list.value = previous
-    else list.selectedIndex = 0
-  }
-
-  function updateFields() {
-    fields.hidden = fields.disabled = topic.selectedIndex !== 1
-    if (fields.disabled) return
-    document.getElementById('browser-picker').hidden = search.disabled = list.disabled = other.checked
-    document.getElementById('custom-browser').hidden = custom.disabled = !other.checked
-    if (other.checked && !custom.value) custom.value = search.value.slice(0, custom.maxLength)
-    if (!other.checked) filterBrowsers()
-  }
-
-  topic.addEventListener('change', updateFields)
-  other.addEventListener('change', updateFields)
-  search.addEventListener('input', filterBrowsers)
-  search.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing) {
-      event.preventDefault()
-      list.focus()
+    function filter() {
+      const query = normalize(search.value)
+      const matches = items.filter(item => item.key.includes(query))
+      const previous = list.value
+      const options = document.createDocumentFragment()
+      let parent = options
+      for (const {name, group} of matches) {
+        if (group && group !== parent.label) {
+          parent = document.createElement('optgroup')
+          parent.label = group
+          options.append(parent)
+        }
+        parent.append(new Option(name, name))
+      }
+      list.replaceChildren(list.options[0], options)
+      list.options[0].text = matches.length ? prompt : (ja ? '該当なし' : 'No matches')
+      count.textContent = ja ? matches.length + '件' : String(matches.length)
+      const exact = matches.find(item => normalize(item.name) === query)
+        || (query && matches.find(item => item.aliases.includes(query)))
+      if (exact) list.value = exact.name
+      else if (matches.length === 1) list.selectedIndex = 1
+      else if (matches.some(item => item.name === previous)) list.value = previous
+      else list.selectedIndex = 0
     }
-  })
-  window.addEventListener('pageshow', updateFields)
-  updateFields()
+
+    function update() {
+      fields.hidden = fields.disabled = topic.selectedOptions[0].dataset.picker !== id
+      if (fields.disabled) return
+      document.getElementById(id + '-picker').hidden = search.disabled = list.disabled = other.checked
+      document.getElementById('custom-' + id).hidden = custom.disabled = !other.checked
+      if (other.checked && !custom.value) custom.value = search.value.trim().slice(0, custom.maxLength)
+      if (!other.checked) filter()
+    }
+
+    topic.addEventListener('change', update)
+    other.addEventListener('change', update)
+    search.addEventListener('input', filter)
+    search.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault()
+        list.focus()
+      }
+    })
+    custom.addEventListener('input', () => {
+      if (!custom.value.trim()) custom.value = ''
+    })
+    window.addEventListener('pageshow', update)
+    update()
+    return () => {
+      const name = other.checked ? custom.value.trim() : list.value
+      return fields.querySelector('legend').textContent + (ja ? '：' : ': ') + name
+    }
+  }
+
+  const pickers = {
+    browser: setupPicker('browser', contactBrowserNames.map(entry => ({entry}))),
+    engine: setupPicker('engine', contactSearchEngines.flatMap(([jp, en, names]) =>
+      names.split('\n').map(entry => ({entry, group: ja ? jp : en}))
+    ))
+  }
 
   form.addEventListener('submit', event => {
     event.preventDefault()
@@ -84,15 +107,8 @@
       return
     }
     const details = []
-    if (!fields.disabled) {
-      const browser = other.checked ? custom.value.trim() : list.value
-      if (!browser) {
-        custom.value = ''
-        custom.reportValidity()
-        return
-      }
-      details.push((ja ? 'ブラウザー名：' : 'Browser: ') + browser)
-    }
+    const picker = pickers[topic.selectedOptions[0].dataset.picker]
+    if (picker) details.push(picker())
     const mayReply = form.elements.reply.value === 'yes'
     details.push(ja ? (mayReply ? '返信可' : '返信不可') : (mayReply ? 'You may reply' : 'Please do not reply'))
     const draft = [...details, '', body].join('\r\n')
