@@ -16,6 +16,7 @@ internal object NativeEngine {
 
     private external fun dispatch(id: Long, input: String): ByteArray
     external fun cancel(id: Long)
+    external fun blockedRequest(target: String, origin: String, method: String): Boolean
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { run ->
@@ -85,6 +86,9 @@ internal object NativeEngine {
                         }
                     }
                 ) else null
+                if (frame != null && meta.optBoolean("checkBlank")) {
+                    meta.put("blank", frame.whiteViewport(body.optInt("w"), body.optInt("h")))
+                }
                 main.post { callback(meta, frame) }
             } catch (e: Exception) {
                 main.post { callback(JSONObject().put("error", e.message ?: "表示できません"), null) }
@@ -126,6 +130,22 @@ internal class Frame(
 ) {
     val picture = Picture()
     val text = StringBuilder()
+    // Sample the opening viewport on the engine worker. Text can still be
+    // present in the display list beneath a white overlay or transparent group.
+    fun whiteViewport(width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0 || layoutWidth <= 0f) return false
+        val sample = createBitmap(96, 144)
+        return try {
+            val canvas = Canvas(sample)
+            canvas.scale(96f / layoutWidth, 144f * width / (height * layoutWidth))
+            picture.draw(canvas)
+            val pixels = IntArray(96 * 144)
+            sample.getPixels(pixels, 0, 96, 0, 0, 96, 144)
+            pixels.all { it == Color.WHITE }
+        } finally {
+            sample.recycle()
+        }
+    }
     private val offsets = ArrayList<Int>()
     private val bounds = ArrayList<RectF>()
     fun boundsAt(offset: Int): RectF? {

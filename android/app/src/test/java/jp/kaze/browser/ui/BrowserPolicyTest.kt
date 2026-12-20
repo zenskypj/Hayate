@@ -10,6 +10,31 @@ import java.io.InputStream
 class BrowserPolicyTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun resizeDuringTapKeepsTheEditorOpen() {
+        assertFalse(needsResize(390, 700, 390, 698, true))
+        assertFalse(needsResize(390, 700, 390, 410, true))
+        assertTrue(needsResize(390, 700, 390, 410, false))
+        assertFalse(needsResize(390, 700, 390, 700, false))
+    }
+
+    @Test fun webModeKeepsInternalPagesInHayate() {
+        val tab = Tab(1)
+        tab.url = "https://github.com/"
+        assertFalse(tab.useWeb)
+        tab.webMode = true
+        assertTrue(tab.useWeb)
+        for (url in listOf("HAYATE:licenses", "kaze:home")) {
+            tab.url = url
+            assertFalse(tab.useWeb)
+        }
+    }
+
+    @Test fun savedWebDocumentUsesUtf8() {
+        val out = java.io.ByteArrayOutputStream()
+        WebSave(html = "<p>日本語</p>").write(out)
+        assertEquals("<p>日本語</p>", out.toString("UTF-8"))
+    }
+
     @Test fun autofillUsesCanonicalWebOrigin() {
         assertEquals("https://example.org", autofillOrigin("HTTPS://Example.ORG:443/path?a=b#c"))
         assertEquals("https://sub.example.org", autofillOrigin("https://sub.example.org"))

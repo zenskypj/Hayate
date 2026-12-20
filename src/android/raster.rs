@@ -293,6 +293,7 @@ pub(crate) fn draw_canvas(
 pub(crate) struct DisplayList(
     pub Vec<u8>,
     std::collections::HashMap<*const RasterImage, u32>,
+    usize,
 );
 impl DisplayList {
     pub fn int(&mut self, n: u32) {
@@ -322,7 +323,19 @@ impl DisplayList {
         } else {
             image.pixel_width as usize * image.pixel_height as usize * 4
         };
-        if self.0.len() + bytes + 52 > 32 * 1024 * 1024 {
+        // Reserve room for text, transforms and controls when many large
+        // photos finish together. Scale oversized surfaces before transport.
+        let mut stride = 1u32;
+        let mut width = image.pixel_width;
+        let mut height = image.pixel_height;
+        let mut cost = bytes;
+        while cost > 4 * 1024 * 1024 || (cost > 64 * 1024 && self.2 + cost > 23 * 1024 * 1024) {
+            stride *= 2;
+            width = image.pixel_width.div_ceil(stride);
+            height = image.pixel_height.div_ceil(stride);
+            cost = width as usize * height as usize * 4;
+        }
+        if self.2 + cost > 24 * 1024 * 1024 || self.0.len() + cost + 52 > 32 * 1024 * 1024 {
             return;
         }
         self.int(4);
@@ -337,10 +350,16 @@ impl DisplayList {
         self.1.insert(key, index);
         self.int(index);
         let pixels = image.frame_pixels(Some(std::time::Instant::now()));
-        self.int(image.pixel_width);
-        self.int(image.pixel_height);
-        for p in pixels.chunks_exact(4) {
-            self.0.extend([p[2], p[1], p[0], p[3]])
+        self.2 += cost;
+        self.int(width);
+        self.int(height);
+        for row in pixels
+            .chunks_exact(image.pixel_width as usize * 4)
+            .step_by(stride as usize)
+        {
+            for p in row.chunks_exact(4).step_by(stride as usize) {
+                self.0.extend([p[2], p[1], p[0], p[3]])
+            }
         }
     }
     fn fragments(&mut self, items: &[Fragment], depth: usize) {

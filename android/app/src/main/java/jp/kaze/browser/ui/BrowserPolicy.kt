@@ -106,3 +106,6 @@ internal fun safeWebLink(raw: String?): String? {
     return raw.takeIf { uri.scheme?.lowercase(Locale.ROOT) in setOf("https", "http") &&
         !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.port in -1..65535 }
 }
+
+internal fun needsResize(width: Int, height: Int, newWidth: Int, newHeight: Int, editing: Boolean) =
+    !editing && (width != newWidth || height != newHeight)

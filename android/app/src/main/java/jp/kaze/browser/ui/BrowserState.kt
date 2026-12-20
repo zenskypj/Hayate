@@ -12,8 +12,17 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class Entry(val title: String, val url: String)
+internal data class Entry(val title: String, val url: String, val webMode: Boolean = false)
 internal class Tab(val id: Long) {
+    var webMode by mutableStateOf(false)
+    val useWeb get() = webMode && !url.startsWith("hayate:", true) && !url.startsWith("kaze:", true)
+    var web by mutableStateOf<SystemWeb?>(null)
+    var recovery by mutableStateOf(false)
+    var webText by mutableStateOf("")
+    var webHits by mutableIntStateOf(0)
+    var webBack by mutableStateOf(false)
+    var webForward by mutableStateOf(false)
+    var webSave: WebSave? = null
     var url by mutableStateOf("")
     var title by mutableStateOf("")
     var frame by mutableStateOf<Frame?>(null)
@@ -56,6 +65,9 @@ internal class BrowserState(private val context: Context) {
     val selectedId get() = current.id
     var panel by mutableStateOf("")
     var protect by mutableStateOf(prefs.getBoolean("protect", true))
+    @Volatile var filterWeb = protect
+        private set
+    var picker by mutableStateOf<WebPicker?>(null)
     var blocked by mutableIntStateOf(0)
     var busy by mutableStateOf(false)
     var extensions by mutableStateOf(JSONArray())
@@ -95,7 +107,7 @@ internal class BrowserState(private val context: Context) {
             if (saved.isNotEmpty()) {
                 tabs.clear()
                 saved.forEach { entry ->
-                    tabs.add(Tab(nextId.incrementAndGet()).apply { title = entry.title; url = entry.url })
+                    tabs.add(Tab(nextId.incrementAndGet()).apply { title = entry.title; url = entry.url; webMode = entry.webMode })
                 }
                 current = tabs[prefs.getInt("selected", 0).coerceIn(tabs.indices)]
             }
@@ -108,7 +120,7 @@ internal class BrowserState(private val context: Context) {
 
     fun saveSession() {
         if (restore && !disposed) {
-            save("session", tabs.map { Entry(it.title, it.url) })
+            save("session", tabs.map { Entry(it.title, it.url, it.webMode) })
             prefs.edit().putInt("selected", tabs.indexOf(current)).apply()
         }
     }
@@ -128,13 +140,13 @@ internal class BrowserState(private val context: Context) {
         val data = JSONArray(prefs.getString(key, "[]"))
         repeat(data.length()) {
             val row = data.getJSONArray(it)
-            add(Entry(row.getString(0), row.getString(1)))
+            add(Entry(row.getString(0), row.getString(1), row.optBoolean(2)))
         }
     }
 
     private fun save(key: String, entries: List<Entry>) {
         val data = JSONArray()
-        entries.forEach { data.put(JSONArray().put(it.title).put(it.url)) }
+        entries.forEach { data.put(JSONArray().put(it.title).put(it.url).put(it.webMode)) }
         prefs.edit().putString(key, data.toString()).apply()
     }
 
@@ -201,8 +213,11 @@ internal class BrowserState(private val context: Context) {
 
     fun protection(enabled: Boolean) {
         protect = enabled
+        filterWeb = enabled
+        NativeEngine.request(0, request("preferences"))
         prefs.edit().putBoolean("protect", enabled).apply()
-        if (current.url.isNotEmpty()) load(current.url, false)
+        if (current.web != null) current.web?.reload()
+        else if (current.url.isNotEmpty()) load(current.url, false)
     }
 
     private fun request(op: String, value: String = "") = JSONObject()
@@ -222,7 +237,61 @@ internal class BrowserState(private val context: Context) {
         }
     }
 
+    fun cancelPicker(view: SystemWeb) {
+        val request = picker ?: return
+        if (request.view === view) {
+            picker = null
+            request.callback.onReceiveValue(null)
+        }
+    }
+
+    fun toggleWeb() {
+        val tab = current
+        tab.webMode = !tab.webMode
+        if (tab.url.isNotEmpty() && !tab.url.startsWith("hayate:")) {
+            val position = (tab.scroll / tab.zoom).toInt()
+            tab.width = 0
+            tab.height = 0
+            load(tab.url, false, position)
+        }
+    }
+
+    fun openWeb(tab: Tab) {
+        if (tab != current || tab.web != null || !tab.useWeb || tab.url.isEmpty() || tab.loading || tab.error.isNotEmpty()) return
+        val address = safeWebLink(tab.url)
+        if (address == null) {
+            send(tab, request("resolve", tab.url))
+            return
+        }
+        NativeEngine.request(tab.id, request("close"))
+        runCatching {
+            val view = SystemWeb(context, this, tab)
+            tab.web = view
+            tab.loading = true
+            view.loadUrl(address)
+        }.onFailure {
+            tab.web?.release()
+            tab.loading = false
+            tab.error = "Android System WebView を起動できません。メニューで Hayate に戻せます。"
+        }
+    }
+
+    fun record(tab: Tab) {
+        if (disposed || tab !in tabs || !tab.url.startsWith("http")) return
+        history.removeAll { it.url == tab.url }
+        history.add(0, Entry(tab.displayTitle, tab.url))
+        if (history.size > 250) history.removeAt(history.lastIndex)
+        save("history", history)
+    }
+
     fun clear() {
+        val cleared = runCatching {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.WebStorage.getInstance().deleteAllData()
+            val view = tabs.firstNotNullOfOrNull { it.web }
+            if (view != null) view.clearCache(true)
+            else android.webkit.WebView(context).apply { clearCache(true); destroy() }
+        }.isSuccess
         tabs.forEach { stop(it) }
         tabs.clear()
         newTab()
@@ -234,16 +303,25 @@ internal class BrowserState(private val context: Context) {
         panel = ""
         NativeEngine.request(0, request("clear")) { meta, _ ->
             blocked = meta.optInt("blocked")
-            toast(meta.optString("error", "履歴とサイトデータを削除しました"))
+            toast(meta.optString("error", if (cleared) "履歴とサイトデータを削除しました" else "WebView のデータ削除を確認できませんでした"))
         }
     }
 
-    private fun toast(message: String) {
+    fun toast(message: String) {
         if (!disposed) Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
     fun finishDownload(tab: Tab, uri: Uri?) {
         tab.download = null
+        val web = tab.webSave
+        tab.webSave = null
+        if (web != null) {
+            if (uri != null) Thread {
+                val saved = runCatching { checkNotNull(context.contentResolver.openOutputStream(uri)).use(web::write) }
+                Handler(Looper.getMainLooper()).post { toast(if (saved.isSuccess) "保存しました" else "保存できませんでした") }
+            }.start()
+            return
+        }
         if (uri == null) {
             NativeEngine.request(tab.id, request("discard"))
             return
@@ -273,13 +351,14 @@ internal class BrowserState(private val context: Context) {
 
     fun newTab(url: String? = null) {
         val tab = Tab(nextId.incrementAndGet())
+        tab.webMode = tabs.isNotEmpty() && current.webMode
         tabs.add(tab)
         current = tab
         if (url != null) load(url)
     }
 
     fun background(url: String) {
-        tabs.add(Tab(nextId.incrementAndGet()).apply { this.url = url })
+        tabs.add(Tab(nextId.incrementAndGet()).apply { this.url = url; webMode = current.webMode })
         toast("バックグラウンドに追加しました")
     }
 
@@ -291,8 +370,22 @@ internal class BrowserState(private val context: Context) {
         appPrompt = null
         if (current != choice.tab || current.url != choice.from || disposed) return
         if (launch && runCatching { context.startActivity(choice.intent) }.isSuccess) return
-        if (choice.fallback != null) send(current, request("follow", choice.fallback))
+        if (choice.fallback != null) {
+            val web = current.web
+            if (web != null) web.loadUrl(choice.fallback)
+            else send(current, request("follow", choice.fallback))
+        }
         else if (launch) toast("アプリを開けませんでした")
+    }
+
+    fun offerWebApp(tab: Tab, link: String): Boolean {
+        val (target, fallback) = appTarget(link)
+        val choice = target?.let { runCatching { context.appChoice(tab, it, fallback) }.getOrNull() }
+        if (choice != null) appPrompt = choice
+        else if (link.startsWith("intent://")) {
+            if (fallback != null) tab.web?.loadUrl(fallback) else toast("対応するアプリやウェブリンクがありません")
+        } else return false
+        return true
     }
 
     private fun offerApp(tab: Tab, link: String) {
@@ -305,11 +398,15 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun saveSource() {
-        if (!current.loading) send(current, request("saveSource"))
+        if (current.web != null && current.source != null) {
+            current.webSave = WebSave(html = current.source)
+            current.download = safeFilename(current.displayTitle) + ".html"
+        } else if (!current.loading) send(current, request("saveSource"))
     }
 
     fun source() {
         val tab = current
+        tab.web?.let { it.read(true); return }
         val url = tab.url
         NativeEngine.request(tab.id, request("source")) { meta, _ ->
             if (!disposed && current == tab && tab.url == url && !tab.loading) {
@@ -342,6 +439,9 @@ internal class BrowserState(private val context: Context) {
 
     private fun stop(tab: Tab) {
         if (appPrompt?.tab == tab) appPrompt = null
+        tab.web?.release()
+        tab.webText = ""
+        tab.webHits = 0
         tab.media?.delete()
         tab.media = null
         tab.revision++
@@ -356,7 +456,9 @@ internal class BrowserState(private val context: Context) {
 
     fun load(input: String, push: Boolean = true, restoreScroll: Int = 0) {
         val tab = current
+        if (input.isNotBlank()) tab.web?.exportHistory()
         stop(tab)
+        tab.recovery = false
         if (push && input != tab.url) {
             if (tab.url.isNotBlank()) tab.back.add(tab.url to (tab.scroll / tab.zoom).toInt())
             tab.forward.clear()
@@ -376,23 +478,41 @@ internal class BrowserState(private val context: Context) {
         tab.field = null
         tab.error = ""
         if (tab.url.isEmpty()) NativeEngine.request(tab.id, request("close"))
+        else if (tab.useWeb) openWeb(tab)
         else if (tab.width > 0) send(tab, request("load", tab.url))
     }
 
     fun viewport(tab: Tab, width: Int, height: Int) {
-        if (width <= 0 || height <= 0 || (tab.width == width && tab.height == height)) return
+        if (tab.useWeb || width <= 0 || height <= 0 || (tab.width == width && tab.height == height)) return
         tab.width = width
         tab.height = height
         if (!tab.loading && tab.field == null && tab.error.isEmpty() && tab.url.isNotBlank())
             send(tab, if (tab.frame == null) request("load", tab.url) else request("resize"))
     }
 
-    fun reload() { if (current.loading) stop(current) else load(current.url, false) }
+    fun reload() {
+        val web = current.web
+        if (web == null || current.error.isNotEmpty()) {
+            if (current.loading) stop(current) else load(current.url, false)
+        } else if (current.loading) {
+            web.stopLoading()
+            current.loading = false
+        } else {
+            current.reader = false
+            current.source = null
+            web.reload()
+        }
+    }
     fun goBack() {
         if (current.source != null) current.source = null
         else if (current.finding) current.finding = false
         else if (current.reader) current.reader = false
+        else if (current.webBack) {
+            current.error = ""
+            current.web?.goBack()
+        }
         else if (current.back.isNotEmpty()) {
+            current.web?.exportHistory()
             current.forward.add(current.url to (current.scroll / current.zoom).toInt())
             val (url, scroll) = current.back.removeAt(current.back.lastIndex)
             load(url, false, scroll)
@@ -401,7 +521,13 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun goForward() {
+        if (current.webForward) {
+            current.error = ""
+            current.web?.goForward()
+            return
+        }
         if (current.forward.isEmpty()) return
+        current.web?.exportHistory()
         current.back.add(current.url to (current.scroll / current.zoom).toInt())
         val (url, scroll) = current.forward.removeAt(current.forward.lastIndex)
         load(url, false, scroll)
@@ -516,6 +642,15 @@ internal class BrowserState(private val context: Context) {
                 tab.error = meta.getString("error")
                 return@request
             }
+            if (op == "resolve") {
+                val address = safeWebLink(meta.getString("url"))
+                if (address == null) tab.error = "この URL は WebView で開けません"
+                else {
+                    tab.url = address
+                    openWeb(tab)
+                }
+                return@request
+            }
             if (meta.has("notice")) toast(meta.getString("notice"))
             if (meta.has("media")) {
                 if (current == tab) prepareMedia(tab, ticket)
@@ -536,6 +671,9 @@ internal class BrowserState(private val context: Context) {
             if (frame != null) {
                 val url = meta.getString("url")
                 val changed = url != tab.url
+                tab.recovery = !changed && op == "tick" && meta.optBoolean("blank") &&
+                    !tab.frame?.text.isNullOrBlank()
+                if (tab.recovery) return@request
                 if (changed && op != "load") {
                     tab.back.add(tab.url to (tab.scroll / tab.zoom).toInt())
                     tab.forward.clear()
@@ -548,14 +686,13 @@ internal class BrowserState(private val context: Context) {
                 tab.title = meta.getString("title")
                 if (meta.has("scroll")) tab.pendingScroll = meta.getDouble("scroll").toFloat()
                 tab.frame = frame
-                tab.field = meta.takeIf { it.has("field") || it.has("options") || it.has("upload") }
-                if ((changed || op == "load") && url.startsWith("http")) {
-                    history.removeAll { it.url == url }
-                    history.add(0, Entry(tab.displayTitle, url))
-                    if (history.size > 250) history.removeAt(history.lastIndex)
-                    save("history", history)
+                if (op == "tap") {
+                    tab.field = meta.takeIf { it.has("field") || it.has("options") || it.has("upload") }
                 }
-                if (width != tab.width || height != tab.height) send(tab, request("resize"))
+                if (changed || op == "load") record(tab)
+                // A resize queued during a tap must not replace the field response.
+                if (needsResize(width, height, tab.width, tab.height, tab.field != null))
+                    send(tab, request("resize"))
             }
         }
     }

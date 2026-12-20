@@ -103,9 +103,13 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
             }
+            check(send("resolve", url).first.optString("url") == url)
+            check(NativeEngine.blockedRequest("https://doubleclick.net/ad", url, "GET"))
+            check(!NativeEngine.blockedRequest(url, url, "GET"))
             val (meta, frame) = send("load")
             check(meta.optString("title") == "After") { meta }
             checkNotNull(frame)
+            check(!frame.whiteViewport(360, 640))
             check(frame.text.contains("Hayate"))
             val bitmap = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
             frame.picture.draw(Canvas(bitmap))
@@ -121,6 +125,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             val submitted = send("edit", "Android").first
             check(submitted.optString("title") == "Submitted") { submitted }
             val wide = checkNotNull(send("load", url + "wide").second)
+            check(wide.whiteViewport(360, 640))
             check(wide.layoutWidth == 980f && wide.contentWidth == 980f)
             val (phone, mobile) = send("load", url + "phone")
             check(phone.optString("title") == "360-3-5") { phone }

@@ -5,6 +5,8 @@ import androidx.compose.ui.graphics.toArgb
 import android.text.InputType
 import android.view.View
 import android.view.ViewStructure
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.autofill.AutofillManager
 import android.widget.EditText
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -85,7 +87,15 @@ internal fun PageForms(tab: Tab, state: BrowserState) {
                         Text(origin ?: tab.url.substringBefore('?').take(120), style = MaterialTheme.typography.bodySmall)
                         val ink = MaterialTheme.colorScheme.onSurface.toArgb()
                         AndroidView(factory = { context ->
-                            WebInput(context, origin, field).also { input = it }
+                            WebInput(context, origin, field).also { editor ->
+                                input = editor
+                                editor.setOnEditorActionListener { _, action, _ ->
+                                    if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_SEARCH) {
+                                        accept(action == EditorInfo.IME_ACTION_SEARCH)
+                                        true
+                                    } else false
+                                }
+                            }
                         }, update = { it.setTextColor(ink) }, modifier = Modifier.fillMaxWidth())
                     }
                 },
@@ -126,8 +136,25 @@ private class WebInput(context: Context, private val origin: String?, field: JSO
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             setAutofillHints(hint)
         }
+        isFocusableInTouchMode = true
+        if (!field.optBoolean("multiline")) {
+            imeOptions = if (kind == "search") EditorInfo.IME_ACTION_SEARCH else EditorInfo.IME_ACTION_DONE
+        } else maxLines = 6
         setText(field.optString("field"))
         setSelection(text.length)
+    }
+
+    private var initialFocus = true
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (initialFocus && hasWindowFocus) {
+            initialFocus = false
+            requestFocus()
+            post {
+                if (isAttachedToWindow && isFocused)
+                    context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
+            }
+        }
     }
 
     override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int) {

@@ -69,6 +69,9 @@ fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<Strin
 private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>) {
     val tab = state.current
     val focus = LocalFocusManager.current
+    SystemPicker(state)
+    LaunchedEffect(tab, tab.useWeb, tab.url) { state.openWeb(tab) }
+    LaunchedEffect(tab, tab.finding) { if (!tab.finding) tab.web?.clearMatches() }
     var download by remember { mutableStateOf<Tab?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         download?.let { state.finishDownload(it, uri) }
@@ -100,7 +103,9 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
             }
         }
     }
-    LaunchedEffect(tab, tab.url, state.panel) { focus.clearFocus() }
+    LaunchedEffect(tab, tab.url, state.panel) {
+        if (tab.web == null || state.panel.isNotEmpty()) focus.clearFocus()
+    }
     BackHandler(enabled = tab.url.isNotEmpty() || state.tabs.size > 1) { state.goBack() }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding()) {
@@ -116,6 +121,12 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
                     TextButton(onClick = state::goBack) { Text("戻る") }
                 }
                 tab.reader || tab.source != null -> key(tab.id, tab.source != null) { ReadingPane(state, tab) }
+                tab.recovery -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Text("表示が空になったため、直前の本文を表示しています。")
+                    Button(onClick = state::toggleWeb) { Text("WebView で開く") }
+                    Text(tab.frame?.text.toString())
+                }
+                tab.useWeb -> tab.web?.let { view -> key(view) { WebPane(tab, view) } }
                 else -> key(tab.id, tab.desktop) {
                     AndroidView(factory = { NativePage(it, state, tab) }, modifier = Modifier.fillMaxSize(),
                         update = { it.display(tab.frame, tab.displayTitle, if (tab.finding) tab.matches else emptyList(), tab.matchIndex) })
@@ -149,72 +160,79 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
         tonalElevation = 2.dp,
     ) {
         Column {
-            Row(
-                Modifier.heightIn(min = 48.dp).padding(start = 14.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val secure = state.current.url.startsWith("https://")
-                Icon(
-                    imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = if (secure) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                BasicTextField(
-                    value = if (focused) field else TextFieldValue(state.current.url),
-                    onValueChange = { field = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = {
-                        onSubmit(if (focused) field.text else state.current.url)
-                        keyboard?.hide()
-                    }),
-                    modifier = Modifier
-                        .weight(1f)
-                        .onFocusChanged { focus ->
-                            if (focus.isFocused && !focused) {
-                                field = TextFieldValue(state.current.url, TextRange(0, state.current.url.length))
-                            }
-                            focused = focus.isFocused
-                        },
-                    decorationBox = { inner ->
-                        Box {
-                            if (showingCurrent && state.current.url.isBlank()) {
-                                Text(
-                                    "検索または URL を入力",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 15.sp,
-                                )
-                            }
-                            inner()
-                        }
-                    },
-                )
-                if (focused && field.text.isNotEmpty()) {
-                    IconButton(onClick = { field = TextFieldValue() }) { Icon(Icons.Rounded.Close, "入力を消去") }
-                } else if (state.current.loading) {
+            Box {
+                Row(
+                    Modifier.heightIn(min = 48.dp).padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.current.useWeb && !focused) {
+                        Text("WebView", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
+                    }
+                    val secure = state.current.url.startsWith("https://") && state.current.error.isEmpty()
                     Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "停止",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable { state.reload() }.padding(14.dp),
+                        imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (secure) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
                     )
-                } else if (showingCurrent && state.current.url.isNotBlank()) {
-                    Icon(
-                        Icons.Rounded.Refresh,
-                        contentDescription = "再読み込み",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Spacer(Modifier.width(10.dp))
+                    BasicTextField(
+                        value = if (focused) field else TextFieldValue(state.current.url),
+                        onValueChange = { field = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go,
+                        ),
+                        keyboardActions = KeyboardActions(onGo = {
+                            onSubmit(if (focused) field.text else state.current.url)
+                            keyboard?.hide()
+                        }),
                         modifier = Modifier
-                            .size(48.dp)
-                            .clickable { state.reload() }.padding(14.dp),
+                            .weight(1f)
+                            .onFocusChanged { focus ->
+                                if (focus.isFocused && !focused) {
+                                    field = TextFieldValue(state.current.url, TextRange(0, state.current.url.length))
+                                }
+                                focused = focus.isFocused
+                            },
+                        decorationBox = { inner ->
+                            Box {
+                                if (showingCurrent && state.current.url.isBlank()) {
+                                    Text(
+                                        "検索または URL を入力",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 15.sp,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                    if (focused && field.text.isNotEmpty()) {
+                        IconButton(onClick = { field = TextFieldValue() }) { Icon(Icons.Rounded.Close, "入力を消去") }
+                    } else if (state.current.loading || (showingCurrent && state.current.url.isNotBlank())) {
+                        val loading = state.current.loading
+                        Icon(
+                            if (loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (loading) "停止" else "再読み込み",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable { state.reload() }.padding(14.dp),
+                        )
+                    }
+                }
+                if (state.current.loading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter).fillMaxWidth()
+                            .height(2.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Transparent,
                     )
                 }
             }
@@ -236,15 +254,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     }
                 }
             }
-            if (state.current.loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color.Transparent,
-                )
-            }
+
         }
     }
 }
@@ -441,7 +451,7 @@ private fun BottomToolbar(state: BrowserState) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ToolButton(Icons.AutoMirrored.Rounded.ArrowBack, "戻る", state.current.url.isNotEmpty() || state.tabs.size > 1) { state.goBack() }
-            ToolButton(Icons.AutoMirrored.Rounded.ArrowForward, "進む", state.current.forward.isNotEmpty()) { state.goForward() }
+            ToolButton(Icons.AutoMirrored.Rounded.ArrowForward, "進む", (state.current.webForward || state.current.forward.isNotEmpty())) { state.goForward() }
             ToolButton(Icons.Rounded.Home, "ホーム", true) { state.home() }
             Box(Modifier.size(48.dp).semantics { contentDescription = "タブ一覧" }.clickable { state.panel = "タブ一覧" }, contentAlignment = Alignment.Center) {
                 Text(state.tabs.size.toString(), modifier = Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
@@ -520,12 +530,27 @@ private fun MenuSheet(state: BrowserState) {
                         MenuRow(Icons.Rounded.Share, "リンクを共有") { close(); state.share(url) }
                     }
                     "ページ操作", "メニュー" -> {
-                        if (tab.frame != null) {
+                        Row(Modifier.fillMaxWidth().clickable { close(); state.toggleWeb() }
+                            .padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("このタブで WebView を使う", fontWeight = FontWeight.Bold)
+                                Text("切り替えると再読み込みします。Cookie は別管理です。拡張機能は Hayate のみ。", fontSize = 12.sp,
+                                    lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = tab.webMode, onCheckedChange = null)
+                        }
+                        HorizontalDivider()
+                        if (tab.frame != null || tab.web != null) {
                             MenuRow(Icons.Rounded.FavoriteBorder, if (state.bookmarks.any { it.url == tab.url }) "ブックマークを解除" else "ブックマークに追加") { state.bookmark(); close() }
                             MenuRow(Icons.Rounded.Search, "ページ内検索") { close(); tab.source = null; tab.reader = false; tab.finding = true }
                             MenuRow(Icons.Rounded.Edit, "URL をコピー") { close(); state.copy(tab.url) }
                             MenuRow(Icons.Rounded.Share, "共有") { close(); state.share() }
-                            MenuRow(Icons.AutoMirrored.Rounded.List, if (tab.reader) "ページに戻る" else "テキスト表示") { tab.source = null; tab.finding = false; tab.reader = !tab.reader; close() }
+                            MenuRow(Icons.AutoMirrored.Rounded.List, if (tab.reader) "ページに戻る" else "テキスト表示") {
+                                close()
+                                val web = tab.web
+                                if (web != null && !tab.reader) web.read(false)
+                                else { tab.source = null; tab.finding = false; tab.reader = !tab.reader }
+                            }
                             MenuRow(Icons.Rounded.Info, "ページのソースを表示") { close(); state.source() }
                             if (tab.url.startsWith("http")) MenuRow(Icons.Rounded.Add, "タブを複製") { close(); state.newTab(tab.url) }
                             MenuRow(Icons.Rounded.Build, if (tab.desktop) "モバイル版に戻す" else "デスクトップ版サイト") {
@@ -539,10 +564,10 @@ private fun MenuSheet(state: BrowserState) {
                         }
                         MenuRow(Icons.Rounded.Star, "ブックマーク") { state.panel = "ブックマーク" }
                         MenuRow(Icons.Rounded.DateRange, "履歴") { state.panel = "履歴" }
-                        MenuRow(Icons.Rounded.AddCircle, "拡張機能") { state.panel = "拡張機能"; state.extension("extensions") }
+                        if (!tab.useWeb) MenuRow(Icons.Rounded.AddCircle, "拡張機能") { state.panel = "拡張機能"; state.extension("extensions") }
                         MenuRow(Icons.Rounded.Lock, "プライバシーと通信保護") { state.panel = "保護" }
                         MenuRow(Icons.Rounded.Settings, "設定") { state.panel = "設定" }
-                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.4 ・ ライセンス") { close(); state.load("hayate:licenses") }
+                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.5 ・ ライセンス") { close(); state.load("hayate:licenses") }
                     }
                     "履歴", "ブックマーク" -> {
                         val list = if (state.panel == "履歴") state.history else state.bookmarks
@@ -573,6 +598,9 @@ private fun MenuSheet(state: BrowserState) {
                     }
                     "設定" -> {
                         DefaultBrowserRow()
+                        val component = remember { runCatching { android.webkit.WebView.getCurrentWebViewPackage() }.getOrNull() }
+                        Text("Android System WebView　" + (component?.let { "${it.packageName} ${it.versionName}" } ?: "利用できません") +
+                            "。提供元のライセンスは端末のオープンソースライセンスをご確認ください。", Modifier.padding(18.dp), fontSize = 12.sp)
                         MenuRow(Icons.Rounded.Search, "検索エンジン　${providers[state.provider]}") { state.panel = "検索エンジン" }
                         Text("外観", Modifier.padding(horizontal = 18.dp), fontWeight = FontWeight.Bold)
                         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
@@ -672,17 +700,23 @@ private fun FindBar(tab: Tab) {
     val requester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { requester.requestFocus() }
-    LaunchedEffect(tab.query, tab.frame) {
+    LaunchedEffect(tab.query, tab.frame, tab.web) {
         val query = tab.query
+        tab.web?.let {
+            tab.webHits = 0
+            if (query.isBlank()) it.clearMatches() else it.findAllAsync(query)
+            return@LaunchedEffect
+        }
         val frame = tab.frame
         val hits = withContext(Dispatchers.Default) { pageMatches(frame?.text ?: "", query) }
         tab.matches = hits
         if (tab.matchIndex !in hits.indices) tab.matchIndex = 0
     }
-    val count = tab.matches.size
+    val count = if (tab.web == null) tab.matches.size else tab.webHits
     fun step(delta: Int) {
         keyboard?.hide()
-        if (count > 0) tab.matchIndex = (tab.matchIndex + delta + count) % count
+        if (tab.web != null) tab.web?.findNext(delta > 0)
+        else if (count > 0) tab.matchIndex = (tab.matchIndex + delta + count) % count
     }
     Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         BasicTextField(tab.query, {

@@ -63,6 +63,7 @@ struct Tab {
     download: Option<browser::download::Download>,
     scroll: f64,
     layout_width: Option<f64>,
+    retry_layout: bool,
 }
 struct Session {
     network: Network,
@@ -77,6 +78,33 @@ thread_local! {
     static SESSION: RefCell<Option<Session>>=const { RefCell::new(None) };
 }
 static ACTIVE: Mutex<Option<(i64, Arc<AtomicBool>)>> = Mutex::new(None);
+// WebView calls this on its request threads. Use only the bundled rules,
+// never the installed extensions or the thread-local browsing session.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_kaze_browser_ui_NativeEngine_blockedRequest(
+    mut env: JNIEnv,
+    _: JObject,
+    target: JString,
+    origin: JString,
+    method: JString,
+) -> jni::sys::jboolean {
+    use crate::extensions::network_rules::{Decision, Kind, Rules};
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<bool> {
+        let target: String = env.get_string(&target).ok()?.into();
+        let origin: String = env.get_string(&origin).ok()?.into();
+        let method: String = env.get_string(&method).ok()?.into();
+        let target = Url::parse(&target).ok()?;
+        let origin = Url::parse(&origin).ok()?;
+        Some(
+            Rules::default().decide(&target, Some(&origin), Kind::Fetch, &method)
+                == Decision::Block,
+        )
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false) as jni::sys::jboolean
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_jp_kaze_browser_ui_NativeEngine_cancel(
     _: JNIEnv,
@@ -175,6 +203,7 @@ impl Session {
         PROTECT.store(req["protect"].as_bool().unwrap_or(true), Ordering::Relaxed);
         let value = req["value"].as_str().unwrap_or_default();
         match op {
+            "preferences" => return Ok(packet(json!({}), None)),
             "close" => {
                 self.tabs.remove(&id);
                 return Ok(vec![]);
@@ -240,6 +269,7 @@ impl Session {
             download: None,
             scroll: 0.,
             layout_width: None,
+            retry_layout: false,
         });
         if matches!(op, "load" | "resize") {
             tab.layout_width = None;
@@ -250,6 +280,10 @@ impl Session {
             .network
             .with_viewport(viewport)
             .mobile_preferences(desktop, req["provider"].as_str());
+        if op == "resolve" {
+            let url = browser::address_with_search(value, &network.preferences())?;
+            return Ok(packet(json!({"url":url}), None));
+        }
         if op == "save" || op == "discard" {
             let download = tab.download.take().ok_or("保存期限切れ")?;
             if op == "save" {
@@ -317,7 +351,10 @@ impl Session {
                 ["x", "y", "dx", "dy"].map(|k| req[k].as_f64().unwrap_or_default());
             let regions = layout.scroll_regions().collect();
             let Some((id, next)) = page.scroll_target(layout, &regions, x, y, [dx, dy]) else {
-                return Ok(packet(json!({"bubble":true,"pending":pending(page)}), None));
+                return Ok(packet(
+                    json!({"bubble":true,"pending":tab.retry_layout || pending(page)}),
+                    None,
+                ));
             };
             let current = page.element_scroll(id);
             page.scripts().set_element_scroll(id, next);
@@ -328,7 +365,7 @@ impl Session {
             page.scripts()
                 .sample_viewport_intersections(layout, viewport);
             return Ok(packet(
-                json!({"pending":pending(page),"title":page.title(),"url":page.url(),
+                json!({"pending":tab.retry_layout || pending(page),"title":page.title(),"url":page.url(),
                 "height":layout.container.height.max(viewport.height)}),
                 Some(layout),
             ));
@@ -344,7 +381,7 @@ impl Session {
                 let repaint = layout.move_fixed(tab.scroll - old_scroll)
                     | layout.update_sticky(viewport, tab.scroll);
                 return Ok(packet(
-                    json!({"pending":pending(page), "title":page.title(), "url":page.url(), "height":layout.container.height}),
+                    json!({"pending":tab.retry_layout || pending(page), "title":page.title(), "url":page.url(), "height":layout.container.height}),
                     repaint.then_some(layout),
                 ));
             }
@@ -470,7 +507,7 @@ impl Session {
                                     });
                                 if let Some(href) = app_link {
                                     return Ok(packet(
-                                        json!({"appLink":href,"pending":pending(page)}),
+                                        json!({"appLink":href,"pending":tab.retry_layout || pending(page)}),
                                         None,
                                     ));
                                 }
@@ -540,15 +577,26 @@ impl Session {
             "tick" => {
                 let (changed, finished, paint) = page.poll_images();
                 let fetch = page.scripts().poll_fetch();
+                let embedded = page.poll_embedded_tasks(cancel);
+                let animation = page.animation_frame_delay() == Some(std::time::Duration::ZERO);
+                let intersection =
+                    page.intersection_sample_delay() == Some(std::time::Duration::ZERO);
                 let timers = page.scripts().poll_timer_batch(Instant::now(), false);
-                if !(changed
+                if !(tab.retry_layout
+                    || embedded
+                    || animation
+                    || intersection
+                    || changed
                     || finished
                     || paint
                     || fetch
                     || timers
                     || page.scripts().has_navigation())
                 {
-                    return Ok(packet(json!({"pending":pending(page)}), None));
+                    return Ok(packet(
+                        json!({"pending":tab.retry_layout || pending(page)}),
+                        None,
+                    ));
                 }
                 if fetch || timers {
                     network.refresh_assets(page, cancel)
@@ -603,8 +651,11 @@ impl Session {
             tab.scroll = scroll;
             meta["scroll"] = json!(scroll);
         }
+        // Start the same clock as the desktop shell. A delayed opacity
+        // transition must keep scheduling layouts even after the last fetch.
+        page.enable_css_animations();
         let mut measurer = RasterMeasurer::new()?;
-        let (mut layout, mut retry) = page.render_layout(viewport, &mut measurer, 1.);
+        let (mut layout, mut retry) = page.render_layout(viewport, &mut measurer, density());
         if !desktop
             && tab.layout_width.is_none()
             && let Some(w) = layout.legacy_width()
@@ -612,7 +663,7 @@ impl Session {
             tab.layout_width = Some(w);
             viewport = crate::layout::mobile::viewport(device, w);
             page.set_viewport(viewport);
-            (layout, retry) = page.render_layout(viewport, &mut measurer, 1.);
+            (layout, retry) = page.render_layout(viewport, &mut measurer, density());
         }
         layout.move_fixed(tab.scroll);
         layout.update_sticky(viewport, tab.scroll);
@@ -620,13 +671,26 @@ impl Session {
         meta["title"] = json!(page.title());
         meta["url"] = json!(page.url());
         meta["height"] = json!(layout.container.height.max(viewport.height));
+        tab.retry_layout = retry;
         meta["pending"] = json!(retry || pending(page));
+        if op == "tick"
+            && !navigated
+            && *page.url() == previous
+            && !page.scripts().errors().is_empty()
+        {
+            meta["checkBlank"] = json!(true);
+        }
         tab.layout = Some(layout);
         Ok(packet(meta, tab.layout.as_ref()))
     }
 }
 fn pending(page: &Page) -> bool {
-    page.has_pending_images() || page.has_pending_fetch() || page.next_timer_delay().is_some()
+    page.has_pending_images()
+        || page.has_pending_fetch()
+        || page.next_timer_delay().is_some()
+        || page.next_embedded_task_delay().is_some()
+        || page.animation_frame_delay().is_some()
+        || page.intersection_sample_delay().is_some()
 }
 
 // stacker 0.1.25 uses its fallback backend on Android and otherwise moves

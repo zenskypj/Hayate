@@ -12,7 +12,9 @@
 
 ## Try the Android debug build
 
-Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.4-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.4.txt), then open it to install. Avoid sensitive data in this debug build.
+Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.5-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.5.txt), then open it to install. Avoid sensitive data in this debug build.
+
+Use このタブで WebView を使う in the menu to switch engines for the current tab. Switching reloads the page and discards unsent form input. Cookies are separate. Extensions run only in the Hayate engine.
 
 **Set as default**　Open ⋮ → 設定 (Settings) → 標準ブラウザに設定 (Set as default browser) and select Hayate. On Android 8–9, choose Hayate under Browser app in system settings.
 
@@ -20,7 +22,7 @@ Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/Hay
 
 **Customize browsing.** In ⋮ → 設定, choose a search engine, select a light, dark or system theme, or hide the tab strip. Use ⋮ → テキスト表示 to adjust reading size.
 
-Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.4/android)
+Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.5/android)
 
 ## Verify and start on Windows or Linux
 

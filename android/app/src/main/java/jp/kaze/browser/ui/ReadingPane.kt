@@ -23,7 +23,7 @@ internal val providers = linkedMapOf(
 internal fun ReadingPane(state: BrowserState, tab: Tab) {
     val source = tab.source
     val size = if (source == null) state.textSize else 13
-    val text = remember(source, tab.frame) { source ?: tab.frame?.text?.toString().orEmpty() }
+    val text = remember(source, tab.frame, tab.webText) { source ?: tab.frame?.text?.toString() ?: tab.webText }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = state::goBack) { Text("ページに戻る") }

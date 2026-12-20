@@ -12,7 +12,9 @@
 
 ## Android デバッグ版を試す
 
-[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.4-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.4.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.5-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.5.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
+
+メニューの「このタブで WebView を使う」で表示を切り替えられます。切り替えるとページを再読み込みします。入力中の内容は引き継がれません。Cookie は別管理で、拡張機能は Hayate のみで動作します。
 
 **標準ブラウザにする**　右下の ⋮ → 設定 → 標準ブラウザに設定 → Hayate を選びます。Android 8・9 では端末の「ブラウザアプリ」から選びます。
 
@@ -20,7 +22,7 @@
 
 **表示と検索を変える**　⋮ → 設定で、検索エンジン、ライト・ダーク・端末の外観、上部タブの表示を選べます。⋮ → テキスト表示で文字の大きさを調整できます。
 
-下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.4/android)
+下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.5/android)
 
 ## Windows・Linux 版を検証して起動する
 

@@ -1,6 +1,14 @@
 # Hayate for Android
 
-Android 8.0 以降の arm64-v8a / x86_64 用ブラウザです。ページの取得、HTML / CSS 解析、JavaScript 実行、レイアウト、ヒットテストはリポジトリ本体の Rust コードで行います。Android の Paint で文字幅を計測し、Canvas にページを描きます。WebView は使用しません。
+Android 8.0 以降の arm64-v8a / x86_64 用ブラウザです。ページの取得、HTML / CSS 解析、JavaScript 実行、レイアウト、ヒットテストはリポジトリ本体の Rust コードで行います。Android の Paint で文字幅を計測し、Canvas にページを描きます。これが標準の Hayate モードです。
+
+## 0.4.2-mobile.5
+
+- メニューの「このタブで WebView を使う」で表示を切り替えられます。切り替えるとページを再読み込みします。入力中の内容は引き継がれません。Cookie は別管理で、拡張機能は Hayate のみで動作します。
+- 新しいタブは現在の設定を引き継ぎます。内部ページには Hayate を使用します。WebView 本体は APK に同梱せず、端末の提供元とバージョン、ライセンスの案内を「設定」に表示します。
+- WebView でもタブ、履歴、ブックマーク、ページ内検索、テキスト表示、共有、アプリ遷移の確認、組み込みの通信保護を利用できます。保護は WebView が通知するサブリソースが対象です。ソース表示と保存は現在の DOM の先頭 2,097,152 UTF-16 コード単位までです。ダウンロードは直接 GET で取得できるウェブ URL に限ります。ファイル選択は 1 件ずつです。
+- Hayate モードでフォームの入力中に画面サイズが変わっても入力欄を維持し、開いたときにキーボードを呼び出します。停止ボタンと進捗表示が出てもアドレス欄の高さは変わりません。
+- 通信完了後もアニメーションと再レイアウトを処理します。スクリプトエラー後に同じページの先頭が真っ白になった場合、直前の本文があれば読み取り用に表示します。
 
 ## 0.4.2-mobile.4
 
@@ -73,7 +81,7 @@ adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 adb shell am instrument -w jp.kaze.browser.test/jp.kaze.browser.ui.EngineSmoke
 ```
 
-## 実装範囲
+## Hayate モードの実装範囲
 
 - `src/android/mod.rs` が JNI とタブごとの Page を管理します。DOM 操作は単一のワーカースレッドで直列化します。長い通信が他のタブの読み込みを遅らせる場合があります。
 - `src/android/raster.rs` の描画命令を `NativeEngine.kt` が Picture に記録し、`NativePage.kt` がスクロールとズームに合わせて再生します。描画データはおおむね 32 MiB、ボックスの深さは 256 を上限とし、大きなページでは画像や末尾が欠ける場合があります。
