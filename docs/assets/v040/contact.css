@@ -37,14 +37,43 @@
   border: 0;
 }
 #contact-form legend { padding: 0; max-width: 100%; font-weight: 600 }
-#browser-fields {
+#contact-form #browser-fields {
   background: var(--surface);
-  padding: clamp(.5rem, 2vw, 1rem);
+  padding: .75rem clamp(.75rem, 2vw, 1rem) .4rem;
   border: 1px solid var(--rule);
   border-radius: .75rem;
 }
 #browser-fields legend { padding-inline: .3rem; color: var(--blue) }
-#browser-count { font-size: .9rem; color: var(--muted) }
+#contact-form label[for=browser-search] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  background: var(--paper);
+  border: 1px solid #728097;
+  border-radius: .6rem;
+  color: var(--muted);
+}
+#browser-picker svg { width: 1.1rem; height: 1.1rem }
+#browser-count { font-size: .85rem; font-weight: 400; margin-left: auto }
+#contact-form #browser-search {
+  flex: 1 1 6em;
+  width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-weight: 400;
+  outline: none;
+}
+#browser-search::placeholder { color: var(--muted) }
+#contact-form label[for=browser-search]:focus-within { outline: 2px solid var(--blue); outline-offset: 2px }
+#contact-form #browser-list, #contact-form #browser-name {
+  background: var(--paper);
+  margin: .65rem 0 .25rem;
+}
+#contact-form #browser-name { margin-top: 0 }
 #contact-form .contact-choice {
   display: flex;
   align-items: center;

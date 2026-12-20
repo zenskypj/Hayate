@@ -11,7 +11,7 @@
   <link rel="alternate" hreflang="ja" href="../">
   <link rel="stylesheet" href="../assets/v040/preview.css?v=metrics1">
   <link rel="stylesheet" href="../assets/v040/demo.css?v=041">
-  <link rel="stylesheet" href="../assets/v040/contact.css?v=timeline2">
+  <link rel="stylesheet" href="../assets/v040/contact.css?v=timeline3">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -394,10 +394,10 @@
     <h2 id="social-title">Official social media</h2>
     <a id="social-url" href="https://mk-juice.dev/@zspj" rel="me">Misskey ↗</a> <button type="button" hidden data-copy="social-url" aria-label="Copy Misskey URL"></button><span role="status"></span>
     <p><bdi id="social-address">@zspj@mk-juice.dev</bdi> <button type="button" hidden data-copy="social-address" aria-label="Copy Misskey address"></button><span role="status"></span></p>
-    <details>
+    <details id="misskey-posts" hidden>
       <summary>View posts on Misskey</summary>
       <iframe title="Official posts on Misskey"
-        src="https://mk-juice.dev/embed/user-timeline/aubckxmtxwyc0x0r?maxHeight=320"
+        data-src="https://mk-juice.dev/embed/user-timeline/aubckxmtxwyc0x0r?maxHeight=320"
         data-misskey-embed-id="v1_auzj0tppeg" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
         style="border: none; width: 100%; max-width: 500px; height: 300px; color-scheme: light dark;"></iframe>
     </details>
@@ -419,18 +419,23 @@
           <option>The web</option>
         </select>
         <fieldset id="browser-fields" hidden disabled>
-          <legend>Choose a browser</legend>
-          <label for="browser-search">Filter by name</label>
-          <input id="browser-search" type="search" autocomplete="off" placeholder="e.g. Chrome, Safari" aria-controls="browser-list">
-          <label for="browser-list">Browser name <span id="browser-count" role="status"></span></label>
-          <select id="browser-list" required>
-            <option value="">Select a browser</option>
-          </select>
-          <label class="contact-choice"><input type="checkbox" id="browser-other"> Enter an unlisted browser</label>
-          <div id="custom-browser" hidden>
-            <label for="browser-name">Enter browser name</label>
-            <input type="text" id="browser-name" maxlength="120" required disabled>
+          <legend>Browser name</legend>
+          <div id="browser-picker">
+            <label for="browser-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="browser-search" type="search" autocomplete="off" aria-label="Filter by name"
+                placeholder="Search by name" aria-controls="browser-list">
+              <span id="browser-count" role="status"></span>
+            </label>
+            <select id="browser-list" aria-label="Choose a browser" required>
+              <option value="">Select a browser</option>
+            </select>
           </div>
+          <div id="custom-browser" hidden>
+            <input type="text" id="browser-name" maxlength="120" required disabled
+              aria-label="Enter browser name" placeholder="Enter browser name">
+          </div>
+          <label class="contact-choice"><input type="checkbox" id="browser-other"> Enter an unlisted browser</label>
         </fieldset>
         <label for="contact-body">Your message</label>
         <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
@@ -448,7 +453,7 @@
 <footer><div class="wrap"><strong>ZenSky Project</strong><a href="../archive/v0.3.41/en/">Final v0.3.x site</a><a href="https://github.com/zenskypj/Hayate">GitHub ↗</a><a href="https://github.com/zenskypj/Hayate/issues">Report a problem ↗</a></div></footer>
 <script src="../assets/v040/demo.js?v=041en"></script>
 <script src="../assets/v040/browsers.js?v=1"></script>
-<script src="../assets/v040/contact.js?v=browser1"></script>
+<script src="../assets/v040/contact.js?v=timeline3"></script>
 <script defer src="https://mk-juice.dev/embed.js"></script>
 </body>
 </html>

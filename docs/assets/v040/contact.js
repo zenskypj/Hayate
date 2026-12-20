@@ -1,4 +1,17 @@
 (() => {
+  const posts = document.getElementById('misskey-posts')
+  if (!posts) return
+  const frame = posts.querySelector('iframe')
+  posts.addEventListener('toggle', () => {
+    // Keep the iframe registered with embed.js without adding history entries.
+    const url = new URL(frame.dataset.src)
+    url.searchParams.set('refresh', Date.now())
+    frame.contentWindow.location.replace(posts.open ? url.href : 'about:blank')
+  })
+  posts.hidden = false
+})();
+
+(() => {
   const form = document.getElementById('contact-form')
   const topic = document.getElementById('contact-topic')
   const message = document.getElementById('contact-body')
@@ -33,7 +46,7 @@
     list.length = 1
     list.append(options)
     list.options[0].text = matches.length ? prompt : (ja ? '該当なし' : 'No matches')
-    count.textContent = ja ? '（' + matches.length + '件）' : '(' + matches.length + ')'
+    count.textContent = ja ? matches.length + '件' : String(matches.length)
     const exact = matches.find(browser => normalize(browser.name) === query)
     if (exact) list.value = exact.name
     else if (matches.length === 1) list.selectedIndex = 1
@@ -44,7 +57,7 @@
   function updateFields() {
     fields.hidden = fields.disabled = topic.selectedIndex !== 1
     if (fields.disabled) return
-    search.disabled = list.disabled = other.checked
+    document.getElementById('browser-picker').hidden = search.disabled = list.disabled = other.checked
     document.getElementById('custom-browser').hidden = custom.disabled = !other.checked
     if (other.checked && !custom.value) custom.value = search.value.slice(0, custom.maxLength)
     if (!other.checked) filterBrowsers()
