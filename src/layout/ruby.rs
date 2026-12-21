@@ -64,21 +64,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
         id: NodeId,
         line: &mut Inline,
         space: Space,
-        positioned: &mut Vec<(NodeId, f64)>,
         depth: usize,
     ) {
         let style = self.style(id);
         for segment in self.ruby_segments(id) {
             let Some(annotation) = segment.annotation else {
-                self.ruby_run(&segment.base, line, space, positioned, depth);
+                self.ruby_run(&segment.base, line, space, depth);
                 continue;
             };
             let mut base = Inline::new(f64::INFINITY, style.clone());
-            self.ruby_run(&segment.base, &mut base, space, positioned, depth);
+            self.ruby_run(&segment.base, &mut base, space, depth);
             let mut reading = Inline::new(f64::INFINITY, self.style(annotation));
-            self.ruby_run(&[annotation], &mut reading, space, positioned, depth);
-            let base = base.take(self.measure);
-            let reading = reading.take(self.measure);
+            self.ruby_run(&[annotation], &mut reading, space, depth);
+            let base_content = base.take(self.measure);
+            let reading_content = reading.take(self.measure);
+            line.positioned.append(&mut base.positioned);
+            line.positioned.append(&mut reading.positioned);
+            let (base, reading) = (base_content, reading_content);
             let base_width = inline_width(&base);
             let reading_width = inline_width(&reading);
             let width = base_width.max(reading_width);
@@ -128,14 +130,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
     }
 
-    fn ruby_run(
-        &mut self,
-        nodes: &[NodeId],
-        line: &mut Inline,
-        space: Space,
-        positioned: &mut Vec<(NodeId, f64)>,
-        depth: usize,
-    ) {
+    fn ruby_run(&mut self, nodes: &[NodeId], line: &mut Inline, space: Space, depth: usize) {
         for &child in nodes {
             match &self.document.node(child).kind {
                 NodeKind::Text(text) => {
@@ -147,7 +142,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     );
                 }
                 NodeKind::Element { .. } => {
-                    self.inline_children(child, line, space, positioned, depth);
+                    self.inline_children(child, line, space, depth);
                 }
                 _ => {}
             }

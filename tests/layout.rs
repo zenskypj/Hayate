@@ -798,7 +798,63 @@ fn the_static_position_includes_the_previous_blocks_margin_and_wraps() {
     let page = calculate(&doc, 300.);
     assert_eq!(bounds(&page, &doc, "overlay").y, 41.);
     assert_eq!(bounds(&page, &doc, "content").y, 41.);
-    assert_eq!(bounds(&page, &doc, "inline").y, 71.);
+    let inline = bounds(&page, &doc, "inline");
+    assert_eq!((inline.x, inline.y), (25., 71.));
+}
+
+#[test]
+fn external_link_icon_follows_the_last_line_of_aligned_text() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0;font:16px/24px sans-serif}
+        section{width:100px;text-align:center}
+        a{position:relative;padding-right:18px}
+        a::after{content:"" / "external";position:absolute;margin-left:2px;width:16px;height:16px;background:red}
+        </style><section><a id=link>abcdefgh commands</a></section>"#,
+    );
+    let page = calculate(&doc, 300.);
+    let link = doc.element_by_id("link").unwrap();
+    let icon = page
+        .fragments()
+        .find_map(|(r, f)| {
+            (f.node == Some(link) && matches!(&f.kind, FragmentKind::Box(_)) && r.width == 16.)
+                .then_some(r)
+        })
+        .unwrap();
+    let word = page
+        .fragments()
+        .find_map(|(r, f)| {
+            matches!(&f.kind, FragmentKind::Text(t) if t.text == "commands").then_some(r)
+        })
+        .unwrap();
+    assert_eq!((word.x, word.y), (9., 24.));
+    assert_eq!((icon.x, icon.y), (word.right() + 2., word.y));
+    assert_eq!(page.node_at(icon.x + 4., icon.y + 4.), Some(link));
+}
+
+#[test]
+fn inline_end_padding_keeps_the_icon_clear_of_following_text() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0;font:16px/24px sans-serif}
+        a{position:relative;padding-right:18px}
+        a::after{content:".";position:absolute;margin-left:2px;width:16px;height:16px}
+        </style><a id=link>hello world</a>!"#,
+    );
+    let page = calculate(&doc, 96.);
+    let link = doc.element_by_id("link").unwrap();
+    let icon = page
+        .fragments()
+        .find_map(|(r, f)| {
+            (f.node == Some(link) && matches!(&f.kind, FragmentKind::Box(_))).then_some(r)
+        })
+        .unwrap();
+    assert_eq!((icon.x, icon.y), (42., 24.));
+    let next = page
+        .fragments()
+        .find_map(|(r, f)| matches!(&f.kind, FragmentKind::Text(t) if t.text == "!").then_some(r))
+        .unwrap();
+    assert_eq!((next.x, next.y), (icon.right(), icon.y));
 }
 
 #[test]

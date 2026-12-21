@@ -70,7 +70,17 @@ struct Piece {
     align: crate::css::VerticalAlign,
 }
 
+pub(super) struct StaticPosition {
+    pub node: NodeId,
+    pub x: f64,
+    pub y: f64,
+    pub from_right: bool,
+    inline: bool,
+}
+
 pub(super) struct Inline {
+    pub positioned: Vec<StaticPosition>,
+    pending_start: usize,
     width: f64,
     wrap_inset: f64,
     paragraph: Option<Box<wrap::Paragraph>>,
@@ -96,6 +106,8 @@ impl Inline {
     pub fn new(width: f64, parent: Rc<ComputedStyle>) -> Self {
         Self {
             width,
+            positioned: Vec::new(),
+            pending_start: 0,
             wrap_inset: 0.,
             paragraph: wrap::Paragraph::new(&parent, width),
             origin: 0.0,
@@ -123,6 +135,34 @@ impl Inline {
 
     pub(super) fn position_y(&self) -> f64 {
         self.origin + self.y
+    }
+
+    // Keep the insertion point without adding a piece that could create
+    // a line, consume space, or change wrapping. Alignment is known at flush.
+    pub(super) fn position(&mut self, node: NodeId, style: &ComputedStyle) {
+        let inline = !super::block_level(style.display)
+            && style.inset[1] == crate::css::Size::Auto
+            && style.inset[3] == crate::css::Size::Auto;
+        if inline {
+            self.paragraph = None;
+        }
+        self.positioned.push(StaticPosition {
+            node,
+            x: if inline { self.used } else { 0. },
+            y: self.position_y(),
+            from_right: false,
+            inline,
+        });
+    }
+
+    fn align_positions(&mut self, offset: f64, rtl: bool) {
+        for pos in &mut self.positioned[self.pending_start..] {
+            if pos.inline {
+                pos.x = offset + if rtl { self.used - pos.x } else { pos.x };
+                pos.from_right = rtl;
+            }
+        }
+        self.pending_start = self.positioned.len();
     }
 
     pub(super) fn allows_wrapping(&self) -> bool {
@@ -205,6 +245,34 @@ impl Inline {
             } else {
                 break;
             }
+        }
+    }
+
+    // The inline end decoration belongs to the final word, not to every
+    // line of a wrapped link. Its ::after anchor precedes the padding.
+    pub(super) fn text_before_padding(
+        &mut self,
+        owner: NodeId,
+        text: &str,
+        style: Rc<ComputedStyle>,
+        padding: f64,
+        measure: &mut impl TextMeasurer,
+    ) {
+        self.paragraph = None;
+        let end = text.trim_end_matches(css_space);
+        let split = end.rfind(css_space).map_or(0, |i| i + 1);
+        if split != 0 {
+            self.text(owner, &text[..split], style.clone(), measure);
+        }
+        self.wrap_inset += padding;
+        self.text(owner, &text[split..], style, measure);
+        self.wrap_inset -= padding;
+    }
+
+    pub(super) fn end_padding(&mut self, padding: f64) {
+        if padding > 0. && !self.line.is_empty() {
+            self.paragraph = None;
+            self.used += padding;
         }
     }
 
@@ -602,6 +670,7 @@ impl Inline {
         self.can_break = false;
         self.trailing = None;
         if self.line.is_empty() && !force {
+            self.pending_start = self.positioned.len();
             return;
         }
         // Quirks and limited quirks omit the parent strut. Text still
@@ -714,13 +783,26 @@ impl Inline {
             if spaces > 0 {
                 let extra = available / spaces as f64;
                 let mut shift = 0.0;
+                let mut positions = self.positioned[self.pending_start..]
+                    .iter_mut()
+                    .filter(|p| p.inline)
+                    .peekable();
                 for piece in &mut self.line {
+                    while positions
+                        .peek()
+                        .is_some_and(|p| p.x <= piece.fragment.rect.x)
+                    {
+                        positions.next().unwrap().x += shift;
+                    }
                     piece.fragment.rect.x += shift;
                     if matches!(&piece.fragment.kind, FragmentKind::Text(text) if text.text == " ")
                     {
                         piece.fragment.rect.width += extra;
                         shift += extra;
                     }
+                }
+                for pos in positions {
+                    pos.x += shift;
                 }
                 self.used += available;
             } else if rtl {
@@ -744,6 +826,7 @@ impl Inline {
             };
         // In an RTL line the first inline box sits at the right edge, so the
         // left-to-right placement is mirrored inside the line box.
+        self.align_positions(offset, rtl);
         let content = self.used;
         let right_to_left = !self.position_bidi(measure, rtl) && rtl;
         let start = self.fragments.len();

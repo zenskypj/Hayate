@@ -12,7 +12,7 @@
 
 ## Try the Android debug build
 
-Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/HayateBrowser-0.4.4-mobile.2-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS-Android-mobile.2.txt), then open it to install. Avoid sensitive data in this debug build.
+Verify the [APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/HayateBrowser-0.4.4-mobile.3-Android-debug.apk) against its [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS-Android-mobile.3.txt), then open it to install. Avoid sensitive data in this debug build.
 
 Choose Hayate or WebView in the menu. The choice persists across tabs and restarts even when tab restoration is off. In WebView, tap the dimmed Extensions item to see why it is unavailable. Switching reloads the page and discards unsent form input. Cookies are separate. Extensions run only in the Hayate engine.
 
@@ -22,7 +22,7 @@ Choose Hayate or WebView in the menu. The choice persists across tabs and restar
 
 **Customize browsing.** In ⋮ → 設定, choose a search engine, select a light, dark or system theme, or hide the tab strip. Use ⋮ → テキスト表示 to adjust reading size.
 
-Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.4-mobile.2/android)
+Swipe along the bottom bar to switch tabs. [Android notes in Japanese](https://github.com/zenskypj/Hayate/tree/android-0.4.4-mobile.3/android)
 
 ## Verify and start on Windows or Linux
 

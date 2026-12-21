@@ -2858,7 +2858,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         let mut fragments = Vec::new();
         let mut floated = Vec::new();
-        let mut positioned = Vec::new();
         let mut y = 0.0;
         let mut margins = CollapsedMargins::default();
         let source_order = children;
@@ -2880,7 +2879,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Element { .. }
                     if matches!(style.position, Position::Absolute | Position::Fixed) =>
                 {
-                    positioned.push((id, line.position_y()));
+                    line.position(id, &style);
                 }
                 NodeKind::Element { .. } if style.float != Float::None => {
                     if let Some(mut child) = self.element(
@@ -3021,9 +3020,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         fragments.push(child.fragment);
                     }
                 }
-                NodeKind::Element { .. } => {
-                    self.inline_children(id, &mut line, space, &mut positioned, depth + 1)
-                }
+                NodeKind::Element { .. } => self.inline_children(id, &mut line, space, depth + 1),
                 _ => {}
             }
         }
@@ -3057,9 +3054,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         // Block boxes span the float's area even when their text wraps around it.
         fragments.extend(floated);
-        let mut positioned: Vec<_> = positioned
+        let mut positioned: Vec<_> = line
+            .positioned
             .into_iter()
-            .filter_map(|(id, static_y)| {
+            .filter_map(|pos| {
+                let id = pos.node;
                 let style = self.style(id);
                 let initial = forms::ancestors(self.document, id).all(|ancestor| {
                     let ancestor = self.style(ancestor);
@@ -3098,7 +3097,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     containing_height.map(|height| height + top + bottom),
                 );
                 let mut child =
-                    self.positioned_fragment(id, containing, [left, static_y + top], depth)?;
+                    self.positioned_fragment(id, containing, [pos.x + left, pos.y + top], depth)?;
+                if pos.from_right {
+                    let edges = Self::edges(&style, containing.width);
+                    child.rect.x -= child.rect.width + edges.margin(1) + edges.margin(3);
+                }
                 child.rect = child.rect.offset(-left, -top);
                 Some((style.z_index.unwrap_or(0), child))
             })
@@ -3164,10 +3167,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         id: NodeId,
         line: &mut inline::Inline,
         space: Space,
-        positioned: &mut Vec<(NodeId, f64)>,
         depth: usize,
     ) {
-        with_layout_stack(|| self.layout_inline_children(id, line, space, positioned, depth));
+        with_layout_stack(|| self.layout_inline_children(id, line, space, depth));
     }
 
     #[inline(never)]
@@ -3176,7 +3178,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
         id: NodeId,
         line: &mut inline::Inline,
         space: Space,
-        positioned: &mut Vec<(NodeId, f64)>,
         depth: usize,
     ) {
         if !self.step(depth) {
@@ -3184,7 +3185,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         let style = self.style(id);
         if matches!(style.position, Position::Absolute | Position::Fixed) {
-            positioned.push((id, line.position_y()));
+            line.position(id, &style);
             return;
         }
         let node = self.document.node(id);
@@ -3194,7 +3195,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         } else if name == "wbr" {
             line.soft_break();
         } else if style.display == Display::Ruby {
-            self.ruby_inline(id, line, space, positioned, depth + 1);
+            self.ruby_inline(id, line, space, depth + 1);
         } else if name == "img"
             && self.image_dimensions(id).is_none()
             && ((style.width == Size::Auto && style.height == Size::Auto)
@@ -3243,20 +3244,41 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 line.anchor(id);
             }
             let previous = line.enter_bidi(&style);
+            let end = if style.right_to_left { 3 } else { 1 };
+            let padding = style.padding[end]
+                .resolve(space.width)
+                .unwrap_or_default()
+                .max(0.);
+            let last = if padding > 0. {
+                children.iter().rev().copied().find(|&child| {
+                    !matches!(
+                        self.style(child).position,
+                        Position::Absolute | Position::Fixed
+                    )
+                })
+            } else {
+                None
+            };
             for child in children {
                 match &self.document.node(child).kind {
+                    NodeKind::Text(text) if Some(child) == last => line.text_before_padding(
+                        child,
+                        self.document.display_text(child, text),
+                        Rc::clone(&style),
+                        padding,
+                        self.measure,
+                    ),
                     NodeKind::Text(text) => line.text(
                         child,
                         self.document.display_text(child, text),
                         Rc::clone(&style),
                         self.measure,
                     ),
-                    NodeKind::Element { .. } => {
-                        self.inline_children(child, line, space, positioned, depth + 1)
-                    }
+                    NodeKind::Element { .. } => self.inline_children(child, line, space, depth + 1),
                     _ => {}
                 }
             }
+            line.end_padding(padding);
             line.leave_bidi(previous);
         }
     }
