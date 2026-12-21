@@ -12,7 +12,7 @@
 
 ## Android デバッグ版を試す
 
-[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/HayateBrowser-0.4.2-mobile.6-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.2/SHA256SUMS-Android-mobile.6.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/HayateBrowser-0.4.4-mobile.1-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS-Android-mobile.1.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
 
 メニューで Hayate または WebView を選ぶと、タブの復元設定にかかわらず、再起動後も選択が残ります。WebView では「拡張機能」がグレーになり、タップすると理由を表示します。切り替えるとページを再読み込みします。入力中の内容は引き継がれません。Cookie は別管理で、拡張機能は Hayate のみで動作します。
 
@@ -22,15 +22,15 @@
 
 **表示と検索を変える**　⋮ → 設定で、検索エンジン、ライト・ダーク・端末の外観、上部タブの表示を選べます。⋮ → テキスト表示で文字の大きさを調整できます。
 
-下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.2-mobile.6/android)
+下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.4-mobile.1/android)
 
 ## Windows・Linux 版を検証して起動する
 
 Linux での動画・音声再生には FFmpeg と bubblewrap が必要です。
 
-1. [GitHub のリリース](https://github.com/zenskypj/Hayate/releases/tag/v0.4.2)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
-2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\HayateBrowser-0.4.2-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。
-3. AppImage は `chmod u+x HayateBrowser-0.4.2-x86_64.AppImage` で実行可能にして起動します。FUSE が使えない場合は同じファイルに `--appimage-extract-and-run` を付けます。deb は `sudo apt install ./hayate-browser_0.4.2_amd64.deb` で導入します。Windows はインストーラーを使い、スタートメニューから起動します。実行ファイルは同梱のライブラリと一緒にインストール先に置いてください。
+1. [GitHub のリリース](https://github.com/zenskypj/Hayate/releases/tag/v0.4.4)の **Assets** で、OS に合うファイルと `SHA256SUMS` を取得します。ファイル名と版を確認し、署名がないことを理由に OS の保護機能を無効化しないでください。
+2. Linux では `sha256sum /path/to/download`、Windows では PowerShell の `Get-FileHash .\HayateBrowser-0.4.4-Windows-x64.exe -Algorithm SHA256` を実行します。出力されたハッシュ全体を `SHA256SUMS` の同じファイル名の行と照合します。取得したファイルの一致確認であり、Windows のコード署名とは別です。
+3. AppImage は `chmod u+x HayateBrowser-0.4.4-x86_64.AppImage` で実行可能にして起動します。FUSE が使えない場合は同じファイルに `--appimage-extract-and-run` を付けます。deb は `sudo apt install ./hayate-browser_0.4.4_amd64.deb` で導入します。Windows はインストーラーを使い、スタートメニューから起動します。実行ファイルは同梱のライブラリと一緒にインストール先に置いてください。
 4. 初回は「端末に従う」「日本語」「English」から表示言語を選びます。「端末に従う」では日本語の端末で日本語、それ以外で英語が表示されます。「設定」→「言語と地域」→「表示言語」からも変更できます。開いているすべてのウィンドウに反映するには Hayate を再起動してください。サイトに提示する言語は別に設定できます。
 5. セットアップ後に URL なしで起動すると、復元可能な前回のタブか `hayate:home` が開きます。特定ページには HTTPS URL を入力します。Ctrl+, で `hayate:settings` を開き、配色・検索先・倍率を確認してからサイトを試せます。
 
