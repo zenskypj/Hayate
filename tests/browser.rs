@@ -580,6 +580,38 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             "application/json",
             b"throw 'invalid MIME ran';".to_vec(),
         ),
+        "/lazy-pictures" => (
+            "200 OK", "text/html",
+            br#"<!doctype html><style>body {margin:0} img {display:block}</style>
+            <script>const trace = [];</script>
+            <img id="first" loading=lazy src="/assets/replacement.png" onload="trace.push('first')">
+            <img srcset="" onerror="trace.push('error')">
+            <img id="zero" srcset="/assets/image.png 2w" sizes="0px">
+            <div style="height:5000px"></div>
+            <picture><source srcset="/assets/image.png 1x">
+            <img id="far" height=20 width=40 src="/assets/replacement.png" loading=lazy onload="trace.push('far')"></picture>
+            <script>
+                const first = document.getElementById('first'), far = document.getElementById('far');
+                window.onload = () => trace.push('window:'+first.complete+':'+far.complete);
+            </script>"#.to_vec()
+        ),
+        "/image-order" => (
+            "200 OK", "text/html",
+            br#"<!doctype html><body><script>
+                const trace = [], image = new Image();
+                image.onload = () => trace.push('image:' + image.naturalWidth);
+                image.onerror = () => trace.push('failed');
+                image.src = 'image.png';
+                const base = document.createElement('base');
+                base.setAttribute('href','/assets/');
+                document.head.appendChild(base);
+                window.addEventListener('load', () => {
+                    trace.push('window:' + image.complete);
+                    base.setAttribute('href','/missing/');
+                    document.body.appendChild(image);
+                });
+            </script>"#.to_vec()
+        ),
         "/assets/replacement.png" | "/assets/image.png" => {
             let mut png = Vec::new();
             let width = if path == "/assets/replacement.png" {
@@ -3266,6 +3298,293 @@ fn xml_scripts_follow_parser_order_namespaces_and_script_policy() {
                 .evaluate("document.createElement('Mixed').localName")
                 .unwrap(),
             hayate::js::Value::String("Mixed".into())
+        );
+    }
+}
+
+#[test]
+fn picture_tracks_decoded_fallback_density_and_live_source_attributes() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let network = Network::default();
+    let mut page = network.load(server.url("/"), &cancel).unwrap();
+    page.scripts().evaluate(r#"
+        const picture = document.createElement('picture'), candidate = document.createElement('source');
+        const image = new Image();
+        candidate.media = '(min-width: 1px)';
+        candidate.srcset = 'data:image/png;base64,AAAA 1x, /assets/replacement.png 2x';
+        picture.append(candidate,image);
+        document.body.appendChild(picture);
+        image.src='/assets/image.png';
+        image.decoding = 'ASYNC';
+        image.fetchPriority = 'HIGH';
+        let decoded=0, failures=0, loads=0;
+        image.onload=()=>loads++;
+        image.decode().then(()=>decoded++,()=>failures++);
+        if(image.complete || image.currentSrc !== '') throw 'completed too early';
+    "#).unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..5 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+        image.complete && image.currentSrc.endsWith('/assets/replacement.png') &&
+        image.src.endsWith('/assets/image.png') && image.naturalWidth===2 && image.width===2 &&
+        decoded===1 && failures===0 && loads===1 && image.decoding==='async' &&
+        image.fetchPriority==='high' && candidate.getAttribute('media') === candidate.media
+    "#
+            )
+            .unwrap(),
+        hayate::js::Value::Boolean(true)
+    );
+    page.scripts()
+        .evaluate(
+            r#"
+        candidate.setAttribute('srcset','/assets/replacement.png 4w');
+        candidate.sizes='4px';
+        image.decode().then(()=>decoded++,()=>failures++);
+    "#,
+        )
+        .unwrap();
+    assert!(page.scripts().needs_script_resources());
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..5 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(
+        page.scripts()
+            .evaluate("decoded===2 && image.naturalWidth===4 && image.width===4 && loads===2")
+            .unwrap(),
+        hayate::js::Value::Boolean(true)
+    );
+    page.scripts()
+        .evaluate(
+            r#"
+        candidate.media="print";
+        image.decode().catch(e=>{if(e.name==='EncodingError') failures++});
+        image.setAttribute('srcset','/assets/image.png 1x');
+        image.style.width='32px';
+    "#,
+        )
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..5 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(page.scripts().evaluate("failures===1 && image.currentSrc.endsWith('/assets/image.png') && image.srcset==='/assets/image.png 1x' && image.naturalWidth===2 && image.width===32").unwrap(),hayate::js::Value::Boolean(true));
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+}
+
+#[test]
+fn unavailable_images_settle_decode_and_recover_after_namespaced_attribute_writes() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let network = Network::default();
+    let mut page = network.load(server.url("/"), &cancel).unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        const image = new Image(), events = [];
+        image.onload = () => events.push('load');
+        image.onerror = () => events.push('error');
+        image.setAttributeNS(null,'src','http://[invalid');
+        image.decode().catch(e => events.push(e.name));
+    "#,
+        )
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..5 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(page.scripts().evaluate(
+        "image.complete && image.naturalWidth === 0 && events.sort().join(',') === 'EncodingError,error'"
+    ).unwrap(), hayate::js::Value::Boolean(true));
+    page.scripts()
+        .evaluate(
+            r#"
+        events.length = 0;
+        image.setAttributeNS(null,'src','/assets/image.png');
+        image.decode().then(() => events.push('decoded'));
+    "#,
+        )
+        .unwrap();
+    assert!(page.scripts().needs_script_resources());
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..5 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(page.scripts().evaluate(
+        "image.complete && image.naturalWidth === 2 && events.sort().join(',') === 'decoded,load'"
+    ).unwrap(), hayate::js::Value::Boolean(true));
+    assert_eq!(page.scripts().evaluate(
+        "image.removeAttributeNS(null,'src'); image.complete && image.currentSrc === '' && image.naturalWidth === 0"
+    ).unwrap(), hayate::js::Value::Boolean(true));
+    assert!(
+        page.scripts().errors().is_empty(),
+        "{:?}",
+        page.scripts().errors()
+    );
+}
+
+#[test]
+fn eager_image_precedes_window_load_and_retains_its_resolved_url_until_mutated() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let network = Network::default();
+    let mut page = network.load(server.url("/image-order"), &cancel).unwrap();
+    for _ in 0..4 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(page.scripts().evaluate(
+        "trace.join() + ':' + image.currentSrc.endsWith('/assets/image.png') + ':' + image.src.endsWith('/missing/image.png')"
+    ).unwrap(), hayate::js::Value::String("image:2,window:true:true:true".into()));
+    page.scripts()
+        .evaluate("image.src = 'replacement.png'; base.setAttribute('href','/assets/')")
+        .unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    for _ in 0..4 {
+        page.scripts().poll_timer();
+    }
+    assert_eq!(
+        page.scripts().evaluate("trace.join()").unwrap(),
+        hayate::js::Value::String("image:2,window:true,image:4".into())
+    );
+}
+
+#[test]
+fn written_iframe_paints_with_its_own_viewport_and_does_not_claim_parent_nodes() {
+    let network = Network::default();
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let mut page = network.load(server.url("/"), &cancel).unwrap();
+    page.scripts().evaluate(r#"
+        const frame = document.createElement('iframe');
+        frame.width=180;
+        frame.height=60;
+        frame.id='child-frame';
+        document.body.appendChild(frame);
+        const child=frame.contentDocument;
+        child.open();
+        child.write('<!doctype html><style>p{display:none}@media(width:180px){p{display:block}}</style><p id=secret>Written</p>');
+        child.close();
+    "#).unwrap();
+    network.refresh_assets(&mut page, &cancel);
+    let viewport = Viewport {
+        width: 800.,
+        height: 600.,
+    };
+    let mut measure = RasterMeasurer::new().unwrap();
+    let first = page.layout(viewport, &mut measure);
+    let written = |layout: &hayate::layout::LayoutPage| {
+        layout.fragments().any(|(_, fragment)| {
+            fragment.node.is_none()
+                && matches!(&fragment.kind, FragmentKind::Text(text) if text.text=="Written")
+        })
+    };
+    assert!(written(&first));
+    assert!(page.document().element_by_id("secret").is_none());
+    page.scripts().evaluate("frame.width = '350'").unwrap();
+    let (second, _) = page.render_layout(viewport, &mut measure, 1.);
+    assert!(!written(&second));
+}
+
+#[test]
+fn lazy_pictures_wait_for_a_visible_box_and_never_hold_window_load() {
+    let server = Server::start();
+    let viewport = Viewport {
+        width: 360.,
+        height: 640.,
+    };
+    let cancel = AtomicBool::new(false);
+    let network = Network::default().with_viewport(viewport);
+    let mut page = network.load(server.url("/lazy-pictures"), &cancel).unwrap();
+    let mut measure = RasterMeasurer::new().unwrap();
+    for phase in 0..2 {
+        for _ in 0..4 {
+            let (_, retry) = page.render_layout(viewport, &mut measure, 1.);
+            let timer = page.scripts().poll_timer();
+            if retry || timer {
+                network.refresh_assets(&mut page, &cancel);
+            }
+        }
+        if phase == 0 {
+            assert_eq!(
+                page.scripts().evaluate("trace.join()").unwrap(),
+                hayate::js::Value::String("window:false:false,first".into())
+            );
+            assert_eq!(page.scripts().evaluate("first.naturalWidth === 4 && far.currentSrc === '' && document.getElementById('zero').naturalWidth === 0").unwrap(),
+                hayate::js::Value::Boolean(true));
+            page.scripts()
+                .evaluate("far.referrerPolicy='no-referrer';far.crossOrigin='anonymous'")
+                .unwrap();
+            network.refresh_assets(&mut page, &cancel);
+            assert_eq!(
+                page.scripts().evaluate("far.complete").unwrap(),
+                hayate::js::Value::Boolean(false)
+            );
+            page.scripts().evaluate("far.scrollIntoView()").unwrap();
+        }
+    }
+    assert_eq!(
+        page.scripts()
+            .evaluate("trace.join() + ':' + far.naturalWidth")
+            .unwrap(),
+        hayate::js::Value::String("window:false:false,first,far:2".into())
+    );
+}
+
+#[test]
+fn auto_sizes_reselects_after_layout_including_picture_and_density_changes() {
+    let server = Server::start();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+    };
+    let cancel = AtomicBool::new(false);
+    let network = Network::default().with_viewport(viewport);
+    let mut page = network.load(server.url("/"), &cancel).unwrap();
+    page.scripts().evaluate(r#"
+        const box = document.createElement('div');
+        box.style.width = '80px';
+        box.innerHTML = '<picture><source srcset="/assets/image.png 100w, /assets/replacement.png 300w"><img style="display:block;width:100%;height:12px;border:2px solid;padding:8px" loading=lazy sizes="auto, 100vw"></picture>';
+        document.body.prepend(box);
+        const photo = box.querySelector('img');
+        let seen = [];
+        photo.onload = () => seen.push(photo.currentSrc.split('/').pop());
+    "#).unwrap();
+    let mut measure = RasterMeasurer::new().unwrap();
+    for (style, expected) in [
+        ("80px", "image.png|80|1"),
+        ("240px", "image.png,replacement.png|240|3"),
+        ("300px", "image.png,replacement.png|300|4"),
+    ] {
+        page.scripts()
+            .evaluate(&format!("box.style.width='{style}'"))
+            .unwrap();
+        network.refresh_assets(&mut page, &cancel);
+        let mut idle = false;
+        for _ in 0..8 {
+            let (_, retry) = page.render_layout(viewport, &mut measure, 1.);
+            let work = page.scripts().poll_timer();
+            if !retry && !work {
+                idle = true;
+                break;
+            }
+            network.refresh_assets(&mut page, &cancel);
+        }
+        assert!(idle, "unstable selection");
+        assert_eq!(
+            page.scripts()
+                .evaluate("[seen.join(),photo.width,photo.naturalWidth].join('|')")
+                .unwrap(),
+            hayate::js::Value::String(expected.into())
         );
     }
 }

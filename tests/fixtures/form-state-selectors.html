@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Form-state selector regression</title>
+<style>
+#label { color: red }
+#field:read-write:placeholder-shown + #label { color: green }
+</style>
+<input id=field placeholder><span id=label>Account name</span>
+<fieldset disabled><legend><input id=exception></legend><input id=blocked></fieldset>
+<div id=host contenteditable="PLAINTEXT-ONLY"><i contenteditable="unknown"><b id=inherited></b></i>
+  <i contenteditable="FALSE"><b id=locked></b><b id=restart contenteditable></b></i>
+  <input id=fixed readonly><textarea id=area placeholder></textarea>
+</div>
+<script>
+const get = id => document.getElementById(id);
+const state = (id, editable) =>
+    get(id).matches(':read-write') === editable && get(id).matches(':read-only') !== editable;
+function check(ok, label) { if (!ok) throw new Error(label); }
+check(state('field',true) && state('blocked',false) && state('exception',true), 'fieldset and first legend');
+check(state('host',true) && state('inherited',true) && state('locked',false) &&
+      state('restart',true) && state('fixed',false), 'nested editing hosts');
+check(document.querySelectorAll('#host :read-write').length === 4, 'selector query');
+const input = get('field'), area = get('area'), label = get('label');
+check(area.matches(':placeholder-shown'), 'textarea with empty hint');
+area.value = 'draft';
+check(!area.matches(':placeholder-shown'), 'typed textarea');
+const green = () => getComputedStyle(label).color === 'rgb(0, 128, 0)';
+check(green(), 'initial rule uses both states');
+input.value = 'hello';
+check(!green() && !input.matches(':placeholder-shown'), 'not empty');
+input.value = '';
+check(green(), 'cleared field');
+for (const type of ['text','search','url','tel','email','password','number','unknown']) {
+    input.type = type;
+    check(state('field',true) && input.matches(':placeholder-shown'), type);
+}
+for (const type of ['date','time','month','week','datetime-local']) {
+    input.type = type;
+    check(state('field',true) && !input.matches(':placeholder-shown'), type);
+}
+for (const type of ['checkbox','radio','file','hidden','submit','button','reset','image','range','color']) {
+    input.type = type;
+    check(state('field',false) && !input.matches(':placeholder-shown'), type);
+}
+input.type = 'text';
+input.setAttribute('readonly','');
+check(state('field',false) && !green(), 'readonly mutation');
+input.removeAttribute('readonly');
+input.removeAttribute('placeholder');
+check(state('field',true) && !green(), 'absent hint');
+document.body.setAttribute('data-result', 'pass');
+</script>

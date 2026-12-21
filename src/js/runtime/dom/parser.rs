@@ -1,6 +1,6 @@
 //! `DOMParser` builds a detached document from a string and hands it to script.
 
-use super::{Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
+use super::{Error, ErrorKind, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
 use crate::html::{Document, InsertPosition, Namespace, NodeKind};
 use crate::js::runtime::properties::Attributes;
 
@@ -109,10 +109,120 @@ impl Realm {
         if !source.is_html() {
             dom.xml_documents.insert(root);
         }
+        self.reconcile_document(root, source)?;
+        self.dom_wrapper(root)
+    }
+
+    pub(super) fn open_html_stream(&mut self, root: NodeId) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        let result = dom
+            .document
+            .insert_dom(root, None, InsertPosition::ReplaceAll);
+        self.dom_tree_result(result)?;
+        let dom = self.dom.as_mut().unwrap();
+        dom.document_writes.insert(root, String::new());
+        if root == Document::ROOT {
+            dom.ready = super::ReadyState::Loading;
+            dom.document.quirks_mode = false;
+            dom.document.limited_quirks_mode = false;
+        } else {
+            dom.document_modes.remove(&root);
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_html_stream(&mut self, root: NodeId, text: &str) -> RuntimeResult<()> {
+        if !self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document_writes
+            .contains_key(&root)
+        {
+            self.open_html_stream(root)?;
+        }
+        let stream = self
+            .dom
+            .as_mut()
+            .unwrap()
+            .document_writes
+            .get_mut(&root)
+            .unwrap();
+        stream.push_str(text);
+        // A token may straddle calls. Reparse the bounded stream and keep
+        // existing prefix nodes so wrappers survive subsequent writes.
+        let length = stream.len();
+        self.charge(1 + length / 4)?;
+        let source = crate::html::parse_input(
+            &self.dom.as_ref().unwrap().document_writes[&root],
+            None,
+            true,
+        );
+        self.reconcile_document(root, &source)
+    }
+
+    pub(super) fn close_html_stream(&mut self, root: NodeId) -> RuntimeResult<()> {
+        let Some(stream) = self.dom.as_mut().unwrap().document_writes.remove(&root) else {
+            return Ok(());
+        };
+        if stream.is_empty() {
+            self.reconcile_document(root, &crate::html::parse_input("", None, true))?;
+        }
+        if root == Document::ROOT {
+            self.dom.as_mut().unwrap().ready = super::ReadyState::Interactive;
+        }
+        let document = self.dom_wrapper(root)?;
+        self.dispatch_listeners(document, "DOMContentLoaded", true);
+        if self
+            .dom
+            .as_ref()
+            .unwrap()
+            .document_writes
+            .contains_key(&root)
+        {
+            return Ok(());
+        }
+        if root == Document::ROOT {
+            self.dom.as_mut().unwrap().ready = super::ReadyState::Complete;
+            self.dispatch_listeners(ObjectId::GLOBAL, "load", false);
+        } else if let Value::Object(proxy) = self.blank_frame_view(document)
+            && self.blank_document_frame(root).is_some()
+        {
+            self.dispatch_listeners(proxy, "load", false);
+        }
+        Ok(())
+    }
+
+    fn reconcile_document(&mut self, root: NodeId, source: &Document) -> RuntimeResult<()> {
+        let dom = self.dom.as_mut().unwrap();
+        if root == Document::ROOT {
+            dom.document.quirks_mode = source.quirks_mode;
+            dom.document.limited_quirks_mode = source.limited_quirks_mode;
+        } else {
+            dom.document_modes
+                .insert(root, (source.quirks_mode, source.limited_quirks_mode));
+        }
         let mut pending = vec![(Document::ROOT, root)];
         while let Some((from, onto)) = pending.pop() {
-            for &child in &source.node(from).children {
-                let node = self.create_dom_node(source.node(child).kind.clone(), onto)?;
+            let document = &self.dom.as_ref().unwrap().document;
+            let existing = document.dom_children(onto).to_vec();
+            let children = source.dom_children(from);
+            self.charge(existing.len() + children.len() + 1)?;
+            let document = &self.dom.as_ref().unwrap().document;
+            let common = existing
+                .iter()
+                .zip(children)
+                .take_while(|(old, new)| document.node(**old).kind == source.node(**new).kind)
+                .count();
+            for &id in &existing[common..] {
+                self.dom.as_mut().unwrap().document.remove_child(onto, id);
+            }
+            for (index, &child) in children.iter().enumerate() {
+                let node = if index < common {
+                    existing[index]
+                } else {
+                    self.create_dom_node(source.node(child).kind.clone(), root)?
+                };
                 if let Some(uri) = source.node_namespace(child) {
                     self.dom
                         .as_mut()
@@ -120,15 +230,24 @@ impl Realm {
                         .document
                         .set_node_namespace(node, uri);
                 }
-                let insert = self.dom.as_mut().unwrap().document.insert_dom(
-                    onto,
-                    Some(node),
-                    InsertPosition::Before(None),
-                );
-                self.dom_tree_result(insert)?;
-                pending.push((child, node));
+                if index >= common {
+                    let insert = self.dom.as_mut().unwrap().document.insert_dom(
+                        onto,
+                        Some(node),
+                        InsertPosition::Before(None),
+                    );
+                    self.dom_tree_result(insert)?;
+                }
+                let target = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .template_content(node)
+                    .unwrap_or(node);
+                pending.push((source.template_content(child).unwrap_or(child), target));
             }
         }
-        self.dom_wrapper(root)
+        Ok(())
     }
 }

@@ -1,5 +1,6 @@
 mod cursors;
 mod custom_elements;
+mod doctype;
 mod mutations;
 mod observers;
 pub(crate) use cursors::LiveCursor;
@@ -152,6 +153,8 @@ impl Node {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CssomSheet {
+    /// CSSOM edits affect the sheet, leaving its owner's attribute intact.
+    pub media: Option<String>,
     pub source: String,
     pub rules: Vec<CssomRule>,
 }
@@ -270,12 +273,15 @@ pub struct Document {
     nodes: Vec<Node>,
     pub(crate) revision: u64,
     pub quirks_mode: bool,
+    pub(crate) limited_quirks_mode: bool,
     pub(crate) target: Option<NodeId>,
     html: bool,
     observers: Option<Box<observers::Observers>>,
     cursors: Vec<std::sync::Weak<std::sync::Mutex<LiveCursor>>>,
     custom_elements: Option<Box<custom_elements::CustomElements>>,
     pub(crate) script_images: std::collections::BTreeSet<NodeId>,
+    pub(crate) image_epoch: u64,
+    image_updates: HashMap<NodeId, u64>,
     pub(crate) constructed_stylesheets: std::collections::HashMap<NodeId, (Option<String>, bool)>,
     pub(crate) adopted_style_sheets: Vec<NodeId>,
     pub(crate) registered_properties: std::collections::HashMap<String, crate::css::Registration>,
@@ -306,12 +312,15 @@ impl Clone for Document {
             translations: Default::default(),
             revision: self.revision,
             quirks_mode: self.quirks_mode,
+            limited_quirks_mode: self.limited_quirks_mode,
             target: self.target,
             html: self.html,
             observers: None,
             cursors: Vec::new(),
             custom_elements: None,
             script_images: self.script_images.clone(),
+            image_epoch: self.image_epoch,
+            image_updates: self.image_updates.clone(),
             constructed_stylesheets: self.constructed_stylesheets.clone(),
             adopted_style_sheets: self.adopted_style_sheets.clone(),
             registered_properties: self.registered_properties.clone(),
@@ -340,6 +349,50 @@ impl Default for Document {
 impl Document {
     pub const ROOT: NodeId = NodeId(NonZeroU32::MIN);
 
+    /// Project one script-owned document into the layout engine's root.
+    /// Preserve NodeIds for the geometry, styles and DOM wrappers but avoid
+    /// cloning the embedding page's text, attributes and private state.
+    pub(crate) fn frame_tree(&self, root: NodeId, mode: (bool, bool)) -> Self {
+        debug_assert!(root != Self::ROOT && matches!(self.node(root).kind, NodeKind::Document));
+        let mut frame = Self::new();
+        frame.quirks_mode = mode.0;
+        frame.limited_quirks_mode = mode.1;
+        frame.revision = self.revision;
+        frame.svg_epoch = self.svg_epoch;
+        frame.nodes[0]
+            .children
+            .clone_from(&self.node(root).children);
+        for (id, node) in self.walk(root).skip(1) {
+            if frame.nodes.len() <= id.index() {
+                frame.nodes.resize_with(id.index() + 1, || Node {
+                    kind: NodeKind::Fragment,
+                    parent: None,
+                    owner: Self::ROOT,
+                    children: Vec::new(),
+                });
+            }
+            let mut entry = node.clone();
+            entry.owner = Self::ROOT;
+            if entry.parent == Some(root) {
+                entry.parent = Some(Self::ROOT);
+            }
+            frame.nodes[id.index()] = entry;
+            if let Some(style) = self.inline_styles.get(&id) {
+                frame.inline_styles.insert(id, Arc::clone(style));
+            }
+            if let Some(sheet) = self.cssom_sheets.get(&id) {
+                frame.cssom_sheets.insert(id, sheet.clone());
+            }
+            if let Some(image) = self.canvas_images.get(&id) {
+                frame.canvas_images.insert(id, Arc::clone(image));
+            }
+            if let Some(uri) = self.node_namespaces.get(&id) {
+                frame.node_namespaces.insert(id, uri.clone());
+            }
+        }
+        frame
+    }
+
     fn new() -> Self {
         Self {
             translations: Default::default(),
@@ -350,6 +403,7 @@ impl Document {
                 children: Vec::new(),
             }],
             quirks_mode: false,
+            limited_quirks_mode: false,
             target: None,
             html: true,
             revision: 0,
@@ -357,6 +411,8 @@ impl Document {
             cursors: Vec::new(),
             custom_elements: None,
             script_images: Default::default(),
+            image_epoch: 0,
+            image_updates: Default::default(),
             constructed_stylesheets: Default::default(),
             adopted_style_sheets: Vec::new(),
             registered_properties: Default::default(),
@@ -543,6 +599,7 @@ impl Document {
     pub(crate) fn set_xml_mode(&mut self) {
         self.html = false;
         self.quirks_mode = false;
+        self.limited_quirks_mode = false;
     }
 
     pub(super) fn new_xml() -> Self {
@@ -594,6 +651,16 @@ impl Document {
             };
             node = parent;
         }
+    }
+
+    pub(crate) fn stylesheet_media(&self, node: NodeId) -> Option<&str> {
+        if let Some((media, _)) = self.constructed_stylesheets.get(&node) {
+            return media.as_deref();
+        }
+        self.cssom_sheets
+            .get(&node)
+            .and_then(|sheet| sheet.media.as_deref())
+            .or_else(|| self.node(node).attribute("media"))
     }
 
     pub(crate) fn stylesheet_text(&self, node: NodeId) -> String {
@@ -942,7 +1009,15 @@ impl Document {
         let replaced_style = changed.name == "style"
             && changed.namespace.is_none()
             && self.inline_styles.remove(&node).is_some();
+        let replaced_media = changed.name == "media"
+            && changed.namespace.is_none()
+            && self
+                .cssom_sheets
+                .get_mut(&node)
+                .and_then(|sheet| sheet.media.take())
+                .is_some();
         if removed
+            || replaced_media
             || replaced_style
             || old_value.as_ref() != Some(&changed.value)
             || matches!(changed.name.as_str(), "width" | "height" | "selected")
@@ -989,6 +1064,15 @@ impl Document {
         id
     }
 
+    /// Reparent boxes in the private layout tree, without changing the
+    /// source DOM or queuing any mutation records.
+    pub(crate) fn set_layout_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
+        for &child in &children {
+            self.nodes[child.index()].parent = Some(parent);
+        }
+        self.nodes[parent.index()].children = children;
+    }
+
     pub(crate) fn insert_generated_content(
         &mut self,
         owner: NodeId,
@@ -1031,6 +1115,7 @@ impl Document {
 
     fn detach_node(&mut self, node: NodeId, preserve_state: bool) {
         if let Some(parent) = self.nodes[node.index()].parent {
+            self.picture_child_changed(parent, node);
             if let Some(index) = self.dom_children(parent).iter().position(|&id| id == node) {
                 self.cursor_remove(node, parent, index);
             }
@@ -1336,6 +1421,7 @@ impl FormattingEntry {
 }
 
 struct Parser<'a> {
+    srcdoc: bool,
     tokenizer: Tokenizer<'a>,
     document: Document,
     mode: Mode,
@@ -1389,9 +1475,25 @@ pub(crate) fn parse_with_initial_document<'a>(
     fragment: Option<FragmentContext<'a>>,
     scripting: bool,
     document: Document,
+    script: impl FnMut(&mut Document, NodeId) -> Option<String>,
+) -> Document {
+    parse_document(source, fragment, scripting, document, false, script)
+}
+
+pub(crate) fn parse_srcdoc(source: &str) -> Document {
+    parse_document(source, None, true, Document::new(), true, |_, _| None)
+}
+
+fn parse_document<'a>(
+    source: &'a str,
+    fragment: Option<FragmentContext<'a>>,
+    scripting: bool,
+    document: Document,
+    srcdoc: bool,
     mut script: impl FnMut(&mut Document, NodeId) -> Option<String>,
 ) -> Document {
     let mut parser = Parser {
+        srcdoc,
         tokenizer: Tokenizer::new(source),
         document,
         mode: Mode::Initial,
@@ -2057,14 +2159,17 @@ impl Parser<'_> {
                         system_id,
                         force_quirks,
                     } => {
-                        self.document.quirks_mode = force_quirks
-                            || name != "html"
-                            || public_id.as_deref().is_some_and(legacy_quirks_doctype)
-                            || system_id.as_deref().is_some_and(|id| {
-                                id.eq_ignore_ascii_case(
-                                    "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd",
-                                )
-                            });
+                        if !self.srcdoc {
+                            let mode = doctype::mode(
+                                &name,
+                                public_id.as_deref(),
+                                system_id.as_deref(),
+                                force_quirks,
+                            );
+                            self.document.quirks_mode = mode == doctype::Mode::Quirks;
+                            self.document.limited_quirks_mode =
+                                mode == doctype::Mode::LimitedQuirks;
+                        }
                         self.document.insert(
                             Document::ROOT,
                             None,
@@ -2078,7 +2183,7 @@ impl Parser<'_> {
                         return;
                     }
                     _ => {
-                        self.document.quirks_mode = true;
+                        self.document.quirks_mode = !self.srcdoc;
                         self.mode = Mode::BeforeHtml;
                     }
                 },
@@ -3064,7 +3169,7 @@ impl Parser<'_> {
             self.close_template();
         }
         if self.mode == Mode::Initial {
-            self.document.quirks_mode = true;
+            self.document.quirks_mode = !self.srcdoc;
             self.mode = Mode::BeforeHtml;
         }
         if self.mode == Mode::BeforeHtml {
@@ -3098,22 +3203,6 @@ enum Scope {
 fn trim_leading(value: &mut String) {
     let start = value.len() - value.trim_start_matches(html_space).len();
     value.drain(..start);
-}
-
-fn legacy_quirks_doctype(public_id: &str) -> bool {
-    let public_id = public_id.to_ascii_lowercase();
-    matches!(
-        public_id.as_str(),
-        "html" | "-//w3o//dtd w3 html strict 3.0//en//" | "-/w3c/dtd html 4.0 transitional/en"
-    ) || [
-        "-//ietf//dtd html",
-        "-//microsoft//dtd internet explorer",
-        "-//w3c//dtd html 3",
-        "-//netscape comm. corp.//dtd",
-        "-//webtechs//dtd",
-    ]
-    .iter()
-    .any(|prefix| public_id.starts_with(prefix))
 }
 
 fn special(name: &str) -> bool {

@@ -3,9 +3,20 @@
 use super::computed::font;
 use super::{
     Component, Declaration, STYLE_NAMES, Token, Tokenizer, computed::supports_declaration,
-    parse_declarations, serialize_components, syntax,
+    serialize_components, syntax,
 };
 use std::collections::{HashMap, HashSet};
+
+pub(super) fn flex_alias(name: &str) -> &str {
+    match name.strip_prefix("-webkit-") {
+        Some(
+            alias @ ("align-content" | "align-items" | "align-self" | "flex" | "flex-basis"
+            | "flex-direction" | "flex-flow" | "flex-grow" | "flex-shrink" | "flex-wrap"
+            | "justify-content" | "order"),
+        ) => alias,
+        _ => name,
+    }
+}
 
 pub(crate) fn property(name: &str) -> String {
     if name.starts_with("--") {
@@ -27,7 +38,7 @@ pub(crate) fn property(name: &str) -> String {
         "-webkit-user-select" => "user-select",
         "-webkit-writing-mode" => "writing-mode",
         "-webkit-appearance" => "appearance",
-        other => other,
+        other => flex_alias(other),
     }
     .to_owned()
 }
@@ -79,6 +90,12 @@ pub(crate) fn known(name: &str) -> bool {
 // These shorthands use the same two- or four-side omission rules. Expanding
 // before resolving priority also handles longhand/shorthand conflicts.
 const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "contain-intrinsic-size",
+        &["contain-intrinsic-width", "contain-intrinsic-height"],
+    ),
+    ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
+    ("flex-flow", &["flex-direction", "flex-wrap"]),
     ("font", font::LONGHANDS),
     ("font-variant", font::VARIANT),
     ("size", &["width", "height"]),
@@ -215,11 +232,21 @@ fn group(name: &str) -> &'static [&'static str] {
 
 fn expand(declaration: Declaration) -> Vec<Declaration> {
     let names = group(&declaration.name);
-    if matches!(declaration.name.as_str(), "font" | "font-variant") {
+    if matches!(
+        declaration.name.as_str(),
+        "font" | "font-variant" | "flex" | "flex-flow" | "contain-intrinsic-size"
+    ) {
+        let expand = if declaration.name == "contain-intrinsic-size" {
+            super::computed::contain::expand
+        } else if declaration.name.starts_with("flex") {
+            super::computed::flex::expand
+        } else {
+            font::expand
+        };
         if !["var", "env", "attr"]
             .iter()
             .any(|key| super::computed::contains_function(&declaration.value, key))
-            && let Some(parts) = font::expand(&declaration.name, &declaration.value)
+            && let Some(parts) = expand(&declaration.name, &declaration.value)
         {
             return names
                 .iter()
@@ -268,13 +295,17 @@ fn expand(declaration: Declaration) -> Vec<Declaration> {
 }
 
 pub(crate) fn parse(text: &str) -> Vec<Declaration> {
-    parse_components(&syntax::group(text))
+    parse_in(text, false)
 }
 
-pub(crate) fn parse_components(input: &[Component]) -> Vec<Declaration> {
+pub(crate) fn parse_in(text: &str, quirks: bool) -> Vec<Declaration> {
+    parse_components(&syntax::group(text), quirks)
+}
+
+pub(crate) fn parse_components(input: &[Component], quirks: bool) -> Vec<Declaration> {
     let mut result: Vec<Option<Declaration>> = Vec::new();
     let mut positions = HashMap::<String, usize>::new();
-    for mut decl in parse_declarations(input) {
+    for mut decl in super::quirks::declarations(input, quirks) {
         decl.name = property(&decl.name);
         if !known(&decl.name) || !supports_declaration(&decl.name, &decl.value) {
             continue;
@@ -338,6 +369,7 @@ pub(crate) fn set(
     name: &str,
     value: &str,
     important: bool,
+    quirks: bool,
 ) -> bool {
     if !known(name) {
         return false;
@@ -361,6 +393,9 @@ pub(crate) fn set(
     let Some(mut decl) = syntax::parse_declaration(&input) else {
         return false;
     };
+    if quirks {
+        super::quirks::adjust(&mut decl);
+    }
     if decl.important || !supports_declaration(name, &decl.value) {
         return false;
     }
@@ -439,12 +474,17 @@ pub(crate) fn get(declarations: &[Declaration], property: &str) -> Option<(Strin
     if values.iter().any(|s| wide_keyword(s)) && values.iter().any(|s| s != &values[0]) {
         return None;
     }
+    if wide_keyword(&values[0]) {
+        return Some((values[0].clone(), first.important));
+    }
+    if property == "flex-flow" {
+        return Some((
+            super::computed::flex::flow_text(&values[0], &values[1]),
+            first.important,
+        ));
+    }
     if matches!(property, "font" | "font-variant") {
-        let value = if wide_keyword(&values[0]) {
-            values[0].clone()
-        } else {
-            font::compose(property, &values, false)?
-        };
+        let value = font::compose(property, &values, false)?;
         return Some((value, first.important));
     }
     if values.len() == 4 && values[1] == values[3] {
@@ -460,6 +500,21 @@ pub(crate) fn get(declarations: &[Declaration], property: &str) -> Option<(Strin
 }
 
 fn specified(item: &Declaration) -> String {
+    if item.name == "contain"
+        && let Some(value) = super::computed::contain::specified(&item.value)
+    {
+        return value;
+    }
+    if item.name.starts_with("flex-")
+        && let Some(value) = super::computed::flex::specified(&item.value)
+    {
+        return value;
+    }
+    if item.name == "aspect-ratio"
+        && let Some(value) = super::computed::aspect::specified(&item.value)
+    {
+        return value;
+    }
     if item.name.starts_with("font-")
         && let Some(v) = font::specified(&item.name, &item.value)
     {
@@ -541,6 +596,10 @@ fn zero_length(name: &str) -> bool {
                 | "row-gap"
                 | "column-gap"
                 | "flex-basis"
+                | "contain-intrinsic-width"
+                | "contain-intrinsic-height"
+                | "contain-intrinsic-block-size"
+                | "contain-intrinsic-inline-size"
                 | "inline-size"
                 | "block-size"
                 | "text-indent"

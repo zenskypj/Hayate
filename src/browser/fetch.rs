@@ -21,7 +21,7 @@ use crate::html::Document;
 
 const NETWORK_ERROR: &str = "Network request failed";
 /// Upper bound for one `fetch()` response body kept in memory.
-const FETCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const FETCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
 /// Upper bound for response bodies held by concurrent fetches in one tab.
 pub(crate) const TAB_FETCH_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -74,7 +74,7 @@ impl FetchBudgetGuard {
         self.budget.reserve(self.reserved)
     }
 
-    fn grow(&mut self, bytes: usize) -> Result<(), &'static str> {
+    pub(crate) fn grow(&mut self, bytes: usize) -> Result<(), &'static str> {
         let mut additional = self
             .budget
             .reserve(bytes)
@@ -189,6 +189,10 @@ pub(crate) struct FetchContext {
 }
 
 impl FetchContext {
+    pub(crate) fn body_budget(&self) -> &Arc<FetchBudget> {
+        &self.network.fetch_budget
+    }
+
     pub(crate) fn set_preferences(&mut self, settings: Arc<super::settings::Settings>) {
         self.network.preferences = Some(settings);
     }

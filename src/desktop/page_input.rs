@@ -38,11 +38,11 @@ impl Input {
             gtk_im_context_focus_in(self.context);
         }
     }
-    pub fn position(&self, rect: Rect, scale: f64, scroll: f64) {
+    pub fn position(&self, rect: Rect, scale: f64, scroll: [f64; 2]) {
         if !self.context.is_null() {
             let area = GdkRectangle {
-                x: (rect.x * scale) as i32,
-                y: (rect.y * scale - scroll) as i32,
+                x: (rect.x * scale - scroll[0]) as i32,
+                y: (rect.y * scale - scroll[1]) as i32,
                 width: 1,
                 height: (rect.height * scale) as i32,
             };

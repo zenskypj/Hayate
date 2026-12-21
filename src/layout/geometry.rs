@@ -2,8 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     css::{
-        Border, BoxShadow, Color, Font, Length, LinearGradient, ObjectFit, PaintImage, PaintSize,
-        TransformOp,
+        Border, BorderStyle, BoxShadow, Color, Font, Length, LinearGradient, ObjectFit, PaintImage,
+        PaintSize, TransformOp,
     },
     html::NodeId,
 };
@@ -186,17 +186,38 @@ pub struct BoxPaint {
     pub opacity: f64,
     pub radius: [[Length; 2]; 4],
     pub border_width: [f64; 4],
+    pub border_style: [BorderStyle; 4],
     pub(crate) padding: [f64; 4],
+    #[serde(skip)]
+    pub(crate) table_wrapper: bool,
     pub(crate) vertical_writing: bool,
     pub(crate) text_alignment: TextAlignment,
     pub border_color: [Color; 4],
     pub clip: bool,
+    #[serde(default)]
+    pub(super) clip_inset: [f64; 4],
+    #[serde(default)]
+    pub(super) overflow_visible: [bool; 2],
+    #[serde(default)]
+    pub(crate) gutters: [f64; 2],
     pub(crate) clip_rect: Option<Rect>,
+    #[serde(skip)]
+    pub(crate) scroll_container: bool,
+    // A clipped axis still exposes its content size to CSSOM, even
+    // though it has no scroll range. Relative to the border-box origin.
+    #[serde(skip)]
+    pub(crate) clipped_extent: [f64; 2],
     pub(crate) scroll_max: [f64; 2],
+    #[serde(default)]
+    pub(crate) scroll_hidden: [bool; 2],
     pub(crate) horizontal_scrollbar: f64,
+    #[serde(default)]
+    pub(crate) vertical_scrollbar_left: Option<bool>,
     pub(crate) dark_scrollbar: bool,
     pub(crate) filters: Vec<crate::css::ColorFilter>,
     pub(crate) viewport_fixed: bool,
+    #[serde(skip)]
+    pub(crate) positioned_parent: Option<NodeId>,
     #[serde(skip)]
     pub(crate) generated: bool,
     #[serde(skip)]
@@ -226,6 +247,16 @@ pub(super) struct StickyPosition {
 }
 
 impl BoxPaint {
+    pub(crate) fn sticky_offset(&self) -> Option<[f64; 2]> {
+        self.sticky.as_ref().map(|s| s.applied)
+    }
+
+    pub(crate) fn embed_in_frame(&mut self) {
+        // The child document has its own viewport and node arena.
+        self.viewport_fixed = false;
+        self.sticky = None;
+    }
+
     pub(crate) fn sampled(&self, time: std::time::Instant) -> Option<Self> {
         let animation = self.animation.as_ref()?;
         let mut sampled = self.clone();
@@ -250,17 +281,27 @@ impl BoxPaint {
             opacity: 1.0,
             radius: [[Length::ZERO; 2]; 4],
             border_width: widths,
+            border_style: borders.map(|border| border.style),
             padding: [0.0; 4],
+            table_wrapper: false,
             vertical_writing: false,
             text_alignment: TextAlignment::Left,
             border_color: borders.map(|border| border.color.unwrap_or(ink)),
             clip,
+            clip_inset: [0.; 4],
+            overflow_visible: [false; 2],
+            gutters: [0.; 2],
             clip_rect: None,
+            scroll_container: false,
+            clipped_extent: [0.; 2],
             scroll_max: [0.0; 2],
+            scroll_hidden: [false; 2],
             horizontal_scrollbar: 0.0,
+            vertical_scrollbar_left: None,
             dark_scrollbar: false,
             filters: Vec::new(),
             viewport_fixed: false,
+            positioned_parent: None,
             generated: false,
             scroll_offset: [0.0; 2],
             sticky: None,
@@ -272,17 +313,59 @@ impl BoxPaint {
         })
     }
 
-    pub(crate) fn horizontal_bar(&self, rect: Rect) -> Option<(Rect, Rect)> {
+    pub(crate) fn user_scroll_max(&self) -> [f64; 2] {
+        [0, 1].map(|axis| {
+            if self.scroll_hidden[axis] {
+                0.
+            } else {
+                self.scroll_max[axis]
+            }
+        })
+    }
+
+    pub(crate) fn scrollport(&self, rect: Rect) -> Rect {
         let [top, right, bottom, left] = self.border_width;
+        let [start, end] = self.gutters;
+        Rect {
+            x: rect.x + left + start,
+            y: rect.y + top,
+            width: (rect.width - left - right - start - end).max(0.),
+            height: (rect.height - top - bottom - self.horizontal_scrollbar).max(0.),
+        }
+    }
+
+    pub(crate) fn overflow_clip(&self, rect: Rect) -> Rect {
+        let mut clip = self.scrollport(rect);
+        let [top, right, bottom, left] = self.clip_inset;
+        clip.x += left;
+        clip.y += top;
+        clip.width = (clip.width - left - right).max(0.);
+        clip.height = (clip.height - top - bottom).max(0.);
+        // Keep the unclipped axis finite for Cairo and Android Canvas.
+        const LIMIT: f64 = 1_000_000.;
+        if self.overflow_visible[0] {
+            clip.x = -LIMIT;
+            clip.width = 2. * LIMIT;
+        }
+        if self.overflow_visible[1] {
+            clip.y = -LIMIT;
+            clip.height = 2. * LIMIT;
+        }
+        clip
+    }
+
+    pub(crate) fn horizontal_bar(&self, rect: Rect) -> Option<(Rect, Rect)> {
+        let [top, _, bottom, _] = self.border_width;
         let height = self
             .horizontal_scrollbar
             .min((rect.height - top - bottom).max(0.0));
-        let width = (rect.width - left - right).max(0.0);
+        let port = self.scrollport(rect);
+        let width = port.width;
         if height <= 0.0 || width <= 0.0 {
             return None;
         }
         let track = Rect {
-            x: rect.x + left,
+            x: port.x,
             y: rect.bottom() - bottom - height,
             width,
             height,
@@ -433,6 +516,7 @@ pub struct TextPaint {
 
 #[derive(Clone, Debug)]
 pub struct LayoutPage {
+    pub(crate) viewport_scroll: super::ViewportScroll,
     pub container: Rect,
     pub background: Color,
     pub fragments: Vec<Fragment>,
@@ -447,16 +531,13 @@ pub(crate) struct IntersectionBox {
 }
 
 impl LayoutPage {
-    pub(crate) fn has_sticky(&self) -> bool {
-        self.fragments().any(|(_, fragment)| matches!(&fragment.kind, FragmentKind::Box(paint) if paint.sticky.is_some()))
-    }
-
     /// Apply sticky placement to the shared fragment tree, so rendering,
     /// selection and pointer coordinates all see exactly the same offsets.
-    pub(crate) fn update_sticky(&mut self, viewport: crate::css::Viewport, scroll: f64) -> bool {
-        if !self.has_sticky() {
-            return false;
-        }
+    pub(super) fn update_sticky(
+        &mut self,
+        viewport: crate::css::Viewport,
+        scroll: [f64; 2],
+    ) -> bool {
         let mut previous = HashMap::new();
         let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
         while let Some(fragment) = pending.pop() {
@@ -521,8 +602,8 @@ impl LayoutPage {
                     })
                 })
                 .unwrap_or(Rect {
-                    x: 0.0,
-                    y: scroll.max(0.0),
+                    x: scroll[0],
+                    y: scroll[1],
                     width: viewport.width,
                     height: viewport.height,
                 });
@@ -632,13 +713,7 @@ impl LayoutPage {
                 }
                 opaque &= paint.opacity >= 1.0 && paint.transform.is_empty();
                 if let Some(node) = fragment.node.filter(|_| !paint.generated) {
-                    let [top, right, bottom, left] = paint.border_width;
-                    let clip = paint.clip.then(|| Rect {
-                        x: rect.x + left,
-                        y: rect.y + top,
-                        width: (rect.width - left - right).max(0.0),
-                        height: (rect.height - top - bottom - paint.horizontal_scrollbar).max(0.0),
-                    });
+                    let clip = paint.clip.then(|| paint.overflow_clip(rect));
                     let clip = match (
                         clip,
                         paint.clip_rect.map(|clip| clip.offset(rect.x, rect.y)),
@@ -823,14 +898,26 @@ impl LayoutPage {
     }
 
     pub(crate) fn scroll_regions(&self) -> impl Iterator<Item = (NodeId, [f64; 2])> + '_ {
-        self.fragments().filter_map(|(_, fragment)| {
+        self.scroll_limits(true)
+    }
+
+    pub(crate) fn scroll_limits(
+        &self,
+        user: bool,
+    ) -> impl Iterator<Item = (NodeId, [f64; 2])> + '_ {
+        self.fragments().filter_map(move |(_, fragment)| {
             let FragmentKind::Box(paint) = &fragment.kind else {
                 return None;
             };
+            let maximum = if user {
+                paint.user_scroll_max()
+            } else {
+                paint.scroll_max
+            };
             fragment
                 .node
-                .filter(|_| paint.scroll_max != [0.0; 2])
-                .map(|node| (node, paint.scroll_max))
+                .filter(|_| maximum != [0.0; 2])
+                .map(|node| (node, maximum))
         })
     }
 
@@ -902,8 +989,34 @@ fn hit_in<'a>(
         {
             continue;
         }
-        if !inside && matches!(&fragment.kind, FragmentKind::Box(paint) if paint.clip) {
-            continue;
+        let local = Rect {
+            x: 0.,
+            y: 0.,
+            ..fragment.rect
+        };
+        let mut inside = inside;
+        let mut clipped = false;
+        if let FragmentKind::Box(paint) = &fragment.kind {
+            let rounded = paint.has_rounded_corners();
+            if rounded && inside {
+                inside = super::borders::inside_corners(
+                    local,
+                    super::borders::corner_radii(local, paint.radius),
+                    local_x,
+                    local_y,
+                );
+            }
+            if paint.clip {
+                let clip = paint.overflow_clip(local);
+                clipped = !clip.contains(local_x, local_y)
+                    || rounded
+                        && !super::borders::inside_corners(
+                            clip,
+                            paint.clip_radii(local, clip),
+                            local_x,
+                            local_y,
+                        );
+            }
         }
         if inside
             && fragment.pointer_events
@@ -925,7 +1038,9 @@ fn hit_in<'a>(
                 x: local_x,
             }));
         }
-        if let Some(node) = hit_in(&fragment.children, local_x, local_y, nodes.as_deref_mut()) {
+        if !clipped
+            && let Some(node) = hit_in(&fragment.children, local_x, local_y, nodes.as_deref_mut())
+        {
             return Some(node);
         }
         if inside
@@ -1227,15 +1342,15 @@ mod sticky_tests {
         };
         let mut page = layout(&document, viewport, &mut Metrics);
         let sticky = document.element_by_id("sticky").unwrap();
-        assert!(page.has_sticky());
+        assert!(page.has_viewport_positions());
         assert_eq!(page.box_rect(sticky).unwrap().y, 30.0);
-        assert!(page.update_sticky(viewport, 80.0));
+        assert!(page.position_viewport(viewport, [0., 80.0]));
         assert_eq!(page.box_rect(sticky).unwrap().y, 90.0);
         assert_eq!(page.node_at(10.0, 95.0), Some(sticky));
-        assert!(!page.update_sticky(viewport, 80.0));
-        page.update_sticky(viewport, 400.0);
+        assert!(!page.position_viewport(viewport, [0., 80.0]));
+        page.position_viewport(viewport, [0., 400.0]);
         assert_eq!(page.box_rect(sticky).unwrap().y, 310.0);
-        page.update_sticky(viewport, 0.0);
+        page.position_viewport(viewport, [0., 0.0]);
         assert_eq!(page.box_rect(sticky).unwrap().y, 30.0);
     }
 
@@ -1252,10 +1367,10 @@ mod sticky_tests {
         let sticky = document.element_by_id("sticky").unwrap();
         let scroller = document.element_by_id("scroller").unwrap();
         page.offset_scroll_contents(|node| (node == scroller).then_some([0.0, 60.0]));
-        page.update_sticky(viewport, 0.0);
+        page.position_viewport(viewport, [0., 0.0]);
         assert_eq!(page.box_rect(sticky).unwrap().y, 0.0);
         assert_eq!(page.node_at(10.0, 5.0), Some(sticky));
-        page.update_sticky(viewport, 50.0);
+        page.position_viewport(viewport, [0., 50.0]);
         assert_eq!(
             page.box_rect(sticky).unwrap().y,
             0.0,

@@ -102,7 +102,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
     );
     let replies = messages(&mut child);
     let ready = observe(&replies, |message| message.get("Ready").is_some());
-    assert_eq!(ready["Ready"]["protocol"], 20);
+    assert_eq!(ready["Ready"]["protocol"], 21);
     assert_eq!(ready["Ready"]["pid"], child.0.id());
     assert_ne!(child.0.id(), std::process::id());
 
@@ -115,12 +115,15 @@ fn independent_engine_owns_navigation_and_rasterization() {
         message["View"]["tab"] == 1 && message["View"]["view"]["done"] == true
     });
     assert!(loaded["View"]["view"]["page_height"].as_f64().unwrap() > 0.0);
+    assert!(loaded["View"]["view"]["page_width"].as_f64().unwrap() > 0.0);
+    assert_eq!(loaded["View"]["view"]["scroll_delta"], json!([0.0, 0.0]));
     assert!(loaded["View"]["view"].get("frame").is_none());
 
     child.send(json!({"Open": {"tab": 2, "zoom": 100}}));
     observe(&replies, |message| message["TabClosed"]["tab"] == 2);
     child.send(json!({"Paint": {"tab": 1, "request": {
-        "sequence": 1, "base": 0, "dpi": 1, "width": 600, "height": 420, "zoom": 100, "top": 0.0
+        "sequence": 1, "base": 0, "dpi": 1, "width": 600, "height": 420, "zoom": 100,
+        "left": 0.0, "top": 0.0
     }}}));
     observe(&replies, |message| message["Paint"]["sequence"] == 1);
 

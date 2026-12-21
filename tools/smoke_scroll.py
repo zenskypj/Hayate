@@ -25,10 +25,31 @@ document.addEventListener('scroll',function(){
 });
 </script>""")
 
+WIDE = b"""<!doctype html><title>PanTest</title>
+<style>
+body{margin:0}
+main{width:2400px;height:1800px;background:#1177aa}
+#start{width:96px;height:100%;background:#00ee33}
+#end{position:absolute;top:1700px;left:2240px;width:160px;height:100px;background:#ee3311}
+#pin{position:fixed;top:20px;right:20px;width:120px;height:60px;background:#ffcc00}
+</style>
+<main><div id=start></div><a id=end></a></main><a id=pin></a>
+<script>
+let hit = 'none';
+function report() {
+    document.title = ['PanTest', Math.round(scrollX), Math.round(scrollY),
+                      innerWidth, innerHeight, hit].join('_');
+}
+document.addEventListener('scroll', report);
+window.addEventListener('resize', report);
+document.addEventListener('click', function(e) { hit = e.target.id || 'page'; report() });
+report();
+</script>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        data = PAGE if self.path == '/' else b''
+        data = {'/': PAGE, '/wide': WIDE}.get(self.path, b'')
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.send_header('Content-Length', str(len(data)))
@@ -104,17 +125,92 @@ def exercise():
         check(offset, row, color)
 
 
-def run(browser):
+def exercise_wide():
+    window = x('search', '--sync', '--onlyvisible', '--name', 'PanTest').splitlines()[-1]
+    x('windowfocus', window)
+    x('windowsize', '--sync', window, 850, 650)
+
+    def snapshot():
+        geometry = dict(line.split('=') for line in x('getwindowgeometry', '--shell', window).splitlines())
+        left, top, width, height = [int(geometry[k]) for k in ('X', 'Y', 'WIDTH', 'HEIGHT')]
+        return ImageGrab.grab((left, top, left + width, top + height), xdisplay=os.environ['DISPLAY'])
+
+    def state():
+        title = x('getwindowname', window).split()[0].split('_')
+        if len(title) == 6:
+            return (*map(int, title[1:5]), title[-1])
+        return None
+
+    def until(check, action):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if check():
+                return
+            time.sleep(.05)
+        raise RuntimeError(f'{action} failed, last reported state was {state()}')
+
+    green, blue, red, gold = (0, 238, 51), (17, 119, 170), (238, 51, 17), (255, 204, 0)
+    until(lambda: state() and 400 < state()[2] <= 850 and green in snapshot().getdata(),
+          'narrow viewport')
+    _, _, width, height, _ = state()
+    screen = snapshot()
+    top = next(y for y in range(screen.height) if screen.getpixel((48, y)) == green)
+    right, bottom = 2400 - width, 1800 - height
+
+    def move(px, py):
+        x('mousemove', '--window', window, px, py + top)
+
+    def check(left, down, hit, px, py, color):
+        def ready():
+            if state() != (left, down, width, height, hit):
+                return False
+            image = snapshot()
+            return (image.getpixel((px, py + top)) == color and
+                    image.getpixel((width - 70, top + 50)) == gold)
+        until(ready, f'pan to ({left}, {down}) and hit {hit}')
+        print(f'scrollX={left} scrollY={down} painted pixels and {hit} agree')
+
+    move(220, 200)
+    x('click', 1)
+    check(0, 0, 'page', 72, 200, green)
+    x('keydown', 'Shift_L')
+    try:
+        x('click', 5)
+    finally:
+        x('keyup', 'Shift_L')
+    check(48, 0, 'page', 72, 200, blue)
+    x('key', 'Right')
+    check(96, 0, 'page', 12, 200, blue)
+    x('key', 'Left')
+    check(48, 0, 'page', 12, 200, green)
+    for start, middle, end in [
+        ((55, height - 6), (width // 2, height - 6), (width - 2, height - 6)),
+        ((width - 6, 24), (width - 6, height // 2), (width - 6, height - 2)),
+    ]:
+        move(*start)
+        x('mousedown', 1)
+        move(*middle)
+        move(*end)
+        x('mouseup', 1)
+    check(right, bottom, 'page', width - 60, height - 50, red)
+    for px, py, target, color in [(width - 60, height - 50, 'end', red),
+                                  (width - 70, 50, 'pin', gold)]:
+        move(px, py)
+        x('click', 1)
+        check(right, bottom, target, px, py, color)
+
+
+def run(browser, path='/', test=exercise):
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, TemporaryDirectory() as home:
         Thread(target=server.serve_forever, daemon=True).start()
         env = dict(os.environ, HOME=home, XDG_DATA_HOME=home, XDG_CONFIG_HOME=home,
                    XDG_CACHE_HOME=home, GDK_BACKEND='x11', TMPDIR=home)
         for key in ('HAYATE_PROFILE', 'KAZE_PROFILE', 'WAYLAND_DISPLAY'):
             env.pop(key, None)
-        url = f'http://127.0.0.1:{server.server_port}/'
+        url = f'http://127.0.0.1:{server.server_port}{path}'
         app = subprocess.Popen([browser, '--browse', url], env=env, start_new_session=True)
         try:
-            exercise()
+            test()
         finally:
             if app.poll() is None:
                 os.killpg(app.pid, signal.SIGTERM)
@@ -125,4 +221,6 @@ def run(browser):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('browser', type=Path)
-    run(parser.parse_args().browser.resolve(strict=True))
+    executable = parser.parse_args().browser.resolve(strict=True)
+    run(executable)
+    run(executable, '/wide', exercise_wide)

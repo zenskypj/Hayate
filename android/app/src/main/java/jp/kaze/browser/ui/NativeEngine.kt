@@ -84,7 +84,9 @@ internal object NativeEngine {
                                 row.getDouble(2).toFloat(), row.getDouble(3).toFloat(),
                                 row.getBoolean(4), row.getBoolean(5))
                         }
-                    }
+                    },
+                    meta.getJSONArray("userScroll").getBoolean(0),
+                    meta.getJSONArray("userScroll").getBoolean(1)
                 ) else null
                 if (frame != null && meta.optBoolean("checkBlank")) {
                     meta.put("blank", frame.whiteViewport(body.optInt("w"), body.optInt("h")))
@@ -119,6 +121,104 @@ private fun Paint.font(size: Float, style: Int, path: String) {
     typeface = Typeface.create(face, variant)
 }
 
+// Wire values are shared with layout/borders.rs.
+private const val DASHED = 1
+private const val DOTTED = 2
+private const val DOUBLE = 3
+private const val BEVEL = 4
+
+private data class Border(val width: Float, val color: Int, val pattern: Int, val inner: Int)
+
+private fun ByteBuffer.border(): Border {
+    val width = float
+    val color = int
+    val pattern = if (width > 0f) int else 0
+    return Border(width, color, pattern, if (pattern == BEVEL) int else color)
+}
+
+private fun ByteBuffer.radii(): FloatArray? = if (int != 0) FloatArray(8) { float } else null
+
+private fun Canvas.drawBox(box: RectF, corners: FloatArray?, paint: Paint) {
+    when {
+        corners == null -> drawRect(box, paint)
+        corners.all { it == corners[0] } -> drawRoundRect(box, corners[0], corners[0], paint)
+        else -> drawPath(Path().apply { addRoundRect(box, corners, Path.Direction.CW) }, paint)
+    }
+}
+
+private fun Canvas.borders(box: RectF, corners: FloatArray?, sides: Array<Border>, paint: Paint) {
+    if (sides.all { it.width <= 0f }) return
+    val uniform = sides.all { it == sides[0] }
+    val w = box.width()
+    val h = box.height()
+    for (i in sides.indices) {
+        val (width, color, pattern, inner) = sides[i]
+        if (width <= 0f || Color.alpha(color) == 0) continue
+        withSave {
+            if (!uniform) {
+                // Neighbouring sides share the diagonal through both corners.
+                val outer = floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h)
+                val x0 = sides[3].width
+                val x1 = w - sides[1].width
+                val y0 = sides[0].width
+                val y1 = h - sides[2].width
+                val inside = floatArrayOf(x0, y0, x1, y0, x1, y1, x0, y1)
+                val a = i * 2
+                val b = (a + 2) % 8
+                clipPath(Path().apply {
+                    moveTo(outer[a], outer[a + 1])
+                    lineTo(outer[b], outer[b + 1])
+                    if (corners != null) lineTo(w / 2f, h / 2f)
+                    else {
+                        lineTo(inside[b], inside[b + 1])
+                        lineTo(inside[a], inside[a + 1])
+                    }
+                    close()
+                })
+            }
+            fun stripe(offset: Float, size: Float, ink: Int) {
+                val inset = offset + size * 0.5f
+                paint.color = ink
+                if (w <= 2f * inset || h <= 2f * inset) {
+                    paint.style = Paint.Style.FILL
+                    drawBox(box, corners, paint)
+                } else {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = size
+                    val edge = corners?.let { radii -> FloatArray(8) { max(0f, radii[it] - inset) } }
+                    drawBox(RectF(inset, inset, w - inset, h - inset), edge, paint)
+                }
+            }
+            when (pattern) {
+                DASHED, DOTTED -> {
+                    val distance = max(width, (w + h) / 16384f)
+                    val dotted = pattern == DOTTED
+                    val intervals = if (dotted) floatArrayOf(0.01f, distance * 2f)
+                                    else floatArrayOf(distance * 3f, distance * 2f)
+                    paint.strokeCap = if (dotted) Paint.Cap.ROUND else Paint.Cap.BUTT
+                    paint.pathEffect = DashPathEffect(intervals, 0f)
+                    stripe(0f, width, color)
+                    paint.pathEffect = null
+                    paint.strokeCap = Paint.Cap.BUTT
+                }
+                DOUBLE -> {
+                    val size = (width / 3f).roundToInt().toFloat()
+                    stripe(0f, size, color)
+                    stripe(width - size, size, color)
+                }
+                BEVEL -> {
+                    val size = (width / 2f).roundToInt().toFloat()
+                    stripe(0f, size, color)
+                    stripe(size, width - size, inner)
+                }
+                else -> stripe(0f, width, color)
+            }
+            paint.style = Paint.Style.FILL
+        }
+        if (uniform) break
+    }
+}
+
 private fun ByteBuffer.string() = String(ByteArray(int).also { get(it) }, Charsets.UTF_8)
 private fun ByteBuffer.rect() = RectF(float, float, float, float)
 
@@ -126,7 +226,7 @@ private fun ByteBuffer.rect() = RectF(float, float, float, float)
 // without parsing HTML, crossing JNI or rebuilding bitmaps on the UI thread.
 internal class Frame(
     data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float,
-    val panels: List<ScrollPanel>
+    val panels: List<ScrollPanel>, val userScrollX: Boolean, val userScrollY: Boolean
 ) {
     val picture = Picture()
     val text = StringBuilder()
@@ -154,6 +254,7 @@ internal class Frame(
     }
     init {
         val bitmaps = ArrayList<Bitmap>()
+        var pixelBuffer = ByteArray(0)
         val canvas = picture.beginRecording(ceil(contentWidth).toInt().coerceIn(1, 16384), ceil(height).toInt().coerceIn(1, 2_000_000))
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG)
         val matrix = Matrix()
@@ -175,16 +276,17 @@ internal class Frame(
                     val opacity = data.float.coerceIn(0f, 1f)
                     val box = data.rect()
                     if (data.int != 0) canvas.clipRect(data.rect())
-                    val radius = data.float
+                    val corners = data.radii()
                     val background = data.int
-                    val clip = data.int != 0
+                    val inner = if (data.int != 0) data.rect() else null
+                    val innerCorners = if (inner != null) data.radii() else null
                     val masked = data.int != 0
                     if (masked || opacity < 1f) {
                         canvas.saveLayerAlpha(box, (255 * opacity).toInt())
                     } else canvas.save()
                     paint.color = background
-                    if (paint.alpha > 0) canvas.drawRoundRect(box, radius, radius, paint)
-                    val borders = Array(4) { data.float to data.int }
+                    if (paint.alpha > 0) canvas.drawBox(box, corners, paint)
+                    val borders = Array(4) { data.border() }
                     val count = data.int
                     if (count > 0) {
                         val angle = Math.toRadians(data.float.toDouble())
@@ -203,29 +305,15 @@ internal class Frame(
                             paint.alpha = 255
                             paint.shader = LinearGradient(midX - dx * span, midY - dy * span,
                                 midX + dx * span, midY + dy * span, colors, stops, Shader.TileMode.CLAMP)
-                            canvas.drawRoundRect(box, radius, radius, paint)
+                            canvas.drawBox(box, corners, paint)
                             paint.shader = null
                         }
                     }
-                    borders.forEachIndexed { i, (width, color) ->
-                        if (width > 0) {
-                            paint.color = color
-                            val w = box.width()
-                            val h = box.height()
-                            when (i) {
-                                0 -> canvas.drawRect(0f, 0f, w, width, paint)
-                                1 -> canvas.drawRect(w - width, 0f, w, h, paint)
-                                2 -> canvas.drawRect(0f, h - width, w, h, paint)
-                                3 -> canvas.drawRect(0f, 0f, width, h, paint)
-                            }
-                        }
-                    }
-                    if (clip) {
-                        val inner = RectF(borders[3].first, borders[0].first,
-                            box.right - borders[1].first, box.bottom - borders[2].first)
-                        if (radius > 0f) {
+                    canvas.borders(box, corners, borders, paint)
+                    if (inner != null) {
+                        if (innerCorners != null) {
                             val path = Path()
-                            path.addRoundRect(inner, radius, radius, Path.Direction.CW)
+                            path.addRoundRect(inner, innerCorners, Path.Direction.CW)
                             canvas.clipPath(path)
                         } else canvas.clipRect(inner)
                     }
@@ -264,7 +352,13 @@ internal class Frame(
                     val index = data.int
                     val bitmap = if (index == bitmaps.size) {
                         createBitmap(data.int, data.int, Bitmap.Config.ARGB_8888).also {
-                            it.copyPixelsFromBuffer(data)
+                            // Android 9 can release an offset pointer when it
+                            // unpins a heap buffer. Give Bitmap a zero-based
+                            // buffer, reused for every image in this frame.
+                            val count = it.byteCount
+                            if (pixelBuffer.size < count) pixelBuffer = ByteArray(count)
+                            data.get(pixelBuffer, 0, count)
+                            it.copyPixelsFromBuffer(ByteBuffer.wrap(pixelBuffer, 0, count))
                             bitmaps.add(it)
                         }
                     } else bitmaps[index]

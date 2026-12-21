@@ -76,6 +76,31 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             <path d="M0 0H10V10H0Z"/></svg></div><a href="/next">Next</a></section>"""
                         else if (request.startsWith("GET /wide ")) """
                             <!doctype html><style>body{margin:0}main{width:960px;height:720px}</style><main></main>"""
+                        else if (request.startsWith("GET /pan-viewport ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <style>body{margin:0}main{width:880px;height:1100px;background:white}
+                            a{display:block;position:fixed;left:0;top:0;height:80px;width:80px}
+                            svg{border-radius:50%}footer{position:absolute;top:1000px;left:780px;
+                            width:100px;height:100px;background:#007744}</style>
+                            <main><footer></footer></main><a href="/next">
+                            <svg width="80" height="80" viewBox="0 0 10 10">
+                            <path fill="#ff0000" d="M0 0H10V10H0Z"/></svg></a>
+                            <script>window.scrollTo(1000,1200)</script>"""
+                        else if (request.startsWith("GET /lock-x ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <style>html{overflow-x:hidden}body{margin:0}main{width:880px;height:1100px}</style>
+                            <main></main>"""
+                        else if (request.startsWith("GET /viewport ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+                            <style>body{margin:0;height:1000px}main{width:120px;height:80px;border:9px double #000;background:white}</style>
+                            <main></main><script>
+                            const view = window.visualViewport;
+                            function report() {
+                                document.title = [innerWidth, view.width, view.height, view.scale,
+                                    view.pageLeft, view.pageTop, view.offsetLeft, view.offsetTop].join('-');
+                            }
+                            view.addEventListener('resize', report); view.onscroll = report; report();
+                            </script>"""
                         else if (request.startsWith("GET /phone ")) """
                             <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
                             <style>body{margin:0}div{height:80px;width:100%;background:red}
@@ -95,11 +120,16 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                     }
                 }
             }
-            fun send(op: String, value: String = url): Pair<JSONObject, Frame?> {
+            fun send(
+                op: String, value: String = url, width: Int = 360, height: Int = 640,
+                zoom: Int = 1, left: Int = 0, top: Int = 0,
+                x: Int = 12, y: Int = 40,
+            ): Pair<JSONObject, Frame?> {
                 val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
                 val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
                     .put("submit", op == "edit").put("dy", 80).put("checkApps", op == "tap")
-                    .put("density", 3).put("w", 360).put("h", 640).put("x", 12).put("y", 40)
+                    .put("density", 3).put("w", width).put("h", height).put("x", x).put("y", y)
+                    .put("zoom", zoom).put("scrollX", left).put("scroll", top)
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
             }
@@ -133,6 +163,27 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(mobile.layoutWidth == 360f)
             mobile.picture.draw(Canvas(bitmap))
             check(bitmap.getPixel(330, 40) == 0xff00aa44.toInt()) { "touch media queries" }
+            val (initial, bordered) = send("load", url + "viewport")
+            check(initial.optString("title") == "360-360-640-1-0-0-0-0") { initial }
+            checkNotNull(bordered).picture.draw(Canvas(bitmap))
+            check(bitmap.getPixel(42, 1) == 0xff000000.toInt()) { "double outer stroke" }
+            check(bitmap.getPixel(42, 4) == 0xffffffff.toInt()) { "double gap" }
+            check(bitmap.getPixel(42, 7) == 0xff000000.toInt()) { "double inner stroke" }
+            val zoomed = send("scroll", zoom = 2, left = 70, top = 400).first
+            check(zoomed.optString("title") == "360-180-320-2-70-400-70-40") { zoomed }
+            val landscape = send("resize", width = 640, height = 360).first
+            check(landscape.optString("title").startsWith("640-640-360-1-")) { landscape }
+            val (position, wideFrame) = send("load", url + "pan-viewport")
+            check(position.optInt("scrollX") == 520 && position.optInt("scroll") == 460) { position }
+            checkNotNull(wideFrame)
+            check(wideFrame.userScrollX && wideFrame.userScrollY && wideFrame.contentWidth == 880f)
+            wideFrame.picture.draw(Canvas(bitmap).apply { translate(-520f, -460f) })
+            check(bitmap.getPixel(310, 590) == 0xff007744.toInt()) { "scroll to far corner" }
+            check(bitmap.getPixel(40, 40) == 0xffff0000.toInt()) { "fixed control" }
+            check(bitmap.getPixel(2, 2) == 0xffffffff.toInt()) { "rounded SVG" }
+            check(send("context", x = 560, y = 500).first.optString("link") == url + "next")
+            val locked = checkNotNull(send("load", url + "lock-x").second)
+            check(!locked.userScrollX && locked.userScrollY)
             val panel = checkNotNull(send("load", url + "panel").second)
             check(panel.panels.any { it.vertical })
             panel.picture.draw(Canvas(bitmap))

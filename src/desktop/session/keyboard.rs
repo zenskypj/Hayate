@@ -85,6 +85,22 @@ impl Session {
             self.activate_node(id, PointerClick::default(), scroll, &cancel);
             return;
         }
+        if !m.control
+            && !m.alt
+            && !m.meta
+            && matches!(event.key.as_str(), "ArrowLeft" | "ArrowRight")
+        {
+            self.scroll_delta[0] = if event.key == "ArrowLeft" { -48. } else { 48. };
+            self.emit(None, None, false);
+            return;
+        }
+        if self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| !layout.viewport_scroll.user[1])
+        {
+            return;
+        }
         let distance = self.viewport.height * 0.9;
         let offset = match event.key.as_str() {
             "ArrowUp" => scroll - 48.,

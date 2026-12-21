@@ -396,6 +396,52 @@ mod tests {
     }
 }
 
+/// An image element may share a decoded bitmap with other elements whose
+/// sizes (and therefore natural CSS dimensions) differ.
+#[derive(Clone, Default)]
+pub(crate) struct ImageRequest {
+    pub urls: Arc<[url::Url]>,
+    pub densities: Arc<[f64]>,
+    pub selected: usize,
+    /// Last rendered content width for HTML's sizes=auto. Keep it when
+    /// the image becomes unrendered, until auto sizing is disabled.
+    pub auto_width: Option<f64>,
+    pub needs_selection: bool,
+    /// URL resolution belongs to the request, even if the document's
+    /// <base> changes after the image finishes loading.
+    pub base: Option<Arc<url::Url>>,
+    pub generation: u64,
+}
+
+impl ImageRequest {
+    pub(crate) fn density(&self) -> f64 {
+        self.densities
+            .get(self.selected)
+            .copied()
+            // A width descriptor divided by sizes="0px" gives +infinity,
+            // so both density-corrected natural dimensions are zero.
+            .filter(|d| *d > 0.0)
+            .unwrap_or(1.0)
+    }
+}
+
+impl Resources {
+    pub(crate) fn image_url(&self, node: NodeId) -> Option<&url::Url> {
+        let request = self.image_requests.get(&node)?;
+        request.urls.get(request.selected)
+    }
+
+    pub(crate) fn natural_size(&self, node: NodeId) -> Option<(f64, f64)> {
+        let image = self.images.get(&node)?;
+        let density = self
+            .image_requests
+            .get(&node)
+            .map_or(1.0, ImageRequest::density);
+        let dimension = |n: u32| (f64::from(n) / density).min(f64::from(i32::MAX));
+        Some((dimension(image.width), dimension(image.height)))
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Resources {
     pub(crate) web_fonts: Option<Arc<crate::fonts::WebFonts>>,
@@ -408,6 +454,7 @@ pub struct Resources {
     pub(crate) isolate_images: bool,
     pub(crate) defer_images: bool,
     pub images: HashMap<NodeId, Arc<RasterImage>>,
+    pub(crate) image_requests: HashMap<NodeId, ImageRequest>,
     pub(crate) failed_images: HashMap<NodeId, Instant>,
     pub(crate) backgrounds: HashMap<NodeId, Arc<RasterImage>>,
     pub(crate) svg_uses: crate::browser::svg_use::SvgUses,

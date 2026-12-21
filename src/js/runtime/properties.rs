@@ -345,6 +345,9 @@ impl Realm {
                 || self.global_binding(id, name).is_some()
                 || id == ObjectId::GLOBAL && named
                 || match self.objects[id.0].kind {
+                    ObjectKind::CssMediaList(owner) => {
+                        self.media_list_index(owner, name)?.is_some()
+                    }
                     ObjectKind::CssRuleList(node) => self.css_rule_list_has_property(node, name)?,
                     ObjectKind::ComputedStyle(_) | ObjectKind::InlineStyle(_) => {
                         self.style_has_property(id, name)?
@@ -435,6 +438,12 @@ impl Realm {
             && let Some(index) = typed_index(name)
         {
             return Ok(self.typed_element(view, index).unwrap_or(Value::Undefined));
+        }
+        if let Value::Object(id) = receiver
+            && let ObjectKind::CssMediaList(owner) = self.objects[id.0].kind
+            && let Some(value) = self.media_list_index(owner, name)?
+        {
+            return Ok(value);
         }
         if let Value::Object(id) = receiver
             && let ObjectKind::CssRuleList(node) = self.objects[id.0].kind

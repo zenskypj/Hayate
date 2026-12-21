@@ -14,7 +14,7 @@ use crate::{
     css::{MediaQueries, Viewport, image_source_size},
     html::{Document, Node, NodeId},
     layout::{LayoutPage, Rect},
-    resources::{RasterImage, Resources},
+    resources::{ImageRequest, RasterImage, Resources},
 };
 
 use super::{
@@ -27,7 +27,7 @@ const PAGE_PIXELS: u64 = 96_000_000;
 const LAZY_PREFETCH_MARGIN: f64 = 400.0;
 
 type ImageJob = ((Vec<Url>, Policy), Vec<(NodeId, bool)>);
-type ImageResult = (usize, Option<RasterImage>);
+type ImageResult = (usize, Option<(usize, RasterImage)>);
 
 pub(super) struct PendingImages {
     jobs: Arc<Vec<ImageJob>>,
@@ -101,7 +101,7 @@ impl PendingImages {
                         let job_end = started + Duration::from_secs(5);
                         loading.deadline = deadline.map_or(job_end, |end| end.min(job_end));
                         loading.requests_left.store(12, Ordering::Relaxed);
-                        let image = urls.iter().find_map(|url| {
+                        let image = urls.iter().enumerate().find_map(|(choice, url)| {
                             if cancel.load(Ordering::Relaxed) || Instant::now() >= loading.deadline
                             {
                                 return None;
@@ -111,13 +111,17 @@ impl PendingImages {
                                 format_args!("job={index} {}", crate::console_log::target(url)),
                             );
                             if url.scheme() == "data" {
-                                return network.decode_image(&data_image(url.as_str())?);
+                                return network
+                                    .decode_image(&data_image(url.as_str())?)
+                                    .map(|image| (choice, image));
                             }
                             let response = loading.fetch(url.clone(), Kind::Image, secure).ok()?;
-                            network.decode_image(&response.data)
+                            network
+                                .decode_image(&response.data)
+                                .map(|image| (choice, image))
                         });
                         let decoded = image.is_some();
-                        let image = image.filter(|image| {
+                        let image = image.filter(|(_, image)| {
                             remaining
                                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                                     left.checked_sub(image.pixel_count())
@@ -196,7 +200,7 @@ impl PendingImages {
             "image apply",
             format_args!("job={index} ok={}", image.is_some()),
         );
-        let Some(image) = image else {
+        let Some((choice, image)) = image else {
             for &(id, _) in &self.jobs[index].1 {
                 assets.failed_images.insert(id, Instant::now());
             }
@@ -207,6 +211,9 @@ impl PendingImages {
             let destination = if background {
                 &mut assets.backgrounds
             } else {
+                if let Some(request) = assets.image_requests.get_mut(&id) {
+                    request.selected = choice;
+                }
                 &mut assets.images
             };
             destination.insert(id, Arc::clone(&image));
@@ -247,11 +254,76 @@ impl super::Page {
         scroll: f64,
     ) {
         let viewport = Rect {
+            x: self.viewport_left(),
             y: scroll,
             width: size.width,
             height: size.height,
-            ..Rect::default()
         };
+        self.activate_lazy_images(layout, viewport);
+        if !self.lazy_images_stopped
+            && self.pending_images.is_none()
+            && self.asset_sources.iter().any(|(id, source)| {
+                matches!(source, AssetSource::Image(_, _, ImageLoading::InRange))
+                    && !self.resources.images.contains_key(id)
+                    && !self.resources.failed_images.contains_key(id)
+            })
+        {
+            self.pending_images = self.start_eligible_images(network, &AtomicBool::new(false));
+        }
+        if let Some(batch) = &mut self.pending_images {
+            if let Some(layout) = layout {
+                batch.update_bounds(layout);
+            }
+            batch.prioritize(viewport);
+        }
+    }
+
+    pub(super) fn update_auto_sizes(&mut self, layout: &LayoutPage) -> bool {
+        let document = self.document.document();
+        let requests = &mut self.resources.image_requests;
+        if !requests
+            .keys()
+            .any(|&id| allows_auto_sizes(document.node(id)))
+        {
+            return false;
+        }
+        let mut changed = false;
+        for (rect, fragment) in layout.fragments() {
+            let Some(id) = fragment.node else { continue };
+            let Some(request) = requests.get_mut(&id) else {
+                continue;
+            };
+            if request.densities.is_empty() || !allows_auto_sizes(document.node(id)) {
+                continue;
+            }
+            let crate::layout::FragmentKind::Box(paint) = &fragment.kind else {
+                continue;
+            };
+            let width = (rect.width
+                - paint.padding[1]
+                - paint.padding[3]
+                - paint.border_width[1]
+                - paint.border_width[3])
+                .max(0.);
+            if request
+                .auto_width
+                .is_none_or(|old| (old - width).abs() > 1e-5)
+            {
+                request.auto_width = Some(width);
+                request.needs_selection = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    // Shared by progressive display and non-progressive rendering. A
+    // synchronous page starts newly eligible requests on the next asset pass.
+    pub(super) fn activate_lazy_images(
+        &mut self,
+        layout: Option<&LayoutPage>,
+        viewport: Rect,
+    ) -> bool {
         if !self.lazy_images_stopped
             && let Some(layout) = layout
         {
@@ -270,40 +342,42 @@ impl super::Page {
             }
         }
         let preload = Rect {
-            x: -LAZY_PREFETCH_MARGIN,
+            x: viewport.x - LAZY_PREFETCH_MARGIN,
             y: viewport.y - LAZY_PREFETCH_MARGIN,
             width: viewport.width + 2.0 * LAZY_PREFETCH_MARGIN,
             height: viewport.height + 2.0 * LAZY_PREFETCH_MARGIN,
         };
+        let mut changed = false;
         self.lazy_image_bounds.retain(|id, rect| {
             let Some(AssetSource::Image(_, _, mode @ ImageLoading::Deferred)) =
                 self.asset_sources.get_mut(id)
             else {
                 return false;
             };
-            if rect.intersection(preload).is_some() {
+            // Wait for selection at the new slot width before starting I/O.
+            if self
+                .resources
+                .image_requests
+                .get(id)
+                .is_some_and(|r| r.needs_selection)
+            {
+                return true;
+            }
+            // Not-yet-loaded images frequently have zero area. Touching
+            // the preload rectangle is enough to begin loading them.
+            if rect.right() >= preload.x
+                && rect.x <= preload.right()
+                && rect.bottom() >= preload.y
+                && rect.y <= preload.bottom()
+            {
+                changed = true;
                 *mode = ImageLoading::InRange;
                 false
             } else {
                 true
             }
         });
-        if !self.lazy_images_stopped
-            && self.pending_images.is_none()
-            && self.asset_sources.iter().any(|(id, source)| {
-                matches!(source, AssetSource::Image(_, _, ImageLoading::InRange))
-                    && !self.resources.images.contains_key(id)
-                    && !self.resources.failed_images.contains_key(id)
-            })
-        {
-            self.pending_images = self.start_eligible_images(network, &AtomicBool::new(false));
-        }
-        if let Some(batch) = &mut self.pending_images {
-            if let Some(layout) = layout {
-                batch.update_bounds(layout);
-            }
-            batch.prioritize(viewport);
-        }
+        changed
     }
 
     fn start_eligible_images(
@@ -325,18 +399,21 @@ impl super::Page {
         loading.image_assets(sources, &mut self.resources, self.url.scheme() == "https")
     }
 
-    pub(crate) fn load_deferred_images_for_print(
+    /// Resolve off-screen images before printing or a full-page capture.
+    /// Returns true when the caller needs a fresh layout.
+    pub fn load_deferred_images_for_print(
         &mut self,
         network: &Network,
         cancel: &AtomicBool,
-    ) {
-        if !self.asset_sources.values().any(|source| {
+    ) -> bool {
+        if !self.asset_sources.iter().any(|(id, source)| {
             matches!(
                 source,
                 AssetSource::Image(_, _, ImageLoading::Deferred | ImageLoading::InRange)
-            )
+            ) && !self.resources.images.contains_key(id)
+                && !self.resources.failed_images.contains_key(id)
         }) {
-            return;
+            return false;
         }
         for source in self.asset_sources.values_mut() {
             if let AssetSource::Image(_, _, mode @ ImageLoading::Deferred) = source {
@@ -353,6 +430,7 @@ impl super::Page {
             batch.wait(&mut self.resources, cancel);
         }
         self.document.set_resources(&self.resources);
+        true
     }
 }
 
@@ -417,14 +495,27 @@ pub(super) fn image_address(base: &Url, source: &str) -> Option<Url> {
     resource_address(base, source)
 }
 
+fn allows_auto_sizes(image: &Node) -> bool {
+    image.name() == Some("img")
+        && image
+            .attribute("loading")
+            .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+        && image.attribute("sizes").is_some_and(|s| {
+            s.split_once(',')
+                .map_or(s, |(first, _)| first)
+                .eq_ignore_ascii_case("auto")
+        })
+}
+
 pub(super) fn sources(
     document: &Document,
     id: NodeId,
     base: &Url,
     viewport: Viewport,
     previous: Option<&AssetSource>,
+    auto_width: Option<f64>,
     mut allowed: impl FnMut(&Url) -> bool,
-) -> Arc<[Url]> {
+) -> ImageRequest {
     let image = document.node(id);
     let poster = image.name() == Some("video");
     if !poster
@@ -433,9 +524,18 @@ pub(super) fn sources(
                 .parent
                 .is_some_and(|p| document.node(p).name() == Some("picture")))
     {
-        let mut urls = responsive_sources(document, id, base, viewport);
-        urls.retain(|url| allowed(url));
-        return urls.into();
+        let auto_width = auto_width.filter(|_| allows_auto_sizes(image));
+        let (urls, densities): (Vec<_>, Vec<_>) =
+            responsive_sources(document, id, base, viewport, auto_width)
+                .into_iter()
+                .filter(|(url, _)| allowed(url))
+                .unzip();
+        return ImageRequest {
+            urls: urls.into(),
+            densities: densities.into(),
+            auto_width,
+            ..Default::default()
+        };
     }
     let raw = image
         .attribute(if poster { "poster" } else { "src" })
@@ -448,32 +548,56 @@ pub(super) fn sources(
         && urls[0].as_str() == raw
     {
         return if allowed(&urls[0]) {
-            Arc::clone(urls)
+            ImageRequest {
+                urls: Arc::clone(urls),
+                ..Default::default()
+            }
         } else {
-            Arc::default()
+            ImageRequest::default()
         };
     }
-    image_address(base, raw)
-        .filter(|url| allowed(url))
-        .map_or_else(Arc::default, |url| Arc::from([url]))
+    ImageRequest {
+        urls: image_address(base, raw)
+            .filter(|url| allowed(url))
+            .map_or_else(Arc::default, |url| Arc::from([url])),
+        ..Default::default()
+    }
 }
 
-fn responsive_sources(document: &Document, id: NodeId, base: &Url, viewport: Viewport) -> Vec<Url> {
+fn responsive_sources(
+    document: &Document,
+    id: NodeId,
+    base: &Url,
+    viewport: Viewport,
+    auto_width: Option<f64>,
+) -> Vec<(Url, f64)> {
     let image = document.node(id);
+    let candidates = |node: &Node| {
+        candidates_at_density(
+            node,
+            base,
+            viewport,
+            crate::css::device_pixel_ratio(),
+            node.attribute("sizes")
+                .or_else(|| image.attribute("sizes"))
+                .unwrap_or(""),
+            auto_width,
+        )
+    };
     let mut result = Vec::new();
     if let Some(source) = picture_sources(document, id, viewport)
-        .map(|source| candidates(source, base, viewport))
+        .map(candidates)
         .find(|candidates| !candidates.is_empty())
     {
         result.extend(source.into_iter().take(2));
     }
     result.extend(
-        candidates(image, base, viewport)
+        candidates(image)
             .into_iter()
             .take(MAX_FALLBACKS - result.len()),
     );
     let mut seen = HashSet::new();
-    result.retain(|url| seen.insert(url.clone()));
+    result.retain(|(url, _)| seen.insert(url.clone()));
     result
 }
 
@@ -509,11 +633,14 @@ pub(crate) fn picture_sources(
         })
 }
 
-fn candidates(node: &Node, base: &Url, viewport: Viewport) -> Vec<Url> {
-    candidates_at_density(node, base, viewport, crate::css::device_pixel_ratio())
-}
-
-fn candidates_at_density(node: &Node, base: &Url, viewport: Viewport, target: f64) -> Vec<Url> {
+fn candidates_at_density(
+    node: &Node,
+    base: &Url,
+    viewport: Viewport,
+    target: f64,
+    sizes: &str,
+    auto_width: Option<f64>,
+) -> Vec<(Url, f64)> {
     let mut candidates = node
         .attribute("srcset")
         .into_iter()
@@ -534,14 +661,15 @@ fn candidates_at_density(node: &Node, base: &Url, viewport: Viewport, target: f6
     {
         candidates.push((url.clone(), Descriptor::Density(1.0)));
     }
-    let source_size = image_source_size(node.attribute("sizes").unwrap_or(""), viewport);
+    let source_size = image_source_size(sizes, viewport, auto_width);
     candidates
         .retain(|(_, descriptor)| matches!(descriptor, Descriptor::Width(_)) == width_descriptors);
+    let effective_density = |descriptor: Descriptor| match descriptor {
+        Descriptor::Density(density) => density,
+        Descriptor::Width(width) => width / source_size,
+    };
     let score = |descriptor: Descriptor| {
-        let density = match descriptor {
-            Descriptor::Density(density) => density,
-            Descriptor::Width(width) => width / source_size,
-        };
+        let density = effective_density(descriptor);
         // Prefer the smallest candidate that covers the device pixels.
         (
             density < target,
@@ -555,10 +683,10 @@ fn candidates_at_density(node: &Node, base: &Url, viewport: Viewport, target: f6
     });
     let mut result = candidates
         .into_iter()
-        .map(|(url, _)| url)
+        .map(|(url, descriptor)| (url, effective_density(descriptor)))
         .take(MAX_FALLBACKS - 1)
         .collect::<Vec<_>>();
-    result.extend(fallback);
+    result.extend(fallback.map(|url| (url, 1.0)));
     result
 }
 
@@ -694,16 +822,20 @@ mod tests {
             width: 640.0,
             height: 480.0,
         };
-        let urls = sources(&doc, a, &base, size, None, |_| true);
+        let urls = sources(&doc, a, &base, size, None, None, |_| true).urls;
         let initial = AssetSource::Image(Arc::clone(&urls), Policy::None, ImageLoading::Eager);
-        let reused = sources(&doc, a, &base, size, Some(&initial), |_| true);
+        let reused = sources(&doc, a, &base, size, Some(&initial), None, |_| true).urls;
         assert!(Arc::ptr_eq(&urls, &reused));
-        assert!(sources(&doc, a, &base, size, Some(&initial), |_| false).is_empty());
-        let changed = sources(&doc, b, &base, size, Some(&initial), |_| true);
+        assert!(
+            sources(&doc, a, &base, size, Some(&initial), None, |_| false)
+                .urls
+                .is_empty()
+        );
+        let changed = sources(&doc, b, &base, size, Some(&initial), None, |_| true).urls;
         assert_eq!(changed[0].path(), "/test.png");
         let previous = AssetSource::Image(changed, Policy::None, ImageLoading::Eager);
         let new_base = base.join("other/").unwrap();
-        let resolved = sources(&doc, b, &new_base, size, Some(&previous), |_| true);
+        let resolved = sources(&doc, b, &new_base, size, Some(&previous), None, |_| true).urls;
         assert_eq!(resolved[0].path(), "/other/test.png");
     }
 
@@ -727,9 +859,10 @@ mod tests {
                     width,
                     height: 600.0,
                 },
+                None,
             )
             .iter()
-            .map(|url| url.path().to_owned())
+            .map(|(url, _)| url.path().to_owned())
             .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -754,7 +887,12 @@ mod tests {
                     height: 640.,
                 },
                 target,
+                doc.node(doc.element_by_id(id).unwrap())
+                    .attribute("sizes")
+                    .unwrap_or(""),
+                None,
             )[0]
+            .0
             .path()
             .to_owned()
         };

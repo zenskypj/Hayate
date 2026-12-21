@@ -736,6 +736,72 @@ fn long_documents_keep_layout_after_many_floats() {
 }
 
 #[test]
+fn missing_table_boxes_preserve_order_and_share_tracks_across_mixed_rows() {
+    let doc = parse(
+        r#"<!doctype html>
+        <style>
+          body{margin:0;font-size:16px;line-height:20px}
+          section{display:table}article{display:table-row}div{display:table-cell}
+          aside{display:table-row-group} b{display:block}
+        </style>
+        <section id=table>
+          <aside>
+            <article><div style="width:50px">L</div> <div style="width:90px">M</div><div style="width:50px">R</div></article>
+            <article><b id=x>X</b><div id=y>Y</div><b id=z>Z</b></article>
+          </aside>
+          <div>A</div><div id=b>B</div><div>C</div>
+          <article><div>D</div><div id=e>E</div><div>F</div></article>
+        </section>
+        <main><article><div>A</div><div id=first>B</div></article>
+              <article><div>wide</div><div id=second>short</div></article></main>"#,
+    );
+    let nodes = doc
+        .walk(Document::ROOT)
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let page = calculate(&doc, 600.);
+    let rect = |name| bounds(&page, &doc, name);
+    assert_eq!(rect("table").width, 190.);
+    for (name, x, y, width) in [
+        ("x", 0., 20., 50.),
+        ("y", 50., 20., 90.),
+        ("z", 140., 20., 50.),
+        ("b", 50., 40., 90.),
+        ("e", 50., 60., 90.),
+    ] {
+        let item = rect(name);
+        assert_eq!((item.x, item.y, item.width), (x, y, width), "{name}");
+    }
+    assert_eq!(rect("first").x, rect("second").x);
+    assert_eq!(rect("first").x, 32.);
+    assert!(
+        doc.walk(Document::ROOT)
+            .map(|(id, _)| id)
+            .eq(nodes.iter().copied())
+    );
+    assert!(
+        page.fragments()
+            .all(|(_, fragment)| fragment.node.is_none_or(|n| nodes.contains(&n)))
+    );
+}
+
+#[test]
+fn the_static_position_includes_the_previous_blocks_margin_and_wraps() {
+    let doc = parse(
+        r#"<!doctype html>
+      <style>body{margin:0}p{height:25px;margin:0 0 16px}
+          nav{position:absolute;width:80px;height:20px}
+          main{display:grid;height:20px}section{width:40px;font:10px/10px sans-serif}</style>
+      <p></p><nav id=overlay></nav><main id=content></main>
+      <section>hello world<span id=inline style="position:absolute;width:1px;height:1px"></span></section>"#,
+    );
+    let page = calculate(&doc, 300.);
+    assert_eq!(bounds(&page, &doc, "overlay").y, 41.);
+    assert_eq!(bounds(&page, &doc, "content").y, 41.);
+    assert_eq!(bounds(&page, &doc, "inline").y, 71.);
+}
+
+#[test]
 fn adjacent_table_cells_in_normal_flow_keep_their_controls_on_one_row() {
     let doc = parse(
         r#"<style>
@@ -1182,6 +1248,53 @@ fn a_table_cell_height_is_a_minimum_for_its_inline_contents() {
 }
 
 #[test]
+fn legacy_block_alignment_respects_auto_margins_cascade_table_boundaries_and_direction() {
+    let document = parse(
+        r#"<!doctype html>
+        <style>body{margin:0}article,table{width:100px;height:10px}
+          table{border-spacing:0}td{padding:0}td article{width:20px}</style>
+        <center>
+            <article id=plain></article>
+            <article id=margins style="margin:0 10px 0 40px"></article>
+            <article id=automatic style="margin-left:auto"></article>
+            <section><article id=nested></article></section>
+            <table id=grid><tr><td><article id=cell></article></td></tr></table>
+        </center>
+        <div align=right><article id=right></article>
+           <article id=margin style="margin-right:10px"></article>
+           <article id=auto style="margin-right:auto"></article></div>
+        <div align=middle><article id=middle></article></div>
+        <div align=center style="text-align:left"><article id=overridden></article></div>
+        <div style="text-align:center"><article id=normal></article></div>
+        <section style="text-align:-webkit-center"><article id=vendor></article></section>
+        <table><tr><td align=right><article id=aligned-cell></article></td></tr></table>
+        <div dir=rtl><article id=rtl></article><article id=wide style="width:440px"></article></div>
+    "#,
+    );
+    let page = calculate(&document, 400.);
+    for (id, x) in [
+        ("plain", 150.),
+        ("margins", 165.),
+        ("automatic", 300.),
+        ("nested", 150.),
+        ("grid", 150.),
+        ("cell", 150.),
+        ("right", 300.),
+        ("margin", 290.),
+        ("auto", 0.),
+        ("middle", 150.),
+        ("overridden", 0.),
+        ("normal", 0.),
+        ("vendor", 150.),
+        ("aligned-cell", 80.),
+        ("rtl", 300.),
+        ("wide", -40.),
+    ] {
+        assert_eq!(bounds(&page, &document, id).x, x, "{id}");
+    }
+}
+
+#[test]
 fn legacy_image_align_floats_and_can_be_overridden_by_css() {
     let document = parse(
         r#"
@@ -1263,6 +1376,65 @@ fn the_japanese_default_font_keeps_a_gothic_fallback_and_respects_author_fonts()
         assert_eq!(family("明朝"), "serif");
         assert_eq!(family("コード"), "monospace");
     }
+}
+
+#[test]
+fn balanced_headings_keep_alignment_inline_styles_and_forced_breaks() {
+    let doc = parse(
+        r#"<!doctype html>
+        <style>body{margin:0;font:16px/20px serif}
+          main{width:160px;text-align:center;text-wrap:balance}
+          aside{width:160px;text-wrap:pretty}
+          footer{width:160px;text-wrap:nowrap balance}
+        </style>
+        <main id=title>123 567 <strong>901 345</strong> 789 123<br>ABC DEF GHI JKL MNO PQR</main>
+        <aside id=pretty>123 567 901 345 789 123</aside>
+        <footer id=unwrapped>123 567 901 345 789 123</footer>"#,
+    );
+    let page = calculate(&doc, 240.);
+    assert_eq!(bounds(&page, &doc, "title").height, 80.);
+    assert_eq!(bounds(&page, &doc, "pretty").height, 40.);
+    assert_eq!(bounds(&page, &doc, "unwrapped").height, 20.);
+    let mut lines = std::collections::BTreeMap::<i32, (f64, String)>::new();
+    for (rect, fragment) in page.fragments() {
+        if let FragmentKind::Text(text) = &fragment.kind {
+            let line = lines
+                .entry(rect.y as i32)
+                .or_insert((rect.x, String::new()));
+            line.1.push_str(&text.text);
+        }
+    }
+    let rows: Vec<_> = lines
+        .values()
+        .map(|(x, line)| (*x, line.as_str()))
+        .collect();
+    assert_eq!(
+        &rows[..4],
+        &[
+            (36., "123 567 901"),
+            (36., "345 789 123"),
+            (36., "ABC DEF GHI"),
+            (36., "JKL MNO PQR")
+        ]
+    );
+    assert!(rows[5].1.len() > 3);
+    assert_eq!(rows[6].1, "123 567 901 345 789 123");
+}
+
+#[test]
+fn min_content_and_actual_wrap_follow_the_same_cjk_break_rules() {
+    let doc = parse(
+        r#"<!doctype html><style>body{margin:0}
+        section {display:grid;grid-template-columns:min-content}
+        div {word-break:keep-all}
+        article {width:32px;line-break:anywhere}
+    </style><section><div id=keep>東京都市</div><div id=next>東京</div></section>
+    <article id=latin>ab cdEFG</article>"#,
+    );
+    let page = calculate(&doc, 120.);
+    assert_eq!(bounds(&page, &doc, "keep").width, 32.);
+    assert_eq!(bounds(&page, &doc, "keep").height, 16.);
+    assert_eq!(bounds(&page, &doc, "latin").height, 32.);
 }
 
 #[test]
@@ -2152,12 +2324,12 @@ fn logical_margin_and_padding_longhands_follow_the_writing_mode() {
 
 #[test]
 fn percentage_heights_use_the_used_height_only_where_css_defines_a_basis() {
-    // An absolutely positioned child resolves its percentage against the used
+    // In standards mode, an absolutely positioned child resolves its percentage against the used
     // height of its containing block even when that height is `auto`; an
     // in-flow child does not, because CSS says such a percentage computes to
-    // `auto` (Chrome agrees).
+    // `auto`. Quirks mode crosses auto-height blocks and is tested separately.
     let document = parse(
-        r#"
+        r#"<!doctype html>
         <style>
         body { margin: 0 }
         #cb { position: relative; width: 100px }
@@ -2708,4 +2880,456 @@ fn absolute_overlay_uses_positioned_ancestor_across_static_wrappers() {
         (overlay.right(), overlay.bottom()),
         (parent.right() - 19., parent.bottom() - 39.)
     );
+}
+
+#[test]
+fn trailing_floats_share_the_current_line_when_their_margin_box_fits() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0}
+        #field {display:inline-block; width:100%; height:44px; margin-right:-56px; vertical-align:top}
+        #submit {float:right; width:56px; height:44px; position:relative}
+        #wide {display:inline-block; width:170px; height:30px; vertical-align:top}
+        #next {float:left; width:50px; height:20px}
+        </style><div><span id=field></span> <a href=/ id=submit></a></div>
+        <div><span id=wide></span><span id=next></span></div>"#,
+    );
+    for width in [200., 390., 768., 1280.] {
+        let page = calculate(&doc, width);
+        let field = bounds(&page, &doc, "field");
+        let submit = bounds(&page, &doc, "submit");
+        assert_eq!(submit.y, field.y);
+        assert_eq!(submit.right(), width);
+        assert_eq!(page.node_at(width - 1., 10.), doc.element_by_id("submit"));
+        let wide = bounds(&page, &doc, "wide");
+        let next = bounds(&page, &doc, "next");
+        if width < 220. {
+            assert_eq!(next.y, wide.bottom());
+        } else {
+            assert_eq!(next.y, wide.y);
+            assert_eq!(wide.x, next.right());
+        }
+    }
+}
+
+#[test]
+fn legacy_tables_use_their_own_spacing_padding_and_row_groups() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        #override {padding:0}
+        #item {height:10px; width:20px}
+        </style><body marginwidth=10 marginheight=0>
+        <table id=outer width=100% cellpadding=6 cellspacing=4 border=2>
+          <tbody valign=bottom>
+            <tr height=48><td id=a rowspan=0><div id=item></div></td><td id=override>
+               <table id=nested cellpadding=1 cellspacing=0><tr><td id=n></td></tr></table>
+            </td></tr>
+            <tr><td id=b>Two</td></tr>
+          </tbody>
+          <tbody><tr><td id=c>Three</td><td>Four</td></tr></tbody>
+        </table>"#,
+    );
+    for width in [320., 800.] {
+        let page = calculate(&doc, width);
+        let rect = |id| bounds(&page, &doc, id);
+        assert_eq!(rect("outer").width, width - 20.);
+        assert_eq!(rect("outer").x, 10.);
+        assert_eq!(rect("a").x, 16.);
+        assert_eq!(rect("a").bottom(), rect("b").bottom());
+        assert_eq!(rect("c").x, rect("a").x);
+        assert_eq!(rect("c").y, rect("b").bottom() + 4.);
+        assert_eq!(rect("a").bottom() - rect("item").bottom(), 7.);
+        assert_eq!(rect("nested").x - rect("override").x, 1.);
+        assert_eq!(rect("n").height, 2.);
+    }
+}
+
+#[test]
+fn percentage_image_hints_track_container_size_and_respect_the_cascade() {
+    let doc = parse(
+        r#"<!doctype html><style>body{margin:0}#override{width:42px}img{display:block}</style>
+        <img id=hero width="87.5%extra" height="80.5px">
+        <picture><source media="(width < 600px)" srcset="compact.png" width="100%" height="30">
+        <img id=responsive width="120px" height="60"></picture>
+        <img id=override width="100%" height="20" hspace="2.5%" vspace=4 border=2>"#,
+    );
+    for width in [320., 390., 768., 1280.] {
+        let page = calculate(&doc, width);
+        let hero = bounds(&page, &doc, "hero");
+        assert_eq!((hero.width, hero.height), (width * 0.875, 80.5));
+        let image = bounds(&page, &doc, "responsive");
+        assert_eq!(
+            (image.width, image.height),
+            if width < 600. {
+                (width, 30.)
+            } else {
+                (120., 60.)
+            }
+        );
+        let fixed = bounds(&page, &doc, "override");
+        assert_eq!(fixed.x, width * 0.025);
+        assert_eq!((fixed.width, fixed.height), (46., 24.));
+    }
+}
+
+#[test]
+fn auto_grid_tracks_let_scrollable_items_shrink_without_moving_their_siblings_off_screen() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0}
+        header {display:grid; grid-template-areas:"copy image" "search image"; column-gap:16px}
+        #title {grid-area:copy;min-width:200px}
+        #search {grid-area:search}
+        #art {grid-area:image;overflow:hidden;max-height:100px}
+        #art div {width:560px; height:560px}
+        main {display:grid; height:200px;grid-template-rows:40px 1fr 32px}
+        #list {overflow:auto}
+        #list div {height:1000px}
+        </style><header><div id=title></div><div id=art><div></div></div><div id=search></div></header>
+        <main><div></div><div id=list><div></div></div><div id=footer></div></main>"#,
+    );
+    for width in [320., 390., 760., 1280.] {
+        let page = calculate(&doc, width);
+        let rect = |id| bounds(&page, &doc, id);
+        assert_eq!(rect("art").right(), width);
+        assert_eq!(rect("art").x, rect("title").right() + 16.);
+        assert!(rect("title").width >= 200.);
+        assert_eq!(rect("list").height, 128.);
+        assert_eq!(rect("footer").y, rect("list").bottom());
+    }
+}
+
+#[test]
+fn legacy_tables_can_stack_small_graphics_without_a_baseline_gap() {
+    for (doctype, gap) in [
+        ("", false),
+        (
+            "<!doctype html public '-//W3C//DTD HTML 4.01 Transitional//EN' 'loose.dtd'>",
+            false,
+        ),
+        (
+            "<!doctype html public '-//W3C//DTD XHTML 1.0 Transitional//EN'>",
+            false,
+        ),
+        ("<!doctype html>", true),
+    ] {
+        let doc = parse(&format!(
+            r#"{doctype}
+            <style>body {{margin:0;line-height:24px}} td {{padding:0}}</style>
+            <div id=a><canvas width=12 height=7></canvas></div>
+            <table><tr><td id=b><canvas width=12 height=7></canvas></td></tr></table>
+            <div id=c>text</div>"#
+        ));
+        let page = calculate(&doc, 300.0);
+        for id in ["a", "b"] {
+            let height = bounds(&page, &doc, id).height;
+            assert_eq!(height > 7.0, gap, "{doctype} {id} {height}");
+            assert!(height >= 7.0);
+        }
+        assert_eq!(bounds(&page, &doc, "c").height, 24.0);
+    }
+}
+
+#[test]
+fn quirks_percentage_heights_cross_only_eligible_auto_blocks() {
+    let doc = parse(
+        r#"
+        <style>
+            html {margin:5px; padding:2px}
+            body {margin:3px; border:2px solid}
+            .out {height:80px}
+            .pct {height:50%}
+        </style>
+        <div><div id=viewport class=pct></div></div>
+        <div class=out><div style="padding-top:2px">
+            <div class=pct id=half style="position:relative;top:100%"></div>
+            <div id=zero style="height:0%;min-height:25%"></div>
+            <div id=length style="height:0;min-height:25%"></div>
+            <div id=calc style="height:calc(30% + 1px)"></div>
+        </div></div>
+        <div style="position:absolute"><div id=abs class=pct></div></div>
+        <div style="display:flex"><div id=flex class=pct></div></div>
+        <div style="display:grid"><div id=grid class=pct></div></div>"#,
+    );
+    let page = calculate(&doc, 280.0);
+    assert_eq!(bounds(&page, &doc, "viewport").height, 88.0);
+    assert_eq!(bounds(&page, &doc, "half").height, 40.0);
+    assert_eq!(bounds(&page, &doc, "half").y, 102.0);
+    assert_eq!(bounds(&page, &doc, "zero").height, 20.0);
+    for id in ["length", "calc", "abs", "grid", "flex"] {
+        assert_eq!(bounds(&page, &doc, id).height, 0.0, "{id}");
+    }
+    let doc =
+        parse("<html id=root style='margin:2px'><body id=body style='margin:5px'><div></div>");
+    let page = calculate(&doc, 280.0);
+    assert_eq!(bounds(&page, &doc, "root").height, 196.0);
+    assert_eq!(bounds(&page, &doc, "body").height, 186.0);
+    let standard = parse("<!doctype html><div><div id=child style='height:100%'></div></div>");
+    assert_eq!(
+        bounds(&calculate(&standard, 280.0), &standard, "child").height,
+        0.0
+    );
+}
+
+#[test]
+fn ratios_transfer_constraints_in_the_correct_box_and_preserve_natural_images() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body {margin:0}
+        .ratio {width:100px;aspect-ratio:2 / 1;border:20px solid}
+        .border {box-sizing:border-box}
+        .fallback {aspect-ratio:auto 2 / 1}
+        .child {height:90px}
+        .small {width:20px; aspect-ratio:1}
+    </style>
+    <div id=content class=ratio></div>
+    <div id=border class="ratio border"></div>
+    <div id=auto class="ratio border fallback"></div>
+    <canvas id=canvas width=20 height=50 class="ratio border fallback"></canvas>
+    <canvas id=override width=20 height=50 class="ratio border"></canvas>
+    <div id=horizontal class="ratio border" style="width:auto;height:20px"></div>
+    <div id=transfer class="ratio border" style="width:auto;max-height:20px"></div>
+    <div id=abs style="position:absolute;height:60px;aspect-ratio:3/2;padding:10px"></div>
+    <div id=long class=small><div class=child></div></div>
+    <div id=clip class=small style="overflow:hidden"><div class=child></div></div>
+    <div id=min class=small style="min-height:0"><div class=child></div></div>
+    <iframe id=frame style="border:none; width:120px;aspect-ratio:4/3"></iframe>"#,
+    );
+    let page = calculate(&doc, 280.0);
+    for (id, w, h) in [
+        ("content", 140., 90.),
+        ("border", 100., 50.),
+        ("auto", 100., 70.),
+        ("canvas", 100., 190.),
+        ("override", 100., 50.),
+        ("horizontal", 80., 40.),
+        ("transfer", 80., 40.),
+        ("abs", 110., 80.),
+        ("long", 20., 90.),
+        ("clip", 20., 20.),
+        ("min", 20., 20.),
+        ("frame", 120., 90.),
+    ] {
+        let rect = bounds(&page, &doc, id);
+        assert_eq!((rect.width, rect.height), (w, h), "{id}");
+    }
+}
+
+#[test]
+fn long_tables_retain_late_rows_and_spans_without_a_grid_track_cutoff() {
+    let doc = parse(&format!(
+        "<!doctype html><style>table{{border-spacing:0;width:80px}}td{{padding:0;height:12px}}</style>
+         <table id=data><tr><td id=first rowspan=0></td><td></td></tr>{}
+         <tr><td id=last></td></tr></table><div id=below>After the table</div>",
+        "<tr><td></td></tr>".repeat(498)
+    ));
+    let page = calculate(&doc, 320.0);
+    let first = bounds(&page, &doc, "first");
+    let last = bounds(&page, &doc, "last");
+    assert_eq!(last.y - first.y, 499.0 * 12.0);
+    assert_eq!(first.height, 500.0 * 12.0);
+    assert_eq!(last.x, first.x + first.width);
+    assert_eq!(bounds(&page, &doc, "below").y, last.y + last.height);
+}
+
+#[test]
+fn ratios_use_the_dependent_axis_for_the_automatic_minimum() {
+    let doc = parse(
+        r#"
+    <style>
+      body { width:100px; aspect-ratio:1; min-height:0; margin:0 }
+      .t { aspect-ratio:1; }
+      .y { overflow:clip hidden }
+      .x { overflow:hidden clip }
+      .block {width:100px}
+      .inline {display:inline-block; height:100px}
+      .t > div {width:200px;height:200px}
+    </style>
+    <body id=ratio-body><div id=block-x class="t x block"><div></div></div>
+    <div id=block-y class="t y block"><div></div></div>
+    <div id=inline-x class="t x inline"><div></div></div>
+    <div id=inline-y class="t y inline"><div></div></div>
+    <div id=trailing style="width:100px;aspect-ratio:2"><div style="height:25px;margin-bottom:100px"></div></div>
+    "#,
+    );
+    let page = calculate(&doc, 280.);
+    for (id, w, h) in [
+        ("block-x", 100., 200.),
+        ("block-y", 100., 100.),
+        ("inline-x", 100., 100.),
+        ("inline-y", 200., 100.),
+        ("trailing", 100., 50.),
+    ] {
+        let rect = bounds(&page, &doc, id);
+        assert_eq!((rect.width, rect.height), (w, h), "{id}");
+    }
+    assert_eq!(bounds(&page, &doc, "ratio-body").height, 100.);
+}
+
+#[test]
+fn content_based_flex_bases_ignore_preferred_width_and_stretch_sizes_use_margins() {
+    let doc = parse(
+        r#"<!doctype html><style>
+      body {margin:0;font-size:20px}
+      main {display:flex; width:500px}
+      main > div {flex:0 0 content; width:200px; min-width:0}
+      #min {flex-basis:min-content}
+      #fit {flex-basis:fit-content(80px)}
+      #stretched, #limit {padding:4px; border:2px solid; margin:5px; width:stretch;}
+      #limit {width:stretch(50%);height:stretch(100px)}
+      #flex-stretch {flex:0 0 stretch(50%); margin:10px; padding:5px}
+      section {display:flex; flex-direction:column}
+    </style>
+    <main>
+        <div id=content>1234 567890</div>
+        <div id=min>1234 567890</div>
+        <div id=fit>1234 567890</div>
+        <div id=flex-stretch></div>
+    </main>
+    <div id=stretched></div>
+    <div id=limit></div>
+    <section><div id=column style="height:145px;flex:0 0 content;min-height:0"><div style="height:50px"></div></div></section>
+    "#,
+    );
+    let page = calculate(&doc, 600.);
+    for (id, w) in [
+        ("content", 110.),
+        ("min", 60.),
+        ("fit", 80.),
+        ("flex-stretch", 230.),
+        ("stretched", 590.),
+        ("limit", 290.),
+    ] {
+        assert_eq!(bounds(&page, &doc, id).width, w, "{id}");
+    }
+    assert_eq!(bounds(&page, &doc, "limit").height, 90.);
+    assert_eq!(bounds(&page, &doc, "column").height, 50.);
+}
+
+#[test]
+fn grid_track_sizes_do_not_resolve_cyclic_percentages_twice_or_clip_auto_rows() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0}
+        .grid {display:grid;width:100px}
+        #fixed {height:100px}
+        #item {min-width:200%;min-height:300%}
+        #limit {max-block-size:10px}
+        #intrinsic {min-height:0;line-height:0}
+        </style>
+        <div class=grid id=fixed><div id=item></div></div>
+        <div class=grid id=limit><div id=intrinsic><canvas width=100 height=100></canvas></div></div>"#,
+    );
+    let layout = calculate(&doc, 500.);
+    let rect = |id| bounds(&layout, &doc, id);
+    assert_eq!(rect("item").width, 200.);
+    assert_eq!(rect("item").height, 300.);
+    assert_eq!(rect("limit").height, 10.);
+    assert_eq!(rect("intrinsic").height, 100.);
+}
+
+#[test]
+fn collapsed_cells_share_borders_in_intrinsic_and_fixed_table_layout() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0}table{border-collapse:collapse;border:4px solid black;
+            padding:20px;border-spacing:20px}
+        #table{width:200px;table-layout:fixed}
+        td{padding:0;height:20px;border:2px solid red}
+        #b{border-left:6px solid steelblue}#d{border-left:hidden}
+        div{height:10px}#auto div{width:40px}
+        </style>
+        <table id=table><tr><td id=a><div id=first></div><td id=b>
+        <tr><td id=c><td id=d></table>
+        <table id=auto><tr><td><div></div><td><div></div></table>"#,
+    );
+    let page = calculate(&doc, 320.);
+    let r = |id| bounds(&page, &doc, id);
+    assert_eq!(r("table").height, 50.);
+    assert_eq!(
+        [r("a").x, r("a").y, r("a").width, r("a").height],
+        [2., 2., 98., 23.]
+    );
+    assert_eq!(r("a").right(), r("b").x);
+    assert_eq!(r("b").bottom(), r("d").y);
+    assert_eq!(
+        [r("first").x, r("first").y, r("first").width],
+        [4., 9., 93.]
+    );
+    assert_eq!(r("auto").width, 90.);
+}
+
+#[test]
+fn rules_on_row_and_column_groups_and_rtl_tables_follow_the_grid() {
+    let doc = parse(
+        r#"<!doctype html><style>
+        body{margin:0}table{width:200px;table-layout:fixed}td{height:20px;padding:0}
+        #rtl{border-collapse:collapse}#rtl td:first-child{border-left:4px solid black}
+        #rtl td:nth-child(2){border-right:4px solid green}
+        </style>
+        <table id=rows rules=rows><tr><td id=ra><td><tr><td><td></table>
+        <table id=groups rules=groups><colgroup span=2></colgroup><colgroup></colgroup>
+        <tbody><tr><td><td><td><tr><td><td><td><tbody><tr><td><td><td></table>
+        <table id=rtl dir=rtl><tr><td id=x><td id=y></table>"#,
+    );
+    let page = calculate(&doc, 320.);
+    let r = |id| bounds(&page, &doc, id);
+    assert_eq!(r("rows").height, 41.);
+    assert_eq!(r("ra").height, 20.5);
+    assert_eq!(r("groups").height, 61.);
+    assert_eq!([r("x").x, r("y").x], [100., 0.]);
+}
+
+#[test]
+fn containment_controls_intrinsic_size_without_removing_visible_children() {
+    let doc = parse(
+        r#"<!doctype html><style>body{margin:0}
+        section { display:inline-block;vertical-align:top; contain-intrinsic-size:120px 36px }
+        div { width:200px;height:80px }
+        #size { contain:size }
+        #inline { contain:inline-size }
+        #hidden { content-visibility:hidden }
+        #query { container-type:size }
+        #paint {width:72px;height:70px;contain:paint}
+        #position {position:absolute;top:10px;left:12px;width:90px;height:90px}
+        </style><section id=size><div id=overflow></div></section><section id=inline><div></div></section>
+        <section id=hidden><div id=missing></div></section><section id=query><div></div></section>
+        <section id=paint><div id=position></div></section>"#,
+    );
+    let page = calculate(&doc, 900.);
+    let r = |id| bounds(&page, &doc, id);
+    for id in ["size", "hidden", "query"] {
+        assert_eq!([r(id).width, r(id).height], [120., 36.], "{id}");
+    }
+    assert_eq!([r("inline").width, r("inline").height], [120., 80.]);
+    assert_eq!(r("overflow").height, 80.);
+    assert!(
+        page.box_rect(doc.element_by_id("missing").unwrap())
+            .is_none()
+    );
+    assert_eq!(r("position").x, r("paint").x + 12.);
+    assert_eq!(r("position").y, r("paint").y + 10.);
+}
+
+#[test]
+fn auto_sizes_images_have_a_stable_placeholder_before_decode() {
+    let doc = parse(
+        r#"<!doctype html><style>body{margin:0}img{display:block}</style>
+        <img id=a sizes=auto loading=lazy>
+        <img id=b sizes="AUTO, 200px" loading=lazy width=100>
+        <img id=c sizes=auto style="width:40%">
+        <img id=d sizes=auto loading=lazy width=100 height=60>
+        <img id=e sizes=auto style="max-width:120px;contain-intrinsic-size:320px 95px">"#,
+    );
+    let page = calculate(&doc, 390.);
+    for (id, expected) in [
+        ("a", [300., 150.]),
+        ("b", [100., 150.]),
+        ("c", [156., 150.]),
+        ("d", [100., 60.]),
+        ("e", [120., 95.]),
+    ] {
+        let rect = bounds(&page, &doc, id);
+        assert_eq!([rect.width, rect.height], expected, "{id}");
+    }
 }

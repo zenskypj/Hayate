@@ -16,6 +16,44 @@ pub(crate) enum TreeError {
 }
 
 impl Document {
+    pub(crate) fn image_generation(&self, id: NodeId) -> u64 {
+        self.image_updates.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn note_image_update(&mut self, id: NodeId) {
+        self.image_epoch = self.image_epoch.wrapping_add(1);
+        self.image_updates.insert(id, self.image_epoch);
+    }
+
+    // Insertion into an ordinary element does not restart an image. A
+    // picture's sources affect only the images *after* them, even when the
+    // picture is detached from the document.
+    pub(super) fn picture_child_changed(&mut self, parent: NodeId, child: NodeId) {
+        if !forms::is_html(self.node(parent), "picture") {
+            return;
+        }
+        let affected = if forms::is_html(self.node(child), "img") {
+            vec![child]
+        } else if forms::is_html(self.node(child), "source") {
+            self.node(parent)
+                .children
+                .iter()
+                .copied()
+                .skip_while(|&id| id != child)
+                .skip(1)
+                .filter(|&id| forms::is_html(self.node(id), "img"))
+                .collect()
+        } else {
+            return;
+        };
+        for id in affected {
+            self.note_image_update(id);
+            if self.script_images.len() < 512 {
+                self.script_images.insert(id);
+            }
+        }
+    }
+
     pub(crate) fn template_content(&self, id: NodeId) -> Option<NodeId> {
         self.node(id)
             .children
@@ -236,6 +274,7 @@ impl Document {
             }
         }
         for &child in &removed {
+            self.picture_child_changed(parent, child);
             if let Some(index) = self.dom_children(parent).iter().position(|&id| id == child) {
                 self.cursor_remove(child, parent, index);
             }
@@ -267,7 +306,7 @@ impl Document {
             self.queue_child_list(parent, added.clone(), removed, previous, next);
         }
         let owner = self.owner_document(parent).unwrap_or(parent);
-        for id in added {
+        for &id in &added {
             self.nodes[id.index()].parent = Some(parent);
             if self.node(id).owner != owner {
                 let mut pending = vec![id];
@@ -279,6 +318,9 @@ impl Document {
             }
         }
         self.nodes[parent.index()].children = children;
+        for id in added {
+            self.picture_child_changed(parent, id);
+        }
         self.revision += 1;
         if self.is_svg_subtree(parent) {
             self.svg_epoch = self.svg_epoch.wrapping_add(1);

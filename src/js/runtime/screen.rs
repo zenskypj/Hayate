@@ -161,7 +161,7 @@ impl Realm {
                     .expect("screen orientation is installed with the document"),
             ),
             Method::OrientationType => Value::String(
-                if width >= height {
+                if width > height {
                     "landscape-primary"
                 } else {
                     "portrait-primary"

@@ -435,7 +435,7 @@ impl Realm {
             }
         };
         let scope = self.scope(self.intrinsics.scope, Some(Value::Undefined))?;
-        self.scopes[scope].captured = true;
+        self.capture_scope(scope);
         self.scopes[scope].variable_scope = scope;
         self.bind(scope, "default", BindingKind::Const, Some(value))?;
         let id = self.modules.units.len();
@@ -946,7 +946,7 @@ impl Realm {
                 error
             })?;
         let scope = self.scope(self.intrinsics.scope, Some(Value::Undefined))?;
-        self.scopes[scope].captured = true;
+        self.capture_scope(scope);
         self.scopes[scope].variable_scope = scope;
         self.modules.scopes.insert(
             scope,

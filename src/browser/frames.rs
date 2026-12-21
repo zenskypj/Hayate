@@ -182,6 +182,7 @@ impl Frames {
             y += bottom;
         }
         LayoutPage {
+            viewport_scroll: crate::layout::ViewportScroll::new(viewport.width),
             container: Rect {
                 width: viewport.width,
                 height: y.max(viewport.height),

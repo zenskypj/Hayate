@@ -574,7 +574,7 @@ private fun MenuSheet(state: BrowserState) {
                         }
                         MenuRow(Icons.Rounded.Lock, "プライバシーと通信保護") { state.panel = "保護" }
                         MenuRow(Icons.Rounded.Settings, "設定") { state.panel = "設定" }
-                        MenuRow(Icons.Rounded.Info, "Hayate 0.4.2-mobile.6 ・ ライセンス") { close(); state.load("hayate:licenses") }
+                        MenuRow(Icons.Rounded.Info, "Hayate ${jp.kaze.browser.BuildConfig.VERSION_NAME} ・ ライセンス") { close(); state.load("hayate:licenses") }
                     }
                     "履歴", "ブックマーク" -> {
                         val list = if (state.panel == "履歴") state.history else state.bookmarks

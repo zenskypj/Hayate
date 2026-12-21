@@ -24,7 +24,7 @@ pub(crate) enum BackgroundBox {
 }
 
 impl BackgroundBox {
-    fn parse(value: &Component) -> Option<Self> {
+    pub(super) fn parse(value: &Component) -> Option<Self> {
         Some(match ident(value)?.to_ascii_lowercase().as_str() {
             "border-box" => Self::Border,
             "padding-box" => Self::Padding,
@@ -34,7 +34,7 @@ impl BackgroundBox {
         })
     }
 
-    fn as_css(self) -> &'static str {
+    pub(super) fn as_css(self) -> &'static str {
         match self {
             Self::Border => "border-box",
             Self::Padding => "padding-box",

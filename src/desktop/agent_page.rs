@@ -251,21 +251,27 @@ fn role(doc: &Document, id: NodeId) -> Option<&'static str> {
     }
 }
 
-fn viewport(size: Viewport, top: f64) -> Rect {
+fn viewport(size: Viewport, left: f64, top: f64) -> Rect {
     Rect {
-        x: 0.0,
+        x: left,
         y: top,
         width: size.width,
         height: size.height,
     }
 }
 
-pub(super) fn find_text(layout: &LayoutPage, size: Viewport, top: f64, query: String) -> String {
+pub(super) fn find_text(
+    layout: &LayoutPage,
+    size: Viewport,
+    left: f64,
+    top: f64,
+    query: String,
+) -> String {
     let mut matches = super::find::Result {
         query,
         ..Default::default()
     };
-    matches.refresh(layout, viewport(size, top), true);
+    matches.refresh(layout, viewport(size, left, top), true);
     serde_json::json!({"matches_in_viewport": matches.hits.len(), "limited": matches.limited})
         .to_string()
 }
@@ -397,7 +403,7 @@ pub(super) fn observe(
     document: u64,
 ) -> (Observation, Snapshot) {
     let doc = page.document();
-    let area = viewport(size, top);
+    let area = viewport(size, page.viewport_left(), top);
     let mut text = String::new();
     let mut targets = Vec::new();
     let mut elements = Vec::new();
@@ -501,7 +507,7 @@ impl Snapshot {
             return None;
         }
         let target = self.targets.get(element.checked_sub(1)? as usize)?;
-        let area = viewport(size, top);
+        let area = viewport(size, page.viewport_left(), top);
         let (x, y) = target.point;
         if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
             return None;

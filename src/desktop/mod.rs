@@ -110,6 +110,8 @@ struct Tab {
     surface: *mut Widget,
     adjustment: *mut Adjustment,
     scrollbar: *mut Widget,
+    horizontal_bar: *mut Widget,
+    horizontal_adjustment: *mut Adjustment,
     canvas: *mut Widget,
     overlay: *mut Widget,
     editor: Option<NativeEditor>,
@@ -145,12 +147,16 @@ struct Tab {
     rendered_document: (u64, u64),
     layout_generation: u64,
     page_height: Option<f64>,
+    page_width: f64,
+    user_scroll: [bool; 2],
     scroll_regions: Vec<(Rect, [bool; 2])>,
     autoscroll: Option<autoscroll::Autoscroll>,
-    reported_viewport_offset: Cell<Option<(u64, f64)>>,
+    reported_viewport_offset: Cell<Option<(u64, [f64; 2])>>,
     page_background: crate::css::Color,
     tile: Option<Tile>,
     tile_zoom: u16,
+    tile_left: f64,
+    paint_left: f64,
     slow_script: u64,
     refresh_period: u64,
     paint_pending: bool,
@@ -164,6 +170,7 @@ struct Tab {
     translated: bool,
     loading: bool,
     jump: Option<f64>,
+    jump_left: Option<f64>,
     initial_scroll_delta: f64,
     restored_scroll: Option<f64>,
     hovered_link: Option<String>,
@@ -392,6 +399,7 @@ impl Tab {
         self.stop_autoscroll();
         self.version += 1;
         self.jump = None;
+        self.jump_left = None;
         self.press = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(Arc::clone(&cancel));
@@ -404,6 +412,18 @@ impl Tab {
 
     fn scroll(&self) -> f64 {
         self.scroll_pixels() / self.scale()
+    }
+
+    fn left_pixels(&self) -> f64 {
+        unsafe { gtk_adjustment_get_value(self.horizontal_adjustment) }
+    }
+
+    fn document_point(&self, x: f64, y: f64) -> (f64, f64) {
+        let scale = self.scale();
+        (
+            (x + self.left_pixels()) / scale,
+            (y + self.scroll_pixels()) / scale,
+        )
     }
 
     fn scale(&self) -> f64 {
@@ -421,36 +441,82 @@ impl Tab {
     }
 
     fn apply_jump(&mut self) {
-        let page_size = self.widget_rect().height;
-        if page_size <= 1.0 {
+        let viewport = self.widget_rect();
+        if viewport.width <= 1.0 || viewport.height <= 1.0 {
             return;
         }
-        let height = self.page_height.unwrap_or(0.0) * self.scale();
-        let upper = page_size.max(height);
-        let jump = self.jump.take();
-        unsafe {
-            let visible = height > page_size + 0.5;
-            if (gtk_widget_get_visible(self.scrollbar) != 0) != visible {
-                gtk_widget_set_visible(self.scrollbar, visible.into());
-            }
-            if gtk_adjustment_get_upper(self.adjustment) != upper
-                || gtk_adjustment_get_page_size(self.adjustment) != page_size
-            {
-                gtk_adjustment_configure(
-                    self.adjustment,
-                    jump.unwrap_or_else(|| self.scroll_pixels()),
-                    0.0,
-                    upper,
-                    48.0,
-                    page_size * 0.9,
-                    page_size,
-                );
-                self.scroll_changed();
-                self.report_viewport_offset();
-            } else if let Some(offset) = jump {
-                self.scroll_to(offset);
+        let mut changed = false;
+        for (axis, (bar, adjustment, page_size, extent, jump)) in [
+            (
+                self.horizontal_bar,
+                self.horizontal_adjustment,
+                viewport.width,
+                self.page_width,
+                self.jump_left.take(),
+            ),
+            (
+                self.scrollbar,
+                self.adjustment,
+                viewport.height,
+                self.page_height.unwrap_or_default(),
+                self.jump.take(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let upper = page_size.max(extent * self.scale());
+            let visible = self.user_scroll[axis] && upper > page_size + 0.5;
+            unsafe {
+                if (gtk_widget_get_visible(bar) != 0) != visible {
+                    gtk_widget_set_visible(bar, visible.into());
+                }
+                if gtk_adjustment_get_upper(adjustment) != upper
+                    || gtk_adjustment_get_page_size(adjustment) != page_size
+                {
+                    gtk_adjustment_configure(
+                        adjustment,
+                        jump.unwrap_or_else(|| gtk_adjustment_get_value(adjustment)),
+                        0.0,
+                        upper,
+                        48.0,
+                        page_size * 0.9,
+                        page_size,
+                    );
+                    changed = true;
+                } else if let Some(offset) = jump {
+                    gtk_adjustment_set_value(adjustment, offset);
+                    changed = true;
+                }
             }
         }
+        if changed {
+            self.scroll_changed();
+            self.report_viewport_offset();
+        }
+    }
+
+    fn scroll_by(&self, delta: [f64; 2]) -> bool {
+        let mut handled = false;
+        for (i, adjustment) in [self.horizontal_adjustment, self.adjustment]
+            .into_iter()
+            .enumerate()
+        {
+            if self.user_scroll[i] && delta[i].is_finite() && delta[i] != 0. {
+                unsafe {
+                    gtk_adjustment_set_value(
+                        adjustment,
+                        gtk_adjustment_get_value(adjustment) + delta[i],
+                    );
+                }
+                handled = true;
+            }
+        }
+        if handled {
+            self.scroll_changed();
+            self.report_viewport_offset();
+        }
+        handled
     }
 
     fn scroll_to(&self, offset: f64) {
@@ -465,16 +531,19 @@ impl Tab {
     }
 
     fn report_viewport_offset(&self) {
-        // window.scrollY and scroll events also depend on this on pages
+        // window.scrollX/Y and scroll events also depend on this on pages
         // without intersection observers or sticky elements.
-        let current = (self.version, self.scroll());
+        let current = (
+            self.version,
+            [self.left_pixels() / self.scale(), self.scroll()],
+        );
         if self.reported_viewport_offset.get() != Some(current)
             && self
                 .commands
                 .send(Command::ViewportOffset {
                     document: self.permission_document,
                     version: current.0,
-                    scroll: current.1,
+                    position: current.1,
                 })
                 .is_ok()
         {
@@ -484,7 +553,7 @@ impl Tab {
 
     fn scroll_at(&self, (x, y): (f64, f64), delta: [f64; 2]) -> bool {
         let scale = self.scale();
-        let (x, y) = (x / scale, y / scale + self.scroll());
+        let (x, y) = self.document_point(x, y);
         if self.scroll_regions.iter().any(|(bounds, axes)| {
             (0..2).any(|axis| axes[axis] && delta[axis] != 0.0)
                 && (bounds.x..bounds.right()).contains(&x)
@@ -502,11 +571,7 @@ impl Tab {
         {
             return true;
         }
-        if delta[1] != 0.0 {
-            self.scroll_to(self.scroll_pixels() + delta[1]);
-            return true;
-        }
-        false
+        self.scroll_by(delta)
     }
 
     fn stop_autoscroll(&mut self) -> bool {
@@ -545,19 +610,23 @@ impl Tab {
             return;
         };
         if !matches!(editor.kind, NativeControl::Dropdown(_)) {
-            self.input
-                .position(editor.rect, self.scale(), self.scroll_pixels());
+            self.input.position(
+                editor.rect,
+                self.scale(),
+                [self.left_pixels(), self.scroll_pixels()],
+            );
             return;
         }
         let scale = self.scale();
+        let left = editor.rect.x * scale - self.left_pixels();
         let top = editor.rect.y * scale - self.scroll_pixels();
         let bottom = top + (editor.rect.height * scale);
-        let visible = top >= 0.0 && bottom <= self.widget_rect().height;
+        let visible = top >= 0.0
+            && bottom <= self.widget_rect().height
+            && left < self.widget_rect().width
+            && left + editor.rect.width * scale > 0.;
         unsafe {
-            gtk_widget_set_margin_start(
-                editor.widget,
-                (editor.rect.x * scale).round().max(0.0) as c_int,
-            );
+            gtk_widget_set_margin_start(editor.widget, left.round().max(0.0) as c_int);
             gtk_widget_set_margin_top(editor.widget, top.round().max(0.0) as c_int);
             gtk_widget_set_size_request(
                 editor.widget,
@@ -599,6 +668,9 @@ impl Tab {
             self.paint_key = None;
             self.first_paint_sequence = self.paint_sequence + 1;
             if self.zoom != zoom {
+                self.jump_left = Some(
+                    self.jump_left.unwrap_or_else(|| self.left_pixels()) / self.scale() * scale,
+                );
                 self.jump = Some(self.target_scroll() * scale);
                 self.zoom = zoom;
                 self.apply_jump();
@@ -725,10 +797,15 @@ impl Tab {
             self.layout_generation = view.layout_generation;
             self.restored_scroll = None;
             self.page_height = Some(height);
+            self.page_width = view.page_width.max(0.);
+            self.user_scroll = view.user_scroll;
             self.paint_key = None;
             if self.tile.is_none() {
                 unsafe { gtk_widget_queue_draw(self.canvas) };
             }
+        }
+        if let Some(offset) = view.jump_left.filter(|offset| offset.is_finite()) {
+            self.jump_left = Some(offset * self.scale());
         }
         if let Some(offset) = view.jump {
             self.jump = Some(offset * self.scale());
@@ -739,8 +816,8 @@ impl Tab {
                 self.jump = Some((self.jump.unwrap_or_default() + delta).max(0.0));
             }
         }
-        if view.scroll_delta.is_finite() && view.scroll_delta != 0.0 {
-            self.scroll_to(self.scroll_pixels() + view.scroll_delta * self.scale());
+        if view.scroll_delta != [0.; 2] {
+            self.scroll_by(view.scroll_delta.map(|delta| delta * self.scale()));
         }
         self.update_tab_label();
         if let Some(update) = view.find {
@@ -752,6 +829,11 @@ impl Tab {
                 let height = self.widget_rect().height;
                 let top = self.scroll_pixels();
                 let scale = self.scale();
+                let left = self.left_pixels();
+                let width = self.widget_rect().width;
+                if rect.x * scale < left || rect.right() * scale > left + width {
+                    self.jump_left = Some((rect.x * scale - width / 3.).max(0.));
+                }
                 if rect.y * scale < top || rect.bottom() * scale > top + height {
                     self.jump = Some((rect.y * scale - height / 3.0).max(0.0));
                 }
@@ -780,9 +862,11 @@ impl Tab {
     }
 
     fn tile_matches_scroll(&self) -> bool {
-        self.tile
-            .as_ref()
-            .is_some_and(|tile| tile.overlap(self.widget_rect(), self.scroll_pixels()) > 0.0)
+        self.tile_left == self.left_pixels()
+            && self
+                .tile
+                .as_ref()
+                .is_some_and(|tile| tile.overlap(self.widget_rect(), self.scroll_pixels()) > 0.0)
     }
 
     fn trace_paint(&self, event: &str, sequence: u64) {
@@ -829,9 +913,11 @@ impl Tab {
             (top, full_height)
         };
         let key = (width, height, self.zoom, top.to_bits());
-        if self.paint_key == Some(key) {
+        let left = self.left_pixels();
+        if self.paint_key == Some(key) && self.paint_left == left {
             return;
         }
+        self.paint_left = left;
         self.paint_key = Some(key);
         self.paint_pending = true;
         self.paint_sequence += 1;
@@ -851,6 +937,7 @@ impl Tab {
                 width,
                 height,
                 zoom: self.zoom,
+                left,
                 top,
                 expected_layout: Some((
                     self.rendered_document.0,
@@ -889,6 +976,7 @@ impl Tab {
         let scroll = self.scroll_pixels();
         if self.tile.as_ref().is_some_and(|old| {
             self.tile_zoom == self.zoom
+                && self.tile_left == self.left_pixels()
                 && old.overlap(viewport, scroll) > tile.overlap(viewport, scroll)
         }) {
             self.paint_key = None;
@@ -914,6 +1002,7 @@ impl Tab {
             self.tile_zoom = self.zoom;
             self.tile = Some(tile);
         }
+        self.tile_left = self.paint_left;
         self.displayed_paint_sequence = sequence;
         if !unchanged {
             if let Some(rect) = damage.filter(|_| {
@@ -1486,6 +1575,8 @@ impl State {
             let surface = gtk_box_new(BOX_HORIZONTAL, 0);
             let scrollbar = gtk_scrollbar_new(BOX_VERTICAL, ptr::null_mut());
             let adjustment = gtk_range_get_adjustment(scrollbar);
+            let horizontal_bar = gtk_scrollbar_new(BOX_HORIZONTAL, ptr::null_mut());
+            let horizontal_adjustment = gtk_range_get_adjustment(horizontal_bar);
             let canvas = gtk_drawing_area_new();
             drag_ui::connect_page(canvas, callbacks);
             let overlay = gtk_overlay_new();
@@ -1501,13 +1592,16 @@ impl State {
             );
             gtk_widget_add_events(surface, SCROLL_MASK | SMOOTH_SCROLL_MASK);
             gtk_container_add(overlay, canvas);
-            gtk_widget_set_name(scrollbar, c"hayate-page-scrollbar".as_ptr());
             gtk_widget_set_halign(scrollbar, ALIGN_END);
-            gtk_widget_set_no_show_all(scrollbar, 1);
-            gtk_overlay_add_overlay(overlay, scrollbar);
+            gtk_widget_set_valign(horizontal_bar, ALIGN_END);
+            for bar in [horizontal_bar, scrollbar] {
+                gtk_widget_set_name(bar, c"hayate-page-scrollbar".as_ptr());
+                gtk_widget_set_no_show_all(bar, 1);
+                gtk_overlay_add_overlay(overlay, bar);
+            }
             gtk_box_pack_start(surface, overlay, 1, 1, 0);
             // GtkRange otherwise applies its own wheel increment over the bar.
-            for widget in [surface, scrollbar] {
+            for widget in [surface, scrollbar, horizontal_bar] {
                 connect(
                     widget,
                     c"scroll-event",
@@ -1515,12 +1609,14 @@ impl State {
                     callbacks,
                 );
             }
-            connect(
-                adjustment.cast(),
-                c"value-changed",
-                adjustment_changed as *const c_void,
-                callbacks,
-            );
+            for bar_adjustment in [adjustment, horizontal_adjustment] {
+                connect(
+                    bar_adjustment.cast(),
+                    c"value-changed",
+                    adjustment_changed as *const c_void,
+                    callbacks,
+                );
+            }
             connect(canvas, c"draw", draw as *const c_void, callbacks);
             connect(
                 canvas,
@@ -1580,6 +1676,8 @@ impl State {
                 surface,
                 adjustment,
                 scrollbar,
+                horizontal_bar,
+                horizontal_adjustment,
                 canvas,
                 overlay,
                 editor: None,
@@ -1632,12 +1730,16 @@ impl State {
                 rendered_document: (0, 0),
                 layout_generation: 0,
                 page_height: None,
+                page_width: 0.,
+                user_scroll: [true; 2],
                 scroll_regions: Vec::new(),
                 autoscroll: None,
                 reported_viewport_offset: Cell::new(None),
                 page_background: crate::css::Color(255, 255, 255, 255),
                 tile: None,
                 tile_zoom: zoom,
+                tile_left: 0.,
+                paint_left: 0.,
                 slow_script: 0,
                 refresh_period: 0,
                 paint_pending: false,
@@ -1651,6 +1753,7 @@ impl State {
                 translated: false,
                 loading: false,
                 jump: None,
+                jump_left: None,
                 initial_scroll_delta: 0.0,
                 restored_scroll,
                 hovered_link: None,
@@ -2249,6 +2352,7 @@ impl State {
         tab.tile = None;
         tab.slow_script = 0;
         tab.page_height = None;
+        tab.page_width = 0.;
         tab.status = crate::ui!(
             "休止中 — 選択すると復元します。",
             "Suspended — Select to restore."
@@ -3757,7 +3861,7 @@ impl State {
             .commands
             .send(Command::Click {
                 document: tab.permission_document,
-                x: x / tab.scale(),
+                x: (x + tab.left_pixels()) / tab.scale(),
                 y: y / tab.scale() + scroll,
                 input,
                 version,
@@ -3776,7 +3880,7 @@ impl State {
         };
         let point = point
             .filter(|_| tab.rendered_zoom == tab.zoom)
-            .map(|(x, y)| (x / tab.scale(), y / tab.scale() + tab.scroll()));
+            .map(|(x, y)| tab.document_point(x, y));
         let _ = tab.commands.send(Command::Hover(point));
     }
 
@@ -4191,6 +4295,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
             let scale = tab.scale();
             let widget = tab.widget_rect();
             let scroll = tab.scroll_pixels();
+            let left = tab.tile_left;
             unsafe { crate::raster::draw_canvas_background(cairo, widget, tab.page_background) };
             let layout_fits = tab.layout_fits();
             let agent_cursor = state.agent.get().and_then(|panel| panel.cursor(tab));
@@ -4220,7 +4325,7 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                         cairo,
                         &tab.selection.rects,
                         scale,
-                        scroll,
+                        [left, scroll],
                         widget,
                     );
                     if state.find_open && state.find_query == tab.find.query {
@@ -4229,14 +4334,18 @@ extern "C" fn draw(canvas: *mut Widget, cairo: *mut c_void, data: *mut c_void) -
                             &tab.find.hits,
                             tab.find.selected,
                             scale,
-                            scroll,
+                            [left, scroll],
                             widget,
                         );
                     }
                 }
                 if layout_fits && let Some((x, y)) = agent_cursor {
                     unsafe {
-                        crate::raster::draw_agent_cursor(cairo, x * scale, y * scale - scroll)
+                        crate::raster::draw_agent_cursor(
+                            cairo,
+                            x * scale - left,
+                            y * scale - scroll,
+                        )
                     };
                 }
                 if tab.engine_online
@@ -4267,7 +4376,7 @@ extern "C" fn adjustment_changed(adjustment: *mut Adjustment, data: *mut c_void)
         if let Some(tab) = state
             .tabs
             .iter_mut()
-            .find(|tab| tab.adjustment == adjustment)
+            .find(|tab| tab.adjustment == adjustment || tab.horizontal_adjustment == adjustment)
         {
             tab.scroll_changed();
             tab.report_viewport_offset();
@@ -4286,11 +4395,9 @@ extern "C" fn viewport_scroll(
     data: *mut c_void,
 ) -> c_int {
     callback(data, |state| {
-        let Some(tab) = state
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.surface == surface || tab.scrollbar == surface)
-        else {
+        let Some(tab) = state.tabs.iter_mut().find(|tab| {
+            tab.surface == surface || tab.scrollbar == surface || tab.horizontal_bar == surface
+        }) else {
             return 0;
         };
         tab.trace_paint("input", tab.displayed_paint_sequence);
@@ -4319,7 +4426,7 @@ extern "C" fn viewport_scroll(
         if !dx.is_finite() || !dy.is_finite() || dx == 0.0 && dy == 0.0 {
             return 0;
         }
-        if modifiers & SHIFT_MASK != 0 && dx == 0.0 {
+        if (modifiers & SHIFT_MASK != 0 || surface == tab.horizontal_bar) && dx == 0.0 {
             dx = dy;
             dy = 0.0;
         }
@@ -4333,15 +4440,14 @@ extern "C" fn viewport_scroll(
             tab.initial_scroll_delta += dy * 48.0;
             return 1;
         }
-        let before = tab.scroll_pixels();
-        let handled = if surface == tab.scrollbar {
+        let before = [tab.left_pixels(), tab.scroll_pixels()];
+        let handled = if surface == tab.scrollbar || surface == tab.horizontal_bar {
             // Coordinates here are relative to the bar, not the page.
-            tab.scroll_to(before + dy * 48.0);
-            true
+            tab.scroll_by([dx * 48., dy * 48.])
         } else {
             tab.scroll_at(point, [dx * 48.0, dy * 48.0])
         };
-        if tab.scroll_pixels() != before {
+        if [tab.left_pixels(), tab.scroll_pixels()] != before {
             tab.request_paint(state.tab_bar.is_resizing());
             if tab.paint_pending {
                 state.start_frame_clock();
@@ -4413,7 +4519,7 @@ extern "C" fn button_press(
         let mut clicks = 1;
         unsafe { gdk_event_get_click_count(event, &mut clicks) };
         if button == 1 && clicks > 1 && tab.page_height.is_some() && tab.rendered_zoom == tab.zoom {
-            let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+            let point = tab.document_point(x, y);
             tab.press = Some(PrimaryPress {
                 point: (x, y),
                 document_point: point,
@@ -4440,7 +4546,7 @@ extern "C" fn button_press(
         {
             return 1;
         }
-        let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+        let point = tab.document_point(x, y);
         let version = tab.version;
         if button == 3 {
             let _ = tab.commands.send(Command::ContextMenu {
@@ -4504,7 +4610,7 @@ extern "C" fn motion_notify(
                     }
                     tab.drag_uri = None;
                 }
-                let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+                let point = tab.document_point(x, y);
                 let _ = tab.commands.send(Command::ExtendSelection {
                     released: false,
                     point,
@@ -4537,7 +4643,7 @@ extern "C" fn button_release(
             (x, y) = press.point;
         }
         if press.dragged || (press.point.0 - x).abs().max((press.point.1 - y).abs()) >= 4.0 {
-            let point = (x / tab.scale(), y / tab.scale() + tab.scroll());
+            let point = tab.document_point(x, y);
             let _ = tab.commands.send(Command::ExtendSelection {
                 released: true,
                 point,

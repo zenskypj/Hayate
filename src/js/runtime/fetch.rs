@@ -1,3 +1,9 @@
+mod body;
+mod form_data;
+mod response;
+
+pub(super) use body::BodyRead;
+
 use std::{collections::VecDeque, sync::mpsc::TryRecvError};
 
 use indexmap::IndexMap;
@@ -19,6 +25,12 @@ pub(super) enum Method {
     Json,
     ArrayBuffer,
     Bytes,
+    Blob,
+    FormData,
+    ReadBody(ObjectId, bool),
+    StaticJson,
+    Redirect,
+    Error,
     HeaderGet,
     HeaderHas,
     HeaderForEach,
@@ -34,6 +46,24 @@ pub(super) enum Method {
     RequestConstructor,
     CloneRequest,
     CloneResponse,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Guard {
+    None,
+    Request,
+    Response,
+    Immutable,
+}
+
+impl Guard {
+    fn forbidden(self, name: &HeaderName, value: &HeaderValue) -> bool {
+        match self {
+            Self::Request => forbidden_header(name.as_str(), value),
+            Self::Response => matches!(name.as_str(), "set-cookie" | "set-cookie2"),
+            Self::None | Self::Immutable => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -54,6 +84,7 @@ pub(super) struct BodyBytes {
 
 #[derive(Default)]
 pub(super) struct RetainedBodies {
+    stream_budget: Option<std::sync::Arc<crate::browser::fetch::FetchBudget>>,
     pub objects: std::collections::HashMap<ObjectId, BodyLease>,
     strings: Vec<(std::sync::Weak<[u16]>, BodyLease)>,
 }
@@ -192,10 +223,14 @@ impl Realm {
             (Some(request), "json", Method::Json, 0),
             (Some(request), "arrayBuffer", Method::ArrayBuffer, 0),
             (Some(request), "bytes", Method::Bytes, 0),
+            (Some(request), "blob", Method::Blob, 0),
+            (Some(request), "formData", Method::FormData, 0),
             (Some(responses), "text", Method::Text, 0),
             (Some(responses), "json", Method::Json, 0),
             (Some(responses), "arrayBuffer", Method::ArrayBuffer, 0),
             (Some(responses), "bytes", Method::Bytes, 0),
+            (Some(responses), "blob", Method::Blob, 0),
+            (Some(responses), "formData", Method::FormData, 0),
             (Some(headers), "get", Method::HeaderGet, 1),
             (Some(headers), "has", Method::HeaderHas, 1),
             (Some(headers), "forEach", Method::HeaderForEach, 1),
@@ -258,6 +293,14 @@ impl Realm {
         let constructor =
             self.function_builtin("Response", 0, Native::Fetch(Method::ResponseConstructor));
         self.link_constructor(constructor, responses);
+        for (name, length, method) in [
+            ("json", 1, Method::StaticJson),
+            ("redirect", 1, Method::Redirect),
+            ("error", 0, Method::Error),
+        ] {
+            let function = self.function_builtin(name, length, Native::Fetch(method));
+            self.install_builtin_method(constructor, name, function);
+        }
         self.define_global("Response", constructor);
         let constructor =
             self.function_builtin("Request", 1, Native::Fetch(Method::RequestConstructor));
@@ -463,17 +506,27 @@ impl Realm {
                 }
                 Ok(Value::Object(promise))
             }
-            Method::Text | Method::Json | Method::ArrayBuffer | Method::Bytes => {
+            Method::Text
+            | Method::Json
+            | Method::ArrayBuffer
+            | Method::Bytes
+            | Method::Blob
+            | Method::FormData => {
                 let promise = self.host_promise()?;
-                let result = self.consume_response(receiver, method);
-                self.settle_host_promise(promise, result)?;
+                if let Err(reason) = self.consume_response(receiver, method, promise) {
+                    self.settle_host_promise(promise, Err(reason))?;
+                }
                 Ok(Value::Object(promise))
+            }
+            Method::ReadBody(id, rejected) => self.advance_body_read(id, first, rejected),
+            Method::StaticJson | Method::Redirect | Method::Error => {
+                self.static_response(method, first, arguments.next().unwrap_or(Value::Undefined))
             }
             Method::HeaderForEach => {
                 let Value::Object(id) = receiver else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
-                let ObjectKind::FetchHeaders(headers) = &self.objects[id.0].kind else {
+                let ObjectKind::FetchHeaders(headers, _) = &self.objects[id.0].kind else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
                 if !self.callable(&first) {
@@ -497,38 +550,45 @@ impl Realm {
             Method::HeadersConstructor
             | Method::ResponseConstructor
             | Method::RequestConstructor => Err(type_error("Constructor requires new").into()),
-            Method::HeadersAppend | Method::HeadersSet => {
-                let value = arguments.next().unwrap_or(Value::Undefined);
+            Method::HeadersAppend | Method::HeadersSet | Method::HeadersDelete => {
                 let Value::Object(id) = receiver else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
-                let mut map = self.take_header_map(id)?;
-                let result = self.fetch_header_name(first).and_then(|name| {
-                    if matches!(method, Method::HeadersSet) {
-                        map.remove(&name);
+                let name = self.fetch_header_name(first)?;
+                let value = if matches!(method, Method::HeadersDelete) {
+                    HeaderValue::from_static("")
+                } else {
+                    self.fetch_header_value(arguments.next().unwrap_or(Value::Undefined))?
+                };
+                let ObjectKind::FetchHeaders(map, guard) = &mut self.objects[id.0].kind else {
+                    return Err(type_error("Invalid Headers receiver").into());
+                };
+                if matches!(guard, Guard::Immutable) {
+                    return Err(type_error("Headers are immutable").into());
+                }
+                if guard.forbidden(&name, &value) {
+                    return Ok(Value::Undefined);
+                }
+                let too_many = |_| type_error("Too many headers");
+                match method {
+                    Method::HeadersSet => {
+                        map.try_insert(name, value).map_err(too_many)?;
                     }
-                    self.headers_append_named(&mut map, name, value)
-                });
-                self.objects[id.0].kind = ObjectKind::FetchHeaders(map);
-                result.map(|()| Value::Undefined)
-            }
-            Method::HeadersDelete => {
-                let Value::Object(id) = receiver else {
-                    return Err(type_error("Invalid Headers receiver").into());
-                };
-                let mut map = self.take_header_map(id)?;
-                let result = self.fetch_header_name(first).map(|name| {
-                    map.remove(&name);
-                });
-                self.objects[id.0].kind = ObjectKind::FetchHeaders(map);
-                result.map(|()| Value::Undefined)
+                    Method::HeadersDelete => {
+                        map.remove(name);
+                    }
+                    _ => {
+                        map.try_append(name, value).map_err(too_many)?;
+                    }
+                }
+                Ok(Value::Undefined)
             }
             Method::HeadersGetSetCookie => {
                 let Value::Object(id) = &receiver else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
                 let cookies: Vec<Value> = match &self.objects[id.0].kind {
-                    ObjectKind::FetchHeaders(map) => map
+                    ObjectKind::FetchHeaders(map, _) => map
                         .get_all("set-cookie")
                         .iter()
                         .map(|value| {
@@ -544,7 +604,7 @@ impl Realm {
                     let Value::Object(id) = &receiver else {
                         return Err(type_error("Invalid Headers receiver").into());
                     };
-                    let ObjectKind::FetchHeaders(map) = &self.objects[id.0].kind else {
+                    let ObjectKind::FetchHeaders(map, _) = &self.objects[id.0].kind else {
                         return Err(type_error("Invalid Headers receiver").into());
                     };
                     let mut names: Vec<String> =
@@ -594,10 +654,10 @@ impl Realm {
             }
             Method::HeaderGet | Method::HeaderHas => {
                 if let Value::Object(id) = receiver
-                    && matches!(self.objects[id.0].kind, ObjectKind::FetchHeaders(_))
+                    && matches!(self.objects[id.0].kind, ObjectKind::FetchHeaders(_, _))
                 {
                     let name = self.fetch_header_name(first)?;
-                    let ObjectKind::FetchHeaders(headers) = &self.objects[id.0].kind else {
+                    let ObjectKind::FetchHeaders(headers, _) = &self.objects[id.0].kind else {
                         unreachable!()
                     };
                     if matches!(method, Method::HeaderHas) {
@@ -716,8 +776,7 @@ impl Realm {
             if matches!(method, HttpMethod::GET | HttpMethod::HEAD) {
                 return Err(type_error("GET and HEAD cannot have a request body").into());
             }
-            let (bytes, kind) =
-                self.extract_request_body(body, inherited.as_ref(), &mut headers)?;
+            let (bytes, kind) = self.extract_request_body(body, inherited.as_ref())?;
             self.charge(1 + bytes.len() / 16_384)?;
             if !headers.contains_key("content-type")
                 && let Some(kind) = kind
@@ -823,7 +882,7 @@ impl Realm {
     }
 
     fn fetch_request_headers(&mut self, id: ObjectId, output: &mut HeaderMap) -> RuntimeResult<()> {
-        if let ObjectKind::FetchHeaders(headers) = &self.objects[id.0].kind {
+        if let ObjectKind::FetchHeaders(headers, _) = &self.objects[id.0].kind {
             for (name, value) in headers {
                 if !forbidden_header(name.as_str(), value) {
                     output.append(name, value.clone());
@@ -920,11 +979,7 @@ impl Realm {
             }
         };
         let headers = option(self, "headers")?;
-        let headers = if headers.nullish() {
-            self.construct_headers(Vec::new())?
-        } else {
-            self.construct_headers(vec![headers])?
-        };
+        let headers = Value::Object(self.guarded_headers(headers, Guard::Request)?);
         let signal = option(self, "signal")?;
         let source = self.signal_id(signal)?;
         let signal = Value::Object(self.dependent_signal(source.as_slice())?);
@@ -970,11 +1025,9 @@ impl Realm {
             let Value::Object(header_id) = headers else {
                 unreachable!()
             };
-            let mut map = HeaderMap::new();
-            self.fetch_request_headers(header_id, &mut map)?;
-            let (bytes, kind) = self.extract_request_body(body, inherited, &mut map)?;
+            let (bytes, kind) = self.extract_request_body(body, inherited)?;
             if let Some(kind) = kind
-                && let ObjectKind::FetchHeaders(headers) = &mut self.objects[header_id.0].kind
+                && let ObjectKind::FetchHeaders(headers, _) = &mut self.objects[header_id.0].kind
                 && !headers.contains_key("content-type")
             {
                 headers.insert("content-type", kind);
@@ -1013,10 +1066,27 @@ impl Realm {
         if self.objects[id.0].prototype != prototype {
             return Err(type_error("Invalid clone receiver").into());
         }
-        let body = original
-            .body
-            .map(|stream| self.clone_buffered_body(stream))
-            .transpose()?;
+        let body = match original.body {
+            Some(stream) if self.buffered_bytes(stream) => Some(self.clone_buffered_body(stream)?),
+            Some(stream) => {
+                self.require_unused_stream(stream)?;
+                let pair = self.tee_stream(stream, true)?;
+                let (Value::Object(left), Value::Object(right)) = (
+                    self.read_property(&pair, &"0".into())?,
+                    self.read_property(&pair, &"1".into())?,
+                ) else {
+                    return Err(type_error("Invalid stream branches").into());
+                };
+                self.require_unused_stream(left)?;
+                self.require_unused_stream(right)?;
+                self.objects[id.0].kind = ObjectKind::FetchResponse(Response { body: Some(left) });
+                self.objects[id.0]
+                    .properties
+                    .insert("body".into(), Value::Object(left));
+                Some(right)
+            }
+            None => None,
+        };
         let fields: &[&str] = if request {
             &[
                 "url",
@@ -1050,7 +1120,16 @@ impl Realm {
                 .object_property(id, &key.into())
                 .unwrap_or(Value::Undefined);
             let value = match key {
-                "headers" => self.construct_headers(vec![value])?,
+                "headers" => {
+                    let guard = match &value {
+                        Value::Object(id) => match self.objects[id.0].kind {
+                            ObjectKind::FetchHeaders(_, guard) => guard,
+                            _ => Guard::None,
+                        },
+                        _ => Guard::None,
+                    };
+                    Value::Object(self.guarded_headers(value, guard)?)
+                }
                 "signal" => {
                     let source = self.signal_id(value)?;
                     Value::Object(self.dependent_signal(source.as_slice())?)
@@ -1072,80 +1151,6 @@ impl Realm {
             .descriptors
             .insert("bodyUsed".into(), Attributes::data(false, true, false));
         Ok(Value::Object(copy))
-    }
-
-    pub(super) fn construct_response(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
-        let body = arguments.first().cloned().unwrap_or(Value::Undefined);
-        let init = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-        let bytes = match &body {
-            Value::Undefined | Value::Null => None,
-            other => Some(self.body_bytes(other.clone())?),
-        };
-        let mut status = 200.0;
-        let mut status_text = String::new();
-        let mut headers = Value::Undefined;
-        if let Value::Object(_) = &init {
-            let value = self.read_property(&init, &"status".into())?;
-            if value != Value::Undefined {
-                status = self.as_number(value)?;
-            }
-            let value = self.read_property(&init, &"statusText".into())?;
-            if value != Value::Undefined {
-                status_text = self.as_string(value)?.to_string_lossy();
-            }
-            headers = self.read_property(&init, &"headers".into())?;
-        }
-        if !status.is_finite() || status.fract() != 0.0 || !(200.0..=599.0).contains(&status) {
-            return Err(Error::new(ErrorKind::Range, "invalid Response status").into());
-        }
-        let headers = if headers.nullish() {
-            self.construct_headers(Vec::new())?
-        } else {
-            self.construct_headers(vec![headers])?
-        };
-        let stream = match bytes {
-            None => None,
-            Some(bytes) => {
-                if status == 204.0 || status == 205.0 || status == 304.0 {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "a null body status cannot have a body",
-                    )
-                    .into());
-                }
-                Some(self.buffered_stream(bytes, None)?)
-            }
-        };
-        let prototype = self.intrinsics.fetch_responses_prototype;
-        let id = self.object(ObjectKind::FetchResponse(Response { body: stream }))?;
-        if let Value::Object(headers_id) = headers {
-            let object = &mut self.objects[id.0];
-            object.prototype = prototype;
-            for (name, value) in [
-                ("url", Value::String("".into())),
-                ("status", Value::Number(status)),
-                ("statusText", Value::String(status_text.as_str().into())),
-                ("ok", Value::Boolean((200.0..300.0).contains(&status))),
-                ("redirected", Value::Boolean(false)),
-                ("type", Value::String("default".into())),
-                ("headers", Value::Object(headers_id)),
-            ] {
-                object.properties.insert(name.into(), value);
-                object
-                    .descriptors
-                    .insert(name.into(), Attributes::data(false, true, false));
-            }
-            object
-                .descriptors
-                .insert("bodyUsed".into(), Attributes::data(false, true, false));
-            object
-                .properties
-                .insert("body".into(), stream.map_or(Value::Null, Value::Object));
-            object
-                .descriptors
-                .insert("body".into(), Attributes::data(false, true, false));
-        }
-        Ok(Value::Object(id))
     }
 
     fn request_option(
@@ -1170,7 +1175,6 @@ impl Realm {
         &mut self,
         body: Value,
         inherited: Option<&Value>,
-        headers: &mut HeaderMap,
     ) -> RuntimeResult<(Vec<u8>, Option<HeaderValue>)> {
         if let Some(Value::Object(id)) = inherited
             && let ObjectKind::FetchResponse(response) = &self.objects[id.0].kind
@@ -1179,28 +1183,26 @@ impl Realm {
         {
             return Ok((self.take_buffered_body(stream)?.bytes, None));
         }
-        self.request_body(body, headers)
+        self.body_init(body)
     }
 
-    /// Serialises a request body. Returns the bytes and the Content-Type the
-    /// body implies, following Fetch's body-init rules.
-    fn request_body(
-        &mut self,
-        body: Value,
-        headers: &mut HeaderMap,
-    ) -> RuntimeResult<(Vec<u8>, Option<HeaderValue>)> {
+    /// Convert a non-stream BodyInit, including its implied Content-Type.
+    fn body_init(&mut self, body: Value) -> RuntimeResult<(Vec<u8>, Option<HeaderValue>)> {
         if let Value::Object(id) = &body {
             match &self.objects[id.0].kind {
                 ObjectKind::ArrayBuffer(_)
                 | ObjectKind::TypedArray(_)
                 | ObjectKind::DataView(_) => {
-                    return Ok((self.body_bytes(body)?, None));
+                    let bytes = self
+                        .buffer_source(*id)
+                        .ok_or_else(|| type_error("Invalid body buffer"))?;
+                    return Ok((bytes.to_vec(), None));
+                }
+                ObjectKind::DetachedArrayBuffer => return Ok((Vec::new(), None)),
+                ObjectKind::Stream(_) => {
+                    return Err(type_error("Streaming uploads are not supported").into());
                 }
                 ObjectKind::FormData(_) => {
-                    if headers.contains_key("content-type") {
-                        let bytes = self.body_bytes(body.clone())?;
-                        return Ok((bytes, None));
-                    }
                     let Some((bytes, content_type)) = self.multipart_form_data(*id)? else {
                         return Err(type_error("invalid FormData body").into());
                     };
@@ -1215,7 +1217,7 @@ impl Realm {
                 ObjectKind::SearchParams(_) => {
                     let text = self.params_serialized(*id)?;
                     return Ok((
-                        text.clone().into_bytes(),
+                        text.into_bytes(),
                         Some(HeaderValue::from_static(
                             "application/x-www-form-urlencoded;charset=UTF-8",
                         )),
@@ -1224,29 +1226,12 @@ impl Realm {
                 _ => {}
             }
         }
+        let text = self.as_string(body)?;
+        self.charge(1 + text.units().len())?;
         Ok((
-            self.body_bytes(body)?,
+            text.to_string_lossy().into_bytes(),
             Some(HeaderValue::from_static("text/plain;charset=UTF-8")),
         ))
-    }
-
-    fn body_bytes(&mut self, body: Value) -> RuntimeResult<Vec<u8>> {
-        match &body {
-            Value::String(text) => {
-                self.charge(1 + text.units().len())?;
-                Ok(text.to_string_lossy().into_bytes())
-            }
-            Value::Object(id) => {
-                if let ObjectKind::Blob(blob) = &self.objects[id.0].kind {
-                    return Ok(blob.bytes.to_vec());
-                }
-                if let Some(bytes) = self.buffer_source(*id) {
-                    return Ok(bytes.to_vec());
-                }
-                Err(type_error("Unsupported Response body").into())
-            }
-            _ => Err(type_error("Unsupported Response body").into()),
-        }
     }
 
     pub(super) fn construct_headers(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
@@ -1255,7 +1240,7 @@ impl Realm {
         if !init.nullish() {
             let existing = match &init {
                 Value::Object(id) => match &self.objects[id.0].kind {
-                    ObjectKind::FetchHeaders(existing) => Some(existing.clone()),
+                    ObjectKind::FetchHeaders(existing, _) => Some(existing.clone()),
                     _ => None,
                 },
                 _ => None,
@@ -1275,6 +1260,9 @@ impl Realm {
                         let Some(value) = fields.next(self)? else {
                             return Err(type_error("Invalid header pair").into());
                         };
+                        if fields.next(self)?.is_some() {
+                            return Err(type_error("Invalid header pair").into());
+                        }
                         let name = self.fetch_header_name(name)?;
                         self.headers_append_named(&mut map, name, value)?;
                     }
@@ -1294,29 +1282,37 @@ impl Realm {
             }
         }
         let prototype = self.intrinsics.fetch_headers_prototype;
-        let object = self.object(ObjectKind::FetchHeaders(map))?;
+        let object = self.object(ObjectKind::FetchHeaders(map, Guard::None))?;
         self.objects[object.0].prototype = prototype;
         Ok(Value::Object(object))
     }
 
-    fn take_header_map(&mut self, id: ObjectId) -> RuntimeResult<HeaderMap> {
-        match std::mem::replace(&mut self.objects[id.0].kind, ObjectKind::Ordinary) {
-            ObjectKind::FetchHeaders(map) => Ok(map),
-            other => {
-                self.objects[id.0].kind = other;
-                Err(type_error("Invalid Headers receiver").into())
+    fn guarded_headers(&mut self, init: Value, guard: Guard) -> RuntimeResult<ObjectId> {
+        let Value::Object(id) = self.construct_headers(vec![init])? else {
+            return Err(type_error("Cannot construct Headers").into());
+        };
+        if let ObjectKind::FetchHeaders(headers, slot) = &mut self.objects[id.0].kind {
+            *slot = guard;
+            if matches!(guard, Guard::Request | Guard::Response) {
+                let rejected = headers
+                    .iter()
+                    .filter(|(name, value)| guard.forbidden(name, value))
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>();
+                for key in rejected {
+                    headers.remove(key);
+                }
             }
         }
+        Ok(id)
     }
 
-    fn headers_append_named(
-        &mut self,
-        map: &mut HeaderMap,
-        name: HeaderName,
-        value: Value,
-    ) -> RuntimeResult<()> {
+    fn fetch_header_value(&mut self, value: Value) -> RuntimeResult<HeaderValue> {
         let bytes = self.fetch_bytes(value)?;
-        let whitespace = |byte: &u8| matches!(*byte, b' ' | b'\t');
+        if bytes.len() > 8192 {
+            return Err(type_error("Fetch header is too large").into());
+        }
+        let whitespace = |byte: &u8| matches!(*byte, b' ' | b'\t' | b'\r' | b'\n');
         let start = bytes
             .iter()
             .position(|byte| !whitespace(byte))
@@ -1325,12 +1321,19 @@ impl Realm {
             .iter()
             .rposition(|byte| !whitespace(byte))
             .map_or(start, |end| end + 1);
-        if bytes.len() > 8192 {
-            return Err(type_error("Fetch header is too large").into());
-        }
-        let value = HeaderValue::from_bytes(&bytes[start..end])
-            .map_err(|_| type_error("Invalid HTTP header value"))?;
-        map.append(name, value);
+        HeaderValue::from_bytes(&bytes[start..end])
+            .map_err(|_| type_error("Invalid HTTP header value").into())
+    }
+
+    fn headers_append_named(
+        &mut self,
+        map: &mut HeaderMap,
+        name: HeaderName,
+        value: Value,
+    ) -> RuntimeResult<()> {
+        let value = self.fetch_header_value(value)?;
+        map.try_append(name, value)
+            .map_err(|_| type_error("Too many headers"))?;
         Ok(())
     }
 
@@ -1366,57 +1369,6 @@ impl Realm {
             headers.append(name, value);
         }
         Ok(())
-    }
-
-    fn fetch_response(
-        &mut self,
-        response: FetchResponse,
-        signal: Option<ObjectId>,
-    ) -> RuntimeResult<Value> {
-        let headers_prototype = self
-            .intrinsics
-            .fetch_headers_prototype
-            .ok_or_else(|| type_error("fetch is not installed"))?;
-        let response_prototype = self
-            .intrinsics
-            .fetch_responses_prototype
-            .ok_or_else(|| type_error("fetch is not installed"))?;
-        let headers = self.object(ObjectKind::FetchHeaders(response.headers))?;
-        self.objects[headers.0].prototype = Some(headers_prototype);
-        let budget = std::sync::Arc::new(response.budget);
-        let body = response
-            .body
-            .map(|bytes| self.buffered_stream_with_budget(bytes, signal, Some(budget)))
-            .transpose()?;
-        let id = self.object(ObjectKind::FetchResponse(Response { body }))?;
-        let object = &mut self.objects[id.0];
-        object.prototype = Some(response_prototype);
-        let kind = if response.status == 0 {
-            "opaqueredirect"
-        } else if response.cors {
-            "cors"
-        } else {
-            "basic"
-        };
-        for (name, value) in [
-            ("url", Value::String(response.url.as_str().into())),
-            ("status", Value::Number(f64::from(response.status))),
-            ("statusText", Value::String(response.status_text.into())),
-            ("ok", Value::Boolean((200..300).contains(&response.status))),
-            ("redirected", Value::Boolean(response.redirected)),
-            ("type", Value::String(kind.into())),
-            ("headers", Value::Object(headers)),
-            ("body", body.map_or(Value::Null, Value::Object)),
-        ] {
-            object.properties.insert(name.into(), value);
-            object
-                .descriptors
-                .insert(name.into(), Attributes::data(false, true, false));
-        }
-        object
-            .descriptors
-            .insert("bodyUsed".into(), Attributes::data(false, true, false));
-        Ok(Value::Object(id))
     }
 
     /// Attach a shared reservation to every independent piece of a parsed
@@ -1471,28 +1423,6 @@ impl Realm {
         }
     }
 
-    fn consume_response(&mut self, receiver: Value, method: Method) -> RuntimeResult<Value> {
-        let BodyBytes { bytes, budget } = self.consume_response_body(receiver)?;
-        let value = match method {
-            Method::ArrayBuffer => self.array_buffer(bytes).map(Value::Object)?,
-            Method::Bytes => self.byte_array(bytes)?,
-            Method::Text | Method::Json => {
-                let text =
-                    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes));
-                if matches!(method, Method::Text) {
-                    Value::String(text.as_ref().into())
-                } else {
-                    self.parse_json(&text.as_ref().into())?
-                }
-            }
-            _ => unreachable!(),
-        };
-        if let Some(budget) = budget {
-            self.retain_fetch_value(&value, budget);
-        }
-        Ok(value)
-    }
-
     fn consume_response_body(&mut self, receiver: Value) -> RuntimeResult<BodyBytes> {
         let Value::Object(id) = receiver else {
             return Err(type_error("Invalid Response receiver").into());
@@ -1522,7 +1452,7 @@ impl Realm {
         let Some(Value::Object(headers)) = self.object_property(id, &"headers".into()) else {
             unreachable!();
         };
-        let ObjectKind::FetchHeaders(headers) = &self.objects[headers.0].kind else {
+        let ObjectKind::FetchHeaders(headers, _) = &self.objects[headers.0].kind else {
             unreachable!();
         };
         let mut content_types = headers.get_all("content-type").iter();

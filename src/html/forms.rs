@@ -62,6 +62,67 @@ pub(crate) fn input_type(value: Option<&str>) -> &'static str {
         .unwrap_or("text")
 }
 
+/// Whether this HTML control can present a placeholder. The generic Input::Text
+/// bucket also contains date/time controls, which don't present this hint.
+pub(crate) fn supports_placeholder(node: &Node) -> bool {
+    is_html(node, "textarea")
+        || (is_html(node, "input")
+            && matches!(
+                input_type(node.attribute_ns(None, "type")),
+                "text" | "search" | "url" | "tel" | "email" | "password" | "number"
+            ))
+}
+
+pub(crate) fn read_write(doc: &Document, id: NodeId) -> bool {
+    let node = doc.node(id);
+    // Form controls don't inherit an editing host's mutability. A checkbox
+    // can be toggled, for example, but it isn't an editable text control.
+    if is_html(node, "input") || is_html(node, "textarea") {
+        return (is_html(node, "textarea")
+            || matches!(
+                input_type(node.attribute_ns(None, "type")),
+                "text"
+                    | "search"
+                    | "url"
+                    | "tel"
+                    | "email"
+                    | "password"
+                    | "date"
+                    | "month"
+                    | "week"
+                    | "time"
+                    | "datetime-local"
+                    | "number"
+            ))
+            && node.attribute_ns(None, "readonly").is_none()
+            && !disabled(doc, id);
+    }
+
+    // Unrecognized contenteditable values inherit (including on detached
+    // trees). A false state or a non-editable foreign element ends inheritance.
+    for current in std::iter::once(id).chain(ancestors(doc, id)) {
+        let node = doc.node(current);
+        match (node.namespace(), node.name()) {
+            (Some(Namespace::Html), _) => {
+                if let Some(state) = node.attribute_ns(None, "contenteditable") {
+                    if state.is_empty()
+                        || state.eq_ignore_ascii_case("true")
+                        || state.eq_ignore_ascii_case("plaintext-only")
+                    {
+                        return true;
+                    }
+                    if state.eq_ignore_ascii_case("false") {
+                        return false;
+                    }
+                }
+            }
+            (Some(Namespace::Svg), Some("svg")) | (Some(Namespace::MathMl), Some("math")) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub(crate) fn supports_selection(node: &Node) -> bool {
     is_html(node, "textarea")
         || (is_html(node, "input")

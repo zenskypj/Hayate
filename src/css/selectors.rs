@@ -85,6 +85,7 @@ enum Simple {
     Valid(bool),
     Focus,
     FocusWithin,
+    ReadWrite(bool),
     PlaceholderShown,
     Active,
     FirstChild,
@@ -469,6 +470,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "invalid" => Some(Simple::Valid(false)),
             "focus" => Some(Simple::Focus),
             "focus-within" => Some(Simple::FocusWithin),
+            "read-write" => Some(Simple::ReadWrite(true)),
+            "read-only" => Some(Simple::ReadWrite(false)),
             "placeholder-shown" => Some(Simple::PlaceholderShown),
             "active" => Some(Simple::Active),
             "first-child" => Some(Simple::FirstChild),
@@ -1359,13 +1362,10 @@ impl Simple {
             Self::Active => forms.and_then(|state| state.active).is_some_and(|active| {
                 active == id || ancestors(document, active).any(|parent| parent == id)
             }),
+            Self::ReadWrite(expected) => forms::read_write(document, id) == *expected,
             Self::PlaceholderShown => {
-                matches!(
-                    forms::input(node),
-                    Some(forms::Input::Text | forms::Input::Password | forms::Input::Textarea)
-                ) && node
-                    .attribute("placeholder")
-                    .is_some_and(|text| !text.is_empty())
+                forms::supports_placeholder(node)
+                    && node.attribute_ns(None, "placeholder").is_some()
                     && forms.map_or_else(
                         || {
                             if node.name() == Some("textarea") {

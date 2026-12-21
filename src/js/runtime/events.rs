@@ -1393,6 +1393,7 @@ impl Realm {
                 if matches!(
                     self.objects[id.0].kind,
                     ObjectKind::Global
+                        | ObjectKind::WindowProxy
                         | ObjectKind::DomNode(_)
                         | ObjectKind::AbortSignal(_)
                         | ObjectKind::Animation(_)
@@ -1504,6 +1505,21 @@ impl Realm {
             || self.callable(&self.event_handler(target, &name))
     }
 
+    fn has_ancestor_handler(&self, target: ObjectId, name: &JsString) -> bool {
+        let ObjectKind::DomNode(node) = self.objects[target.0].kind else {
+            return false;
+        };
+        let dom = self.dom.as_ref().unwrap();
+        let key = format!("on{}", name.to_string_lossy().to_ascii_lowercase());
+        crate::html::forms::ancestors(&dom.document, node).any(|ancestor| {
+            if let Some(&wrapper) = dom.wrappers.get(&ancestor) {
+                self.callable(&self.event_handler(wrapper, name))
+            } else {
+                dom.document.node(ancestor).attribute(&key).is_some()
+            }
+        }) || self.callable(&self.event_handler(ObjectId::GLOBAL, name))
+    }
+
     fn event_handler(&self, target: ObjectId, name: &JsString) -> Value {
         let key = match &self.objects[target.0].kind {
             ObjectKind::AbortSignal(_) if super::is_ascii(name.units(), "abort") => "onabort",
@@ -1513,25 +1529,6 @@ impl Realm {
             ObjectKind::Global if super::is_ascii(name.units(), "message") => "onmessage",
             ObjectKind::Global if super::is_ascii(name.units(), "hashchange") => "onhashchange",
             ObjectKind::Global if super::is_ascii(name.units(), "popstate") => "onpopstate",
-            ObjectKind::DomNode(node)
-                if ["iframe", "script", "link", "img"].into_iter().any(|tag| {
-                    crate::html::forms::is_html(
-                        self.dom.as_ref().unwrap().document.node(*node),
-                        tag,
-                    )
-                }) =>
-            {
-                match name.to_string_lossy().as_str() {
-                    "load" => "onload",
-                    "error" => "onerror",
-                    _ => return Value::Undefined,
-                }
-            }
-            ObjectKind::DomNode(_) => {
-                let handler = format!("on{}", name.to_string_lossy().to_lowercase());
-                let value = self.property(&Value::Object(target), &handler.as_str().into());
-                return value;
-            }
             ObjectKind::Global if super::is_ascii(name.units(), "error") => "onerror",
             ObjectKind::MediaList(_) if super::is_ascii(name.units(), "change") => "onchange",
             ObjectKind::Worker if super::is_ascii(name.units(), "message") => "onmessage",
@@ -1637,6 +1634,7 @@ impl Realm {
             let event_type: JsString = name.into();
             if !self.event_registry().listeners.contains_key(&event_type)
                 && !self.callable(&self.event_handler(target, &event_type))
+                && !(bubbles && self.has_ancestor_handler(target, &event_type))
             {
                 return Ok(true);
             }
@@ -1946,7 +1944,9 @@ impl Realm {
                     .map_or_else(|| vec![Value::Object(event)], |fields| fields.to_vec());
                 let result = self.call(handler, Value::Object(current), arguments);
                 self.event_registry_mut().current = previous;
-                if legacy && matches!(result, Ok(Value::Boolean(true))) {
+                // For ordinary on* handlers, a literal false cancels
+                // the default action. Window.onerror uses the reverse.
+                if matches!(result, Ok(Value::Boolean(cancel)) if cancel == legacy) {
                     self.event_state_mut(event).prevent();
                 }
                 if result.is_err() {

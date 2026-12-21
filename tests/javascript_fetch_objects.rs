@@ -181,3 +181,141 @@ fn cloning_buffered_fetch_objects_keeps_readers_and_headers_independent() {
         Value::Boolean(true)
     );
 }
+
+fn body_log(source: &str) -> Vec<String> {
+    let mut page = hayate::js::ScriptPage::parse("<!doctype html><body>", Limits::default());
+    page.evaluate(source).unwrap();
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+    page.take_output()
+}
+
+#[test]
+fn response_from_a_stream_reads_byte_ranges_and_respects_locking() {
+    assert_eq!(
+        body_log(
+            r#"
+        let send;
+        const source = new ReadableStream({start(c){ send = c }});
+        const response = new Response(source);
+        const reading = response.text();
+        console.log(response.body === source, source.locked, response.bodyUsed);
+        try { new Response(source) } catch (e) { console.log(e.name) }
+        const bytes = new Uint8Array([9,239,187,191,227,129,130,9]);
+        send.enqueue(bytes.subarray(1,5));
+        Promise.resolve().then(() => {
+            send.enqueue(bytes.subarray(5,7));
+            send.close();
+        });
+        Promise.all([reading, response.bytes().catch(error => error.name)])
+            .then(result => console.log(result.join(',')));
+    "#
+        ),
+        ["true true true", "TypeError", "あ,TypeError"]
+    );
+}
+
+#[test]
+fn response_clone_splits_stream_with_independent_chunks() {
+    assert_eq!(
+        body_log(
+            r#"
+        const original = new ReadableStream({
+            start(c) { c.enqueue(new Uint8Array([65,66])); c.close() }
+        });
+        const response = new Response(original);
+        const copy = response.clone();
+        console.log(response.body !== original, response.body !== copy.body, original.locked);
+        const a = response.body.getReader(), b = copy.body.getReader();
+        Promise.all([a.read(), b.read()]).then(([x,y]) => {
+            x.value[0] = 1;
+            console.log(x.value.join(','), y.value.join(','), response.bodyUsed, copy.bodyUsed);
+        });
+    "#
+        ),
+        ["true true true", "1,66 65,66 true true"]
+    );
+}
+
+#[test]
+fn response_rejects_invalid_chunks_and_propagates_source_errors() {
+    assert_eq!(
+        body_log(
+            r#"
+        const reason = new Error('network stopped');
+        const invalid = new ReadableStream({start(c){ c.enqueue('bad'); c.close() }});
+        const broken = new ReadableStream({pull(c){ c.error(reason) }});
+        const disturbed = new ReadableStream({start(c){ c.enqueue(0); c.close() }});
+        const reader = disturbed.getReader();
+        reader.read(); reader.releaseLock();
+        try { new Response(disturbed) } catch(e) { console.log(e.name) }
+        Promise.all([new Response(invalid).blob().catch(e => e.name),
+                     new Response(broken).arrayBuffer().catch(e => e === reason)])
+            .then(values => console.log(values.join(',')));
+    "#
+        ),
+        ["TypeError", "TypeError,true"]
+    );
+}
+
+#[test]
+fn response_body_formats_round_trip_text_blobs_and_forms() {
+    assert_eq!(
+        body_log(
+            r#"
+        const data = new FormData();
+        data.append('msg', 'あ');
+        data.append('msg', 'b');
+        data.append('a;b', new Blob(['abc'], {type:'text/plain'}), 'name.txt');
+        const params = new URLSearchParams('a=1&a=2&b=x+y');
+        const response = new Response(params);
+        console.log(response.headers.get('content-type'));
+        const text = new Response(42, {headers:{'Content-Type':'TEXT/PLAIN'}});
+        Promise.all([response.formData(), text.blob(), new Response(data).formData(),
+                     new Response(new Blob(['ok'], {type:'text/css'})).blob()])
+            .then(([form, blob, multi, css]) => {
+                const file = multi.get('a;b');
+                console.log(form.getAll('a').join(','), form.get('b'), blob.size, blob.type);
+                console.log(multi.getAll('msg').join(','), file.name, file.size, file.type, css.type);
+                return blob.text();
+            }).then(value => console.log(value));
+    "#
+        ),
+        [
+            "application/x-www-form-urlencoded;charset=UTF-8",
+            "1,2 x y 2 text/plain",
+            "あ,b name.txt 3 text/plain text/css",
+            "42"
+        ]
+    );
+}
+
+#[test]
+fn static_responses_validate_status_and_apply_the_proper_headers_guard() {
+    assert_eq!(
+        body_log(
+            r#"
+        const json = Response.json({key:9}, {status:201, headers:{'Set-Cookie':'blocked'}});
+        console.log(json.status, json.headers.get('content-type'), json.headers.has('set-cookie'));
+        const error = Response.error(), redirect = Response.redirect("https://example.org", 307);
+        console.log(error.status, error.type, error.ok, redirect.status, redirect.headers.get('location'));
+        const errors = [];
+        for (const action of [
+           () => error.clone().headers.set('x', 'y'),
+           () => redirect.headers.delete('Location'),
+           () => Response.json(undefined),
+           () => Response.redirect('https://example.org', 300),
+           () => new Response(null, {statusText:'a\nb'}),
+           () => new Headers([['one','two','three']]),
+        ]) try { action(); } catch(e) { errors.push(e.name) }
+        console.log(errors.join(','));
+        json.json().then(v => console.log(v.key));
+    "#
+        ),
+        [
+            "201 application/json false",
+            "0 error false 307 https://example.org/",
+            "TypeError,TypeError,TypeError,RangeError,TypeError,TypeError",
+            "9"
+        ]
+    );
+}

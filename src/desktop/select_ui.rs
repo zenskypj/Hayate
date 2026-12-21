@@ -266,7 +266,7 @@ pub(super) fn show_validation(tab: &Tab, rect: crate::layout::Rect, message: &st
             gtk_popover_set_pointing_to(
                 popover,
                 &GdkRectangle {
-                    x: (rect.x * scale).round() as i32,
+                    x: (rect.x * scale - tab.left_pixels()).round() as i32,
                     y: (rect.y * scale - tab.scroll_pixels()).round() as i32,
                     width: (rect.width * scale).round().max(1.0) as i32,
                     height: (rect.height * scale).round().max(1.0) as i32,

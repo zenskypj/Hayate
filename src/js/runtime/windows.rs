@@ -1,3 +1,4 @@
+mod blank;
 mod same_origin;
 
 use std::{
@@ -88,6 +89,7 @@ struct Child {
     binding: same_origin::Binding,
     endpoint: Endpoint,
     blank_document: Option<ObjectId>,
+    view: Option<blank::View>,
 }
 
 #[derive(Default)]
@@ -100,6 +102,7 @@ pub(super) struct Windows {
     references: HashMap<ObjectId, WindowRef>,
     blank_documents: HashMap<ObjectId, ObjectId>,
     loads: VecDeque<NodeId>,
+    observed: Option<(u64, u64, crate::css::Viewport)>,
     submissions: VecDeque<(NodeId, crate::browser::Submission)>,
 }
 
@@ -125,6 +128,12 @@ impl Windows {
             if let Some(document) = child.blank_document {
                 mark.object(document);
             }
+            if let Some(view) = &child.view {
+                mark.object(view.proxy);
+                if let Some(visual) = view.visual {
+                    mark.object(visual);
+                }
+            }
         }
         for &proxy in self.proxies.values() {
             mark.object(proxy);
@@ -146,7 +155,7 @@ pub(super) enum Method {
     Closed,
     ContentWindow,
     ContentDocument,
-    FrameBorder(bool),
+    Attribute(&'static str, bool),
     Scroll(bool),
 }
 
@@ -213,6 +222,7 @@ impl ScriptPage {
             if mailbox.active {
                 *mailbox = Mailbox::default();
                 child.blank_document = None;
+                child.view = None;
             }
         }
     }
@@ -272,23 +282,29 @@ impl Realm {
                 Attributes::accessor(Value::Object(getter), Value::Undefined),
             );
         }
-        let get = self.function_builtin(
-            "get frameBorder",
-            0,
-            Native::Window(Method::FrameBorder(false)),
-        );
-        let set = self.function_builtin(
-            "set frameBorder",
-            1,
-            Native::Window(Method::FrameBorder(true)),
-        );
-        self.define_accessor(
-            prototype,
-            "frameBorder",
-            Value::Object(get),
-            Some(Value::Object(set)),
-            true,
-        );
+        for (name, attribute) in [
+            ("frameBorder", "frameborder"),
+            ("width", "width"),
+            ("height", "height"),
+        ] {
+            let get = self.function_builtin(
+                &format!("get {name}"),
+                0,
+                Native::Window(Method::Attribute(attribute, false)),
+            );
+            let set = self.function_builtin(
+                &format!("set {name}"),
+                1,
+                Native::Window(Method::Attribute(attribute, true)),
+            );
+            self.define_accessor(
+                prototype,
+                name,
+                Value::Object(get),
+                Some(Value::Object(set)),
+                true,
+            );
+        }
     }
 
     pub(super) fn set_window_origin(&mut self, url: &Url) {
@@ -387,7 +403,9 @@ impl Realm {
         let child = &self.windows.children[&node];
         if self.dom.as_ref().unwrap().tree_root(node, true) != Document::ROOT
             || element.attribute("sandbox").is_some()
-            || element.attribute("srcdoc").is_some()
+            || element
+                .attribute("srcdoc")
+                .is_some_and(|markup| !markup.is_empty())
         {
             return Ok(Value::Null);
         }
@@ -416,32 +434,32 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         if let Method::Scroll(absolute) = method {
             let next = self.scroll_arguments(self.window_scroll, absolute, &arguments)?;
-            self.request_window_scroll(next);
+            self.request_window_scroll(next)?;
             return Ok(Value::Undefined);
         }
         if matches!(
             method,
-            Method::ContentWindow | Method::ContentDocument | Method::FrameBorder(_)
+            Method::ContentWindow | Method::ContentDocument | Method::Attribute(..)
         ) {
             if let Value::Object(id) = receiver
                 && let ObjectKind::DomNode(node) = self.objects[id.0].kind
                 && forms::is_html(self.dom.as_ref().unwrap().document.node(node), "iframe")
             {
-                if let Method::FrameBorder(write) = method {
+                if let Method::Attribute(attribute, write) = method {
                     if write {
                         let value = arguments.into_iter().next().unwrap_or(Value::Undefined);
                         let value = self.as_string(value)?.to_string_lossy();
                         self.allocate()?;
                         self.dom.as_mut().unwrap().document.set_attribute(
                             node,
-                            "frameborder".into(),
+                            attribute.into(),
                             Some(value),
                         );
                         return Ok(Value::Undefined);
                     }
                     let entry = self.dom.as_ref().unwrap().document.node(node);
                     return Ok(Value::String(
-                        entry.attribute("frameborder").unwrap_or("").into(),
+                        entry.attribute(attribute).unwrap_or("").into(),
                     ));
                 }
                 return self.iframe_window(node, matches!(method, Method::ContentDocument));
@@ -485,7 +503,7 @@ impl Realm {
             Method::PostMessage => {}
             Method::ContentWindow
             | Method::ContentDocument
-            | Method::FrameBorder(_)
+            | Method::Attribute(..)
             | Method::Scroll(_) => unreachable!(),
         }
         let mut arguments = arguments.into_iter();
@@ -576,11 +594,15 @@ impl Realm {
     pub(super) fn window_task_pending(&self) -> bool {
         let mailbox = self.windows.own.lock().unwrap();
         !self.windows.loads.is_empty()
+            || self.blank_resize_pending()
             || !mailbox.queue.is_empty()
             || !mailbox.port_queue.is_empty()
     }
 
     pub(super) fn poll_window_task(&mut self) -> bool {
+        if self.blank_resize_pending() && self.poll_blank_resizes() {
+            return true;
+        }
         if self.port_message_first() {
             return self.poll_port_messages();
         }

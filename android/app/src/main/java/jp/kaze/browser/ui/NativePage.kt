@@ -23,6 +23,9 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     private val scale get() = base * tab.zoom
     private val maxY get() = (((frame?.height ?: 0f) * scale).roundToInt() - height).coerceAtLeast(0)
     private val maxX get() = horizontalRange(width, frame?.contentWidth ?: 0f, scale)
+    // A locked layout viewport can still be panned under magnification.
+    private val panX get() = tab.zoom > 1f || frame?.userScrollX == true
+    private val panY get() = tab.zoom > 1f || frame?.userScrollY == true
 
     private val density = resources.displayMetrics.density
     private val overlay = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -43,13 +46,19 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         contentDescription = title
         if (frame !== next) {
             val oldScale = scale
+            val wasPanningX = panX
+            val wasPanningY = panY
             frame = next
-            if (next == null) scroller.forceFinished(true)
+            if (next == null || wasPanningX != panX || wasPanningY != panY) scroller.forceFinished(true)
+            val x = tab.pendingScrollX?.let { (it * scale).roundToInt() }
+                ?: if (oldScale != scale && scrollX > 0) (scrollX * scale / oldScale).roundToInt() else tab.horizontalScroll
             val y = tab.pendingScroll?.let { (it * scale).roundToInt() }
                 ?: if (oldScale != scale && scrollY > 0) (scrollY * scale / oldScale).roundToInt() else tab.scroll
+            if (tab.pendingScrollX != null || tab.pendingScroll != null) scroller.forceFinished(true)
+            tab.pendingScrollX = null
             tab.pendingScroll = null
             if (next == null) scrollTo(0, 0)
-            else if (height > 0) move(tab.horizontalScroll, y)
+            else if (height > 0) move(x, y)
             invalidate()
         }
         if (matches != hits || selected != index) {
@@ -66,13 +75,16 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val cssWidth = if (tab.desktop) 1080 else (w / density).roundToInt()
         if (w > 0) state.viewport(tab, cssWidth, (h.toFloat() * cssWidth / w).roundToInt())
-        if (frame != null) move(tab.horizontalScroll, tab.scroll)
+        if (frame != null) {
+            move(tab.horizontalScroll, tab.scroll)
+            if (tab.zoom > 1f || scrollX != 0 || scrollY != 0) queueViewport()
+        }
     }
 
     private var scrollQueued = false
     private val reportScroll = object : Runnable {
         override fun run() {
-            if (isAttachedToWindow && frame != null && !state.scroll(tab, scrollY / scale))
+            if (isAttachedToWindow && frame != null && !state.scroll(tab, scrollX / scale, scrollY / scale))
                 postDelayed(this, 50)
             else scrollQueued = false
         }
@@ -86,12 +98,23 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     }
 
     private fun move(x: Int, y: Int) {
-        val previous = scrollY
+        val previousX = scrollX
+        val previousY = scrollY
         scrollTo(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
         tab.scroll = scrollY
         tab.horizontalScroll = scrollX
-        if (previous != scrollY && frame != null) {
-            if (!scrollQueued) { scrollQueued = true; postDelayed(reportScroll, 50) }
+        if (previousX != scrollX || previousY != scrollY) queueViewport()
+    }
+
+    private fun drag(dx: Float, dy: Float) {
+        move(if (panX) scrollX + dx.roundToInt() else scrollX,
+            if (panY) scrollY + dy.roundToInt() else scrollY)
+    }
+
+    private fun queueViewport() {
+        if (!scrollQueued && frame != null) {
+            scrollQueued = true
+            postDelayed(reportScroll, 50)
         }
     }
 
@@ -99,6 +122,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         val old = scale
         tab.zoom = (tab.zoom * factor).coerceIn(1f, 5f)
         move(((scrollX + x) * scale / old - x).roundToInt(), ((scrollY + y) * scale / old - y).roundToInt())
+        if (scale != old) queueViewport()
         invalidate()
     }
 
@@ -124,7 +148,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
             pendingY = 0f
             state.pan(hitX, hitY, dx / scale, dy / scale) {
                 if (gesture == gestureId && isAttachedToWindow && tab == state.current && !multi)
-                    move(scrollX + dx.roundToInt(), scrollY + dy.roundToInt())
+                    drag(dx, dy)
             }
         }
     }
@@ -148,12 +172,13 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
                 pendingY += distanceY
                 removeCallbacks(reportPan)
                 postOnAnimation(reportPan)
-            } else move(scrollX + distanceX.roundToInt(), scrollY + distanceY.roundToInt())
+            } else drag(distanceX, distanceY)
             return true
         }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
             if (panelDrag || multi || armed != null || pinch.isInProgress) return true
-            scroller.fling(scrollX, scrollY, -velocityX.toInt(), -velocityY.toInt(), 0, maxX, 0, maxY)
+            scroller.fling(scrollX, scrollY, if (panX) -velocityX.toInt() else 0,
+                if (panY) -velocityY.toInt() else 0, 0, maxX, 0, maxY)
             postInvalidateOnAnimation()
             return true
         }

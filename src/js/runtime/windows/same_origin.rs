@@ -330,50 +330,12 @@ impl Realm {
                 }
             }
         }
-        // An initial about:blank document lives in the creator's realm until
-        // a real frame is installed. Resolve standard globals on demand so a
-        // navigation or sandbox change cannot leave them on the window proxy.
         if matches!(self.objects[id.0].kind, ObjectKind::WindowProxy)
-            && let Some(name) = key.as_string()
-            && matches!(
-                name.to_string_lossy().as_str(),
-                "JSON"
-                    | "Math"
-                    | "Object"
-                    | "Array"
-                    | "String"
-                    | "Number"
-                    | "Boolean"
-                    | "Date"
-                    | "RegExp"
-                    | "Promise"
-                    | "Error"
-                    | "TypeError"
-                    | "Symbol"
-                    | "Map"
-                    | "Set"
-                    | "Uint8Array"
-                    | "ArrayBuffer"
-                    | "Reflect"
-            )
             && !self.objects[id.0].properties.contains_key(key)
-            && let Some(endpoint) = self.windows.references.get(&id)?.upgrade()
-            && !endpoint.lock().ok()?.active
-            && let Some((&node, _)) = self
-                .windows
-                .children
-                .iter()
-                .find(|(_, entry)| Arc::ptr_eq(&endpoint, &entry.endpoint))
-            && let Some(dom) = self.dom.as_ref()
-            && dom.tree_root(node, true) == Document::ROOT
-            && let element = dom.document.node(node)
-            && element.attribute("sandbox").is_none()
-            && element.attribute("srcdoc").is_none()
-            && element.attribute("src").is_none_or(|url| {
-                url.trim().is_empty() || url.trim().eq_ignore_ascii_case("about:blank")
-            })
+            && let Some(node) = self.blank_window_node(id)
+            && let Some(value) = self.blank_window_property(node, id, key)
         {
-            return Some(Ok(self.property(&Value::Object(ObjectId::GLOBAL), key)));
+            return Some(value);
         }
         let reference = self.reference_for(id)?;
         if reference.object == ObjectId::GLOBAL

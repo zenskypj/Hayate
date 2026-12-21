@@ -286,6 +286,9 @@ impl Realm {
         if let Some(prototypes) = &self.webgl {
             mark.object(prototypes.webgl);
             mark.object(prototypes.webgl2);
+            for id in prototypes.targets.objects {
+                mark.object(id);
+            }
         }
         for &id in self.message_ports.keys() {
             mark.object(id);
@@ -448,6 +451,10 @@ impl Realm {
             }
             ObjectKind::WasmGlobal { value, .. } => mark.value(value),
             ObjectKind::DataView(view) | ObjectKind::TypedArray(view) => mark.object(view.buffer),
+            ObjectKind::BodyRead(read) => {
+                mark.object(read.reader);
+                mark.object(read.promise);
+            }
             ObjectKind::FetchResponse(response) => {
                 if let Some(body) = response.body {
                     mark.object(body);
@@ -459,8 +466,12 @@ impl Realm {
                 }
             }
             ObjectKind::Dead => debug_assert!(false, "traced a collected object"),
+            ObjectKind::WebGl(context) => context.targets.trace(mark),
+            ObjectKind::WebGlTarget(resource) => resource.trace(mark),
             ObjectKind::Native(native) => native.trace(mark),
             ObjectKind::InlineStyle(super::styles::Owner::Rule(rule))
+            | ObjectKind::CssSheet(_, Some(rule))
+            | ObjectKind::CssMediaList(rule)
             | ObjectKind::CssRuleList(super::stylesheet::List::Rule(rule)) => mark.object(*rule),
             ObjectKind::CssRule(rule) => rule.trace(mark),
             // Kinds whose references live only in properties or host tables.
@@ -471,12 +482,11 @@ impl Realm {
             | ObjectKind::Math
             | ObjectKind::DomNode(_)
             | ObjectKind::DomCursor(_)
-            | ObjectKind::CssSheet(_)
+            | ObjectKind::CssSheet(_, None)
             | ObjectKind::CssRuleList(_)
             | ObjectKind::ImageBitmap(_)
             | ObjectKind::Path2D(_)
             | ObjectKind::WebSocket(_)
-            | ObjectKind::WebGl(_)
             | ObjectKind::CanvasTextMetrics(_)
             | ObjectKind::Segmenter(_)
             | ObjectKind::Segments(_)
@@ -507,7 +517,7 @@ impl Realm {
             | ObjectKind::Date(_)
             | ObjectKind::DomPoint(_, _)
             | ObjectKind::Error(_)
-            | ObjectKind::FetchHeaders(_)
+            | ObjectKind::FetchHeaders(_, _)
             | ObjectKind::Array(_)
             | ObjectKind::TextEncoder
             | ObjectKind::TextDecoder(_)
@@ -682,8 +692,12 @@ impl Realm {
 impl Native {
     fn trace(&self, mark: &mut Mark) {
         match self {
+            Self::WebGl(super::webgl::Method::Target(
+                super::webgl::attachments::Method::DrawExtension(id),
+            )) => mark.object(*id),
             Self::Modern(super::modern::Method::MapGroupBy(prototype)) => mark.object(*prototype),
             Self::Proxy(super::proxy::Method::Revoke(id)) => mark.object(*id),
+            Self::Fetch(super::fetch::Method::ReadBody(id, _)) => mark.object(*id),
             Self::Stream(
                 super::streams::Method::SourceReady(id, _)
                 | super::streams::Method::CancelReady(id, _),

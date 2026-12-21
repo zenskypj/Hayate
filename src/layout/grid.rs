@@ -46,6 +46,7 @@ struct TrackSize {
     fit_content_limit: Option<f64>,
     collapsed: bool,
     intrinsic_min: bool,
+    auto_min: bool,
     max_content_min: bool,
     item_limit: Option<f64>,
 }
@@ -124,6 +125,7 @@ impl GridTracks {
                     },
                     collapsed: false,
                     intrinsic_min: fixed_min.is_none(),
+                    auto_min: track.min == TrackBreadth::Auto,
                     max_content_min: track.min == TrackBreadth::MaxContent,
                     item_limit: None,
                 }
@@ -274,6 +276,43 @@ impl GridTracks {
                 used += increase;
             }
             remaining -= used;
+        }
+    }
+
+    // When max-content tracks do not fit, grow each from its minimum
+    // towards its preferred size, freezing tracks as they reach their cap.
+    fn fit_to_space(&mut self, mut minimum: Self, available: f64, gap: f64) {
+        let active = self.sizes.iter().filter(|track| !track.collapsed).count();
+        let available = available - gap * active.saturating_sub(1) as f64;
+        if self.sizes.iter().map(|track| track.size).sum::<f64>() > available {
+            for (min, max) in minimum.sizes.iter_mut().zip(&self.sizes) {
+                if min.fraction.is_none() && !min.caps_growth {
+                    min.limit = max.size.max(min.size);
+                    min.caps_growth = true;
+                }
+            }
+            let mut free = available - minimum.sizes.iter().map(|track| track.size).sum::<f64>();
+            for _ in 0..self.sizes.len() {
+                let eligible = minimum
+                    .sizes
+                    .iter_mut()
+                    .zip(&self.sizes)
+                    .filter(|(min, max)| !max.caps_growth && min.size < min.limit)
+                    .collect::<Vec<_>>();
+                if free <= 0.0 || eligible.is_empty() {
+                    break;
+                }
+                let share = free / eligible.len() as f64;
+                for (track, _) in eligible {
+                    let amount = share.min(track.limit - track.size);
+                    track.size += amount;
+                    free -= amount;
+                }
+            }
+            for (min, max) in minimum.sizes.iter().zip(&mut self.sizes) {
+                max.size = min.size;
+                max.min = min.min;
+            }
         }
     }
 
@@ -631,24 +670,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let explicit =
                 super::box_dimension(item.style.width, None, frame, item.style.box_sizing);
             let tracks = &columns.sizes[column..column + item.column.count];
-            let flexible = tracks.iter().any(|track| track.fraction.is_some());
-            let min = if available.is_some() && flexible {
-                // The base size of a flexible track uses the item's minimum
-                // size contribution. A specified min-width of zero allows the
-                // track to shrink below the width of its longest content.
+            // Only an auto track minimum uses the automatic minimum of the
+            // item. In particular a clipped illustration in an implicit auto
+            // column may shrink while its max-content contribution is intact.
+            let min = if explicit.is_none() && tracks.iter().any(|track| track.auto_min) {
                 super::box_dimension(
                     item.style.min_width,
-                    available,
+                    // Cyclic percentages in a minimum size contribute zero.
+                    // The actual percentage resolves against the final area.
+                    Some(0.0),
                     frame,
                     item.style.box_sizing,
                 )
-                .or_else(|| item.style.scrolls_content().then_some(frame))
-                .or(explicit)
+                .or_else(|| {
+                    (item.style.min_width == Size::Auto && item.style.overflow_x.scrollable())
+                        .then_some(frame)
+                })
                 .unwrap_or(measured.min + frame)
             } else {
-                explicit.unwrap_or(measured.min + frame)
+                measured.min + frame
             };
-            let max = explicit.unwrap_or(measured.max + frame);
+            let max = (measured.max + frame).max(min);
             let contribution = Intrinsic::new(min + margins, max + margins);
             contributions
                 .entry((column, item.column.count))
@@ -665,45 +707,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             columns.contribute(column, span, contribution, gap, preferred);
         }
         if let Some(available) = available
-            && let Some(mut minimum) = minimum
+            && let Some(minimum) = minimum
         {
-            let active = columns
-                .sizes
-                .iter()
-                .filter(|track| !track.collapsed)
-                .count();
-            let available = available - gap * active.saturating_sub(1) as f64;
-            if columns.sizes.iter().map(|track| track.size).sum::<f64>() > available {
-                for (min, max) in minimum.sizes.iter_mut().zip(&columns.sizes) {
-                    if min.fraction.is_none() && !min.caps_growth {
-                        min.limit = max.size.max(min.size);
-                        min.caps_growth = true;
-                    }
-                }
-                let mut free =
-                    available - minimum.sizes.iter().map(|track| track.size).sum::<f64>();
-                for _ in 0..count {
-                    let eligible = minimum
-                        .sizes
-                        .iter_mut()
-                        .zip(&columns.sizes)
-                        .filter(|(min, max)| !max.caps_growth && min.size < min.limit)
-                        .collect::<Vec<_>>();
-                    if free <= 0.0 || eligible.is_empty() {
-                        break;
-                    }
-                    let share = free / eligible.len() as f64;
-                    for (track, _) in eligible {
-                        let amount = share.min(track.limit - track.size);
-                        track.size += amount;
-                        free -= amount;
-                    }
-                }
-                for (min, max) in minimum.sizes.iter().zip(&mut columns.sizes) {
-                    max.size = min.size;
-                    max.min = min.min;
-                }
-            }
+            columns.fit_to_space(minimum, available, gap);
         } else if preferred {
             for track in &mut columns.sizes {
                 if track.caps_growth {
@@ -725,6 +731,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         node: NodeId,
         space: Space,
         parent: &Rc<ComputedStyle>,
+        constrained_auto_height: bool,
         depth: usize,
     ) -> Content {
         let vertical = parent.writing_mode != WritingMode::HorizontalTb;
@@ -811,20 +818,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             } else {
                 None
             };
-            let slot = self.grid_slot(
-                item,
-                Space {
-                    width,
-                    height: tentative_height,
-                },
-                parent,
-                depth,
-            );
+            let slot = self.grid_slot(item, Space::new(width, tentative_height), parent, depth);
             if let Some(node) = subgrid {
                 self.subgrids.remove(&node);
             }
             slots.push(Some(slot));
         }
+        let mut minimum_rows = space.height.map(|_| rows.clone());
         let mut row_order = (0..items.len()).collect::<Vec<_>>();
         row_order.sort_by_key(|&index| items[index].row.count);
         for index in row_order {
@@ -832,14 +832,43 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let (Some((_, row)), Some(slot)) = (item.position, slots[index].as_ref()) else {
                 continue;
             };
-            let required = slot.height + slot.edges.margin(0) + slot.edges.margin(2);
-            rows.contribute(
-                row,
-                item.row.count,
-                Intrinsic::new(required, required),
-                row_gap,
-                true,
-            );
+            let margins = slot.edges.margin(0) + slot.edges.margin(2);
+            let required = slot.height + margins;
+            let mut contribution = Intrinsic::new(required, required);
+            if let Some(minimum) = &mut minimum_rows {
+                if item.style.height == Size::Auto
+                    && rows.sizes[row..row + item.row.count]
+                        .iter()
+                        // A max-height on an auto-height grid constrains the
+                        // container and flexible tracks. Its intrinsic auto
+                        // rows can still overflow the clamped container.
+                        .any(|track| {
+                            track.auto_min && (!constrained_auto_height || track.fraction.is_some())
+                        })
+                {
+                    let frame = slot.edges.vertical();
+                    let min = super::box_dimension(
+                        item.style.min_height,
+                        Some(0.0),
+                        frame,
+                        item.style.box_sizing,
+                    )
+                    .or_else(|| {
+                        (item.style.min_height == Size::Auto && item.style.overflow_y.scrollable())
+                            .then_some(frame)
+                    });
+                    if let Some(min) = min {
+                        contribution.min = min + margins;
+                    }
+                }
+                minimum.contribute(row, item.row.count, contribution, row_gap, false);
+            }
+            rows.contribute(row, item.row.count, contribution, row_gap, true);
+        }
+        if let Some(height) = space.height
+            && let Some(minimum) = minimum_rows
+        {
+            rows.fit_to_space(minimum, height, row_gap);
         }
         rows.finish(
             space.height,
@@ -946,10 +975,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         // final grid area supplies the percentage basis for children.
                         if let Some(child) = self.element(
                             *node,
-                            Space {
-                                width,
-                                height: Some(height_basis),
-                            },
+                            Space::new(width, Some(height_basis)),
                             Override {
                                 width: Some(slot.width),
                                 height: Some(desired),
@@ -1043,15 +1069,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     height,
                 )
             };
-            if let Some(mut fragment) = self.positioned_fragment(
-                id,
-                Space {
-                    width,
-                    height: Some(height),
-                },
-                [0.0; 2],
-                depth,
-            ) {
+            if let Some(mut fragment) =
+                self.positioned_fragment(id, Space::new(width, Some(height)), [0.0; 2], depth)
+            {
                 fragment.rect = fragment.rect.offset(x, y);
                 fragments.push(fragment);
             }

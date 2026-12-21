@@ -29,6 +29,7 @@ pub(super) mod custom_elements;
 mod document_all;
 mod extension_worlds;
 mod geometry;
+mod handlers;
 pub(super) mod image;
 pub(super) mod intersection_observer;
 pub(super) mod mutation_observer;
@@ -39,6 +40,7 @@ mod ranges;
 mod rendered_text;
 pub(super) mod resize_observer;
 mod scroll;
+pub(super) mod table;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
 use extension_worlds::Worlds;
 pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
@@ -109,6 +111,8 @@ pub(super) enum DomMethod {
     DeleteData,
     ReplaceData,
     QuerySelector,
+    OpenDocument,
+    CloseDocument,
     Write,
     Writeln,
     CreateElement,
@@ -220,6 +224,8 @@ impl DomMethod {
             Self::InsertData => "insertData",
             Self::DeleteData => "deleteData",
             Self::ReplaceData => "replaceData",
+            Self::OpenDocument => "open",
+            Self::CloseDocument => "close",
             Self::Write => "write",
             Self::Writeln => "writeln",
             Self::QuerySelector => "querySelector",
@@ -366,7 +372,11 @@ impl DomMethod {
                             | Self::ElementFromPoint
                             | Self::ElementsFromPoint
                             | Self::GetAnimations
-                    ) || (active && matches!(self, Self::Write | Self::Writeln)))
+                    ) || (active
+                        && matches!(
+                            self,
+                            Self::OpenDocument | Self::CloseDocument | Self::Write | Self::Writeln
+                        )))
             }
             NodeKind::Fragment => matches!(
                 self,
@@ -387,7 +397,7 @@ impl DomMethod {
         }
     }
 
-    fn applies_to(self, node: &crate::html::Node, active_document: bool) -> bool {
+    fn applies_to(self, node: &crate::html::Node) -> bool {
         match self {
             Self::Node
             | Self::LiveCursor
@@ -403,7 +413,9 @@ impl DomMethod {
             | Self::Comment
             | Self::CollectionItem
             | Self::CollectionNamedItem => false,
-            Self::Write | Self::Writeln => active_document,
+            Self::OpenDocument | Self::CloseDocument | Self::Write | Self::Writeln => {
+                matches!(node.kind, NodeKind::Document)
+            }
             Self::CreateElement
             | Self::CreateElementNs
             | Self::CreateAttributeNs
@@ -539,6 +551,7 @@ pub(super) enum Collection {
     Children(NodeId, bool),
     Static(Vec<NodeId>),
     Options(NodeId, bool),
+    Table(NodeId, table::List, Option<(u64, Vec<NodeId>)>),
     FormControls(NodeId),
     Named(Vec<NodeId>),
 }
@@ -609,6 +622,9 @@ pub(super) struct DomState {
     canvas_contexts: HashMap<NodeId, ObjectId>,
     webgl_contexts: HashMap<NodeId, ObjectId>,
     geometry: Option<geometry::Geometry>,
+    pub(super) frame_layout: Option<Box<geometry::FrameLayout>>,
+    pub(super) document_modes: HashMap<NodeId, (bool, bool)>,
+    document_writes: HashMap<NodeId, String>,
     measurement: Option<Box<geometry::Measurement>>,
     // Keep rule indices across paints. LayoutCascade rechecks sheet inputs
     // and drops node-specific caches before each layout.
@@ -625,10 +641,12 @@ pub(super) struct DomState {
     pub(super) query_containers: std::cell::RefCell<Option<ContainerGeometry>>,
     pub(super) viewport: Viewport,
     pub(super) computed_style_prototype: ObjectId,
+    pub(super) visual_target: ObjectId,
+    pub(super) visual_viewport: super::media::VisualViewport,
     pub(super) media_prototype: ObjectId,
     pub(super) media_lists: Vec<ObjectId>,
     cookies: Option<DocumentCookies>,
-    wrappers: HashMap<NodeId, ObjectId>,
+    pub(super) wrappers: HashMap<NodeId, ObjectId>,
     methods: HashMap<&'static str, (DomMethod, ObjectId)>,
     node_prototype: ObjectId,
     attr_prototype: ObjectId,
@@ -687,6 +705,7 @@ pub(super) struct DomState {
     image_collections: HashMap<NodeId, ObjectId>,
     all_collections: HashMap<NodeId, ObjectId>,
     option_collections: HashMap<(NodeId, bool), ObjectId>,
+    table_collections: HashMap<(NodeId, table::List), ObjectId>,
     form_collections: HashMap<NodeId, ObjectId>,
     pub(super) file_lists: HashMap<NodeId, ObjectId>,
     pub(super) validity_states: HashMap<NodeId, ObjectId>,
@@ -700,6 +719,7 @@ pub(super) struct DomState {
     script_steps: usize,
     write_buffer: Option<String>,
     body_error_checked: bool,
+    inline_handlers_enabled: bool,
     written_bytes: usize,
     inserted_scripts: HashSet<NodeId>,
     deferred_external_scripts: bool,
@@ -707,7 +727,9 @@ pub(super) struct DomState {
     server_headers: Vec<(NodeId, NodeId)>,
     prepared_dynamic: Option<(NodeId, String, super::ScriptDownload)>,
     image_sources_changed: bool,
-    pending_image_events: HashSet<NodeId>,
+    image_epoch: u64,
+    pending_image_events: std::collections::BTreeSet<NodeId>,
+    image_decodes: HashMap<NodeId, Vec<ObjectId>>,
     pub(super) resource_events: std::collections::VecDeque<(NodeId, &'static str)>,
     inserted_stylesheets: HashMap<NodeId, Option<String>>,
     pub(super) current_script: Option<NodeId>,
@@ -757,7 +779,7 @@ impl DomState {
             .output_encoding()
     }
 
-    fn resolve_document_url(&self, text: &str) -> Result<url::Url, url::ParseError> {
+    pub(super) fn resolve_document_url(&self, text: &str) -> Result<url::Url, url::ParseError> {
         let base = crate::browser::document_base(&self.document, &self.location);
         crate::browser::document_url(&base, text, self.output_encoding())
     }
@@ -769,6 +791,11 @@ impl DomState {
             }
         }
         self.custom_elements.trace(mark);
+        for promises in self.image_decodes.values() {
+            for &promise in promises {
+                mark.object(promise);
+            }
+        }
         for object in self.document.observer_objects() {
             mark.object(ObjectId::new(object));
         }
@@ -786,6 +813,7 @@ impl DomState {
         }
         self.intersection_observers.trace(mark);
         mark.object(self.computed_style_prototype);
+        mark.object(self.visual_target);
         mark.object(self.media_prototype);
         for &id in &self.media_lists {
             mark.object(id);
@@ -861,6 +889,7 @@ impl DomState {
             .values()
             .chain(self.all_collections.values())
             .chain(self.option_collections.values())
+            .chain(self.table_collections.values())
             .chain(self.form_collections.values())
             .chain(self.file_lists.values())
             .chain(self.validity_states.values())
@@ -970,6 +999,9 @@ pub(crate) trait ParserResources {
     fn styles(&mut self, document: &Document) -> Resources;
     fn document_styles(&mut self, document: &Document) -> Resources {
         self.styles(document)
+    }
+    fn blocking_images(&mut self, _: &Document) -> Option<Resources> {
+        None
     }
     fn module_base(&self, _: &Document) -> url::Url {
         url::Url::parse("about:blank").unwrap()
@@ -1262,34 +1294,66 @@ impl ScriptPage {
         dom.style_snapshot.get_mut().take();
         dom.query_containers.get_mut().take();
         dom.geometry = None;
+        dom.frame_layout = None;
     }
 
     pub(crate) fn set_resources(&mut self, resources: &Resources) {
         let dom = self.realm.dom.as_mut().unwrap();
         dom.document.script_fonts.sync(resources);
+        for (&id, request) in &resources.image_requests {
+            if (dom.css_resources.image_url(id) != request.urls.get(request.selected)
+                || dom
+                    .css_resources
+                    .image_requests
+                    .get(&id)
+                    .is_some_and(|old| old.generation != request.generation))
+                && forms::is_html(dom.document.node(id), "img")
+            {
+                dom.pending_image_events.insert(id);
+            }
+        }
+        for &id in resources.failed_images.keys() {
+            if !dom.css_resources.failed_images.contains_key(&id)
+                && forms::is_html(dom.document.node(id), "img")
+            {
+                dom.pending_image_events.insert(id);
+            }
+        }
         dom.css_resources = resources.clone();
         dom.style_snapshot.get_mut().take();
         dom.query_containers.get_mut().take();
         dom.image_sources_changed = false;
-        for &node in &dom.document.script_images {
-            if !dom.pending_image_events.contains(&node) {
-                continue;
-            }
+        dom.image_epoch = dom.document.image_epoch;
+        dom.pending_image_events.retain(|&node| {
             let loaded = resources.images.contains_key(&node);
             if loaded || resources.failed_images.contains_key(&node) {
-                dom.pending_image_events.remove(&node);
                 dom.resource_events
                     .push_back((node, if loaded { "load" } else { "error" }));
+                return false;
             }
-        }
+            // A stylesheet-only refresh can occur between changing src
+            // and the next image scan. Keep script promises through it.
+            resources.image_requests.contains_key(&node) || dom.image_decodes.contains_key(&node)
+        });
         dom.geometry = None;
+        dom.frame_layout = None;
     }
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
-        self.extensions
-            .borrow_mut()
-            .resize_viewport(self.realm.dom.as_mut().unwrap(), viewport);
-        self.realm.resize_viewport(viewport);
+        self.set_viewports(viewport, Default::default());
+    }
+
+    pub(crate) fn set_viewports(
+        &mut self,
+        viewport: Viewport,
+        visual: super::media::VisualViewport,
+    ) {
+        self.extensions.borrow_mut().resize_viewport(
+            self.realm.dom.as_mut().unwrap(),
+            viewport,
+            visual,
+        );
+        self.realm.resize_viewport(viewport, visual);
     }
 
     pub(crate) fn set_character_set(&mut self, name: &'static str) {
@@ -1416,6 +1480,7 @@ impl ScriptPage {
             realm.install_storage(None);
         }
         realm.script_policy = loader.script_policy();
+        realm.dom.as_mut().unwrap().inline_handlers_enabled = true;
         let page_url = realm.dom.as_ref().unwrap().location.clone();
         let extensions = Rc::new(RefCell::new(Worlds::new(
             scripts,
@@ -1655,6 +1720,18 @@ impl ScriptPage {
     }
 
     fn complete_document_load(&mut self, loader: &mut impl ParserResources) {
+        // In synchronous loads, eager image requests and their events precede
+        // window.load. A handler can change src; snapshot the queue length so
+        // that new tasks are left for the next resource pass.
+        if let Some(resources) = loader.blocking_images(self.document()) {
+            self.set_resources(&resources);
+            let count = self.realm.dom.as_ref().unwrap().resource_events.len();
+            for _ in 0..count {
+                if !self.poll_resource_event() {
+                    break;
+                }
+            }
+        }
         self.realm.dom.as_mut().unwrap().ready = ReadyState::Complete;
         self.realm
             .navigation_milestone("domComplete", std::time::Instant::now());
@@ -1741,6 +1818,7 @@ impl ScriptPage {
         let dom = self.realm.dom.as_ref().unwrap();
         dom.deferred_external_scripts
             || dom.image_sources_changed
+            || dom.image_epoch != dom.document.image_epoch
             || dom.async_scripts.iter().any(|(_, _, task)| task.ready())
     }
 
@@ -1785,6 +1863,9 @@ impl ScriptPage {
             return false;
         };
         self.realm.reset_budget();
+        if matches!(name, "load" | "error") {
+            self.realm.finish_image_decodes(node, name == "load");
+        }
         if let Ok(target) = self.realm.dom_wrapper(node) {
             self.realm
                 .dispatch_event_with(target, name, false, None, &[]);
@@ -1884,8 +1965,9 @@ impl ScriptPage {
         measure: &mut impl crate::layout::TextMeasurer,
     ) -> crate::layout::LayoutPage {
         let resources = self.realm.dom.as_ref().unwrap().css_resources.clone();
-        let (layout, _) =
-            self.layout_with_resize_observers(viewport, &resources, measure, 1.0, false);
+        let (mut layout, _) = self.layout_before_scroll(viewport, &resources, measure, 1.0, false);
+        self.apply_element_scroll(&mut layout);
+        self.position_viewport(&mut layout, viewport);
         self.sample_viewport_intersections(&layout, viewport);
         layout
     }
@@ -1894,10 +1976,16 @@ impl ScriptPage {
         &mut self,
         layout: &crate::layout::LayoutPage,
         viewport: Viewport,
-    ) {
-        let scroll =
-            self.realm.window_scroll[1].min((layout.container.height - viewport.height).max(0.0));
-        self.sample_intersections(layout, viewport, scroll);
+    ) -> crate::layout::Rect {
+        let visible = crate::layout::Rect {
+            x: self.realm.window_scroll[0].min((layout.content_width() - viewport.width).max(0.0)),
+            y: self.realm.window_scroll[1]
+                .min((layout.container.height - viewport.height).max(0.0)),
+            width: viewport.width,
+            height: viewport.height,
+        };
+        self.realm.sample_intersections(layout, visible);
+        visible
     }
 
     pub(crate) fn sample_intersections(
@@ -1909,7 +1997,7 @@ impl ScriptPage {
         self.realm.sample_intersections(
             layout,
             crate::layout::Rect {
-                x: 0.0,
+                x: self.realm.window_scroll[0],
                 y: scroll,
                 width: viewport.width,
                 height: viewport.height,
@@ -1961,21 +2049,18 @@ impl ScriptPage {
             .map(|due| due.saturating_duration_since(std::time::Instant::now()))
     }
 
-    pub(crate) fn layout_with_resize_observers(
-        &mut self,
+    pub(crate) fn position_viewport(
+        &self,
+        layout: &mut crate::layout::LayoutPage,
         viewport: Viewport,
-        resources: &Resources,
-        measure: &mut impl crate::layout::TextMeasurer,
-        scale: f64,
-        transparent_canvas: bool,
-    ) -> (crate::layout::LayoutPage, bool) {
-        let (mut layout, retry) =
-            self.layout_before_scroll(viewport, resources, measure, scale, transparent_canvas);
-        self.apply_element_scroll(&mut layout);
-        (layout, retry)
+    ) {
+        layout.position_viewport(
+            viewport,
+            layout.clamp_scroll(viewport, self.realm.window_scroll),
+        );
     }
 
-    fn layout_before_scroll(
+    pub(crate) fn layout_before_scroll(
         &mut self,
         viewport: Viewport,
         resources: &Resources,
@@ -3002,6 +3087,7 @@ impl Realm {
         dom.css_resources = loader.styles(&dom.document);
         dom.query_containers.get_mut().take();
         dom.geometry = None;
+        dom.frame_layout = None;
         for (id, reference) in pending {
             let dom = self.dom.as_mut().unwrap();
             dom.inserted_stylesheets.insert(id, Some(reference));
@@ -3265,6 +3351,8 @@ impl Realm {
             DomMethod::DeleteData,
             DomMethod::ReplaceData,
             DomMethod::QuerySelector,
+            DomMethod::OpenDocument,
+            DomMethod::CloseDocument,
             DomMethod::Write,
             DomMethod::Writeln,
             DomMethod::CreateElement,
@@ -3691,6 +3779,7 @@ impl Realm {
                     self.define_accessor(prototype, field, Value::Object(get), set, true);
                 }
             }
+            self.install_table_api(prototype, tags);
             for tag in *tags {
                 element_prototypes.insert(*tag, prototype);
             }
@@ -3733,72 +3822,7 @@ impl Realm {
         self.install_builtin_method(text_prototype, "splitText", split_text);
         // Event handler content properties, so `"onclick" in element` mirrors a
         // browser. Frameworks probe these before choosing how to bind events.
-        const EVENT_HANDLERS: [&str; 63] = [
-            "onabort",
-            "onanimationend",
-            "onanimationiteration",
-            "onanimationstart",
-            "onauxclick",
-            "onbeforeinput",
-            "onblur",
-            "oncancel",
-            "onchange",
-            "onclick",
-            "onclose",
-            "oncompositionend",
-            "oncompositionstart",
-            "oncompositionupdate",
-            "oncontextmenu",
-            "oncopy",
-            "oncut",
-            "ondblclick",
-            "ondrag",
-            "ondragend",
-            "ondragenter",
-            "ondragleave",
-            "ondragover",
-            "ondragstart",
-            "ondrop",
-            "onerror",
-            "onfocus",
-            "onfocusin",
-            "onfocusout",
-            "oninput",
-            "oninvalid",
-            "onkeydown",
-            "onkeypress",
-            "onkeyup",
-            "onload",
-            "onmousedown",
-            "onmouseenter",
-            "onmouseleave",
-            "onmousemove",
-            "onmouseout",
-            "onmouseover",
-            "onmouseup",
-            "onpaste",
-            "onpointercancel",
-            "onpointerdown",
-            "onpointerenter",
-            "onpointerleave",
-            "onpointermove",
-            "onpointerout",
-            "onpointerover",
-            "onpointerup",
-            "onreset",
-            "onresize",
-            "onscroll",
-            "onscrollend",
-            "onselect",
-            "onsubmit",
-            "ontoggle",
-            "ontouchend",
-            "ontouchmove",
-            "ontouchstart",
-            "ontransitionend",
-            "onwheel",
-        ];
-        for name in EVENT_HANDLERS {
+        for &name in handlers::EVENT_HANDLERS {
             for prototype in [element_prototype, html_element_prototype] {
                 self.objects[prototype.0]
                     .properties
@@ -4034,6 +4058,7 @@ impl Realm {
         let computed_style_prototype = self.install_computed_style();
         let (stylesheet_prototype, rule_prototypes) = self.install_stylesheets();
         self.install_style_property(element_prototype);
+        let visual_target = self.install_visual_viewport(events.target_prototype);
         let media_prototype = self.install_media(events.target_prototype);
         let image_prototype = self.install_image(html_element_prototype);
         // Reactive libraries use Object.prototype.toString to decide which
@@ -4074,6 +4099,9 @@ impl Realm {
             canvas_contexts: HashMap::new(),
             webgl_contexts: HashMap::new(),
             geometry: None,
+            frame_layout: None,
+            document_modes: Default::default(),
+            document_writes: Default::default(),
             measurement: None,
             paint_sheets: Default::default(),
             scroll: Default::default(),
@@ -4089,6 +4117,8 @@ impl Realm {
             query_containers: Default::default(),
             viewport: Viewport::default(),
             computed_style_prototype,
+            visual_target,
+            visual_viewport: Default::default(),
             media_prototype,
             media_lists: Vec::new(),
             document: Document::default(),
@@ -4150,6 +4180,7 @@ impl Realm {
             image_collections: HashMap::new(),
             all_collections: HashMap::new(),
             option_collections: HashMap::new(),
+            table_collections: HashMap::new(),
             form_collections: HashMap::new(),
             file_lists: HashMap::new(),
             validity_states: HashMap::new(),
@@ -4163,6 +4194,7 @@ impl Realm {
             script_steps: self.limits.steps,
             write_buffer: None,
             body_error_checked: false,
+            inline_handlers_enabled: false,
             written_bytes: 0,
             inserted_scripts: HashSet::new(),
             deferred_external_scripts: false,
@@ -4170,7 +4202,9 @@ impl Realm {
             server_headers: Vec::new(),
             prepared_dynamic: None,
             image_sources_changed: false,
-            pending_image_events: HashSet::new(),
+            image_epoch: 0,
+            pending_image_events: Default::default(),
+            image_decodes: HashMap::new(),
             resource_events: Default::default(),
             inserted_stylesheets: HashMap::new(),
             current_script: None,
@@ -4258,6 +4292,7 @@ impl Realm {
             NodeKind::ProcessingInstruction { .. } => dom.instruction_prototype,
         });
         dom.wrappers.insert(node, id);
+        self.install_element_handlers(node);
         Ok(id)
     }
 
@@ -4460,10 +4495,60 @@ impl Realm {
             self.attach_mse(node, value.as_deref());
         }
         let dom = self.dom.as_mut().unwrap();
+        let entry = dom.document.node(node);
+        let policy_changed = matches!(name.as_str(), "crossorigin" | "referrerpolicy")
+            && forms::is_html(entry, "img")
+            && image::policy_state(&name, entry.attribute(&name))
+                != image::policy_state(&name, value.as_deref());
+        let image_attribute = matches!(
+            name.as_str(),
+            "src" | "srcset" | "sizes" | "media" | "type" | "loading"
+        ) && matches!(entry.name(), Some("img" | "source"))
+            && (value.is_some() || entry.attribute(&name).is_some());
         if name == "type" && forms::is_html(dom.document.node(node), "input") {
             dom.forms.set_input_type(&mut dom.document, node, value);
+        } else if policy_changed {
+            dom.document.set_attribute(node, name, value);
+            self.image_source_changed(node);
+        } else if image_attribute || name.starts_with("on") {
+            dom.document.set_attribute(node, name.clone(), value);
+            self.content_attribute_changed(node, &name);
         } else {
             dom.document.set_attribute(node, name, value);
+        }
+    }
+
+    fn content_attribute_changed(&mut self, node: NodeId, name: &str) {
+        if name.starts_with("on") {
+            self.update_element_handler(node, name);
+            return;
+        }
+        let dom = self.dom.as_mut().unwrap();
+        let entry = dom.document.node(node);
+        let image = forms::is_html(entry, "img") && matches!(name, "src" | "srcset" | "sizes");
+        let source = forms::is_html(entry, "source")
+            && matches!(name, "srcset" | "sizes" | "media" | "type");
+        if name == "loading" && forms::is_html(entry, "img") {
+            dom.image_sources_changed = true;
+        }
+        if image {
+            self.image_source_changed(node);
+        } else if source
+            && let Some(parent) = dom.document.node(node).parent
+            && forms::is_html(dom.document.node(parent), "picture")
+        {
+            let images = dom
+                .document
+                .node(parent)
+                .children
+                .iter()
+                .copied()
+                .skip_while(|id| *id != node)
+                .filter(|&id| forms::is_html(dom.document.node(id), "img"))
+                .collect::<Vec<_>>();
+            for id in images {
+                self.image_source_changed(id);
+            }
         }
     }
 
@@ -4638,7 +4723,7 @@ impl Realm {
         let element = entry.name().is_some();
         let is_document = matches!(entry.kind, NodeKind::Document);
         if let Some(&(method, native)) = dom.methods.get(name.as_str())
-            && method.applies_to(entry, node == Document::ROOT)
+            && method.applies_to(entry)
         {
             // Libraries wrap prototype methods to observe DOM mutations.
             // Respect accessors, replacements and deletion on the chain.
@@ -4755,6 +4840,12 @@ impl Realm {
                     .and_then(|value| dom.resolve_document_url(value).ok())
                     .map_or_else(|| "".into(), |url| url.as_str().into()),
             ),
+            "srcset" | "sizes" | "type" | "media"
+                if forms::is_html(entry, "source")
+                    || name == "media" && matches!(entry.name(), Some("style" | "link")) =>
+            {
+                Value::String(entry.attribute(name.as_str()).unwrap_or_default().into())
+            }
             "src"
                 if ["video", "audio", "source", "iframe"]
                     .iter()
@@ -4847,25 +4938,74 @@ impl Realm {
                 let position = self.element_scroll_position(node)?;
                 Value::Number(position[usize::from(name == "scrollTop")])
             }
+            "scrollParent" if element => {
+                let parent = self.scroll_parent(node)?;
+                return self.dom_value(parent);
+            }
             "scrollingElement" if is_document => {
-                return self.dom_value(dom.document.document_element(node));
+                let target = self.scrolling_element(node)?;
+                return self.dom_value(target);
             }
             "clientWidth" | "clientHeight" | "offsetWidth" | "offsetHeight" | "scrollWidth"
             | "scrollHeight" | "clientLeft" | "clientTop"
                 if element =>
             {
                 let viewport = dom.viewport;
-                let root = forms::is_html(entry, "html") && entry.parent == Some(Document::ROOT);
-                if root && matches!(name.as_str(), "clientWidth" | "clientHeight") {
-                    let size = if name == "clientWidth" {
-                        viewport.width
-                    } else {
-                        viewport.height
-                    };
-                    return Ok(Value::Number(size.round()));
+                let root = entry
+                    .parent
+                    .filter(|&parent| matches!(dom.document.node(parent).kind, NodeKind::Document));
+                let body = forms::is_html(entry, "body")
+                    .then(|| entry.parent)
+                    .flatten()
+                    .and_then(|parent| dom.document.node(parent).parent)
+                    .filter(|&document| {
+                        matches!(dom.document.node(document).kind, NodeKind::Document)
+                    });
+                let viewport_root = root
+                    .filter(|&doc| !dom.quirks_document(doc))
+                    .or_else(|| body.filter(|&doc| dom.quirks_document(doc)));
+                if let Some(document) = viewport_root {
+                    let horizontal = name.ends_with("Width");
+                    if matches!(name.as_str(), "clientWidth" | "clientHeight") {
+                        let viewport = if document == Document::ROOT {
+                            viewport
+                        } else if let Some(frame) = self.blank_document_frame(document) {
+                            self.blank_viewport(frame)?
+                        } else {
+                            return Ok(Value::Number(0.0));
+                        };
+                        let size = if horizontal {
+                            viewport.width
+                        } else {
+                            viewport.height
+                        };
+                        return Ok(Value::Number(size.round()));
+                    }
+                    if matches!(name.as_str(), "scrollWidth" | "scrollHeight")
+                        && document == Document::ROOT
+                        && (root.is_some() || self.scrolling_element(document)? == Some(node))
+                    {
+                        let extent = self.viewport_extent()?;
+                        let size = if horizontal {
+                            self.dom
+                                .as_ref()
+                                .unwrap()
+                                .geometry
+                                .as_ref()
+                                .unwrap()
+                                .scroll_width
+                        } else {
+                            extent[1]
+                        };
+                        return Ok(Value::Number(size.round()));
+                    }
                 }
                 let geometry = self.node_geometry(node)?;
                 let dimension = match name.as_str() {
+                    // The table wrapper contains the grid's borders. Keep its
+                    // client dimensions separate from the grid's scrollport.
+                    "clientWidth" if geometry.table_wrapper => geometry.border.width,
+                    "clientHeight" if geometry.table_wrapper => geometry.border.height,
                     "clientWidth" => geometry.client[0],
                     "clientHeight" => geometry.client[1],
                     "offsetWidth" => geometry.border.width,
@@ -5411,22 +5551,6 @@ impl Realm {
                 };
                 Value::String(value.into())
             }
-            "scrollingElement" if is_document => {
-                // Standards mode scrolls the document element; quirks mode
-                // scrolls the body.
-                let target = if dom.document.quirks_mode {
-                    dom.document
-                        .walk(Document::ROOT)
-                        .find(|(_, element)| {
-                            element.name() == Some("body")
-                                && element.namespace() == Some(Namespace::Html)
-                        })
-                        .map(|(id, _)| id)
-                } else {
-                    dom.document.document_element(Document::ROOT)
-                };
-                return self.dom_value(target);
-            }
             "hidden" if is_document => Value::Boolean(false),
             "visibilityState" if is_document => Value::String("visible".into()),
             "wasDiscarded" if is_document => Value::Boolean(false),
@@ -5445,7 +5569,7 @@ impl Realm {
                 Value::String(domain.as_str().into())
             }
             "compatMode" if is_document => Value::String(
-                if dom.document.quirks_mode {
+                if dom.quirks_document(node) {
                     "BackCompat"
                 } else {
                     "CSS1Compat"
@@ -5473,6 +5597,14 @@ impl Realm {
                     .as_str()
                     .into(),
             ),
+            "readyState" if is_document && node != Document::ROOT => Value::String(
+                if dom.document_writes.contains_key(&node) {
+                    "loading"
+                } else {
+                    "complete"
+                }
+                .into(),
+            ),
             "readyState" if node == Document::ROOT => Value::String(
                 match dom.ready {
                     ReadyState::Loading => "loading",
@@ -5485,7 +5617,7 @@ impl Realm {
         })
     }
 
-    fn dom_interface_tag(&mut self, prototype: ObjectId, name: &str) {
+    pub(super) fn dom_interface_tag(&mut self, prototype: ObjectId, name: &str) {
         self.symbol_property(
             prototype,
             self.symbol_key(super::symbols::WellKnown::ToStringTag),
@@ -5697,6 +5829,7 @@ impl Realm {
             | Collection::Images(_)
             | Collection::Class { .. }
             | Collection::Children(_, true)
+            | Collection::Table(..)
             | Collection::Options(..)
             | Collection::FormControls(_) => dom.html_collection_prototype,
         };
@@ -5871,6 +6004,9 @@ impl Realm {
         let ObjectKind::DomCollection(collection) = &self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
         };
+        if matches!(collection, Collection::Table(..)) {
+            return self.table_collection_item(id, index);
+        }
         if let Collection::Options(select, selected) = collection {
             let dom = self.dom.as_ref().unwrap();
             let options = forms::select_options(&dom.document, *select);
@@ -5904,6 +6040,7 @@ impl Realm {
             Collection::Static(_)
             | Collection::Named(_)
             | Collection::Class { .. }
+            | Collection::Table(..)
             | Collection::Options(..) => {
                 unreachable!()
             }
@@ -6028,6 +6165,7 @@ impl Realm {
             Collection::Static(_)
             | Collection::Named(_)
             | Collection::Class { .. }
+            | Collection::Table(..)
             | Collection::Options(..) => {
                 unreachable!()
             }
@@ -6214,6 +6352,7 @@ impl Realm {
                 };
                 self.set_dom_attribute(node, name, attribute);
             }
+            "scrollParent" if element => {}
             "scrollTop" | "scrollLeft" if element => {
                 let number = self.as_number(value)?;
                 let mut position = self.element_scroll_position(node)?;
@@ -6261,10 +6400,14 @@ impl Realm {
                 }
                 self.set_dom_attribute(node, name, Some(text));
             }
-            "src" | "srcdoc" | "name" | "content" | "lang"
+            "src" | "srcdoc" | "name" | "content" | "lang" | "media" | "srcset" | "sizes"
+            | "type"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
                     (name == "src" && matches!(entry.name(), Some("video" | "audio" | "source")))
+                        || (matches!(name.as_str(), "srcset" | "sizes" | "type" | "media")
+                            && forms::is_html(entry, "source"))
+                        || (name == "media" && matches!(entry.name(), Some("style" | "link")))
                         || (matches!(name.as_str(), "src" | "srcdoc" | "name")
                             && forms::is_html(entry, "iframe"))
                         || (name == "lang" && entry.namespace() == Some(Namespace::Html))
@@ -6806,10 +6949,7 @@ impl Realm {
             return Ok(Value::Null);
         }
         let node = self.node_id(&receiver)?;
-        if !method.applies_to(
-            self.dom.as_ref().unwrap().document.node(node),
-            node == Document::ROOT,
-        ) {
+        if !method.applies_to(self.dom.as_ref().unwrap().document.node(node)) {
             return Err(Error::new(
                 ErrorKind::Type,
                 "this DOM method does not apply to the receiver",
@@ -6882,7 +7022,10 @@ impl Realm {
                 let root = self.dom.as_ref().unwrap().tree_root(node, composed);
                 self.dom_value(Some(root))
             }
-            DomMethod::Write | DomMethod::Writeln => {
+            DomMethod::OpenDocument
+            | DomMethod::CloseDocument
+            | DomMethod::Write
+            | DomMethod::Writeln => {
                 let dom = self.dom.as_ref().unwrap();
                 if dom.xml_documents.contains(&node)
                     || (node == Document::ROOT && !dom.document.is_html())
@@ -6892,12 +7035,20 @@ impl Realm {
                         "document.write is unavailable in XML".into(),
                     )?));
                 }
-                if self.dom.as_ref().unwrap().write_buffer.is_none() {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "document.write requires an active HTML parser",
-                    )
-                    .into());
+                // The active parser's insertion point belongs only to the
+                // top document. Script-created documents keep separate streams.
+                let parsing = node == Document::ROOT && dom.write_buffer.is_some();
+                if matches!(method, DomMethod::OpenDocument) {
+                    if !parsing {
+                        self.open_html_stream(node)?;
+                    }
+                    return Ok(receiver);
+                }
+                if matches!(method, DomMethod::CloseDocument) {
+                    if !parsing {
+                        self.close_html_stream(node)?;
+                    }
+                    return Ok(Value::Undefined);
                 }
                 let mut text = String::new();
                 for value in arguments {
@@ -6924,7 +7075,13 @@ impl Realm {
                 self.charge(1 + text.len() / 8)?;
                 let dom = self.dom.as_mut().unwrap();
                 dom.written_bytes += text.len();
-                dom.write_buffer.as_mut().unwrap().push_str(&text);
+                if node == Document::ROOT
+                    && let Some(buffer) = &mut dom.write_buffer
+                {
+                    buffer.push_str(&text);
+                } else {
+                    self.write_html_stream(node, &text)?;
+                }
                 Ok(Value::Undefined)
             }
             DomMethod::GetElementsByTagName | DomMethod::GetElementsByName => {
@@ -7503,22 +7660,30 @@ impl Realm {
                             ));
                         }
                         self.allocate()?;
-                        if namespace.is_none() && name == "type" {
+                        if namespace.is_none()
+                            && matches!(name.as_str(), "type" | "referrerpolicy" | "crossorigin")
+                        {
                             self.set_dom_attribute(node, name, Some(value));
                         } else {
+                            let reflected = namespace.is_none();
                             self.dom.as_mut().unwrap().document.set_attribute_ns(
                                 node,
                                 Attribute {
-                                    name,
+                                    name: name.clone(),
                                     value,
                                     namespace,
                                 },
                             );
+                            if reflected {
+                                self.content_attribute_changed(node, &name);
+                            }
                         }
                         Ok(Value::Undefined)
                     }
                     DomMethod::RemoveAttributeNs => {
-                        if namespace.is_none() && name == "type" {
+                        if namespace.is_none()
+                            && matches!(name.as_str(), "type" | "referrerpolicy" | "crossorigin")
+                        {
                             self.set_dom_attribute(node, name, None);
                         } else {
                             self.dom.as_mut().unwrap().document.remove_attribute_ns(
@@ -7526,6 +7691,9 @@ impl Realm {
                                 namespace.as_ref(),
                                 &name,
                             );
+                            if namespace.is_none() {
+                                self.content_attribute_changed(node, &name);
+                            }
                         }
                         Ok(Value::Undefined)
                     }

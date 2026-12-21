@@ -140,9 +140,7 @@ properties! {
             s.box_shadows.iter().map(box_shadow).collect::<Vec<_>>().join(", ")
         }
     },
-    "aspect-ratio" => |s: &ComputedStyle| s
-        .aspect_ratio
-        .map_or_else(|| "auto".to_owned(), number),
+    "aspect-ratio" => |s: &ComputedStyle| s.aspect_ratio.css(),
     "text-decoration-line" => |s: &ComputedStyle| (if s.underline { "underline" } else { "none" }).into(),
     "top" => |s: &ComputedStyle| size(s.inset[0]),
     "visibility" => |s: &ComputedStyle| (if s.visible { "visible" } else { "hidden" }).into(),
@@ -166,11 +164,10 @@ properties! {
     "border-top-right-radius" => |s: &ComputedStyle| corner_radius(s.radius[1]),
     "border-bottom-right-radius" => |s: &ComputedStyle| corner_radius(s.radius[2]),
     "border-bottom-left-radius" => |s: &ComputedStyle| corner_radius(s.radius[3]),
-    "border-spacing" => |s: &ComputedStyle| format!(
-        "{} {}",
-        length(s.border_spacing[0]),
-        length(s.border_spacing[1])
-    ),
+    "border-spacing" => |s: &ComputedStyle| {
+        let [x, y] = s.border_spacing;
+        if x == y { length(x) } else { format!("{} {}", length(x), length(y)) }
+    },
     "gap" => |s: &ComputedStyle| {
         let row = if s.row_gap_normal { "normal".to_owned() } else { length(s.row_gap) };
         let column = if s.column_gap_normal {
@@ -309,13 +306,17 @@ properties! {
     "columns" => |s: &ComputedStyle| s
         .column_width
         .map_or_else(|| "auto".to_owned(), length),
-    "contain" => |_s: &ComputedStyle| "none".into(),
-    "contain-intrinsic-block-size" => |_s: &ComputedStyle| "none".into(),
-    "contain-intrinsic-height" => |_s: &ComputedStyle| "none".into(),
-    "contain-intrinsic-inline-size" => |_s: &ComputedStyle| "none".into(),
-    "contain-intrinsic-size" => |_s: &ComputedStyle| "none".into(),
-    "contain-intrinsic-width" => |_s: &ComputedStyle| "none".into(),
-    "container" => |_s: &ComputedStyle| "none / normal".into(),
+    "contain" => |s: &ComputedStyle| s.contain.css(),
+    "contain-intrinsic-block-size" => |s: &ComputedStyle| s.intrinsic_logical(true),
+    "contain-intrinsic-height" => |s: &ComputedStyle| s.contain_intrinsic[1].css(),
+    "contain-intrinsic-inline-size" => |s: &ComputedStyle| s.intrinsic_logical(false),
+    "contain-intrinsic-size" => |s: &ComputedStyle| s.intrinsic_size_css(),
+    "contain-intrinsic-width" => |s: &ComputedStyle| s.contain_intrinsic[0].css(),
+    "container" => |s: &ComputedStyle| {
+        let names = if s.container_names.is_empty() { "none".into() } else { s.container_names.join(" ") };
+        if s.container_type == crate::css::ContainerType::Normal { names }
+        else { format!("{names} / {}", container_type(s.container_type)) }
+    },
     "content-visibility" => |s: &ComputedStyle| s.content_visibility.as_css().into(),
     "counter-increment" => |_s: &ComputedStyle| "none".into(),
     "counter-reset" => |_s: &ComputedStyle| "none".into(),
@@ -331,11 +332,7 @@ properties! {
         number(s.flex_shrink),
         size(s.flex_basis)
     ),
-    "flex-flow" => |s: &ComputedStyle| format!(
-        "{} {}",
-        s.flex_direction.as_css(),
-        s.flex_wrap.as_css()
-    ),
+    "flex-flow" => |s: &ComputedStyle| super::flex::flow_text(s.flex_direction.as_css(), s.flex_wrap.as_css()),
     "font-feature-settings" => |_s: &ComputedStyle| "normal".into(),
     "font-kerning" => |_s: &ComputedStyle| "auto".into(),
     "font-language-override" => |_s: &ComputedStyle| "normal".into(),
@@ -432,7 +429,16 @@ properties! {
     "outline-style" => |_s: &ComputedStyle| "none".into(),
     "outline-width" => |_s: &ComputedStyle| "0px".into(),
     "overflow-anchor" => |_s: &ComputedStyle| "auto".into(),
-    "overflow-clip-margin" => |_s: &ComputedStyle| "0px".into(),
+    "overflow-clip-margin" => |s: &ComputedStyle| {
+        let (origin, offset) = s.overflow_clip_margin;
+        if origin == super::BackgroundBox::Padding {
+            css_px(offset)
+        } else if offset == 0. {
+            origin.as_css().into()
+        } else {
+            format!("{} {}", origin.as_css(), css_px(offset))
+        }
+    },
     "overscroll-behavior" => |_s: &ComputedStyle| "auto".into(),
     "overscroll-behavior-x" => |_s: &ComputedStyle| "auto".into(),
     "overscroll-behavior-y" => |_s: &ComputedStyle| "auto".into(),
@@ -522,7 +528,18 @@ properties! {
     "transition" => |_s: &ComputedStyle| "all 0s ease 0s".into(),
     "translate" => |s: &ComputedStyle| s.translate.map_or_else(|| "none".into(), |[x,y]| if y == Length::ZERO { length(x) } else { format!("{} {}", length(x), length(y)) }),
     "unicode-bidi" => |s: &ComputedStyle| s.unicode_bidi.as_css().into(),
-    "vertical-align" => |s: &ComputedStyle| s.vertical_align.as_css().into(),
+    "vertical-align" => |s: &ComputedStyle| match s.vertical_align {
+        super::VerticalAlign::Baseline => "baseline".into(),
+        super::VerticalAlign::Top => "top".into(),
+        super::VerticalAlign::Bottom => "bottom".into(),
+        super::VerticalAlign::TextTop => "text-top".into(),
+        super::VerticalAlign::TextBottom => "text-bottom".into(),
+        super::VerticalAlign::Middle => "middle".into(),
+        super::VerticalAlign::BaselineMiddle => "-webkit-baseline-middle".into(),
+        super::VerticalAlign::Sub => "sub".into(),
+        super::VerticalAlign::Super => "super".into(),
+        super::VerticalAlign::Shift(offset) => length(offset),
+    },
     "view-timeline" => |_s: &ComputedStyle| "none".into(),
     "view-transition-name" => |_s: &ComputedStyle| "none".into(),
     "white-space-collapse" => |s: &ComputedStyle| s.white_space.collapse().into(),
@@ -660,7 +677,7 @@ fn number(value: f64) -> String {
 }
 
 pub(crate) fn css_px(value: f64) -> String {
-    format!("{}px", number(value))
+    format!("{}px", super::math_serialization::number(value))
 }
 
 pub(super) fn color(Color(red, green, blue, alpha): Color) -> String {
@@ -704,7 +721,7 @@ fn border_side(style: &ComputedStyle, side: usize) -> String {
 
 fn border_width(style: &ComputedStyle, side: usize) -> String {
     let border = style.border[side];
-    if border.visible {
+    if border.style.visible() {
         length(border.width)
     } else {
         "0px".into()
@@ -712,11 +729,7 @@ fn border_width(style: &ComputedStyle, side: usize) -> String {
 }
 
 fn border_style(style: &ComputedStyle, side: usize) -> String {
-    if style.border[side].visible {
-        "solid".into()
-    } else {
-        "none".into()
-    }
+    style.border[side].style.as_css().into()
 }
 
 fn border_color(style: &ComputedStyle, side: usize) -> String {
@@ -780,10 +793,10 @@ fn seconds(value: f64) -> String {
 pub(super) fn length(value: Length) -> String {
     match (value.pixels, value.percent) {
         (pixels, 0.0) => css_px(pixels),
-        (0.0, percent) => format!("{}%", number(percent * 100.0)),
+        (0.0, percent) => format!("{}%", super::math_serialization::number(percent * 100.0)),
         (pixels, percent) => format!(
             "calc({}% {} {}px)",
-            number(percent * 100.0),
+            super::math_serialization::number(percent * 100.0),
             if pixels < 0.0 { "-" } else { "+" },
             number(pixels.abs())
         ),
@@ -799,6 +812,9 @@ fn size(value: Size) -> String {
         Size::MaxContent => "max-content".into(),
         Size::FitContentLimit(v) => format!("fit-content({})", length(v)),
         Size::FitContent => "fit-content".into(),
+        Size::Content => "content".into(),
+        Size::Stretch => "stretch".into(),
+        Size::StretchLimit(v) => format!("stretch({})", length(v)),
         Size::Min(a, b) => format!("min({}, {})", length(a), length(b)),
         Size::Max(a, b) => format!("max({}, {})", length(a), length(b)),
         Size::Clamp(a, b, c) => format!("clamp({}, {}, {})", length(a), length(b), length(c)),

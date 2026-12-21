@@ -939,3 +939,346 @@ fn typed_opacity_keeps_the_authored_percentage_across_cssom_reads() {
     </script>"#,
     );
 }
+
+#[test]
+fn media_lists_follow_their_owners_and_update_matching_rules() {
+    check(
+        r#"<!doctype html><style id="s" media="screen, print">
+        @media print { #p { padding: 3px } }
+        </style><p id="p"></p>
+        <script>
+        const node = document.getElementById('s'), sheet = node.sheet;
+        const rule = sheet.cssRules[0], list = rule.media, media = sheet.media;
+        const style = getComputedStyle(document.getElementById('p'));
+        function eq(a,b){if (a!==b) throw Error(String(a)+' expected '+String(b));}
+        eq(list instanceof MediaList,true); eq(list,rule.media);
+        eq(list.mediaText, 'print'); eq(String(media),'screen, print');
+        eq(media[2],undefined); eq(media.item(2),null); eq(0 in media,true);
+        eq(style.paddingTop,'0px');
+        list.appendMedium('SCREEN'); list.appendMedium('screen');
+        eq(list.length,2); eq(list.item(1),'screen'); eq(rule.conditionText,'print, screen');
+        eq(style.paddingTop,'3px');
+        sheet.media='print'; eq(media.length,1); eq(node.getAttribute('media'),'screen, print');
+        eq(style.paddingTop,'0px');
+        node.setAttribute('media','screen'); eq(media[0],'screen'); eq(style.paddingTop,'3px');
+        list.mediaText='print, print, screen'; list.deleteMedium('PRINT');eq(String(list),'screen');
+        let error; try { list.deleteMedium('speech'); } catch(e){error=e.name}
+        eq(error,'NotFoundError'); list.mediaText=null; eq(list.length,0);
+        const constructed = new CSSStyleSheet({media:'print'});
+        constructed.replaceSync('#p { margin-left:13px }');
+        document.adoptedStyleSheets=[constructed]; constructed.media.appendMedium('screen');
+        eq(style.marginLeft,'13px');
+        sheet.deleteRule(0); list.mediaText='(min-width: 101px)';
+        eq(rule.parentStyleSheet,null); eq(rule.conditionText,'(min-width: 101px)');
+        eq(style.paddingTop,'0px');
+        </script>"#,
+    );
+}
+
+#[test]
+fn container_conditions_select_independent_ancestors_and_resolve_units() {
+    check(
+        r#"<!doctype html><style>
+        :root { font-size: 12px }
+        #outer { container: layout / size; width: 400px; height: 160px; --flag: visible; }
+        #inner { container: card / inline-size; width: 200px; font-size:20px; --threshold: 180px; }
+        #theme { display:contents; container-name: palette; --scheme: night; --density: 2; }
+        </style>
+        <style id="s">
+        @container card (inline-size <= 10em) { #subject { padding-top: 1px; } }
+        @container (width >= 15rem) and (width > var(--threshold)) { #subject { padding-right: 2px; } }
+        @container (width = 50cqw) and style(--flag: visible) { #subject { padding-bottom: 3px; } }
+        @container card (width > 200px), layout (height = 160px) { #subject { padding-left: 4px; } }
+        @container palette STYLE(--scheme: night) { #subject { margin-left: 6px; } }
+        @container style((--density > 1) and (--scheme)) { #subject { margin-right: 7px; } }
+        @container (width > 250px) { #subject { margin-top: 8px; } }
+        @container not (color) { #subject { margin-bottom: 9px; } }
+        </style>
+        <div id="outer"><div id="inner"><div id="theme"><div id="subject"></div></div></div></div>
+        <script>
+        function eq(a,b){if (a!==b) throw Error(String(a)+' expected '+String(b));}
+        const rules=document.getElementById('s').sheet.cssRules;
+        const style = getComputedStyle(document.getElementById('subject'));
+        eq(rules[3].conditions.length,2);eq(rules[3].conditions[1].name,'layout');
+        eq(rules[3].conditions[0].query,'(width > 200px)');eq(rules[3].containerName,'');
+        eq(rules[4].conditionText,'palette style(--scheme: night)');
+        eq(rules[4].containerName,'palette');eq(rules[4].containerQuery,'style(--scheme: night)');
+        eq(style.paddingTop,'1px');eq(style.paddingRight,'2px');
+        eq(style.paddingBottom,'3px');eq(style.paddingLeft,'4px');
+        eq(style.marginLeft,'6px');eq(style.marginRight,'7px');
+        eq(style.marginTop,'0px');eq(style.marginBottom,'0px');
+        document.getElementById('theme').style.setProperty('--scheme','day');
+        eq(style.marginLeft,'0px');
+        document.getElementById('inner').style.width='290px';
+        eq(style.paddingTop,'0px');eq(style.paddingBottom,'0px');eq(style.marginTop,'8px');
+        </script>"#,
+    );
+}
+
+#[test]
+fn legacy_list_types_stay_local_and_table_colors_follow_current_color() {
+    check(
+        r#"<!doctype html>
+    <ol type="circle" id="o"><li>x</li></ol>
+    <ul type="A" id="u"><li type="i" id="i">y</li></ul>
+    <table id="t" style="color:teal"><thead id="h"><tr><td id="c" style="color:red">x</td></tr></thead></table>
+    <script>
+    const css=id=>getComputedStyle(document.getElementById(id));
+    if(css("o").listStyleType!=="decimal" || css("u").listStyleType!=="disc" || css("i").listStyleType!=="lower-roman")throw 'wrong list type';
+    if(css("t").borderColor!=="rgb(0, 128, 128)" || css("h").borderColor!=="rgb(0, 128, 128)" || css("c").borderColor!=="rgb(255, 0, 0)")throw 'wrong border color';
+    </script>"#,
+    );
+}
+
+#[test]
+fn unitless_lengths_and_hashless_colors_are_scoped_to_quirky_declarations() {
+    check(
+        r#"
+    <style>
+        #sample { width:123; padding:1 2.5; color:0000ff; --n:3; height:calc(var(--n) * 7px) }
+        @supports (width:12) and (color:0a0) { #sample { margin-left:-6 } }
+    </style>
+    <div id=sample style="background-color:abc; border-color:123 2ab"></div>
+    <script>
+        const elem = document.getElementById('sample');
+        const style = getComputedStyle(elem);
+        function eq(actual, expected) { if (actual !== expected) throw Error(actual+' != '+expected) }
+        eq(style.width, '123px');
+        eq(style.paddingRight, '2.5px');
+        eq(style.marginLeft, '-6px');
+        eq(style.height, '21px');
+        eq(style.color, 'rgb(0, 0, 255)');
+        eq(style.backgroundColor, 'rgb(170, 187, 204)');
+        eq(style.borderTopColor, 'rgb(0, 1, 35)');
+        eq(style.borderRightColor, 'rgb(0, 2, 171)');
+        eq(CSS.supports('width','123'), false);
+        eq(CSS.supports('(color: 0000ff)'), false);
+        eq(document.styleSheets[0].cssRules[0].style.width, '123px');
+        elem.style.width = 85;
+        eq(elem.style.width, '85px');
+        elem.style.setProperty('width', 'calc(55)');
+        eq(elem.style.width, '85px');
+        elem.style.cssText = 'padding:5; color:ff0000; border:4 solid abc';
+        eq(elem.style.paddingLeft, '5px');
+        eq(getComputedStyle(elem).color, 'rgb(255, 0, 0)');
+        eq(elem.style.border, '');
+    </script>"#,
+    );
+    check(
+        r#"<!doctype html>
+    <style>
+        #sample { width:100px; width:123; color:green; color:ff0000 }
+        @supports (width:12) { #sample { width:90px } }
+    </style>
+    <div id=sample style="width:20; color:abc"></div>
+    <script>
+        const elem = document.getElementById('sample');
+        elem.style.width = 85;
+        if (elem.style.width || elem.style.color || getComputedStyle(elem).width !== '100px'
+            || getComputedStyle(elem).color !== 'rgb(0, 128, 0)') throw Error('quirks escaped');
+    </script>"#,
+    );
+}
+
+#[test]
+fn preferred_aspect_ratios_keep_both_components_and_the_auto_flag() {
+    check(
+        r#"<!doctype html>
+    <div id=test></div>
+    <img width=400 height=250>
+    <canvas width=20 height=60></canvas>
+    <video height=10 width="100%"></video>
+    <script>
+        const el = document.getElementById('test');
+        function eq(actual, expected) { if (actual !== expected) throw Error(actual+' != '+expected) }
+        for (const [input, css] of [
+            ['auto', 'auto'], ['1.5', '1.5 / 1'], ['16/9', '16 / 9'],
+            ['auto 11', 'auto 11 / 1'], ['3 / 2 auto', 'auto 3 / 2'],
+            ['0 / 1', '0 / 1'], ['15 / 0', '15 / 0']
+        ]) {
+            el.style.aspectRatio = input;
+            eq(el.style.aspectRatio, css);
+            eq(getComputedStyle(el).aspectRatio, css);
+        }
+        for (const input of ['auto 1 auto','-2 / 3','1 / -1','auto auto','1 auto / 2','3 / 4 / 5','10px / 3']) {
+            eq(CSS.supports('aspect-ratio', input), false);
+            el.style.aspectRatio = input;
+            eq(el.style.aspectRatio, '15 / 0');
+        }
+        el.style.aspectRatio = 'calc(4 * 2) / sign(2em - 1px)';
+        eq(getComputedStyle(el).aspectRatio, '8 / 1');
+        eq(getComputedStyle(document.querySelector('img')).aspectRatio, 'auto 400 / 250');
+        eq(getComputedStyle(document.querySelector('canvas')).aspectRatio, 'auto 20 / 60');
+        eq(getComputedStyle(document.querySelector('video')).aspectRatio, 'auto');
+    </script>"#,
+    );
+}
+
+#[test]
+fn html_table_rules_use_logical_edges_and_local_current_color() {
+    check(
+        r#"<!doctype html>
+        <table border=1 rules=rows style="color: red; writing-mode: vertical-rl">
+            <colgroup><col></colgroup>
+            <tbody><tr><td style="color: blue">Data</td></tr></tbody>
+        </table>
+        <img align=bottom><iframe align=texttop></iframe>
+        <script>
+            function eq(actual, expected) { if (actual !== expected) throw Error(actual+' != '+expected) }
+            const table = document.querySelector("table");
+            function css(selector) { return getComputedStyle(document.querySelector(selector)) }
+            eq(css('tr').borderRightStyle,'solid');
+            eq(css('tr').borderLeftWidth,'1px');
+            eq(css('td').borderStyle,'none');
+            eq(css('table').borderStyle,'outset');
+            table.setAttribute('rules','all');
+            eq(css('td').borderStyle,'solid');
+            eq(css('td').borderTopColor,'rgb(0, 0, 255)');
+            table.setAttribute('rules','groups');
+            eq(css('colgroup').borderTopStyle,'solid');
+            eq(css('tbody').borderRightStyle,'solid');
+            table.removeAttribute('border');
+            eq(css('table').borderStyle,'hidden');
+            eq(css('table').borderLeftWidth,'0px');
+            eq(css('img').verticalAlign,'baseline');
+            eq(css('iframe').verticalAlign,'text-top');
+        </script>
+    "#,
+    );
+}
+
+#[test]
+fn unknown_style_operands_invalidate_style_queries_without_affecting_media_logic() {
+    check(
+        r#"<!doctype html>
+        <style>
+          section { --a: yes; container: box / normal }
+          @container style((unknown) or (--a: yes)) { label { color:red } }
+          @container style(0 < 4px) { label { background-color:green } }
+          @container style(0 = 0deg) { label { color:blue } }
+          @media (unknown) or (width > 0px) { label { padding-left:2px } }
+        </style>
+        <section><label>test</label></section>
+        <script>
+            const style = getComputedStyle(document.querySelector('label'));
+            if (style.color !== 'rgb(0, 0, 0)' || style.backgroundColor !== 'rgb(0, 128, 0)'
+                || style.paddingLeft !== '2px' || getComputedStyle(document.querySelector('section')).container !== 'box')
+                throw Error([style.color, style.backgroundColor, style.paddingLeft].join(','));
+        </script>"#,
+    );
+}
+
+#[test]
+fn generic_monospace_uses_its_default_without_overriding_explicit_font_sizes() {
+    check(
+        r#"<!doctype html><pre><code id=normal>abc</code></pre>
+        <div style="font-size:16px"><code id=px>abc</code></div>
+        <div style="font-size:125%"><code id=scaled>abc</code></div>
+        <code id=rem style="font-size:1rem">abc</code>
+        <code id=neutral style="font-family:monospace,monospace">abc</code>
+        <code id=multi style="font-family:Consolas,monospace">abc</code>
+        <span id=em style="font:1em monospace; margin-left:2em">abc</span>
+        <script>
+            for (const [id,value] of Object.entries({normal:13,px:16,scaled:16.25,rem:16,neutral:16,multi:16,em:13})) {
+                const actual = getComputedStyle(document.getElementById(id)).fontSize;
+                if (actual !== value+'px') throw Error(id+' '+actual);
+            }
+            if (getComputedStyle(document.getElementById('em')).marginLeft !== '26px') throw 'wrong em';
+        </script>"#,
+    );
+}
+
+#[test]
+fn flex_short_forms_and_legacy_aliases_share_cssom_and_the_cascade() {
+    check(
+        r#"<!doctype html><style>
+      #box { display:-webkit-flex; -webkit-flex-flow:wrap column }
+      #child { -webkit-flex: 2em 3; font-size:10px; -webkit-order: 2 }
+    </style><div id=box><div id=child></div></div>
+    <script>
+      const box = document.getElementById('box'), child = box.firstElementChild;
+      const s = child.style, live = getComputedStyle(child);
+      function eq(a,b) { if (a !== b) throw Error(String(a)+' expected '+String(b)) }
+      eq(getComputedStyle(box).display, 'flex');
+      eq(getComputedStyle(box).flexFlow,'column wrap');
+      eq(live.flex,'3 1 20px');
+      eq(live.order,'2');
+      eq(CSS.supports('-webkit-flex', '1 0 25%'),true);
+      eq(CSS.supports('flex','1 4px 2'),false);
+      eq(CSS.supports('flex','1 auto 1'),false);
+      eq(CSS.supports('flex','1 0 fit-content(-10px)'),false);
+      s.flex='none'; eq(s.flex,'0 0 auto'); eq(s.flexGrow,'0');
+      s.webkitFlex = '7% 8'; eq(s.flex,'8 1 7%'); eq(live.flex,'8 1 7%');
+      s.flexShrink = '2'; eq(s.getPropertyValue('-webkit-flex'),'8 2 7%');
+      s.setProperty('flex','2 1 0','important'); eq(s.flex,'2 1 0px');
+      eq(s.getPropertyPriority('flex-basis'),'important');
+      s.removeProperty('flex'); eq(s.flexGrow,''); eq(live.flex,'3 1 20px');
+      s.flex = '1'; eq(s.flexBasis,'0%');
+      s.flex = '2 calc(1 + 2) 4em'; eq(s.flex,'2 calc(3) 4em'); eq(live.flex,'2 3 40px');
+      s.flexBasis = 'content'; eq(live.flexBasis,'content');
+      s.flex = 'fit-content(calc(10px + 0.5em)) 2'; eq(live.flex,'2 1 fit-content(15px)');
+      s.flex = '1 stretch(50%)'; eq(live.flex,'1 1 stretch(50%)');
+      s.flex = 'inherit'; eq(s.flex,'inherit'); eq(s.flexBasis,'inherit');
+      s.flexFlow = 'row wrap'; eq(s.flexFlow,'wrap'); eq(s.flexDirection,'row');
+      s.flexFlow = 'nowrap column'; eq(s.flexFlow,'column'); eq(s.flexWrap,'nowrap');
+      s.flexFlow = 'nowrap'; eq(s.flexFlow,'row');
+    </script>"#,
+    );
+}
+
+#[test]
+fn automatic_minimum_resolves_against_the_generated_box_tree() {
+    let mut page = hayate::js::ScriptPage::parse(
+        r#"<!doctype html><div id=outer><div id=parent style="display:grid">
+        <div id=items style="display:contents"><span id=child></span></div>
+        <div id=positioned style="position:absolute"></div></div></div>"#,
+        hayate::js::Limits::default(),
+    );
+    let result = page
+        .evaluate(
+            r#"
+        const min = id => getComputedStyle(document.getElementById(id)).minWidth;
+        const values = ['outer','parent','items','child','positioned'].map(min);
+        document.querySelector('#outer').style.display = 'none';
+        values.push(min('child'));
+        document.querySelector('#outer').style.display = 'block';
+        document.querySelector('#parent').style.display = 'flex';
+        values.push(min('child'));
+        values.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        hayate::js::Value::String("0px,0px,0px,auto,0px,0px,auto".into())
+    );
+}
+
+#[test]
+fn size_containment_tracks_logical_axes_and_canonical_cssom_values() {
+    check(
+        r#"<!doctype html><style>
+        #box { font-size:10px; contain:paint style layout size; contain-intrinsic-size:auto 12em 3em }
+        #vertical { writing-mode:vertical-rl; contain:layout inline-size; contain-intrinsic-inline-size:48px; contain-intrinsic-block-size:90px }
+        </style><body><div id=box></div><div id=vertical></div>
+        <script>
+        const box = document.getElementById('box'), css = getComputedStyle(box);
+        if(css.contain !== 'size layout style paint' || css.containIntrinsicSize !== 'auto 120px 30px' ||
+            css.containIntrinsicWidth !== 'auto 120px' || css.containIntrinsicBlockSize !== '30px')
+            throw Error([css.contain,css.containIntrinsicSize,css.containIntrinsicWidth,css.containIntrinsicBlockSize]);
+        const vertical = getComputedStyle(document.getElementById('vertical'));
+        if(vertical.contain !== 'inline-size layout' || vertical.containIntrinsicSize !== '90px 48px')
+            throw Error([vertical.contain,vertical.containIntrinsicSize]);
+        box.style.contain = 'paint size layout';
+        box.style.containIntrinsicSize = 'auto none 0';
+        if(box.style.contain !== 'size layout paint' || box.style.containIntrinsicWidth !== 'auto none' ||
+            box.style.containIntrinsicHeight !== '0px') throw Error(box.style.cssText);
+        for (const text of ['layout paint layout','inline-size size','none style','strict size','style / size']) {
+            if (CSS.supports('contain',text)) throw Error(text);
+        }
+        for (const text of ['auto','auto 20%','1px auto','-1px','10 2px','0%','1px 2px 3px']) {
+            if (CSS.supports('contain-intrinsic-size',text)) throw Error(text);
+        }
+        </script>"#,
+    );
+}

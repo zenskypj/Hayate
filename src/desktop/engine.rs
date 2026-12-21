@@ -33,7 +33,7 @@ use crate::{
 
 mod damage;
 pub(super) use damage::Damage;
-const PROTOCOL: u32 = 20;
+const PROTOCOL: u32 = 21;
 const PATCH: usize = u32::MAX as usize;
 
 pub(super) fn tracing() -> bool {
@@ -172,6 +172,7 @@ pub(super) struct PaintRequest {
     pub width: i32,
     pub height: i32,
     pub zoom: u16,
+    pub left: f64,
     pub top: f64,
     pub expected_layout: Option<LayoutKey>,
 }
@@ -1313,7 +1314,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                             request.width,
                                             request.height,
                                             crate::desktop::dpi::page(request.zoom),
-                                            request.top,
+                                            [request.left, request.top],
                                             spare,
                                         )
                                         .map_err(|error| error.to_string())
@@ -1817,6 +1818,7 @@ mod viewport_wire_tests {
             sequence: 9,
             width: 100,
             height: 80,
+            left: 0.0,
             top: 0.0,
             zoom: 100,
             expected_layout: None,

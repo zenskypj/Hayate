@@ -70,7 +70,7 @@ pub(super) enum Command {
     },
     ViewportOffset {
         document: u64,
-        scroll: f64,
+        position: [f64; 2],
         version: u64,
     },
     StorageChanged,
@@ -277,11 +277,14 @@ pub(super) struct View {
     pub expanded_media: bool,
     pub layout_generation: u64,
     pub page_height: Option<f64>,
+    pub page_width: f64,
+    pub user_scroll: [bool; 2],
+    pub jump_left: Option<f64>,
     pub viewport: Viewport,
     pub page_background: Option<crate::css::Color>,
     pub zoom: u16,
     pub jump: Option<f64>,
-    pub scroll_delta: f64,
+    pub scroll_delta: [f64; 2],
     pub scroll_regions: Option<Vec<(Rect, [bool; 2])>>,
     pub autoscroll: bool,
     pub data_cleared: Option<(u64, Option<String>)>,
@@ -1346,28 +1349,35 @@ impl Session {
                 session.emit(None, None, false);
             }
             Command::ViewportOffset {
-                scroll,
+                position,
                 version,
                 document,
             } => {
                 if version == session.version
                     && document == session.document
-                    && session.viewport_offset != scroll
+                    && position.iter().all(|value| value.is_finite())
+                    && let (Some(page), Some(layout)) = (&mut session.page, &mut session.layout)
                 {
-                    session.viewport_offset = scroll;
-                    if let (Some(page), Some(layout)) = (&mut session.page, &session.layout) {
-                        page.scripts().set_viewport_scroll(scroll);
-                        page.prioritize_visible_frames(layout, session.viewport, scroll);
-                        page.prioritize_images(&session.network, None, session.viewport, scroll);
-                        if page.observes_intersections() {
-                            page.scripts()
-                                .sample_intersections(layout, session.viewport, scroll);
-                        }
+                    let position = layout.clamp_scroll(session.viewport, position);
+                    if [session.viewport_left, session.viewport_offset] == position {
+                        return;
                     }
-                    if let Some(layout) = &mut session.layout
-                        && layout.has_sticky()
-                        && Arc::make_mut(layout).update_sticky(session.viewport, scroll)
-                    {
+                    [session.viewport_left, session.viewport_offset] = position;
+                    page.scripts().set_viewport_position(position);
+                    let moved = layout.has_viewport_positions()
+                        && Arc::make_mut(layout).position_viewport(session.viewport, position);
+                    page.prioritize_visible_frames(layout, session.viewport, position[1]);
+                    page.prioritize_images(
+                        &session.network,
+                        moved.then_some(layout),
+                        session.viewport,
+                        position[1],
+                    );
+                    if page.observes_intersections() {
+                        page.scripts()
+                            .sample_intersections(layout, session.viewport, position[1]);
+                    }
+                    if moved {
                         session.layout_generation += 1;
                         let frame = Frame::new(Arc::clone(layout));
                         session.emit(Some(frame), None, false);
@@ -1535,6 +1545,7 @@ impl Session {
 struct Entry {
     url: Url,
     scroll: f64,
+    left: f64,
     posted: bool,
     document: u64,
     state: history::HistoryState,
@@ -1571,8 +1582,10 @@ struct Session {
     scroll_regions: HashMap<NodeId, [f64; 2]>,
     autoscroll: bool,
     scrollbar_drag: Option<ScrollbarDrag>,
-    scroll_delta: f64,
+    scroll_delta: [f64; 2],
     viewport_offset: f64,
+    viewport_left: f64,
+    jump_left: Option<f64>,
     viewport: Viewport,
     zoom: u16,
     history: Vec<Entry>,
@@ -1687,8 +1700,10 @@ impl Session {
             scroll_regions: HashMap::new(),
             autoscroll: false,
             scrollbar_drag: None,
-            scroll_delta: 0.0,
+            scroll_delta: [0.; 2],
             viewport_offset: 0.0,
+            viewport_left: 0.0,
+            jump_left: None,
             viewport: Viewport {
                 width: 1000.0 / scale,
                 height: 700.0 / scale,
@@ -1960,6 +1975,7 @@ impl Session {
         if matches!(action, HistoryAction::Push(_)) {
             if let Some(entry) = self.history.get_mut(self.current) {
                 entry.scroll = scroll.max(0.0);
+                entry.left = self.viewport_left;
             }
             // Click and submit handlers may rewrite history before their default navigation.
             self.commit_history_changes();
@@ -1985,6 +2001,7 @@ impl Session {
         self.address = url.as_str().to_owned();
         if let Some(entry) = self.history.get_mut(self.current) {
             entry.scroll = scroll.max(0.0);
+            entry.left = self.viewport_left;
         }
         let target_scroll = match action {
             HistoryAction::Select(index) => Some(self.history[index].scroll),
@@ -2126,7 +2143,15 @@ impl Session {
             page.url().as_str().to_owned()
         };
         self.status = page_status(page);
+        self.viewport_left = match action {
+            HistoryAction::Select(index) => self.history[index].left,
+            HistoryAction::Replace => self.viewport_left,
+            HistoryAction::Push(_) if reuse => self.viewport_left,
+            HistoryAction::Push(_) => 0.,
+        };
+        self.jump_left = Some(self.viewport_left);
         let loaded = Entry {
+            left: self.viewport_left,
             url: page.url().clone(),
             scroll: target_scroll.unwrap_or(0.0),
             posted: page.was_posted(),
@@ -2267,7 +2292,7 @@ impl Session {
             };
             id = parent;
         }
-        let position = [point.0, point.1 - self.viewport_offset];
+        let position = [point.0 - self.viewport_left, point.1 - self.viewport_offset];
         page.scripts().pointer_event(id, name, position, held);
         self.script_redraw
             .get_or_insert(self.next_layout.unwrap_or_else(Instant::now));
@@ -2514,7 +2539,7 @@ impl Session {
                         self.viewport,
                         (x, y),
                         PointerClick {
-                            viewport_point: Some([x, y - scroll]),
+                            viewport_point: Some([x - self.viewport_left, y - scroll]),
                             ..input
                         },
                         cancel,
@@ -2553,7 +2578,7 @@ impl Session {
                         self.activate_node(
                             id,
                             PointerClick {
-                                viewport_point: Some([x, y - scroll]),
+                                viewport_point: Some([x - self.viewport_left, y - scroll]),
                                 ..input
                             },
                             scroll,
@@ -2578,7 +2603,7 @@ impl Session {
         self.activate_node(
             id,
             PointerClick {
-                viewport_point: Some([x, y - scroll]),
+                viewport_point: Some([x - self.viewport_left, y - scroll]),
                 ..input
             },
             scroll,
@@ -2907,7 +2932,7 @@ impl Session {
         {
             return;
         }
-        self.scroll_delta = delta[1];
+        self.scroll_delta = delta;
         self.emit(None, None, false);
     }
 
@@ -2930,7 +2955,7 @@ impl Session {
         self.layout_generation += 1;
         let tree = Arc::make_mut(layout);
         tree.offset_scroll_contents(|node| (node == id).then_some(delta));
-        tree.update_sticky(self.viewport, self.viewport_offset);
+        tree.position_viewport(self.viewport, [self.viewport_left, self.viewport_offset]);
         (self.hovered_link, self.cursor) = pointer_at(page, layout, point);
         if !self.find.query.is_empty() {
             self.find.refresh(layout, self.find_clip, false);
@@ -3082,9 +3107,13 @@ impl Session {
                 self.agent_snapshot = Some((id, snapshot));
                 Outcome::Page(result)
             }
-            Operation::Find(text) => {
-                Outcome::ReadOnly(agent_page::find_text(layout, self.viewport, top, text))
-            }
+            Operation::Find(text) => Outcome::ReadOnly(agent_page::find_text(
+                layout,
+                self.viewport,
+                self.viewport_left,
+                top,
+                text,
+            )),
             Operation::Outline => Outcome::ReadOnly(agent_page::outline(page, layout, top)),
             Operation::Capture => {
                 if page
@@ -3104,7 +3133,7 @@ impl Session {
                 match Frame::new(Arc::clone(layout)).agent_png(
                     self.viewport.width,
                     self.viewport.height,
-                    top,
+                    [self.viewport_left, top],
                 ) {
                     Ok(png) => Outcome::Image(STANDARD.encode(png)),
                     Err(error) => Outcome::Error(error.to_string()),
@@ -3470,12 +3499,15 @@ impl Session {
                     }
                     layout.background = crate::css::Color::BLACK;
                     layout.fragments = vec![image];
+                    layout.viewport_scroll =
+                        crate::layout::ViewportScroll::new(self.viewport.width);
                 } else {
                     self.expanded_media = None;
                 }
             }
             self.scroll_regions = layout.scroll_regions().collect();
-            if let Some(top) = page.scripts().take_viewport_scroll() {
+            if let Some([left, top]) = page.scripts().take_viewport_scroll() {
+                self.jump_left = Some(left);
                 self.pending_jump = Some(Jump::Offset(top));
             }
             let offset = self.pending_jump.take().map(|jump| match jump {
@@ -3485,18 +3517,36 @@ impl Session {
                     .map_or(old, |(rect, _)| (rect.y + delta).max(0.)),
                 Jump::Top => 0.0,
                 Jump::Offset(offset) => offset,
-                Jump::Focus(node, scroll) => focus_y(page, &layout, node)
-                    .filter(|rect| rect.y < scroll || rect.bottom() > scroll + self.viewport.height)
-                    .map_or(scroll, |rect| {
-                        (rect.y - self.viewport.height / 4.0).max(0.0)
-                    }),
-                Jump::Fragment(fragment) => anchor_y(page, &layout, &fragment).unwrap_or(0.0),
+                Jump::Focus(node, scroll) => {
+                    focus_rect(page, &layout, node).map_or(scroll, |rect| {
+                        self.jump_left = reveal_left(rect, self.viewport_left, self.viewport.width);
+                        if rect.y < scroll || rect.bottom() > scroll + self.viewport.height {
+                            (rect.y - self.viewport.height / 4.).max(0.)
+                        } else {
+                            scroll
+                        }
+                    })
+                }
+                Jump::Fragment(fragment) => {
+                    if let Some(rect) = anchor_rect(page, &layout, &fragment) {
+                        self.jump_left = reveal_left(rect, self.viewport_left, self.viewport.width)
+                            .or(self.jump_left);
+                        rect.y
+                    } else {
+                        0.
+                    }
+                }
             });
-            if let Some(offset) = offset {
-                self.viewport_offset = offset;
-            }
-            page.scripts().set_viewport_scroll(self.viewport_offset);
-            layout.update_sticky(self.viewport, self.viewport_offset);
+            let position = layout.clamp_scroll(
+                self.viewport,
+                [
+                    self.jump_left.unwrap_or(self.viewport_left),
+                    offset.unwrap_or(self.viewport_offset),
+                ],
+            );
+            [self.viewport_left, self.viewport_offset] = position;
+            page.scripts().set_viewport_position(position);
+            layout.position_viewport(self.viewport, position);
             self.paint_animation = layout.fragments().any(|(_, fragment)| {
                 matches!(&fragment.kind, crate::layout::FragmentKind::Box(paint) if paint.animation.is_some())
             });
@@ -3511,7 +3561,10 @@ impl Session {
             );
             page.scripts()
                 .sample_intersections(&layout, self.viewport, self.viewport_offset);
-            self.find_clip = layout.container;
+            self.find_clip = Rect {
+                width: layout.content_width(),
+                ..layout.container
+            };
             if !self.find.query.is_empty() {
                 self.find.refresh(&layout, self.find_clip, self.committed);
                 self.find_update = Some(find::Update {
@@ -3597,6 +3650,8 @@ impl Session {
             .and_then(|(id, message)| {
                 self.status = message.clone();
                 let (rect, _) = self.layout.as_ref()?.box_data(id)?;
+                self.jump_left =
+                    reveal_left(rect, self.viewport_left, self.viewport.width).or(self.jump_left);
                 if rect.y < self.viewport_offset
                     || rect.bottom() > self.viewport_offset + self.viewport.height
                 {
@@ -3657,6 +3712,15 @@ impl Session {
             forward: self.current + 1 < self.history.len(),
             layout_generation: self.layout_generation,
             page_height: frame.as_ref().map(Frame::height),
+            page_width: self
+                .layout
+                .as_ref()
+                .map_or(0., |layout| layout.content_width()),
+            user_scroll: self
+                .layout
+                .as_ref()
+                .map_or([true; 2], |layout| layout.viewport_scroll.user),
+            jump_left: self.jump_left.take(),
             viewport: self.viewport,
             page_background: frame.as_ref().map(Frame::background),
             frame,
@@ -3819,7 +3883,7 @@ fn frame_scroll_regions(layout: &Option<Arc<LayoutPage>>) -> Vec<(Rect, [bool; 2
                 let FragmentKind::Box(paint) = &fragment.kind else {
                     return None;
                 };
-                let axes = paint.scroll_max.map(|maximum| maximum > 0.0);
+                let axes = paint.user_scroll_max().map(|maximum| maximum > 0.0);
                 (axes != [false; 2]).then_some((rect, axes))
             })
             .collect()
@@ -4165,7 +4229,7 @@ mod history_tests {
                 delta: [0.0, 40.0],
             })
             .unwrap();
-        let scrolled = wait(&|v| v.scroll_delta == 40.0);
+        let scrolled = wait(&|v| v.scroll_delta == [0., 40.0]);
         eprintln!(
             "scroll reply after {:?}, title {:?}",
             started.elapsed(),
@@ -4345,7 +4409,7 @@ mod history_tests {
         let document = session.document - 1;
         let version = session.version;
         session.handle(Command::ViewportOffset {
-            scroll: 500.0,
+            position: [150., 500.],
             document,
             version,
         });
@@ -4676,6 +4740,95 @@ mod history_tests {
     }
 
     #[test]
+    fn viewport_scroll_keeps_tiles_hits_and_css_coordinates_in_sync() {
+        crate::fonts::initialize();
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        session.viewport = Viewport {
+            width: 360.,
+            height: 240.,
+        };
+        session.navigate(
+            Action::Address("hayate:home".into(), None),
+            0.,
+            &AtomicBool::new(false),
+        );
+        let eval = |session: &mut Session, script: &str| {
+            session
+                .page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate(script)
+                .unwrap()
+        };
+        eval(
+            &mut session,
+            r##"
+            document.head.innerHTML = '<style>body{margin:0}main{width:980px;height:900px}a{display:block;width:60px;height:40px}#end{position:absolute;left:920px;top:860px;background:#008000}#pin{position:fixed;top:0;right:0;background:#ff0000}</style>';
+            document.body.innerHTML = '<main><a id=end href="https://example.test/end"></a></main><a id=pin href="https://example.test/pin"></a>';
+        "##,
+        );
+        session.render(None, true);
+        let view = views.try_iter().last().unwrap();
+        assert_eq!(view.page_width, 980.);
+        assert_eq!(view.user_scroll, [true, true]);
+        session.handle(Command::ViewportOffset {
+            position: [1500., 1500.],
+            version: session.version,
+            document: session.document,
+        });
+        let position = [session.viewport_left, session.viewport_offset];
+        assert_eq!(position, [620., 660.]);
+        let frame = views.try_iter().last().unwrap().frame.unwrap();
+        let tile = frame.tile_into(360, 240, 1., position, vec![]).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let i = (360 * y + x) * 4;
+            u32::from_ne_bytes(tile.pixels[i..i + 4].try_into().unwrap())
+        };
+        assert_eq!(pixel(330, 20), 0xffff0000);
+        assert_eq!(pixel(330, 220), 0xff008000);
+        for (y, name) in [(20., "pin"), (220., "end")] {
+            session.hover(Some((position[0] + 330., position[1] + y)));
+            assert_eq!(
+                session.hovered_link,
+                Some(format!("https://example.test/{name}"))
+            );
+        }
+        assert_eq!(
+            eval(
+                &mut session,
+                "[innerWidth, innerHeight,document.getElementById('pin').getBoundingClientRect().left,document.getElementById('pin').getBoundingClientRect().top,document.elementFromPoint(330,20).tagName].join()"
+            ),
+            crate::js::Value::String("360,240,300,0,A".into())
+        );
+        assert_eq!(
+            eval(
+                &mut session,
+                "[scrollX,scrollY,document.elementFromPoint(330,20).id].join()"
+            ),
+            crate::js::Value::String("620,660,pin".into())
+        );
+        eval(&mut session, "window.scrollBy(-300, -100)");
+        session.render(None, true);
+        let view = views.try_iter().last().unwrap();
+        assert_eq!((view.jump_left, view.jump), (Some(320.), Some(560.)));
+        session.handle(Command::Resize {
+            viewport: Viewport {
+                width: 1280.,
+                height: 960.,
+            },
+            zoom: 100,
+            scroll: 560.,
+        });
+        assert_eq!([session.viewport_left, session.viewport_offset], [0., 0.]);
+        assert_eq!(
+            eval(&mut session, "scrollX + scrollY"),
+            crate::js::Value::Number(0.)
+        );
+    }
+
+    #[test]
     fn scrolling_the_contents_panel_reveals_a_clickable_section_link() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -4720,7 +4873,7 @@ mod history_tests {
             Some(format!("{origin}/#%E6%A6%82%E8%A6%81").as_str())
         );
         session.scroll(4.0, 8.0, [0.0, 48.0]);
-        assert_eq!(views.try_iter().last().unwrap().scroll_delta, 48.0);
+        assert_eq!(views.try_iter().last().unwrap().scroll_delta, [0., 48.0]);
         session.click(4.0, 8.0, PointerClick::default(), 0.0, &cancel);
         assert_eq!(session.address, format!("{origin}/#%E6%A6%82%E8%A6%81"));
         assert!(views.try_iter().last().unwrap().jump.unwrap() >= 440.0);
@@ -5106,7 +5259,17 @@ mod history_tests {
     }
 }
 
-fn focus_y(page: &Page, layout: &LayoutPage, node: NodeId) -> Option<Rect> {
+fn reveal_left(rect: Rect, left: f64, width: f64) -> Option<f64> {
+    if rect.x < left {
+        Some(rect.x.max(0.))
+    } else if rect.right() > left + width {
+        Some((rect.right() - width).min(rect.x).max(0.))
+    } else {
+        None
+    }
+}
+
+fn focus_rect(page: &Page, layout: &LayoutPage, node: NodeId) -> Option<Rect> {
     layout.box_rect(node).or_else(|| {
         layout.fragments().find_map(|(rect, fragment)| {
             let target = fragment.node?;
@@ -5116,9 +5279,9 @@ fn focus_y(page: &Page, layout: &LayoutPage, node: NodeId) -> Option<Rect> {
     })
 }
 
-fn anchor_y(page: &Page, layout: &LayoutPage, fragment: &str) -> Option<f64> {
+fn anchor_rect(page: &Page, layout: &LayoutPage, fragment: &str) -> Option<Rect> {
     if fragment.is_empty() {
-        return Some(0.0);
+        return Some(Rect::default());
     }
     let document = page.document();
     let id = document.element_by_id(fragment).or_else(|| {
@@ -5128,12 +5291,5 @@ fn anchor_y(page: &Page, layout: &LayoutPage, fragment: &str) -> Option<f64> {
                 (node.name() == Some("a") && node.attribute("name") == Some(fragment)).then_some(id)
             })
     })?;
-    layout.box_rect(id).map(|rect| rect.y).or_else(|| {
-        layout.fragments().find_map(|(rect, fragment)| {
-            let node = fragment.node?;
-            std::iter::successors(Some(node), |&node| document.node(node).parent)
-                .any(|node| node == id)
-                .then_some(rect.y)
-        })
-    })
+    focus_rect(page, layout, id)
 }

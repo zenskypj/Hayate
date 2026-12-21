@@ -207,6 +207,7 @@ impl PaintCache {
         if request.base != last.sequence
             || last.zoom != request.zoom
             || last.dpi != request.dpi
+            || last.left != request.left
             || geometry(last) != geometry(request)
         {
             return None;
@@ -245,6 +246,7 @@ fn exhausted_cache_and_changed_generations_fall_back_to_full_frames() {
         height: 4,
         zoom: 100,
         dpi: 1,
+        left: 0.0,
         top: 0.0,
         expected_layout: Some((1, 2, (7, 4), 100, 1)),
     };
@@ -257,6 +259,10 @@ fn exhausted_cache_and_changed_generations_fall_back_to_full_frames() {
     assert!(cache.compare(&request, &tile()).is_some());
     for stale in [
         super::PaintRequest { dpi: 2, ..request },
+        super::PaintRequest {
+            left: 3.0,
+            ..request
+        },
         super::PaintRequest {
             zoom: 125,
             ..request

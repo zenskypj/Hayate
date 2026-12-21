@@ -78,7 +78,11 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
                 return None;
             }
             let source = if let Some(markup) = node.attribute("srcdoc") {
-                Source::Markup(markup.to_owned())
+                if markup.is_empty() && node.attribute("sandbox").is_none() {
+                    Source::Blank
+                } else {
+                    Source::Markup(markup.to_owned())
+                }
             } else {
                 match node.attribute("src").map(str::trim) {
                     None | Some("" | "about:blank") => Source::Blank,
@@ -254,15 +258,22 @@ fn clipped_scene(
                 if embedded.background.3 != 0 {
                     paint.background = embedded.background;
                 }
-                paint.scroll_max[1] = if scroll {
-                    (embedded.container.height - area.height).max(0.0)
+                paint.scroll_max = if scroll {
+                    [
+                        (embedded.content_width() - area.width).max(0.),
+                        (embedded.container.height - area.height).max(0.),
+                    ]
                 } else {
-                    0.0
+                    [0.; 2]
                 };
+                paint.scroll_hidden = embedded.viewport_scroll.user.map(|allowed| !allowed);
                 // Node identifiers and hit testing are local to the child document.
                 let mut descendants = embedded.fragments.iter_mut().collect::<Vec<_>>();
                 while let Some(descendant) = descendants.pop() {
                     descendant.node = None;
+                    if let FragmentKind::Box(paint) = &mut descendant.kind {
+                        paint.embed_in_frame();
+                    }
                     descendants.extend(descendant.children.iter_mut());
                 }
                 for root in &mut embedded.fragments {
@@ -292,13 +303,24 @@ impl InlineFrames {
         self.slots.is_empty()
     }
 
-    pub(super) fn paint(&self, layout: &mut LayoutPage, measure: &mut impl TextMeasurer) {
+    pub(super) fn paint(
+        &self,
+        layout: &mut LayoutPage,
+        measure: &mut impl TextMeasurer,
+        parent: &crate::js::ScriptPage,
+    ) {
         if !self.slots.is_empty() {
             clipped_scene(layout, |id, viewport| {
                 if viewport.width <= 0.0 || viewport.height <= 0.0 {
                     return None;
                 }
                 let slot = self.slots.get(&id)?;
+                if slot.source == Source::Blank {
+                    return Some((
+                        parent.blank_frame_layout(id, viewport, measure)?,
+                        slot.scroll,
+                    ));
+                }
                 Some((
                     slot.page.as_ref()?.borrow().layout(viewport, measure),
                     slot.scroll,
@@ -312,11 +334,18 @@ impl InlineFrames {
         layout: &mut LayoutPage,
         measure: &mut impl TextMeasurer,
         animate: bool,
+        parent: &crate::js::ScriptPage,
     ) -> bool {
         let mut retry = false;
         if !self.slots.is_empty() {
             clipped_scene(layout, |id, viewport| {
                 let slot = self.slots.get_mut(&id)?;
+                if slot.source == Source::Blank {
+                    return Some((
+                        parent.blank_frame_layout(id, viewport, measure)?,
+                        slot.scroll,
+                    ));
+                }
                 slot.network.viewport = viewport;
                 let mut frame = slot.page.as_ref()?.borrow_mut();
                 let page = &mut *frame;
@@ -354,10 +383,10 @@ impl Page {
             return;
         }
         let viewport = Rect {
+            x: self.viewport_left(),
             y: scroll,
             width: size.width,
             height: size.height,
-            ..Rect::default()
         };
         for slot in self.inline_frames.slots.values_mut() {
             slot.in_view = false;

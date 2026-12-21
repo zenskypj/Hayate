@@ -411,6 +411,9 @@ fn render_url(
             settled = Some(page.render_layout(viewport, &mut measure, 1.0).0);
         }
     }
+    if page.load_deferred_images_for_print(&network, &cancel) {
+        settled = None;
+    }
     let layout = settled.unwrap_or_else(|| page.render_layout(viewport, &mut measure, 1.0).0);
     for line in page.scripts().take_output() {
         println!("console: {line}");

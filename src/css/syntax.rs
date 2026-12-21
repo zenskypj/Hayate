@@ -208,7 +208,12 @@ pub(super) fn parse_declaration(input: &[Component]) -> Option<Declaration> {
         name: if custom {
             name.clone()
         } else {
-            name.to_ascii_lowercase()
+            let name = name.to_ascii_lowercase();
+            if name.starts_with("-webkit-") {
+                super::cssom::flex_alias(&name).to_owned()
+            } else {
+                name
+            }
         },
         value: value.to_vec(),
         important,

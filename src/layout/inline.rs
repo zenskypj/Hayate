@@ -33,6 +33,21 @@ pub(super) fn overflow_wrap(style: &ComputedStyle) -> OverflowWrap {
     }
 }
 
+pub(super) fn line_breaks<'a>(
+    text: &'a str,
+    style: &'a ComputedStyle,
+) -> impl Iterator<Item = usize> + 'a {
+    unicode_linebreak::linebreaks(text)
+        .map(|(end, _)| end)
+        .filter(move |&end| {
+            text[..end]
+                .chars()
+                .next_back()
+                .zip(text[end..].chars().next())
+                .is_none_or(|(a, b)| style.allow_break(a, b))
+        })
+}
+
 struct Line {
     start: usize,
     end: usize,
@@ -40,10 +55,12 @@ struct Line {
     used: f64,
     bottom: f64,
     width: f64,
+    remaining: f64,
     alignment: TextAlign,
 }
 
 mod bidi;
+mod wrap;
 #[derive(Clone)]
 struct Piece {
     scope: Option<Rc<bidi::Scope>>,
@@ -55,6 +72,8 @@ struct Piece {
 
 pub(super) struct Inline {
     width: f64,
+    wrap_inset: f64,
+    paragraph: Option<Box<wrap::Paragraph>>,
     origin: f64,
     pub exclusions: super::floats::Exclusions,
     lines: Vec<Line>,
@@ -69,6 +88,7 @@ pub(super) struct Inline {
     search_space: bool,
     used: f64,
     indent_line: bool,
+    pub(super) omit_strut: bool,
     y: f64,
 }
 
@@ -76,6 +96,8 @@ impl Inline {
     pub fn new(width: f64, parent: Rc<ComputedStyle>) -> Self {
         Self {
             width,
+            wrap_inset: 0.,
+            paragraph: wrap::Paragraph::new(&parent, width),
             origin: 0.0,
             exclusions: super::floats::Exclusions::default(),
             lines: Vec::new(),
@@ -90,6 +112,7 @@ impl Inline {
             search_space: false,
             used: 0.0,
             indent_line: true,
+            omit_strut: false,
             y: 0.0,
         }
     }
@@ -113,6 +136,7 @@ impl Inline {
         style: &ComputedStyle,
         measure: &mut impl TextMeasurer,
     ) {
+        self.paragraph = None;
         let text = format!("{text} ");
         let metrics = measure.measure(&style.font, &text);
         self.clear_for(metrics.advance);
@@ -141,7 +165,31 @@ impl Inline {
 
     fn current_width(&self) -> f64 {
         let (left, right) = self.bounds();
-        (right - left).max(0.0)
+        (right - left - self.wrap_inset).max(0.0)
+    }
+
+    // A float encountered after inline content can still share its line.
+    // Keep the pieces pending so alignment and bidi use the reduced width.
+    pub(super) fn place_float(
+        &mut self,
+        size: Rect,
+        style: &ComputedStyle,
+        measure: &mut impl TextMeasurer,
+    ) -> Rect {
+        if !self.line.is_empty() || !self.lines.is_empty() {
+            self.paragraph = None;
+        }
+        let mut top = self.exclusions.clearance(self.position_y(), style.clear);
+        if !self.line.is_empty()
+            && top <= self.position_y()
+            && self.used + size.width > self.current_width() + super::LAYOUT_EPSILON
+        {
+            self.flush(false, false, measure);
+            top = self.position_y();
+        }
+        let placed = self.exclusions.place(top, self.width, size, style.float);
+        self.exclusions.push(placed, style.float);
+        placed
     }
 
     fn clear_for(&mut self, width: f64) {
@@ -167,6 +215,9 @@ impl Inline {
         style: Rc<ComputedStyle>,
         measure: &mut impl TextMeasurer,
     ) {
+        if let Some(paragraph) = &mut self.paragraph {
+            paragraph.record(owner, text, &style, &self.scope);
+        }
         match style.white_space {
             WhiteSpace::Pre
             | WhiteSpace::PreWrap
@@ -247,16 +298,8 @@ impl Inline {
         measure: &mut impl TextMeasurer,
         wrap: bool,
     ) {
-        let mut breaks = unicode_linebreak::linebreaks(text)
-            .filter(|&(end, _)| {
-                text[..end]
-                    .chars()
-                    .next_back()
-                    .zip(text[end..].chars().next())
-                    .is_none_or(|(a, b)| style.allow_break(a, b))
-            })
-            .peekable();
-        if breaks.peek().is_some_and(|&(end, _)| end < text.len()) {
+        let mut breaks = line_breaks(text, style).peekable();
+        if breaks.peek().is_some_and(|&end| end < text.len()) {
             let transformed = style.text_transform.transform(text);
             let advance = measure.measure(&style.font, &transformed).advance;
             let space = self.collapsed.as_ref().map_or(0.0, |(_, style, _)| {
@@ -270,7 +313,7 @@ impl Inline {
             }
         }
         let mut start = 0;
-        for (end, _) in breaks {
+        for end in breaks {
             if end > start {
                 self.push_text(owner, &text[start..end], style, measure, wrap, start != 0);
             }
@@ -311,6 +354,7 @@ impl Inline {
             .map(|(_, style, _)| measure.measure(&style.font, " "));
         if wrap
             && style.word_break != WordBreak::BreakAll
+            && !style.break_anywhere()
             && !self.line.is_empty()
             && (break_before
                 || self.can_break
@@ -446,7 +490,11 @@ impl Inline {
             },
             baseline,
             outer_height: height,
-            align: crate::css::VerticalAlign::Baseline,
+            align: if style.display == crate::css::Display::Inline {
+                style.vertical_align
+            } else {
+                crate::css::VerticalAlign::Baseline
+            },
         });
         self.used += metrics.advance;
     }
@@ -472,9 +520,6 @@ impl Inline {
         );
         if let Some(piece) = self.line.last_mut() {
             piece.align = align;
-            if align == crate::css::VerticalAlign::Middle {
-                piece.baseline = piece.outer_height / 2.0 + self.parent.font.size / 4.0;
-            }
         }
     }
 
@@ -485,6 +530,7 @@ impl Inline {
         baseline: f64,
         measure: &mut impl TextMeasurer,
     ) {
+        self.paragraph = None;
         let width = fragment.rect.width + left + right;
         self.clear_for(width);
         let pending = self.collapsed.take();
@@ -517,10 +563,12 @@ impl Inline {
     }
 
     pub fn soft_break(&mut self) {
+        self.paragraph = None;
         self.can_break = true;
     }
 
     pub fn anchor(&mut self, node: NodeId) {
+        self.paragraph = None;
         let (left, _) = self.bounds();
         self.fragments.push(Fragment {
             node: Some(node),
@@ -544,6 +592,7 @@ impl Inline {
 
     pub fn line_break(&mut self, measure: &mut impl TextMeasurer) {
         self.flush(true, true, measure);
+        self.rewrap(measure, true);
         self.paragraph_rtl = None;
         self.search_space = true;
     }
@@ -555,8 +604,29 @@ impl Inline {
         if self.line.is_empty() && !force {
             return;
         }
-        let (strut, natural) = line_metrics(&self.parent, measure.measure(&self.parent.font, ""));
+        // Quirks and limited quirks omit the parent strut. Text still
+        // contributes its own metrics, as does a break on an empty line.
+        let metrics = measure.measure(&self.parent.font, "");
+        let (strut, natural) = if self.omit_strut && !self.line.is_empty() {
+            (0.0, 0.0)
+        } else {
+            line_metrics(&self.parent, metrics)
+        };
         use crate::css::VerticalAlign;
+        let em = self.parent.font.size;
+        for piece in &mut self.line {
+            let height = piece.outer_height;
+            piece.baseline = match piece.align {
+                VerticalAlign::Middle => height / 2.0 + em / 4.0,
+                VerticalAlign::BaselineMiddle => height / 2.0,
+                VerticalAlign::TextTop => metrics.ascent,
+                VerticalAlign::TextBottom => height - metrics.descent,
+                VerticalAlign::Sub => piece.baseline - em * 0.2,
+                VerticalAlign::Super => piece.baseline + em / 3.0,
+                VerticalAlign::Shift(offset) => piece.baseline + offset.resolve(height),
+                _ => piece.baseline,
+            };
+        }
         let normal =
             |piece: &&Piece| !matches!(piece.align, VerticalAlign::Top | VerticalAlign::Bottom);
         let mut ascent = self
@@ -695,6 +765,7 @@ impl Inline {
             used: content,
             bottom: self.y,
             width: line_width,
+            remaining: available,
             alignment,
         });
         self.used = 0.0;
@@ -703,6 +774,7 @@ impl Inline {
 
     pub fn take(&mut self, measure: &mut impl TextMeasurer) -> Content {
         self.flush(false, true, measure);
+        self.rewrap(measure, false);
         self.search_space = false;
         let limit = self.parent.line_clamp.or_else(|| {
             (self.parent.legacy_box && self.parent.legacy_box_vertical)

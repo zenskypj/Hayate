@@ -23,6 +23,7 @@ pub(super) struct Intrinsics {
     pub(super) collection_iterator_prototype: Option<ObjectId>,
     pub(super) url_prototypes: Option<[ObjectId; 3]>,
     pub(super) rect_factory: Option<ObjectId>,
+    pub(super) form_data_prototype: Option<ObjectId>,
     pub(super) stream_prototypes: Option<[ObjectId; 3]>,
     pub(super) error_constructors: HashMap<&'static str, ObjectId>,
     pub(super) primitive_prototypes: [Option<ObjectId>; 5],
@@ -74,6 +75,7 @@ impl Intrinsics {
             array_prototype: None,
             collection_iterator_prototype: None,
             url_prototypes: None,
+            form_data_prototype: None,
             stream_prototypes: None,
             rect_factory: None,
             error_constructors: HashMap::new(),
@@ -153,6 +155,7 @@ impl Intrinsics {
         .chain(self.binary_prototypes.into_iter().flatten())
         .chain(self.point_prototypes)
         .chain(self.url_prototypes.into_iter().flatten())
+        .chain(self.form_data_prototype)
         .chain(self.stream_prototypes.into_iter().flatten())
         .chain(self.wasm_constructors.into_iter().flatten())
         .chain(self.error_constructors.values().copied())

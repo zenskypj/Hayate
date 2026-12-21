@@ -62,6 +62,7 @@ struct Tab {
     field: Option<NodeId>,
     download: Option<browser::download::Download>,
     scroll: f64,
+    visual: crate::js::VisualViewport,
     layout_width: Option<f64>,
     retry_layout: bool,
 }
@@ -177,7 +178,7 @@ fn packet(mut meta: Value, layout: Option<&LayoutPage>) -> Vec<u8> {
                 let crate::layout::FragmentKind::Box(paint) = &fragment.kind else {
                     return None;
                 };
-                let [x, y] = paint.scroll_max;
+                let [x, y] = paint.user_scroll_max();
                 (x > 0. || y > 0.)
                     .then(|| json!([rect.x, rect.y, rect.right(), rect.bottom(), x > 0., y > 0.]))
             })
@@ -185,7 +186,8 @@ fn packet(mut meta: Value, layout: Option<&LayoutPage>) -> Vec<u8> {
             .collect::<Vec<_>>()
             .into();
         meta["width"] = json!(layout.container.width);
-        meta["contentWidth"] = json!(layout.content_width());
+        meta["contentWidth"] = json!(layout.content_width().min(16384.));
+        meta["userScroll"] = json!(layout.viewport_scroll.user);
     }
     let header = meta.to_string();
     let mut out = DisplayList::default();
@@ -268,11 +270,13 @@ impl Session {
             field: None,
             download: None,
             scroll: 0.,
+            visual: Default::default(),
             layout_width: None,
             retry_layout: false,
         });
         if matches!(op, "load" | "resize") {
             tab.layout_width = None;
+            tab.visual = Default::default();
         }
         let mut viewport =
             crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
@@ -342,7 +346,37 @@ impl Session {
             viewport =
                 crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
         }
-        page.set_viewport(viewport);
+        if op == "scroll" {
+            let pan = [
+                req["scrollX"].as_f64().unwrap_or_default(),
+                req["scroll"].as_f64().unwrap_or_default(),
+            ];
+            let extent = tab
+                .layout
+                .as_ref()
+                .map_or([viewport.width, viewport.height], |layout| {
+                    [
+                        if pan[0] > 0. {
+                            layout.content_width()
+                        } else {
+                            viewport.width
+                        },
+                        layout.container.height,
+                    ]
+                });
+            let zoom = req["zoom"].as_f64().unwrap_or(1.).clamp(1., 5.);
+            let (scroll, offset) = crate::layout::mobile::pan_position(viewport, extent, pan, zoom);
+            tab.scroll = scroll[1];
+            page.scripts().set_viewport_position(scroll);
+            tab.visual.zoom = zoom;
+            tab.visual.offset = offset;
+        } else if op == "resize" {
+            tab.visual.zoom = req["zoom"].as_f64().unwrap_or(1.).clamp(1., 5.);
+        }
+        tab.visual.scale = tab.visual.zoom * device.width / viewport.width;
+        let revision = page.scripts().visual_revision();
+        page.set_viewports(viewport, tab.visual);
+        let view_changed = revision != page.scripts().visual_revision();
         let previous = page.url().clone();
         if op == "pan"
             && let Some(layout) = &mut tab.layout
@@ -360,7 +394,7 @@ impl Session {
             page.scripts().set_element_scroll(id, next);
             let delta = [0, 1].map(|axis| next[axis] - current[axis]);
             layout.offset_scroll_contents(|node| (node == id).then_some(delta));
-            layout.update_sticky(viewport, tab.scroll);
+            layout.position_viewport(viewport, [page.viewport_left(), tab.scroll]);
             page.prioritize_images(&network, Some(layout), viewport, tab.scroll);
             page.scripts()
                 .sample_viewport_intersections(layout, viewport);
@@ -370,16 +404,13 @@ impl Session {
                 Some(layout),
             ));
         }
-        if op == "scroll" {
-            let old_scroll = tab.scroll;
-            tab.scroll = req["scroll"].as_f64().unwrap_or_default();
-            page.scripts().set_viewport_scroll(tab.scroll);
+        if op == "scroll" && !view_changed {
             page.prioritize_images(&network, tab.layout.as_ref(), viewport, tab.scroll);
             if let Some(layout) = &mut tab.layout {
+                let repaint =
+                    layout.position_viewport(viewport, [page.viewport_left(), tab.scroll]);
                 page.scripts()
                     .sample_viewport_intersections(layout, viewport);
-                let repaint = layout.move_fixed(tab.scroll - old_scroll)
-                    | layout.update_sticky(viewport, tab.scroll);
                 return Ok(packet(
                     json!({"pending":tab.retry_layout || pending(page), "title":page.title(), "url":page.url(), "height":layout.container.height}),
                     repaint.then_some(layout),
@@ -413,16 +444,14 @@ impl Session {
                     } else {
                         target
                     };
+                    let page_scroll_x = page.scripts().viewport_scroll_x();
                     if !forms::disabled(page.document(), target)
                         && page
                             .scripts()
                             .pointer_click(
                                 id,
                                 crate::js::PointerClick {
-                                    viewport_point: Some([
-                                        x,
-                                        y - req["scroll"].as_f64().unwrap_or_default(),
-                                    ]),
+                                    viewport_point: Some([x - page_scroll_x, y - tab.scroll]),
                                     ..Default::default()
                                 },
                             )
@@ -641,16 +670,26 @@ impl Session {
             };
             viewport =
                 crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
-            page.set_viewport(viewport);
+            tab.visual = crate::js::VisualViewport {
+                scale: device.width / viewport.width,
+                ..Default::default()
+            };
+            page.set_viewports(viewport, tab.visual);
+        }
+        // A media-dependent <picture> or sizes list can change on rotation
+        // without any timer or script activity. Refresh at the final layout
+        // width, while keeping ordinary scroll and pinch frames inexpensive.
+        if op == "resize"
+            || (op == "load" || navigated) && viewport != device
+            || view_changed && page.scripts().needs_script_resources()
+        {
+            network.refresh_assets(page, cancel);
         }
         page.sync_script_url();
         if *page.url() != previous {
             tab.scroll = 0.;
         }
-        if let Some(scroll) = page.scripts().take_viewport_scroll() {
-            tab.scroll = scroll;
-            meta["scroll"] = json!(scroll);
-        }
+        let requested = page.scripts().take_viewport_scroll();
         // Start the same clock as the desktop shell. A delayed opacity
         // transition must keep scheduling layouts even after the last fetch.
         page.enable_css_animations();
@@ -662,11 +701,22 @@ impl Session {
         {
             tab.layout_width = Some(w);
             viewport = crate::layout::mobile::viewport(device, w);
-            page.set_viewport(viewport);
+            tab.visual.scale = tab.visual.zoom * device.width / viewport.width;
+            page.set_viewports(viewport, tab.visual);
+            network.refresh_assets(page, cancel);
             (layout, retry) = page.render_layout(viewport, &mut measurer, density());
         }
-        layout.move_fixed(tab.scroll);
-        layout.update_sticky(viewport, tab.scroll);
+        let position = layout.clamp_scroll(
+            viewport,
+            requested.unwrap_or([page.viewport_left(), tab.scroll]),
+        );
+        tab.scroll = position[1];
+        page.scripts().set_viewport_position(position);
+        if requested.is_some() {
+            meta["scrollX"] = json!(position[0]);
+            meta["scroll"] = json!(position[1]);
+        }
+        layout.position_viewport(viewport, position);
         page.prioritize_images(&network, Some(&layout), viewport, tab.scroll);
         meta["title"] = json!(page.title());
         meta["url"] = json!(page.url());

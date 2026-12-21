@@ -16,6 +16,34 @@ pub(super) struct ScrollState {
 }
 
 impl DomState {
+    pub(super) fn quirks_document(&self, node: NodeId) -> bool {
+        if node == Document::ROOT {
+            self.document.quirks_mode
+        } else {
+            self.document_modes.get(&node).is_some_and(|mode| mode.0)
+        }
+    }
+
+    fn flat_parent(&self, node: NodeId) -> Option<NodeId> {
+        let parent = self.tree_parent(node, true)?;
+        if let Some(root) = self.shadows.get(&parent)
+            && !self.shadow_hosts.contains_key(&node)
+        {
+            let name = self
+                .document
+                .node(node)
+                .attribute("slot")
+                .unwrap_or_default();
+            if let Some((slot, _)) = self.document.walk(root.root).find(|(_, entry)| {
+                crate::html::forms::is_html(entry, "slot")
+                    && entry.attribute("name").unwrap_or_default() == name
+            }) {
+                return Some(slot);
+            }
+        }
+        Some(parent)
+    }
+
     fn queue_scroll(&mut self, node: NodeId) {
         self.scroll.revision = self.scroll.revision.wrapping_add(1);
         if !self.scroll.pending.contains(&node) {
@@ -62,25 +90,29 @@ impl ScriptPage {
             .update_element_scroll(node, offset);
     }
 
-    pub(crate) fn set_viewport_scroll(&mut self, top: f64) {
+    pub(crate) fn set_viewport_position(&mut self, position: [f64; 2]) {
         let dom = self.realm.dom.as_mut().unwrap();
-        if !dom.scroll.viewport_request && self.realm.window_scroll[1] != top {
-            self.realm.window_scroll[1] = top;
+        if !dom.scroll.viewport_request && self.realm.window_scroll != position {
+            self.realm.window_scroll = position;
             dom.queue_scroll(Document::ROOT);
         }
     }
 
-    pub(crate) fn take_viewport_scroll(&mut self) -> Option<f64> {
-        std::mem::take(&mut self.realm.dom.as_mut().unwrap().scroll.viewport_request)
-            .then_some(self.realm.window_scroll[1])
+    pub(crate) fn viewport_scroll_x(&self) -> f64 {
+        self.realm.window_scroll[0]
     }
 
-    pub(super) fn apply_element_scroll(&mut self, layout: &mut LayoutPage) {
+    pub(crate) fn take_viewport_scroll(&mut self) -> Option<[f64; 2]> {
+        std::mem::take(&mut self.realm.dom.as_mut().unwrap().scroll.viewport_request)
+            .then_some(self.realm.window_scroll)
+    }
+
+    pub(crate) fn apply_element_scroll(&mut self, layout: &mut LayoutPage) {
         let dom = self.realm.dom.as_mut().unwrap();
         if dom.scroll.offsets.is_empty() {
             return;
         }
-        let regions: HashMap<_, _> = layout.scroll_regions().collect();
+        let regions: HashMap<_, _> = layout.scroll_limits(false).collect();
         dom.scroll.offsets.retain(|id, offset| {
             let Some(maximum) = regions.get(id) else {
                 return false;
@@ -104,14 +136,161 @@ impl Realm {
         true
     }
 
-    fn viewport_element(&self, node: NodeId) -> bool {
+    // cssom-view §5. In quirks mode an independently scrollable body is
+    // not an alias for the viewport. Detached and frame documents must use
+    // their own mode, never the host document's body.
+    pub(super) fn scrolling_element(&mut self, document: NodeId) -> RuntimeResult<Option<NodeId>> {
+        use crate::{
+            css::{Display, Overflow},
+            html::forms::is_html,
+        };
+        let dom = self.dom.as_ref().unwrap();
+        let Some(root) = dom.document.document_element(document) else {
+            return Ok(None);
+        };
+        if !dom.quirks_document(document) {
+            return Ok(Some(root));
+        }
+        if !is_html(dom.document.node(root), "html") {
+            return Ok(None);
+        }
+        let Some(&body) = dom
+            .document
+            .dom_children(root)
+            .iter()
+            .find(|&&child| is_html(dom.document.node(child), "body"))
+        else {
+            return Ok(None);
+        };
+        if let Some(html) = self.computed_css(Some((root, None)))?
+            && html.display != Display::None
+            && (html.overflow_x != Overflow::Visible || html.overflow_y != Overflow::Visible)
+            && let Some(style) = self.computed_css(Some((body, None)))?
+            && !matches!(style.display, Display::None | Display::Contents)
+            && ((html.overflow_x != Overflow::Visible && style.overflow_x.scrollable())
+                || (html.overflow_y != Overflow::Visible && style.overflow_y.scrollable()))
+        {
+            return Ok(None);
+        }
+        Ok(Some(body))
+    }
+
+    fn viewport_element(&mut self, node: NodeId) -> RuntimeResult<bool> {
         let document = &self.dom.as_ref().unwrap().document;
-        document.node(node).parent == Some(Document::ROOT)
-            && document.node(node).name() == Some("html")
+        if !document.quirks_mode {
+            return Ok(document.node(node).parent == Some(Document::ROOT)
+                && document.node(node).name().is_some());
+        }
+        Ok(document.node(node).name() == Some("body")
+            && self.scrolling_element(Document::ROOT)? == Some(node))
+    }
+
+    // Walk the containing block chain. Absolute and fixed descendants
+    // bypass scroll containers between them and their containing block.
+    // Keep the root as a viewport sentinel even in quirks mode, where
+    // scrollingElement can be body or null.
+    fn scroll_chain(&mut self, node: NodeId) -> RuntimeResult<Vec<(NodeId, bool)>> {
+        use crate::css::{Display, Position};
+        let mut result = vec![];
+        let dom = self.dom.as_ref().unwrap();
+        let document = dom.tree_root(node, true);
+        let Some(root) = dom.document.document_element(document) else {
+            return Ok(result);
+        };
+        if node == root || self.node_geometry(node)?.viewport_fixed {
+            return Ok(result);
+        }
+        let mut position = self
+            .computed_css(Some((node, None)))?
+            .map_or(Position::Static, |style| style.position);
+        let mut current = node;
+        while let Some(id) = self.dom.as_ref().unwrap().flat_parent(current) {
+            current = id;
+            let dom = self.dom.as_ref().unwrap();
+            if dom.document.node(id).name().is_none() {
+                continue;
+            }
+            if id == root {
+                if position != Position::Fixed
+                    || self
+                        .computed_css(Some((root, None)))?
+                        .is_some_and(|style| style.establishes_containing_block())
+                {
+                    result.push((root, true));
+                }
+                break;
+            }
+            let Some(style) = self.computed_css(Some((id, None)))? else {
+                continue;
+            };
+            if style.display == Display::Contents
+                || match position {
+                    Position::Fixed => !style.establishes_containing_block(),
+                    Position::Absolute => {
+                        style.position == Position::Static && !style.establishes_containing_block()
+                    }
+                    _ => style.display == Display::Inline && style.position == Position::Static,
+                }
+            {
+                continue;
+            }
+            let geometry = self.cached_node_geometry(id);
+            if geometry.scroll_container {
+                result.push((id, false));
+            }
+            if geometry.viewport_fixed {
+                break;
+            }
+            position = style.position;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn scroll_parent(&mut self, node: NodeId) -> RuntimeResult<Option<NodeId>> {
+        let dom = self.dom.as_ref().unwrap();
+        let document = dom.tree_root(node, true);
+        if crate::html::forms::is_html(dom.document.node(node), "body") {
+            return Ok(None);
+        }
+        let geometry = self.node_geometry(node)?;
+        if !geometry.layout_box && geometry.border == Rect::default() {
+            return Ok(None);
+        }
+        for (id, viewport) in self.scroll_chain(node)? {
+            if viewport {
+                return self.scrolling_element(document);
+            }
+            let dom = self.dom.as_ref().unwrap();
+            let mut root = dom.tree_root(id, false);
+            let mut hidden = false;
+            while let Some(&host) = dom.shadow_hosts.get(&root) {
+                if !dom.shadows[&host].open
+                    && !std::iter::successors(Some(node), |&id| dom.tree_parent(id, true))
+                        .any(|id| id == root)
+                {
+                    hidden = true;
+                    break;
+                }
+                root = dom.tree_root(host, false);
+            }
+            if !hidden {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn viewport_extent(&mut self) -> RuntimeResult<[f64; 2]> {
+        let dom = self.dom.as_ref().unwrap();
+        let Some(root) = dom.document.document_element(Document::ROOT) else {
+            return Ok([dom.viewport.width, dom.viewport.height]);
+        };
+        self.node_geometry(root)?;
+        Ok(self.dom.as_ref().unwrap().geometry.as_ref().unwrap().extent)
     }
 
     pub(super) fn element_scroll_position(&mut self, node: NodeId) -> RuntimeResult<[f64; 2]> {
-        if self.viewport_element(node) {
+        if self.viewport_element(node)? {
             return Ok(self.window_scroll);
         }
         let Some(offset) = self
@@ -126,18 +305,24 @@ impl Realm {
             return Ok([0.0; 2]);
         };
         let geometry = self.node_geometry(node)?;
-        Ok([0, 1]
-            .map(|axis| offset[axis].min((geometry.scroll[axis] - geometry.client[axis]).max(0.0))))
+        Ok(geometry.clamp_scroll(offset))
     }
 
-    pub(in crate::js::runtime) fn request_window_scroll(&mut self, position: [f64; 2]) {
-        let next = position.map(|value| value.max(0.0));
+    pub(in crate::js::runtime) fn request_window_scroll(
+        &mut self,
+        position: [f64; 2],
+    ) -> RuntimeResult<()> {
+        let viewport = self.dom.as_ref().unwrap().viewport;
+        let size = [viewport.width, viewport.height];
+        let extent = self.viewport_extent()?;
+        let next = [0, 1].map(|axis| position[axis].clamp(0., (extent[axis] - size[axis]).max(0.)));
         if self.window_scroll != next {
             self.window_scroll = next;
             let dom = self.dom.as_mut().unwrap();
             dom.scroll.viewport_request = true;
             dom.queue_scroll(Document::ROOT);
         }
+        Ok(())
     }
 
     pub(super) fn move_element_scroll(
@@ -145,26 +330,14 @@ impl Realm {
         node: NodeId,
         position: [f64; 2],
     ) -> RuntimeResult<()> {
-        let geometry = self.node_geometry(node)?;
-        if self.viewport_element(node) {
-            let viewport = self.dom.as_ref().unwrap().viewport;
-            let size = [viewport.width, viewport.height];
-            let offset = [0, 1].map(|axis| {
-                position[axis].clamp(0.0, (geometry.overflow[axis] - size[axis]).max(0.0))
-            });
-            self.request_window_scroll(offset);
-        } else {
-            let offset = [0, 1].map(|axis| {
-                position[axis].clamp(
-                    0.0,
-                    (geometry.scroll[axis] - geometry.client[axis]).max(0.0),
-                )
-            });
-            self.dom
-                .as_mut()
-                .unwrap()
-                .update_element_scroll(node, offset);
+        if self.viewport_element(node)? {
+            return self.request_window_scroll(position);
         }
+        let geometry = self.node_geometry(node)?;
+        self.dom
+            .as_mut()
+            .unwrap()
+            .update_element_scroll(node, geometry.clamp_scroll(position));
         Ok(())
     }
 
@@ -212,28 +385,41 @@ impl Realm {
 
     pub(in crate::js::runtime) fn client_rect(&mut self, node: NodeId) -> RuntimeResult<Rect> {
         let geometry = self.node_geometry(node)?;
-        let dom = self.dom.as_ref().unwrap();
         if !geometry.layout_box && geometry.border == Rect::default() {
             return Ok(geometry.border);
         }
         // CSSOM View uses the transformed border box. Compose all ancestors
         // before taking the bounds so opposite rotations cancel correctly.
-        let mut matrix = geometry
-            .transform
-            .unwrap_or(crate::layout::Affine::IDENTITY);
-        let mut fixed = geometry.viewport_fixed;
-        let mut current = dom.tree_parent(node, true);
-        while let Some(parent) = current.filter(|_| !fixed) {
-            if let Some([left, top]) = dom.scroll.offsets.get(&parent) {
-                matrix = crate::layout::Affine::translate(-left, -top).multiply(matrix);
+        use crate::layout::Affine;
+        let mut matrix = Affine::IDENTITY;
+        let mut current = node;
+        let fixed = loop {
+            let entry = self.cached_node_geometry(current);
+            if current != node
+                && let Some(offset) = self.dom.as_ref().unwrap().scroll.offsets.get(&current)
+            {
+                let [left, top] = entry.clamp_scroll(*offset);
+                matrix = Affine::translate(-left, -top).multiply(matrix);
             }
-            let ancestor = self.cached_node_geometry(parent);
-            if let Some(transform) = ancestor.transform {
+            if let Some(transform) = entry.transform {
                 matrix = transform.multiply(matrix);
             }
-            fixed = ancestor.viewport_fixed;
-            current = dom.tree_parent(parent, true);
-        }
+            if entry.sticky {
+                self.ensure_hit_scene()?;
+                let [x, y] = self.cached_node_geometry(current).sticky_offset;
+                matrix = Affine::translate(x, y).multiply(matrix);
+            }
+            if entry.viewport_fixed {
+                break true;
+            }
+            let Some(parent) = entry
+                .positioned_parent
+                .or_else(|| self.dom.as_ref().unwrap().flat_parent(current))
+            else {
+                break false;
+            };
+            current = parent;
+        };
         let rect = matrix.bounds(geometry.border);
         Ok(if fixed {
             rect
@@ -352,20 +538,10 @@ impl Realm {
         let margin = target_style
             .scroll_margin
             .map(|v| v.resolve(0.0).unwrap_or_default());
-        let mut current = self.dom.as_ref().unwrap().tree_parent(node, true);
-        while let Some(id) = current.filter(|&id| id != Document::ROOT) {
-            let dom = self.dom.as_ref().unwrap();
-            current = dom.tree_parent(id, true);
-            if dom.document.node(id).name().is_none() {
-                continue;
-            }
+        for (id, viewport) in self.scroll_chain(node)? {
             let Some(style) = self.computed_css(Some((id, None)))? else {
                 continue;
             };
-            let viewport = self.viewport_element(id);
-            if !viewport && !style.scrolls_content() {
-                continue;
-            }
             let container = self.node_geometry(id)?;
             let (origin, size) = if viewport {
                 let viewport = self.dom.as_ref().unwrap().viewport;
@@ -381,7 +557,11 @@ impl Realm {
                 )
             };
             let rect = self.client_rect(node)?;
-            let position = self.element_scroll_position(id)?;
+            let position = if viewport {
+                self.window_scroll
+            } else {
+                self.element_scroll_position(id)?
+            };
             let vertical = style.writing_mode != crate::css::WritingMode::HorizontalTb;
             let next = [0, 1].map(|i| {
                 let (start, end) = [(3, 1), (0, 2)][i];
@@ -408,7 +588,11 @@ impl Realm {
                 };
                 position[i] + align.offset(a - left, b - right, reverse)
             });
-            self.move_element_scroll(id, next)?;
+            if viewport {
+                self.request_window_scroll(next)?;
+            } else {
+                self.move_element_scroll(id, next)?;
+            }
             if nearest || container.viewport_fixed {
                 break;
             }

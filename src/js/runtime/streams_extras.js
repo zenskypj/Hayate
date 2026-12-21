@@ -492,46 +492,6 @@
       }
     }, {highWaterMark: 0});
   });
-  define(ReadableStream.prototype, 'tee', function tee() {
-    const reader = this.getReader(), cancelled = [false, false], reasons = [], controllers = [];
-    const cancellation = capability();
-    let reading = false, ended = false;
-    const fail = error => {
-      if (ended) return;
-      ended = true;
-      for (let i = 0; i < 2; i++) if (!cancelled[i]) controllers[i].error(error);
-      cancellation.resolve();
-    };
-    const pull = () => {
-      if (reading || ended) return;
-      reading = true;
-      return reader.read().then(item => {
-        reading = false;
-        if (ended) return;
-        if (item.done) {
-          ended = true;
-          for (let i = 0; i < 2; i++) if (!cancelled[i]) controllers[i].close();
-          cancellation.resolve();
-        } else {
-          for (let i = 0; i < 2; i++) if (!cancelled[i]) controllers[i].enqueue(item.value);
-        }
-      }, fail);
-    };
-    const branches = [];
-    for (let i = 0; i < 2; i++) branches.push(new ReadableStream({
-      start(c) { controllers[i] = c; }, pull,
-      cancel(reason) {
-        cancelled[i] = true; reasons[i] = reason;
-        if (cancelled[0] && cancelled[1] && !ended) {
-          ended = true;
-          reader.cancel(reasons).then(cancellation.resolve, cancellation.reject);
-        }
-        return cancellation.promise;
-      }
-    }));
-    reader.closed.catch(fail);
-    return branches;
-  });
   const encoders = new WeakMap(), decoders = new WeakMap();
   class TextEncoderStream {
     constructor() {

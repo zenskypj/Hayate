@@ -5146,6 +5146,125 @@ fn webstore_shim_rejects_unknown_sites() {
 }
 
 #[test]
+fn webgl2_draw_read_buffers_blit_and_attachment_lifetimes() {
+    let page = ScriptPage::parse(
+        r#"<canvas id="target" width="3" height="2"></canvas>
+        <script>
+        const gl = document.getElementById("target").getContext("webgl2");
+        function pixel(x=0, y=0) {
+            const result = new Uint8Array(4);
+            gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, result);
+            return Array.from(result).join();
+        }
+        function check(value, name) {
+            if (!value || gl.getError() !== gl.NO_ERROR) throw name;
+        }
+        check(gl.getParameter(gl.DRAW_BUFFER0) === gl.BACK &&
+            gl.getParameter(gl.READ_BUFFER) === gl.BACK &&
+            gl.getExtension("WEBGL_draw_buffers") === null, "default");
+        gl.clearColor(1,0,0,1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawBuffers([gl.NONE]);
+        gl.clearBufferfv(gl.COLOR, 0, new Float32Array([0,1,0,1]));
+        check(pixel() === "255,0,0,255", "disabled");
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+        if (gl.getError() !== gl.INVALID_OPERATION || gl.getParameter(gl.DRAW_BUFFER0) !== gl.NONE)
+            throw "invalid draw state was committed";
+        gl.readBuffer(gl.NONE);
+        pixel();
+        if (gl.getError() !== gl.INVALID_OPERATION) throw "none read";
+        gl.readBuffer(gl.BACK);
+        const f = gl.createFramebuffer(), t = gl.createTexture(), r = gl.createRenderbuffer();
+        check(f instanceof WebGLFramebuffer && t instanceof WebGLTexture &&
+            r instanceof WebGLRenderbuffer && !gl.isTexture(t), "type");
+        gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+        check(gl.getParameter(gl.FRAMEBUFFER_BINDING) === f && gl.isFramebuffer(f) &&
+            gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT, "empty");
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (gl.getError() !== gl.INVALID_FRAMEBUFFER_OPERATION) throw "incomplete";
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D,t);
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,2,1);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        gl.bindRenderbuffer(gl.RENDERBUFFER,r);
+        gl.renderbufferStorage(gl.RENDERBUFFER,gl.RGBA8,2,1);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.RENDERBUFFER,r);
+        check(gl.getParameter(gl.TEXTURE_BINDING_2D) === t && gl.isTexture(t) &&
+            gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_WIDTH) === 2 &&
+            gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === r &&
+            gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,"attached");
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+        gl.clearColor(0,1,0,1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.clearBufferfv(gl.COLOR, 1, [33,0,0,1,1], 1);
+        check(pixel() === "0,255,0,255", "first color");
+        gl.readBuffer(gl.COLOR_ATTACHMENT1);
+        check(pixel() === "0,0,255,255", "second color");
+        gl.drawBuffers([gl.NONE,gl.COLOR_ATTACHMENT1]);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);
+        check(gl.getParameter(gl.DRAW_BUFFER0) === gl.NONE && gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === f,"independent bindings");
+        gl.drawBuffers([gl.BACK]);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(1, 0, 1, 2);
+        gl.blitFramebuffer(0,0,2,1,3,2,0,0,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null);
+        check(pixel(1,1) === "0,0,255,255" && pixel(2,0) === "255,0,0,255", "scaled clipped blit");
+        gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+        check(gl.getParameter(gl.DRAW_BUFFER1) === gl.COLOR_ATTACHMENT1 &&
+            gl.getParameter(gl.READ_BUFFER) === gl.COLOR_ATTACHMENT1, "restored selections");
+        gl.deleteRenderbuffer(r);
+        check(!gl.isRenderbuffer(r) && gl.getParameter(gl.RENDERBUFFER_BINDING) === null,"delete renderbuffer");
+        gl.deleteTexture(t);
+        gl.deleteFramebuffer(f);
+        check(!gl.isTexture(t) && gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && pixel(1,0)==="0,0,255,255","delete");
+        </script>"#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+}
+
+#[test]
+fn webgl_texture_upload_alignment_flip_and_extension_context_isolation() {
+    let page = ScriptPage::parse(
+        r#"<script>
+        const gl = new OffscreenCanvas(1,1).getContext("webgl");
+        const other = new OffscreenCanvas(1,1).getContext("webgl");
+        const ext = gl.getExtension("WEBGL_draw_buffers");
+        if (gl.drawBuffers !== undefined || ext !== gl.getExtension("webgl_draw_buffers") ||
+            !gl.getSupportedExtensions().includes("WEBGL_draw_buffers") ||
+            gl.getParameter(ext.MAX_DRAW_BUFFERS_WEBGL) < 4) throw "extension";
+        const frame = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER,frame);
+        other.bindFramebuffer(other.FRAMEBUFFER,frame);
+        if (other.getError() !== other.INVALID_OPERATION ||
+            other.getParameter(other.FRAMEBUFFER_BINDING) !== null || other.isFramebuffer(frame))
+            throw "cross-context bind";
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 8);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        const input = new Uint8Array([1,2,3,4, 0,0,0,0, 5,6,7,8]);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,2,0,gl.RGBA,gl.UNSIGNED_BYTE,input);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,ext.COLOR_ATTACHMENT0_WEBGL,gl.TEXTURE_2D,texture,0);
+        ext.drawBuffersWEBGL([gl.NONE]);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pixels = new Uint8Array(8);
+        gl.readPixels(0,0,1,2,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        if (Array.from(pixels).join() !== "5,6,7,8,1,2,3,4" || gl.getError()) throw "texture upload";
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([8,7,6,5]));
+        gl.readPixels(0,0,1,2,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        if (Array.from(pixels).join() !== "8,7,6,5,1,2,3,4" || gl.getError()) throw "texture subregion";
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,9999,9999,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        if (gl.getError() !== gl.OUT_OF_MEMORY) throw "storage limit";
+        gl.readPixels(0,0,1,2,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        if (Array.from(pixels).join() !== "8,7,6,5,1,2,3,4" || gl.getError()) throw "failed reallocation";
+        </script>"#,
+        Limits::default(),
+    );
+    assert!(page.errors().is_empty(), "{:?}", page.errors());
+}
+
+#[test]
 fn webgl_default_color_buffer_can_be_read_and_drawn_onto_a_canvas() {
     let page = ScriptPage::parse(
         r#"

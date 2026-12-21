@@ -1,14 +1,36 @@
+pub(super) mod anonymous;
+pub(super) mod collapse;
+
 use std::rc::Rc;
 
 use crate::{
-    css::{CaptionSide, Color, ComputedStyle, Display, MAX_TRACKS, Position, Size},
+    css::{CaptionSide, Color, ComputedStyle, Display, Position, Size},
     html::NodeId,
 };
+
+use crate::html::numbers::non_negative_integer;
 
 use super::{
     Content, ElementBox, Engine, Fragment, FragmentKind, Override, Rect, Space, TextMeasurer,
     box_dimension,
 };
+
+// HTML column spans can reach 1000. Row count is bounded by the page's
+// layout budget, independently of the CSS Grid track limit.
+const MAX_TABLE_COLUMNS: usize = 1000;
+
+struct TableParts {
+    rows: Vec<Row>,
+    top_captions: Vec<NodeId>,
+    bottom_captions: Vec<NodeId>,
+    anonymous_cell: Vec<NodeId>,
+}
+
+struct ColumnHint {
+    width: Size,
+    node: NodeId,
+    group: Option<NodeId>,
+}
 
 struct Row {
     node: Option<NodeId>,
@@ -31,19 +53,15 @@ struct Column {
 }
 
 impl<M: TextMeasurer> Engine<'_, M> {
-    pub(super) fn table(
-        &mut self,
-        id: NodeId,
-        space: Space,
-        style: &Rc<ComputedStyle>,
-        depth: usize,
-    ) -> Content {
+    fn table_parts(&self, id: NodeId) -> TableParts {
         let mut rows = Vec::new();
         let mut top_captions = Vec::new();
         let mut bottom_captions = Vec::new();
         let mut anonymous_cell = Vec::new();
         let mut heads = Vec::new();
         let mut feet = Vec::new();
+        let mut have_header = false;
+        let mut have_footer = false;
         for child in self.children(id) {
             match self.style(child).display {
                 Display::TableCaption if self.style(child).caption_side == CaptionSide::Bottom => {
@@ -52,16 +70,28 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 Display::TableCaption => top_captions.push(child),
                 Display::TableColumn | Display::TableColumnGroup => {}
                 Display::TableRow => rows.push(child),
-                Display::TableRowGroup => rows.extend(self.children(child)),
-                Display::TableRowGroupHeader => heads.extend(self.children(child)),
-                Display::TableRowGroupFooter => feet.extend(self.children(child)),
+                // Only the first header and footer group are reordered.
+                // Subsequent groups keep their place among ordinary bodies.
+                Display::TableRowGroupHeader if !have_header => {
+                    heads.extend(self.children(child));
+                    have_header = true;
+                }
+                Display::TableRowGroupFooter if !have_footer => {
+                    feet.extend(self.children(child));
+                    have_footer = true;
+                }
+                Display::TableRowGroup
+                | Display::TableRowGroupHeader
+                | Display::TableRowGroupFooter => {
+                    rows.extend(self.children(child));
+                }
                 _ => anonymous_cell.push(child),
             }
         }
         heads.extend(rows);
         heads.extend(feet);
         heads.retain(|&row| self.style(row).display == Display::TableRow);
-        heads.truncate(MAX_TRACKS);
+        heads.truncate(self.budget);
         let mut rows = heads
             .into_iter()
             .map(|id| Row {
@@ -88,6 +118,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 });
             }
         }
+        TableParts {
+            rows,
+            top_captions,
+            bottom_captions,
+            anonymous_cell,
+        }
+    }
+
+    pub(super) fn table(
+        &mut self,
+        id: NodeId,
+        space: Space,
+        style: &Rc<ComputedStyle>,
+        depth: usize,
+    ) -> Content {
+        let TableParts {
+            rows,
+            top_captions,
+            bottom_captions,
+            anonymous_cell,
+        } = self.table_parts(id);
         let mut table = Vec::new();
         let mut cursor = 0.0;
         self.table_captions(top_captions, space, &mut table, &mut cursor, depth);
@@ -107,10 +158,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             super::append_fragments(&mut table, body.fragments, cursor);
             cursor += body.height;
         }
-        let hints = self.column_width_hints(id);
         let rows = self.table_rows(
             &rows,
-            &hints,
+            Some(id),
             Space {
                 height: space.height.map(|height| (height - cursor).max(0.0)),
                 ..space
@@ -139,7 +189,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 node: None,
                 children,
             }],
-            &[],
+            None,
             Space {
                 height: None,
                 ..space
@@ -155,38 +205,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         style: &ComputedStyle,
         depth: usize,
     ) -> super::Intrinsic {
-        let mut rows = self
-            .children(id)
-            .into_iter()
-            .flat_map(|child| match self.style(child).display {
-                Display::TableRow => vec![child],
-                Display::TableRowGroup
-                | Display::TableRowGroupHeader
-                | Display::TableRowGroupFooter => self.children(child),
-                _ => Vec::new(),
-            })
-            .filter(|&row| self.style(row).display == Display::TableRow)
-            .take(MAX_TRACKS)
-            .map(|row| Row {
-                node: Some(row),
-                children: self.children(row),
-            })
-            .collect::<Vec<_>>();
-        if rows.is_empty() {
-            let cells = self
-                .children(id)
-                .into_iter()
-                .filter(|&id| self.style(id).display == Display::TableCell)
-                .collect::<Vec<_>>();
-            if !cells.is_empty() {
-                rows.push(Row {
-                    node: None,
-                    children: cells,
-                });
-            }
-        }
+        let rows = self.table_parts(id).rows;
         let (cells, columns) = self.table_cells(&rows);
-        let hints = self.column_width_hints(id);
+        let hints = self.column_width_hints(id, columns);
         let columns = columns.max(hints.len());
         let spacing = if style.border_collapse {
             0.0
@@ -233,25 +254,29 @@ impl<M: TextMeasurer> Engine<'_, M> {
         super::Intrinsic::new(minimum, maximum.max(minimum))
     }
 
-    fn column_width_hints(&self, table: NodeId) -> Vec<Size> {
+    fn column_width_hints(&self, table: NodeId, occupied: usize) -> Vec<ColumnHint> {
         let mut widths = Vec::new();
-        let mut push = |node, width| {
+        let mut push = |node, group, width| {
             let span = self
                 .document
                 .node(node)
                 .attribute("span")
-                .and_then(|value| value.parse::<usize>().ok())
+                .and_then(non_negative_integer)
+                .map(|n| n as usize)
                 .unwrap_or(1)
                 .max(1);
-            widths.extend(std::iter::repeat_n(
-                width,
-                span.min(MAX_TRACKS - widths.len()),
-            ));
+            widths.extend(
+                (0..span.min(MAX_TABLE_COLUMNS - widths.len())).map(|_| ColumnHint {
+                    width,
+                    node,
+                    group,
+                }),
+            );
         };
         for child in self.children(table) {
             let style = self.style(child);
             if style.display == Display::TableColumn {
-                push(child, style.width);
+                push(child, None, style.width);
             } else if style.display == Display::TableColumnGroup {
                 let columns = self.children(child);
                 let mut has_column = false;
@@ -264,22 +289,43 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         } else {
                             column_style.width
                         };
-                        push(column, width);
+                        push(column, Some(child), width);
                     }
                 }
                 if !has_column && self.document.dom_children(child).is_empty() {
-                    push(child, style.width);
+                    push(child, None, style.width);
                 }
+            }
+        }
+        // In automatic layout, trailing empty columns with no positive
+        // definite size cannot contribute extra border-spacing gaps.
+        if !self.styles[&table].fixed_table_layout() {
+            while widths.len() > occupied && widths.last().is_some_and(|hint| {
+                !matches!(hint.width, Size::Length(l) if l.pixels > 0.0 && l.percent == 0.0)
+            }) {
+                widths.pop();
             }
         }
         widths
     }
 
     fn table_cells(&self, rows: &[Row]) -> (Vec<Cell>, usize) {
-        let mut occupied = vec![[false; MAX_TRACKS]; rows.len()];
+        // Each slot stores the first free row. Even a long table needs
+        // memory proportional only to its column count for rowspan tracking.
+        let mut occupied_until = Vec::new();
         let mut cells = Vec::new();
         let mut columns = 0;
+        // HTML rowspan=0 extends to the end of the row group. Positive
+        // rowspans also stop there, even if more groups follow the body.
+        let group = |entry: &Row| entry.node.and_then(|id| self.document.node(id).parent);
+        let mut group_end = 0;
         for (row, entry) in rows.iter().enumerate() {
+            if row == group_end {
+                group_end += rows[row..]
+                    .iter()
+                    .take_while(|item| group(item) == group(entry))
+                    .count();
+            }
             let mut next = 0;
             for &child in &entry.children {
                 if self.style(child).display != Display::TableCell {
@@ -289,20 +335,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     self.document
                         .node(child)
                         .attribute(name)
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, MAX_TRACKS)
+                        .and_then(non_negative_integer)
+                        .unwrap_or(1) as usize
                 };
-                let rows_spanned = span("rowspan").min(rows.len() - row);
-                let columns_spanned = span("colspan");
-                while next + columns_spanned <= MAX_TRACKS
-                    && occupied[row][next..next + columns_spanned]
+                let rows_spanned = match span("rowspan") {
+                    0 => group_end - row,
+                    n => n.min(group_end - row),
+                };
+                let columns_spanned = span("colspan").clamp(1, MAX_TABLE_COLUMNS);
+                while next < occupied_until.len()
+                    && let Some(blocked) = occupied_until
+                        [next..(next + columns_spanned).min(occupied_until.len())]
                         .iter()
-                        .any(|used| *used)
+                        .position(|&end| end > row)
                 {
-                    next += 1;
+                    next += blocked + 1;
                 }
-                if next + columns_spanned > MAX_TRACKS {
+                if next + columns_spanned > MAX_TABLE_COLUMNS {
                     break;
                 }
                 cells.push(Cell {
@@ -312,9 +361,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     columns: columns_spanned,
                     rows: rows_spanned,
                 });
-                for slots in &mut occupied[row..row + rows_spanned] {
-                    slots[next..next + columns_spanned].fill(true);
+                if occupied_until.len() < next + columns_spanned {
+                    occupied_until.resize(next + columns_spanned, 0);
                 }
+                occupied_until[next..next + columns_spanned].fill(row + rows_spanned);
                 next += columns_spanned;
                 columns = columns.max(next);
             }
@@ -326,7 +376,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         &mut self,
         cells: &[Cell],
         columns: usize,
-        hints: &[Size],
+        hints: &[ColumnHint],
         basis: Option<f64>,
         horizontal: f64,
         depth: usize,
@@ -334,6 +384,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
     ) -> Vec<Column> {
         let mut tracks = (0..columns).map(|_| Column::default()).collect::<Vec<_>>();
         for (track, hint) in tracks.iter_mut().zip(hints) {
+            let hint = &hint.width;
             // Table columns accept a length or a percentage. A calculation
             // that combines the two leaves the column's width automatic.
             if !matches!(hint, Size::Length(length) if length.pixels == 0.0 || length.percent == 0.0)
@@ -405,7 +456,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
     fn table_rows(
         &mut self,
         rows: &[Row],
-        hints: &[Size],
+        table_id: Option<NodeId>,
         space: Space,
         style: &Rc<ComputedStyle>,
         depth: usize,
@@ -419,11 +470,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         };
 
         let (cells, columns) = self.table_cells(rows);
+        let hints = table_id
+            .map(|id| self.column_width_hints(id, columns))
+            .unwrap_or_default();
         let columns = columns.max(hints.len());
         let tracks = self.table_columns(
             &cells,
             columns,
-            hints,
+            &hints,
             Some(space.width),
             horizontal,
             depth,
@@ -455,10 +509,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let computed = self.style(cell.id);
             let result = self.element(
                 cell.id,
-                Space {
-                    width,
-                    height: None,
-                },
+                Space::new(width, None),
                 Override {
                     width: Some(width),
                     ..Override::default()
@@ -600,10 +651,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 {
                     if let Some(final_cell) = self.element(
                         cell.id,
-                        Space {
-                            width,
-                            height: None,
-                        },
+                        Space::new(width, None),
                         Override {
                             width: Some(width),
                             height: Some(total),
@@ -614,7 +662,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         child = final_cell;
                     }
                 }
-                let extra = (total - child.fragment.rect.height).max(0.0);
+                // A specified cell height is a minimum, not the height of
+                // its in-flow children. Align those children within the row.
+                let extra = (total - child.natural_height).max(0.0);
                 let shift = match computed.vertical_align {
                     crate::css::VerticalAlign::Middle => extra / 2.0,
                     crate::css::VerticalAlign::Bottom => extra,
@@ -622,17 +672,37 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 };
                 if shift > 0.0 {
                     for fragment in &mut child.fragment.children {
-                        fragment.rect.y += shift;
+                        if !fragment.node.is_some_and(|node| {
+                            matches!(
+                                self.style(node).position,
+                                Position::Absolute | Position::Fixed
+                            )
+                        }) {
+                            fragment.rect.y += shift;
+                        }
                     }
                 }
                 child.fragment.rect.height = total;
-                child.fragment.rect = child.fragment.rect.offset(xs[cell.column], ys[cell.row]);
+                let x = if style.right_to_left {
+                    row_width + 2.0 * horizontal - xs[cell.column] - width
+                } else {
+                    xs[cell.column]
+                };
+                child.fragment.rect = child.fragment.rect.offset(x, ys[cell.row]);
                 table.push(child.fragment);
             }
         }
+        let height = spacing + row_heights.iter().sum::<f64>();
+        if let Some(rules) = table_id.and_then(|id| self.collapsed_tables.get(&id)) {
+            let mut xs = xs;
+            let mut ys = ys;
+            xs.push(row_width);
+            ys.push(height);
+            rules.paint(&mut table, style, &self.styles, &xs, &ys);
+        }
         Content {
             fragments: table,
-            height: spacing + row_heights.iter().sum::<f64>(),
+            height,
         }
     }
 

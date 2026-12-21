@@ -310,6 +310,17 @@ impl DisplayList {
             self.float(v)
         }
     }
+    fn radii(&mut self, corners: [(f64, f64); 4]) {
+        let rounded = corners.iter().any(|&(x, y)| x > 0. && y > 0.);
+        self.int(rounded as u32);
+        if rounded {
+            for (rx, ry) in corners {
+                self.float(rx);
+                self.float(ry);
+            }
+        }
+    }
+
     fn image(&mut self, r: Rect, image: &RasterImage, clip: Rect, repeat: u32) {
         if r.width <= 0. || r.height <= 0. || clip.width <= 0. || clip.height <= 0. {
             return;
@@ -396,13 +407,25 @@ impl DisplayList {
                     if let Some(clip) = b.clip_rect {
                         self.rect(clip);
                     }
-                    self.float(b.radius[0][0].resolve(r.width));
+                    self.radii(crate::layout::borders::corner_radii(local, b.radius));
                     self.color(b.background);
                     self.int(b.clip as u32);
+                    if b.clip {
+                        let clip = b.overflow_clip(local);
+                        self.rect(clip);
+                        self.radii(b.clip_radii(local, clip));
+                    }
                     self.int(b.mask_image.is_some() as u32);
                     for i in 0..4 {
                         self.float(b.border_width[i]);
-                        self.color(b.border_color[i])
+                        let edge = b.edge(i);
+                        self.color(edge.outer);
+                        if b.border_width[i] as f32 > 0.0 {
+                            self.int(edge.pattern as u32);
+                            if edge.pattern == crate::layout::borders::Pattern::Bevel {
+                                self.color(edge.inner);
+                            }
+                        }
                     }
                     if let Some(g) = b
                         .background_layers

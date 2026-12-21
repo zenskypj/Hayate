@@ -573,8 +573,26 @@ impl Realm {
                     }
                     program.pipeline.clone().unwrap()
                 };
+                let targets = match self.gl_draw_targets(&context) {
+                    Ok(targets) => targets,
+                    Err(error) => return self.webgl_error(id, error),
+                };
+                // The GLSL backend currently links a single fragment output.
+                if targets[1..].iter().any(Option::is_some) {
+                    return self.webgl_error(id, INVALID_OPERATION);
+                }
+                let Some(target) = targets[0] else {
+                    return Ok(Value::Undefined);
+                };
                 if self
-                    .webgl_gpu_draw(device, &context, &pipeline, first as u32, count as u32)
+                    .webgl_gpu_draw(
+                        device,
+                        &context,
+                        target,
+                        &pipeline,
+                        first as u32,
+                        count as u32,
+                    )
                     .is_err()
                 {
                     return self.webgl_error(id, INVALID_OPERATION);
@@ -590,11 +608,12 @@ impl Realm {
         &mut self,
         device: &Device,
         context: &Context,
+        target: crate::js::runtime::webgl::attachments::Surface,
         pipeline: &wgpu::RenderPipeline,
         first: u32,
         count: u32,
     ) -> RuntimeResult<()> {
-        let (width, height) = self.webgl_dimensions(context.node);
+        let (width, height) = self.gl_dimensions_for(context, target);
         let [vx, vy, vw, vh] = context.viewport;
         let (x0, y0, x1, y1) = context.clear_bounds(width as usize, height as usize);
         if vw == 0 || vh == 0 || x0 == x1 || y0 == y1 {
@@ -633,12 +652,7 @@ impl Realm {
             })
         })?;
         let previous = self
-            .dom
-            .as_ref()
-            .unwrap()
-            .document
-            .canvas_images
-            .get(&context.node)
+            .gl_image(context, target)
             .and_then(|image| image.webgl_rgba.as_ref());
         if let Some(previous) = previous {
             device.checked(|| {
@@ -695,8 +709,8 @@ impl Realm {
         })?;
 
         let (readback, row) = device.read_texture(&texture)?;
-        let document = &mut self.dom.as_mut().unwrap().document;
-        let Some(image) = document.canvas_surface(context.node, width, height, true) else {
+        let Some(image) = self.gl_surface_mut(context, target) else {
+            readback.unmap();
             return Err(super::Error::new(
                 super::ErrorKind::Range,
                 "canvas memory budget exceeded",
@@ -719,7 +733,6 @@ impl Realm {
         }
         drop(pixels);
         readback.unmap();
-        document.revision = document.revision.wrapping_add(1);
         Ok(())
     }
 }
@@ -772,9 +785,25 @@ mod tests {
             gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
             const center = Array.from(out).join();
             gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+            const corner = Array.from(out).join();
+            const frame = gl.createFramebuffer();
+            const texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 8, 8);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+            gl.viewport(0, 0, 8, 8);
+            gl.drawBuffers([gl.NONE]);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+            if (Array.from(out).join() !== "0,0,0,0") throw "disabled output";
+            gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+            if (Array.from(out).join() !== "0,255,0,255" || gl.getError() !== gl.NO_ERROR) throw "offscreen draw";
             gl.useProgram(null);
             if (gl.isProgram(program) || gl.isShader(vertex) || !gl.isShader(fragment)) throw "released resources";
-            center + ":" + Array.from(out).join();
+            center + ":" + corner;
         "#).unwrap();
         assert_eq!(result, Value::String("0,255,0,255:255,0,0,255".into()));
     }

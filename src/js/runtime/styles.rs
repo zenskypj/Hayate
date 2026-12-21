@@ -35,6 +35,12 @@ pub(super) enum Owner {
 type StyleTarget = Option<(NodeId, Option<PseudoElement>)>;
 
 impl Realm {
+    pub(super) fn css_quirks(&self) -> bool {
+        self.dom
+            .as_ref()
+            .is_some_and(|dom| dom.document.quirks_mode)
+    }
+
     pub(super) fn install_css_register(&mut self, css: ObjectId) {
         let method =
             self.function_builtin("registerProperty", 1, Native::CssStyle(Method::Register));
@@ -390,7 +396,7 @@ impl Realm {
             let declarations = if self.font_descriptors(node) {
                 font_descriptors::parse_face(&text)
             } else {
-                cssom::parse(&text)
+                cssom::parse_in(&text, self.css_quirks())
             };
             self.write_inline_declarations(node, &declarations);
             return Ok(true);
@@ -422,7 +428,7 @@ impl Realm {
         dom.document
             .node(node)
             .attribute("style")
-            .map(cssom::parse)
+            .map(|text| cssom::parse_in(text, dom.document.quirks_mode))
             .unwrap_or_default()
     }
 
@@ -453,7 +459,13 @@ impl Realm {
         let changed = if self.font_descriptors(node) {
             font_descriptors::set(&mut declarations, &name, value, important)
         } else {
-            cssom::set(&mut declarations, &name, value, important)
+            cssom::set(
+                &mut declarations,
+                &name,
+                value,
+                important,
+                self.css_quirks(),
+            )
         };
         if changed {
             self.write_inline_declarations(node, &declarations);
@@ -695,6 +707,59 @@ impl Realm {
         Ok(name.map(str::to_owned))
     }
 
+    // CSS Sizing defines a compatibility resolved value for automatic
+    // minimums. A display:contents ancestor does not generate a box and
+    // therefore cannot be the formatting parent of a flex/grid item.
+    fn automatic_minimum_is_zero(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) -> RuntimeResult<bool> {
+        use crate::css::Position;
+        if matches!(style.display, Display::None | Display::Contents) {
+            return Ok(true);
+        }
+        let in_flow = !matches!(style.position, Position::Absolute | Position::Fixed);
+        let mut cursor = node;
+        let mut item = None;
+        while let Some(parent) = self.dom.as_ref().unwrap().document.dom_parent(cursor) {
+            if self
+                .dom
+                .as_ref()
+                .unwrap()
+                .document
+                .node(parent)
+                .name()
+                .is_none()
+            {
+                break;
+            }
+            let Some(ancestor) = self.computed_css(Some((parent, None)))? else {
+                break;
+            };
+            if ancestor.display == Display::None {
+                return Ok(true);
+            }
+            if item.is_none() && ancestor.display != Display::Contents {
+                item = Some(
+                    in_flow
+                        && matches!(
+                            ancestor.display,
+                            Display::Grid
+                                | Display::InlineGrid
+                                | Display::Flex
+                                | Display::InlineFlex
+                        ),
+                );
+                if item == Some(false) && style.aspect_ratio.ratio.is_none() {
+                    return Ok(true);
+                }
+            }
+            cursor = parent;
+        }
+        Ok(!item.unwrap_or(false) && style.aspect_ratio.ratio.is_none())
+    }
+
     fn css_property_value(&mut self, node: StyleTarget, property: &str) -> RuntimeResult<String> {
         if !cssom::known(property) {
             return Ok(String::new());
@@ -780,6 +845,13 @@ impl Realm {
             ("max-inline-size", true) | ("max-block-size", false) => "max-height",
             _ => property,
         };
+        if let Some((element, None)) = node
+            && ((property == "min-width" && style.min_width == crate::css::Size::Auto)
+                || (property == "min-height" && style.min_height == crate::css::Size::Auto))
+            && self.automatic_minimum_is_zero(element, &style)?
+        {
+            return Ok("0px".into());
+        }
         let used = if style.display == Display::Inline
             || node.is_some_and(|(_, pseudo)| pseudo.is_some())
         {
@@ -830,6 +902,25 @@ impl Realm {
         let Some((node, pseudo)) = target else {
             return Ok(None);
         };
+        if self.ensure_frame_layout(node)? {
+            let dom = self.dom.as_ref().unwrap();
+            let frame = dom.frame_layout.as_ref().unwrap();
+            let Some(chain) = style_chain(&frame.document, None, node) else {
+                return Ok(None);
+            };
+            let style = style_for_chain(
+                frame.sheets.current(),
+                None,
+                &frame.document,
+                &dom.forms,
+                frame.viewport,
+                &chain,
+                node,
+                pseudo,
+            );
+            self.charge(2 + chain.len())?;
+            return Ok(Some(style));
+        }
         let (revision, forms_revision, viewport) = {
             let dom = self.dom.as_ref().unwrap();
             (dom.document.revision, dom.forms.revision, dom.viewport)

@@ -9,6 +9,7 @@ mod value;
 pub use bigint::BigInt;
 pub(crate) use runtime::{
     EnterKey, KeyboardInput, NavigationTiming, ParserResources, PointerClick, ScriptDownload,
+    VisualViewport,
 };
 pub use runtime::{Limits, LocalModulePhase, Realm, ScriptPage};
 pub(crate) use runtime::{history, windows};

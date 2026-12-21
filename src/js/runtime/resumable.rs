@@ -367,17 +367,7 @@ impl Realm {
         kind: FunctionKind,
         promise: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
-        // A suspended function's bindings and its lexical parents must survive
-        // disposal of the synchronous call frame.
-        let mut ancestor = Some(scope);
-        while let Some(id) = ancestor {
-            let entry = &mut self.scopes[id];
-            if entry.captured {
-                break;
-            }
-            entry.captured = true;
-            ancestor = entry.outer;
-        }
+        self.capture_scope(scope);
         let task = Task {
             stack: vec![List {
                 scope,
@@ -949,7 +939,7 @@ impl Realm {
                     }
                 };
                 let scope = self.scope(handler.scope, None)?;
-                self.scopes[scope].captured = true;
+                self.capture_scope(scope);
                 let mut pending = false;
                 if let Some(pattern) = parameter {
                     if bindings::suspends(&pattern) {
@@ -1001,7 +991,7 @@ impl Realm {
         body: Arc<[Stmt]>,
     ) -> RuntimeResult<()> {
         let scope = self.scope(outer, None)?;
-        self.scopes[scope].captured = true;
+        self.capture_scope(scope);
         self.instantiate(scope, &body, false)?;
         task.stack.push(List {
             scope,
@@ -1198,7 +1188,7 @@ impl Realm {
             _ => unreachable!(),
         };
         let scope = self.iteration_input_scope(outer, target)?;
-        self.scopes[scope].captured = true;
+        self.capture_scope(scope);
         self.start_expression(
             task,
             scope,
@@ -1249,7 +1239,7 @@ impl Realm {
             initializer
         {
             scope = self.scope(outer, None)?;
-            self.scopes[scope].captured = true;
+            self.capture_scope(scope);
             for name in declarations
                 .iter()
                 .flat_map(|declaration| declaration.pattern.names())
@@ -1365,7 +1355,7 @@ impl Realm {
             let target = entry.iteration.as_ref().unwrap().0.clone();
             let outer = entry.outer;
             let scope = self.iteration_binding(outer, &target, value)?;
-            self.scopes[scope].captured = true;
+            self.capture_scope(scope);
             task.stack.push(List {
                 scope,
                 body: Arc::clone(&entry.body),
@@ -1444,7 +1434,7 @@ impl Realm {
                 }
             };
             let scope = self.iteration_binding(entry.outer, target, value)?;
-            self.scopes[scope].captured = true;
+            self.capture_scope(scope);
             task.stack.push(List {
                 scope,
                 body: Arc::clone(&entry.body),
@@ -1462,7 +1452,7 @@ impl Realm {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             entry.scope = self.iteration_scope(entry.outer, entry.scope, &names)?;
-            self.scopes[entry.scope].captured = true;
+            self.capture_scope(entry.scope);
         }
         let scope = entry.scope;
         let condition = (!std::mem::take(&mut entry.skip_first_test))
@@ -1580,7 +1570,7 @@ impl Realm {
                 }
                 Expr::Class(class) if expression_suspends(expression) => {
                     let local = self.class_scope(scope, class)?;
-                    self.scopes[local].captured = true;
+                    self.capture_scope(local);
                     task.expressions
                         .push(ExpressionFrame::Heritage(local, class.clone()));
                     return self.resumable_expression(

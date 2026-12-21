@@ -1,3 +1,4 @@
+pub(crate) mod borders;
 mod columns;
 mod flex;
 mod floats;
@@ -7,11 +8,19 @@ mod inline;
 mod lists;
 #[cfg(any(test, target_os = "android"))]
 pub(crate) mod mobile;
+mod ratio;
 mod ruby;
+mod scroll;
+use ratio::Ratio;
+pub(crate) use scroll::ViewportScroll;
 pub(crate) mod svg;
 mod table;
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     css::{
@@ -36,7 +45,6 @@ pub use geometry::{
 pub(crate) use svg::Images as SvgImages;
 
 const MAX_LAYOUT_DEPTH: usize = 256;
-const SCROLLBAR_HEIGHT: f64 = 15.0;
 const LAYOUT_EPSILON: f64 = 1e-5;
 
 fn with_layout_stack<T>(layout: impl FnOnce() -> T) -> T {
@@ -52,6 +60,44 @@ fn with_layout_stack<T>(layout: impl FnOnce() -> T) -> T {
 pub(crate) struct Space {
     pub(crate) width: f64,
     pub(crate) height: Option<f64>,
+    // Only for resolving a percentage height through auto-height blocks
+    // in quirks mode. Insets and other percentages still use 'height'.
+    quirks_height: Option<f64>,
+}
+
+impl Space {
+    fn new(width: f64, height: Option<f64>) -> Self {
+        Self {
+            width,
+            height,
+            quirks_height: None,
+        }
+    }
+
+    fn for_sizing(self, style: &ComputedStyle) -> Self {
+        if self.height.is_none()
+            && self.quirks_height.is_some()
+            && !matches!(style.position, Position::Absolute | Position::Fixed)
+            && !matches!(
+                style.display,
+                Display::TableRow
+                    | Display::TableRowGroup
+                    | Display::TableRowGroupHeader
+                    | Display::TableRowGroupFooter
+                    | Display::TableCell
+                    | Display::TableCaption
+            )
+            && (style.height == Size::ZeroPercent
+                || matches!(style.height, Size::Length(length) if length.pixels == 0.0 && length.percent != 0.0))
+        {
+            Self {
+                height: self.quirks_height,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -69,6 +115,60 @@ struct Edges {
 }
 
 impl Edges {
+    // A stretch size targets the margin box, independent of box-sizing.
+    // Convert it once to the preferred size consumed by the usual box model.
+    fn resolve_stretch(
+        self,
+        size: Size,
+        base: Option<f64>,
+        horizontal: bool,
+        sizing: BoxSizing,
+    ) -> Size {
+        let extent = match size {
+            Size::Stretch => base,
+            Size::StretchLimit(length) => Size::Length(length).definite(base),
+            _ => return size,
+        };
+        let Some(extent) = extent else {
+            return Size::Auto;
+        };
+        let low = usize::from(horizontal);
+        let margins = self.margin(low) + self.margin(low + 2);
+        let frame = if sizing == BoxSizing::Content {
+            self.frame(low) + self.frame(low + 2)
+        } else {
+            0.0
+        };
+        Size::Length(crate::css::Length::px((extent - margins - frame).max(0.0)))
+    }
+
+    fn resolve_sizes(self, mut style: Rc<ComputedStyle>, space: Space) -> Rc<ComputedStyle> {
+        let sizes = [
+            style.width,
+            style.min_width,
+            style.max_width,
+            style.height,
+            style.min_height,
+            style.max_height,
+        ];
+        if sizes
+            .iter()
+            .any(|size| matches!(size, Size::Stretch | Size::StretchLimit(_)))
+        {
+            let target = Rc::make_mut(&mut style);
+            let width =
+                |size| self.resolve_stretch(size, Some(space.width), true, target.box_sizing);
+            let height = |size| self.resolve_stretch(size, space.height, false, target.box_sizing);
+            target.width = width(sizes[0]);
+            target.min_width = width(sizes[1]);
+            target.max_width = width(sizes[2]);
+            target.height = height(sizes[3]);
+            target.min_height = height(sizes[4]);
+            target.max_height = height(sizes[5]);
+        }
+        style
+    }
+
     fn margin(self, side: usize) -> f64 {
         self.margin[side].unwrap_or(0.0)
     }
@@ -93,12 +193,14 @@ struct Content {
 
 struct ElementBox {
     fragment: Fragment,
+    natural_height: f64,
     edges: Edges,
 }
 
 struct FloatContext<'a> {
     exclusions: &'a mut floats::Exclusions,
     paint: Option<&'a mut Vec<Fragment>>,
+    parent: &'a ComputedStyle,
     x: f64,
     y: f64,
 }
@@ -108,6 +210,7 @@ struct Intrinsic {
     min: f64,
     max: f64,
     content_min: f64,
+    content_max: f64,
     leading_space: bool,
     trailing_space: bool,
 }
@@ -118,6 +221,7 @@ impl Intrinsic {
             min,
             max,
             content_min: min,
+            content_max: max,
             leading_space: false,
             trailing_space: false,
         }
@@ -129,6 +233,9 @@ struct Engine<'a, M> {
     resources: &'a Resources,
     forms: &'a FormState,
     viewport: Viewport,
+    viewport_overflow: Option<NodeId>,
+    auto_scrollbars: HashSet<NodeId>,
+    escapes_clip: bool,
     styles: HashMap<NodeId, Rc<ComputedStyle>>,
     placeholders: HashMap<NodeId, ComputedStyle>,
     marker_styles: HashMap<NodeId, Rc<ComputedStyle>>,
@@ -136,6 +243,7 @@ struct Engine<'a, M> {
     flex_heights: HashMap<flex::HeightRequest, f64>,
     measuring_height: Option<NodeId>,
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
+    collapsed_tables: HashMap<NodeId, table::collapse::Collapsed>,
     grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
     viewport_positions: HashMap<NodeId, [Option<f64>; 2]>,
     nested_positions: HashMap<NodeId, (NodeId, usize)>,
@@ -366,11 +474,24 @@ fn layout_pass(
     if script_failed {
         reveal_document_heading(document, &mut styles);
     }
+    // Media queries see the outer viewport. Percentages and positioned
+    // boxes use the initial containing block inside any reserved gutters.
+    let gutters = document
+        .document_element(Document::ROOT)
+        .and_then(|root| styles.get(&root))
+        .map_or([0.; 2], |style| style.stable_scrollbar_gutter(true));
+    let layout_width = (viewport.width - gutters[0] - gutters[1]).max(0.);
     let mut engine = Engine {
         document: generated_document.as_ref().unwrap_or(document),
         resources,
         forms,
-        viewport,
+        viewport: Viewport {
+            width: layout_width,
+            ..viewport
+        },
+        viewport_overflow: scroll::overflow_source(document, &styles),
+        auto_scrollbars: HashSet::new(),
+        escapes_clip: false,
         styles,
         placeholders,
         marker_styles,
@@ -378,6 +499,7 @@ fn layout_pass(
         flex_heights: HashMap::new(),
         measuring_height: None,
         subgrids: HashMap::new(),
+        collapsed_tables: HashMap::new(),
         grid_tracks: HashMap::new(),
         viewport_positions: HashMap::new(),
         nested_positions: HashMap::new(),
@@ -386,19 +508,18 @@ fn layout_pass(
         measure,
         budget: 100_000,
     };
+    engine.prepare_collapsed_tables();
     let base = engine.style(Document::ROOT);
     let contents = engine.flow(
         Document::ROOT,
-        Space {
-            width: viewport.width,
-            height: Some(viewport.height),
-        },
+        Space::new(layout_width, Some(viewport.height)),
         &base,
         0,
         None,
         [0.0; 4],
     );
     let mut page = LayoutPage {
+        viewport_scroll: ViewportScroll::new(layout_width),
         container: Rect {
             x: 0.0,
             y: 0.0,
@@ -415,13 +536,34 @@ fn layout_pass(
     };
     engine.resolve_nested_positions(&mut page.fragments);
     geometry::apply_viewport_positions(&mut page.fragments, &engine.viewport_positions);
+    if engine.escapes_clip {
+        scroll::reparent_positioned(&mut page.fragments, &engine.styles);
+    }
     geometry::order_positioned_layers(&mut page.fragments);
-    let bottom = page
-        .fragments
-        .iter()
-        .map(|fragment| overflow_bottom(fragment, 0.0))
-        .fold(page.container.height, f64::max);
-    page.container.height = bottom;
+    if let Some(source) = engine.viewport_overflow {
+        let style = engine.style(source);
+        page.viewport_scroll.user = [style.overflow_x, style.overflow_y]
+            .map(|overflow| !matches!(overflow, Overflow::Clip | Overflow::Hidden));
+    }
+    page.viewport_scroll.gutters = gutters;
+    let [right, bottom] = scroll::overflow(&page.fragments, [0.; 2], true);
+    page.viewport_scroll.width = right.max(layout_width);
+    page.container.height = bottom.max(page.container.height);
+    if gutters[0] != 0. {
+        for fragment in &mut page.fragments {
+            fragment.rect.x += gutters[0];
+        }
+    }
+    let mut fixed = false;
+    let mut sticky = false;
+    for (_, fragment) in page.fragments() {
+        if let FragmentKind::Box(paint) = &fragment.kind {
+            fixed |= paint.viewport_fixed;
+            sticky |= paint.sticky.is_some();
+        }
+    }
+    page.viewport_scroll.fixed = fixed;
+    page.viewport_scroll.sticky = sticky;
     if let Some((_, image)) = document
         .walk(Document::ROOT)
         .find_map(|(node, _)| resources.backgrounds.get_key_value(&node))
@@ -462,13 +604,12 @@ fn layout_pass(
                 && style.container_type != crate::css::ContainerType::Normal
             {
                 query_containers.entry(id).or_insert_with(|| {
-                    let [top, right, bottom, left] = paint.border_width;
+                    let client = paint.scrollport(rect);
                     let [pad_top, pad_right, pad_bottom, pad_left] = paint.padding;
                     crate::css::QueryContainer {
-                        names: style.container_names.clone(),
                         size: Viewport {
-                            width: (rect.width - left - right - pad_left - pad_right).max(0.0),
-                            height: (rect.height - top - bottom - pad_top - pad_bottom).max(0.0),
+                            width: (client.width - pad_left - pad_right).max(0.0),
+                            height: (client.height - pad_top - pad_bottom).max(0.0),
                         },
                         kind: style.container_type,
                         vertical: style.writing_mode != WritingMode::HorizontalTb,
@@ -582,6 +723,38 @@ fn layout_styles(
         } else {
             Rc::clone(parent)
         };
+        // Replaced elements cannot supply internal table boxes. Keep
+        // them as atomic inline content for anonymous table box fixup.
+        let computed = if matches!(
+            computed.display,
+            Display::TableRow
+                | Display::TableRowGroup
+                | Display::TableRowGroupHeader
+                | Display::TableRowGroupFooter
+                | Display::TableColumn
+                | Display::TableColumnGroup
+                | Display::TableCell
+                | Display::TableCaption
+        ) && matches!(
+            node.name(),
+            Some(
+                "img"
+                    | "input"
+                    | "iframe"
+                    | "video"
+                    | "audio"
+                    | "canvas"
+                    | "embed"
+                    | "select"
+                    | "textarea"
+            )
+        ) {
+            let mut style = (*computed).clone();
+            style.display = Display::InlineBlock;
+            Rc::new(style)
+        } else {
+            computed
+        };
         if node.parent == Some(Document::ROOT) && node.name() == Some("html") {
             root_size = computed.font.size;
         }
@@ -659,6 +832,12 @@ fn layout_styles(
         }
         styles.insert(id, computed);
     }
+    table::anonymous::repair(
+        flat,
+        &mut layout_document,
+        &mut styles,
+        &mut generated_owners,
+    );
     (
         layout_document,
         styles,
@@ -710,44 +889,6 @@ fn finite_viewport(value: f64) -> f64 {
     } else {
         1.0
     }
-}
-
-fn overflow_bottom(fragment: &Fragment, offset: f64) -> f64 {
-    overflow_edge(fragment, offset, false)
-}
-
-fn overflow_edge(fragment: &Fragment, offset: f64, horizontal: bool) -> f64 {
-    let (start, extent) = if horizontal {
-        (fragment.rect.x, fragment.rect.width)
-    } else {
-        (fragment.rect.y, fragment.rect.height)
-    };
-    let start = start + offset;
-    let end = start + extent;
-    if let FragmentKind::Box(style) = &fragment.kind {
-        if style.viewport_fixed {
-            return f64::NEG_INFINITY;
-        }
-        if let Some(clip) = style.clip_rect {
-            if clip.width <= 0.0 || clip.height <= 0.0 {
-                return f64::NEG_INFINITY;
-            }
-            let limit = if horizontal {
-                clip.right()
-            } else {
-                clip.bottom()
-            };
-            return end.min(start + limit);
-        }
-        if style.clip {
-            return end;
-        }
-    }
-    fragment
-        .children
-        .iter()
-        .map(|child| overflow_edge(child, start, horizontal))
-        .fold(end, f64::max)
 }
 
 fn canvas_background(
@@ -802,7 +943,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         Edges {
             margin: style.margin.map(|size| size.resolve(width)),
             border: style.border.map(|border| {
-                if border.visible {
+                if border.style.visible() {
                     border.width.resolve(width).max(0.0)
                 } else {
                     0.0
@@ -854,27 +995,26 @@ impl<M: TextMeasurer> Engine<'_, M> {
             NodeKind::Element { .. } if svg::is_root(node) => {
                 let natural = self.svg_intrinsic_size(node, &style);
                 let (width, _) = natural.resolve(None);
-                let width = style
-                    .height
-                    .definite(None)
-                    .zip(style.aspect_ratio.or(natural.ratio))
-                    .map_or(width, |(height, ratio)| height * ratio);
-                Intrinsic::new(width, width)
+                self.intrinsic_replaced(width, natural.ratio, &style)
             }
             NodeKind::Element { .. } if forms::is_html(node, "iframe") => {
-                Intrinsic::new(300.0, 300.0)
+                self.intrinsic_replaced(300.0, None, &style)
             }
             NodeKind::Element { .. } if forms::is_html(node, "canvas") => {
                 let width = f64::from(crate::html::canvas::dimension(node, true));
-                Intrinsic::new(width, width)
+                let height = f64::from(crate::html::canvas::dimension(node, false));
+                self.intrinsic_replaced(width, raster_dimensions((width, height)).1, &style)
             }
             NodeKind::Element { name, .. } if name == "img" => {
-                if let Some((image_width, image_height)) = self.image_dimensions(id) {
-                    let width = style
-                        .height
-                        .definite(None)
-                        .map_or(image_width, |height| height * image_width / image_height);
-                    Intrinsic::new(width, width)
+                if let Some((image_width, image_height)) = self
+                    .image_dimensions(id)
+                    .or_else(|| style.contained_size(0).map(|w| (w, 0.0)))
+                {
+                    self.intrinsic_replaced(
+                        image_width,
+                        raster_dimensions((image_width, image_height)).1,
+                        &style,
+                    )
                 } else {
                     let alt = self.document.node(id).attribute("alt").unwrap_or("");
                     self.intrinsic_text(alt, &style)
@@ -993,24 +1133,40 @@ impl<M: TextMeasurer> Engine<'_, M> {
             _ => Intrinsic::default(),
         };
         if self.document.node(id).name().is_some() {
-            if style.container_type == crate::css::ContainerType::Size
-                || style.container_type == crate::css::ContainerType::InlineSize
-                    && style.writing_mode == WritingMode::HorizontalTb
+            let edges = Self::edges(&style, 0.0);
+            let frame = edges.horizontal();
+            let replaced = matches!(node.name(), Some("img" | "canvas" | "iframe" | "video"))
+                || svg::is_root(node);
+            if !replaced
+                && style.display != Display::Inline
+                && let Some(width) = style.contained_size(0)
             {
-                result = Intrinsic::default();
+                result = Intrinsic::new(width, width);
             }
-            let frame = Self::edges(&style, 0.0).horizontal();
-            result = match style.width {
-                Size::MaxContent => Intrinsic::new(result.max, result.max),
-                Size::MinContent => Intrinsic::new(result.min, result.min),
-                _ => result,
-            };
+            if !replaced && let Some(ratio) = Ratio::new(&style, None, edges) {
+                let height = box_dimension(style.height, None, edges.vertical(), style.box_sizing);
+                let automatic_minimum =
+                    if style.min_width == Size::Auto && !style.overflow_x.scrollable() {
+                        result.content_min
+                    } else {
+                        0.0
+                    };
+                let transfer = |width| {
+                    (ratio.auto_width(&style, edges, None, height, width + frame) - frame)
+                        .max(automatic_minimum)
+                };
+                result.min = transfer(result.min);
+                result.max = transfer(result.max);
+            }
+            match style.width {
+                Size::MaxContent => result.min = result.max,
+                Size::MinContent => result.max = result.min,
+                _ => {}
+            }
             if let Some(width) = box_dimension(style.width, None, frame, style.box_sizing) {
                 result.min = width - frame;
                 result.max = width - frame;
             }
-            let replaced =
-                matches!(node.name(), Some("img" | "canvas" | "iframe")) || svg::is_root(node);
             if (replaced || text_input)
                 && let Some(width) = box_dimension(style.width, Some(0.0), frame, style.box_sizing)
             {
@@ -1036,6 +1192,26 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         self.intrinsic.insert(id, result);
         result
+    }
+
+    fn intrinsic_replaced(
+        &self,
+        width: f64,
+        natural: Option<f64>,
+        style: &ComputedStyle,
+    ) -> Intrinsic {
+        let edges = Self::edges(style, 0.0);
+        let width = style.contained_size(0).unwrap_or(width);
+        let natural = natural
+            .filter(|_| style.contained_size(0).is_none() && style.contained_size(1).is_none());
+        let width = if let Some(ratio) = Ratio::new(style, natural, edges) {
+            let height = box_dimension(style.height, None, edges.vertical(), style.box_sizing);
+            let frame = edges.horizontal();
+            (ratio.auto_width(style, edges, None, height, width + frame) - frame).max(0.0)
+        } else {
+            width
+        };
+        Intrinsic::new(width, width)
     }
 
     fn intrinsic_text(&mut self, text: &str, style: &ComputedStyle) -> Intrinsic {
@@ -1086,11 +1262,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 continue;
             }
             let line_breaks = emergency.then(|| crate::raster::grapheme_ends(line));
-            let ends = line_breaks.iter().flatten().copied().chain(
-                unicode_linebreak::linebreaks(line)
-                    .filter(|_| !emergency)
-                    .map(|(end, _)| end),
-            );
+            let ends = line_breaks
+                .iter()
+                .flatten()
+                .copied()
+                .chain(inline::line_breaks(line, style).take_while(|_| !emergency));
             let mut previous = 0;
             for end in ends {
                 let part = &line[previous..end];
@@ -1114,6 +1290,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             result.min = result.max;
         }
         result.content_min = result.min;
+        result.content_max = result.max;
         result
     }
 
@@ -1188,16 +1365,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .width
             .or(specified)
             .unwrap_or_else(|| match style.width {
-                Size::MinContent | Size::MaxContent => self.intrinsic(node, depth + 1).max + frame,
+                Size::MinContent => self.intrinsic(node, depth + 1).min + frame,
+                Size::MaxContent => self.intrinsic(node, depth + 1).max + frame,
                 Size::FitContentLimit(limit) => {
                     let content = self.intrinsic(node, depth + 1);
-                    let cap = box_dimension(
-                        Size::Length(limit),
-                        Some(space.width),
-                        frame,
-                        style.box_sizing,
-                    )
-                    .unwrap_or(available);
+                    let cap =
+                        (limit.resolve(space.width) - edges.margin(1) - edges.margin(3)).max(frame);
                     (content.max + frame).min(cap).max(content.min + frame)
                 }
                 Size::FitContent | Size::Auto | Size::Length(_)
@@ -1210,6 +1383,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
                 _ => available,
             });
+        if force.width.is_none()
+            && style.width == Size::Auto
+            && let Some(ratio) = Ratio::new(style, None, edges)
+        {
+            let height = force.height.or_else(|| {
+                box_dimension(
+                    style.height,
+                    space.height,
+                    edges.vertical(),
+                    style.box_sizing,
+                )
+            });
+            width = ratio.auto_width(style, edges, space.height, height, width);
+            if height.is_some() && style.min_width == Size::Auto && !style.overflow_x.scrollable() {
+                width = width.max(self.intrinsic(node, depth + 1).content_min + frame);
+            }
+        }
         if force.width.is_none() {
             width = constrain(
                 width,
@@ -1251,10 +1441,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 && let Some(&(ancestor, depth)) = self.nested_positions.get(&id)
                 && let Some(&area) = boxes.get(&ancestor)
             {
-                let space = Space {
-                    width: area.width,
-                    height: Some(area.height),
-                };
+                let space = Space::new(area.width, Some(area.height));
                 if let Some(mut resolved) = self.positioned_fragment(id, space, [0.; 2], depth) {
                     let [top, right, bottom, left] = self.style(id).inset;
                     resolved.rect = resolved.rect.offset(area.x - x, area.y - y);
@@ -1296,7 +1483,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let style = self.style(id);
         let containing = forms::ancestors(self.document, id).find(|&ancestor| {
             let style_at_ancestor = self.style(ancestor);
-            style_at_ancestor.has_transform()
+            style_at_ancestor.establishes_containing_block()
                 || (style.position != Position::Fixed
                     && style_at_ancestor.position != Position::Static)
         });
@@ -1308,10 +1495,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         let viewport_contained = containing.is_none();
         if viewport_contained {
-            space = Space {
-                width: self.viewport.width,
-                height: Some(self.viewport.height),
-            };
+            space = Space::new(self.viewport.width, Some(self.viewport.height));
         }
         let containing_style = self.style(
             containing
@@ -1324,8 +1508,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let (left, right) = (left.resolve(space.width), right.resolve(space.width));
         let (top, bottom) = (top.definite(space.height), bottom.definite(space.height));
         let node = self.document.node(id);
-        let replaced =
-            node.name() == Some("img") || forms::is_html(node, "iframe") || svg::is_root(node);
+        let replaced = matches!(node.name(), Some("img" | "canvas" | "video" | "iframe"))
+            || svg::is_root(node);
         let width = if style.width == Size::Auto && !replaced {
             left.zip(right).map(|(left, right)| {
                 constrain(
@@ -1400,11 +1584,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 self.viewport_positions.insert(id, position);
             }
         }
-        if viewport_contained
-            && style.position == Position::Fixed
-            && let FragmentKind::Box(paint) = &mut child.fragment.kind
-        {
-            paint.viewport_fixed = true;
+        if let FragmentKind::Box(paint) = &mut child.fragment.kind {
+            paint.viewport_fixed = viewport_contained && style.position == Position::Fixed;
+            let escapes = forms::ancestors(self.document, id)
+                .take_while(|&ancestor| Some(ancestor) != containing)
+                .any(|ancestor| {
+                    let style = self.style(ancestor);
+                    style.clips_overflow() && self.viewport_overflow != Some(ancestor)
+                        || style.position == Position::Sticky
+                });
+            if escapes {
+                paint.positioned_parent = Some(containing.unwrap_or(Document::ROOT));
+                self.escapes_clip = true;
+            }
         }
         Some(child.fragment)
     }
@@ -1417,7 +1609,28 @@ impl<M: TextMeasurer> Engine<'_, M> {
         depth: usize,
         shared: Option<FloatContext<'_>>,
     ) -> Option<ElementBox> {
-        with_layout_stack(|| self.layout_element(id, space, force, depth, shared))
+        with_layout_stack(|| {
+            let independent = shared.is_none();
+            let first = self.layout_element(id, space, force, depth, shared)?;
+            // Classic scrollbars consume space. Once auto overflow has been
+            // established, reflow at the new width. Remember the choice for
+            // this pass so nested scrollports do not cause exponential work.
+            if !cfg!(target_os = "android")
+                && independent
+                && self.measuring_height.is_none()
+                && let FragmentKind::Box(paint) = &first.fragment.kind
+                && paint.scroll_max[1] > 0.5
+                && paint.gutters == [0.; 2]
+                && self.styles[&id].overflow_y == Overflow::Auto
+                && self.styles[&id].scrollbar_width.thickness() > 0.
+                && self.auto_scrollbars.insert(id)
+            {
+                return self
+                    .layout_element(id, space, force, depth, None)
+                    .or(Some(first));
+            }
+            Some(first)
+        })
     }
 
     #[inline(never)]
@@ -1438,6 +1651,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         let edges = Self::edges(&style, space.width);
         let node = self.document.node(id);
+        let relative_height = space.height;
+        let space = space.for_sizing(&style);
+        let mut style = edges.resolve_sizes(style, space);
+        if self.measuring_height == Some(id)
+            && force.height.is_none()
+            && matches!(
+                style.flex_basis,
+                Size::Content
+                    | Size::MinContent
+                    | Size::MaxContent
+                    | Size::FitContent
+                    | Size::FitContentLimit(_)
+            )
+            && style.height != Size::Auto
+        {
+            Rc::make_mut(&mut style).height = Size::Auto;
+        }
         let iframe = forms::is_html(node, "iframe");
         let canvas = forms::is_html(node, "canvas");
         let inline_svg = svg::is_root(node);
@@ -1473,7 +1703,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .map(|image| raster_dimensions((f64::from(image.width), f64::from(image.height))))
                 .or_else(|| Some(raster_dimensions((300.0, 150.0))))
         } else if node.name() == Some("img") {
-            self.image_dimensions(id).map(raster_dimensions)
+            self.image_dimensions(id)
+                .or_else(|| style.contained_size(0).map(|w| (w, 0.0)))
+                .map(raster_dimensions)
         } else if canvas {
             Some(raster_dimensions((
                 f64::from(crate::html::canvas::dimension(node, true)),
@@ -1491,36 +1723,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     self.style(parent).writing_mode == WritingMode::HorizontalTb
                 });
         let (width, height) = if iframe {
-            let width = box_dimension(
-                style.width,
-                Some(space.width),
-                edges.horizontal(),
-                style.box_sizing,
-            )
-            .unwrap_or(300.0 + edges.horizontal());
-            let height = box_dimension(
-                style.height,
-                space.height,
-                edges.vertical(),
-                style.box_sizing,
-            )
-            .unwrap_or(150.0 + edges.vertical());
-            (
-                force
-                    .width
-                    .unwrap_or_else(|| {
-                        constrain(
-                            width,
-                            style.min_width,
-                            style.max_width,
-                            Some(space.width),
-                            edges.horizontal(),
-                            style.box_sizing,
-                        )
-                    })
-                    .max(edges.horizontal()),
-                force.height.or(Some(height)),
-            )
+            self.replaced_size((300.0, 150.0), None, &style, space, force, edges)
         } else if let Some((natural, ratio)) = image_dimensions {
             self.replaced_size(natural, ratio, &style, space, force, edges)
         } else {
@@ -1534,10 +1737,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             });
             let width = if orthogonal_auto_width {
                 let frame = edges.horizontal();
-                let fit = Space {
-                    width: (space.width - frame - edges.margin(3) - edges.margin(1)).max(0.0),
-                    height: height.map(|height| (height - edges.vertical()).max(0.0)),
-                };
+                let fit = Space::new(
+                    (space.width - frame - edges.margin(3) - edges.margin(1)).max(0.0),
+                    height.map(|height| (height - edges.vertical()).max(0.0)),
+                );
                 let fallback_height = space.height.unwrap_or(self.viewport.height);
                 let (used, inline) = self.orthogonal_flex_size(
                     id,
@@ -1571,26 +1774,45 @@ impl<M: TextMeasurer> Engine<'_, M> {
             };
             (width, height)
         };
+        let ratio_height = height.is_none() && style.aspect_ratio.preferred(None).is_some();
         let height = height.or_else(|| {
-            let ratio = style.aspect_ratio?;
-            (ratio > 0.0 && width > 0.0).then(|| {
-                constrain(
-                    width / ratio,
-                    style.min_height,
-                    style.max_height,
-                    space.height,
-                    edges.vertical(),
-                    style.box_sizing,
-                )
-            })
+            let ratio = Ratio::new(&style, None, edges)?;
+            Some(constrain(
+                ratio.height(width),
+                style.min_height,
+                style.max_height,
+                space.height,
+                edges.vertical(),
+                style.box_sizing,
+            ))
         });
+        let (quirks_height, fill_height) =
+            if self.document.quirks_mode && style.height == Size::Auto && height.is_none() {
+                self.quirks_heights(id, &style, space, edges)
+            } else {
+                (None, None)
+            };
+        let viewport_scroll = self.viewport_overflow == Some(id);
+        let scrollbox = !viewport_scroll && node.name() != Some("textarea");
+        let mut gutters = if scrollbox && node.parent != Some(Document::ROOT) {
+            style.stable_scrollbar_gutter(false)
+        } else {
+            [0.; 2]
+        };
+        let bar_left = style.right_to_left;
+        let classic = !cfg!(target_os = "android")
+            && scrollbox
+            && node.parent != Some(Document::ROOT)
+            && style.scrollbar_width.thickness() > 0.;
+        if classic && (style.overflow_y == Overflow::Scroll || self.auto_scrollbars.contains(&id)) {
+            gutters[usize::from(!bar_left)] = style.scrollbar_width.thickness();
+        }
         let contents = Space {
-            width: (width - edges.horizontal()).max(0.0),
+            quirks_height,
+            width: (width - edges.horizontal() - gutters[0] - gutters[1]).max(0.0),
             height: height
                 .map(|height| (height - edges.vertical()).max(0.0))
-                .or_else(|| {
-                    (style.container_type == crate::css::ContainerType::Size).then_some(0.0)
-                }),
+                .or_else(|| style.contained_size(1)),
         };
         let fixed_probe = self.measuring_height == Some(id)
             && height.is_some()
@@ -1609,6 +1831,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             blank.height = if audio { 46 } else { 150 };
             image = Some(Arc::new(blank));
         }
+        let replaced_content = image.is_some() || iframe;
         let mut output = if fixed_probe {
             // The border-box height is already definite. The final layout
             // pass will produce the children and paint data at their used size.
@@ -1651,9 +1874,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height: contents.height.unwrap_or(0.0),
                 fragments: Vec::new(),
             }
+        } else if node.name() == Some("img") {
+            // Sized images can produce a box long before lazy loading begins.
+            // Their alternative text wraps inside that box like ordinary text.
+            let mut line = inline::Inline::new(contents.width, Rc::clone(&style));
+            if let Some(alt) = node.attribute("alt") {
+                line.text(id, alt, Rc::clone(&style), self.measure);
+            }
+            line.take(self.measure)
         } else if image_dimensions.is_some() {
-            let alt = self.document.node(id).attribute("alt").unwrap_or("");
-            self.control_text(id, alt, &style, contents)
+            Content {
+                height: 0.,
+                fragments: Vec::new(),
+            }
         } else if let Some(kind) =
             forms::input(self.document.node(id)).filter(|kind| *kind != Input::Other)
         {
@@ -1709,7 +1942,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 depth + 1,
             )
         } else if matches!(style.display, Display::Grid | Display::InlineGrid) {
-            let layout = self.grid(id, contents, &style, depth + 1);
+            let layout = self.grid(id, contents, &style, false, depth + 1);
             if contents.height.is_none() {
                 let constrained = constrain(
                     layout.height + edges.vertical(),
@@ -1727,6 +1960,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                             ..contents
                         },
                         &style,
+                        true,
                         depth + 1,
                     )
                 } else {
@@ -1741,7 +1975,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             self.columns(id, contents, &style, columns, depth + 1)
         } else {
             let float_context = shared.map(|mut context| {
-                context.x += block_left(edges, width, space.width) + edges.frame(3);
+                context.x += block_left(edges, width, space.width, context.parent) + edges.frame(3);
                 context.y += edges.frame(0);
                 context
             });
@@ -1754,44 +1988,50 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 edges.padding,
             )
         };
-        if style.container_type == crate::css::ContainerType::Size && height.is_none() {
-            output.height = 0.0;
+        if height.is_none()
+            && let Some(size) = style.contained_size(1)
+        {
+            output.height = size;
         }
         for child in &mut output.fragments {
-            child.rect = child.rect.offset(edges.frame(3), edges.frame(0));
+            child.rect = child
+                .rect
+                .offset(edges.frame(3) + gutters[0], edges.frame(0));
         }
-        let scrollbox = !matches!(
-            self.document.node(id).name(),
-            Some("html" | "body" | "textarea")
-        );
-        let horizontal_scroll_max =
-            if scrollbox && matches!(style.overflow_x, Overflow::Auto | Overflow::Scroll) {
-                let extent = output
-                    .fragments
-                    .iter()
-                    .map(|fragment| overflow_edge(fragment, 0.0, true))
-                    .fold(0.0, f64::max);
-                (extent + edges.padding[1] + edges.border[1] - width).max(0.0)
-            } else {
-                0.0
-            };
-        let scrollbar =
-            if scrollbox && (style.overflow_x == Overflow::Scroll || horizontal_scroll_max > 0.5) {
-                match style.scrollbar_width {
-                    crate::css::ScrollbarWidth::Auto => SCROLLBAR_HEIGHT,
-                    crate::css::ScrollbarWidth::Thin => 8.0,
-                    crate::css::ScrollbarWidth::None => 0.0,
-                }
-            } else {
-                0.0
-            };
+        let port = scrollbox && style.scrolls_content();
+        let [right, bottom] = if port {
+            scroll::overflow(
+                &output.fragments,
+                [edges.border[3] + gutters[0], edges.border[0]],
+                false,
+            )
+        } else {
+            [0.; 2]
+        };
+        let horizontal_scroll_max = if scrollbox && style.overflow_x.scrollable() {
+            (right + edges.padding[1] + edges.border[1] + gutters[1] - width).max(0.)
+        } else {
+            0.
+        };
+        let scrollbar = if scrollbox
+            && (style.overflow_x == Overflow::Scroll
+                || (style.overflow_x == Overflow::Auto && horizontal_scroll_max > 0.5))
+        {
+            style.scrollbar_width.thickness()
+        } else {
+            0.0
+        };
         let natural_height = output.height + edges.vertical() + scrollbar;
         let height = if let Some(height) = force.height {
             height
         } else {
             let height = height.unwrap_or(natural_height);
             constrain(
-                if style.display == Display::TableCell {
+                if style.display == Display::TableCell
+                    || (ratio_height
+                        && style.min_height == Size::Auto
+                        && !style.overflow_y.scrollable())
+                {
                     height.max(natural_height)
                 } else {
                     height
@@ -1803,7 +2043,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 style.box_sizing,
             )
         }
-        .max(edges.vertical());
+        .max(edges.vertical())
+        .max(fill_height.unwrap_or(0.0));
         if style.list_style_position == ListStylePosition::Outside
             && let Some(text) = self.marker_text(id, &style)
         {
@@ -1834,15 +2075,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 border.color = Some(Color::TRANSPARENT);
             }
         }
-        // A viewport-height root must still paint and hit-test below the fold.
-        let viewport_scroll = matches!(self.document.node(id).name(), Some("html" | "body"))
-            && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll);
         let mut paint = BoxPaint::new(
             background,
             borders,
             edges.border,
             text_color,
-            (style.clips_overflow() && !viewport_scroll)
+            (style.clips_overflow() && (!viewport_scroll || style.contains_paint()))
                 || iframe
                 || matches!(
                     forms::input(self.document.node(id)),
@@ -1854,6 +2092,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     && style.legacy_line_clamp.is_some()),
         );
         paint.padding = edges.padding;
+        paint.gutters = gutters;
+        if paint.clip
+            && !style.contains_paint()
+            && !viewport_scroll
+            && matches!(
+                (style.overflow_x, style.overflow_y),
+                (Overflow::Clip, Overflow::Visible) | (Overflow::Visible, Overflow::Clip)
+            )
+        {
+            paint.overflow_visible =
+                [style.overflow_x, style.overflow_y].map(|value| value == Overflow::Visible);
+        }
+        paint.table_wrapper = matches!(style.display, Display::Table | Display::InlineTable);
         paint.text_alignment = self.text_alignment(id, &style);
         paint.vertical_writing = style.writing_mode != WritingMode::HorizontalTb;
         if matches!(style.position, Position::Absolute | Position::Fixed)
@@ -1880,8 +2131,28 @@ impl<M: TextMeasurer> Engine<'_, M> {
         paint.animation.clone_from(&style.paint_animation);
         paint.filters.clone_from(&style.filters);
         paint.dark_scrollbar = style.color_scheme.is_dark();
-        paint.isolate = style.isolate;
+        paint.isolate = style.isolate || style.contains_layout();
         paint.radius = style.radius;
+        if paint.clip && (style.clips_overflow() || style.contains_paint()) {
+            use crate::css::BackgroundBox;
+            let (origin, offset) = style.overflow_clip_margin;
+            // CSS Overflow §3.2. A scroll container can only shrink its
+            // clipping area. The scrollport and its ranges are unchanged.
+            paint.clip_inset = std::array::from_fn(|side| {
+                let inset = match origin {
+                    BackgroundBox::Border if port => 0.,
+                    BackgroundBox::Border => -edges.border[side] - offset,
+                    BackgroundBox::Content => edges.padding[side] - offset,
+                    _ => -offset,
+                };
+                if port { inset.max(0.) } else { inset }
+            });
+        }
+        if replaced_content && (iframe || !paint.clip && paint.has_rounded_corners()) {
+            paint.clip = true;
+            paint.clip_inset = edges.padding;
+            paint.overflow_visible = [false; 2];
+        }
         paint.background_clip = style.background_color_clip();
         if style.visible {
             paint.gradient = style
@@ -1942,8 +2213,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 )
             });
             let scroller = ancestors.iter().copied().find(|ancestor| {
-                self.style(*ancestor).scrolls_content()
-                    && !matches!(self.document.node(*ancestor).name(), Some("html" | "body"))
+                self.style(*ancestor).scrolls_content() && Some(*ancestor) != self.viewport_overflow
             });
             paint.sticky = Some(Box::new(geometry::StickyPosition {
                 node: id,
@@ -1957,18 +2227,37 @@ impl<M: TextMeasurer> Engine<'_, M> {
         // The viewport owns document scrolling. CSSOM measures root overflow
         // from descendant geometry, independently of element scroll offsets.
         paint.scroll_max[0] = horizontal_scroll_max;
+        paint.scroll_hidden =
+            [style.overflow_x, style.overflow_y].map(|overflow| overflow == Overflow::Hidden);
         if style.visible {
             paint.horizontal_scrollbar = scrollbar;
         }
-        if scrollbox && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll) {
-            let extent = output
-                .fragments
-                .iter()
-                .map(|fragment| overflow_edge(fragment, 0.0, false))
-                .fold(0.0, f64::max);
+        paint.scroll_container = port;
+        if port {
+            if style.overflow_x == Overflow::Clip {
+                paint.clipped_extent[0] = right;
+            }
+            if style.overflow_y == Overflow::Clip {
+                paint.clipped_extent[1] = bottom;
+            }
+        }
+        if scrollbox && style.overflow_y.scrollable() {
             let viewport_height = (height - scrollbar).max(edges.vertical());
-            paint.scroll_max[1] =
-                (extent + edges.padding[2] + edges.border[2] - viewport_height).max(0.0);
+            // End padding follows the in-flow content, including its final
+            // margin. A descendant spilling into that padding (negative
+            // margins, transforms, absolute positioning) must not inflate it.
+            if !forms::is_html(node, "input") {
+                let end = (output.height + edges.vertical()).max(bottom + edges.border[2]);
+                paint.scroll_max[1] = (end - viewport_height).max(0.);
+            }
+            if classic
+                && style.visible
+                && (style.overflow_y == Overflow::Scroll
+                    || style.overflow_y == Overflow::Auto && paint.scroll_max[1] > 0.5)
+                && gutters[usize::from(!bar_left)] > 0.
+            {
+                paint.vertical_scrollbar_left = Some(bar_left);
+            }
         }
         let mut fragment = Fragment {
             node: Some(id),
@@ -1988,12 +2277,67 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .or_else(|| style.inset[1].resolve(space.width).map(|offset| -offset))
                 .unwrap_or(0.0);
             let y = style.inset[0]
-                .definite(space.height)
-                .or_else(|| style.inset[2].definite(space.height).map(|offset| -offset))
+                .definite(relative_height)
+                .or_else(|| {
+                    style.inset[2]
+                        .definite(relative_height)
+                        .map(|offset| -offset)
+                })
                 .unwrap_or(0.0);
             fragment.rect = fragment.rect.offset(x, y);
         }
-        Some(ElementBox { fragment, edges })
+        Some(ElementBox {
+            fragment,
+            edges,
+            natural_height,
+        })
+    }
+
+    /// Carry an ancestor height past auto-height blocks without giving
+    /// the blocks themselves a definite height. Only html and body deduct
+    /// their own margins, padding and borders from this fallback.
+    fn quirks_heights(
+        &self,
+        id: NodeId,
+        style: &ComputedStyle,
+        space: Space,
+        edges: Edges,
+    ) -> (Option<f64>, Option<f64>) {
+        let node = self.document.node(id);
+        let html = node.parent == Some(Document::ROOT) && forms::is_html(node, "html");
+        let body = forms::is_html(node, "body")
+            && node.parent.is_some_and(|p| {
+                self.document.node(p).parent == Some(Document::ROOT)
+                    && forms::is_html(self.document.node(p), "html")
+            });
+        let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
+        let available = space.height.or(space.quirks_height);
+        let fill = (html
+            || body && !positioned && style.float == Float::None && block_level(style.display))
+            && style.writing_mode == WritingMode::HorizontalTb;
+        let minimum = if fill {
+            available.map(|height| (height - edges.margin(0) - edges.margin(2)).max(0.0))
+        } else {
+            None
+        };
+        let pass = !positioned
+            && matches!(
+                style.display,
+                Display::Block
+                    | Display::FlowRoot
+                    | Display::InlineBlock
+                    | Display::ListItem
+                    | Display::Table
+                    | Display::InlineTable
+            );
+        let basis = if !pass {
+            None
+        } else if let Some(height) = minimum {
+            Some((height - edges.vertical()).max(0.0))
+        } else {
+            available
+        };
+        (basis, minimum)
     }
 
     fn control_contents(
@@ -2215,14 +2559,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
     }
 
     fn image_dimensions(&self, id: NodeId) -> Option<(f64, f64)> {
-        if let Some(image) = self.resources.images.get(&id) {
-            return Some((f64::from(image.width), f64::from(image.height)));
+        if let Some(size) = self.resources.natural_size(id) {
+            return Some(size);
         }
-        let dimension = |attribute| {
-            let value = self.document.node(id).attribute(attribute)?.trim_start();
-            let len = value.bytes().take_while(u8::is_ascii_digit).count();
-            let size = value[..len].parse::<u32>().ok()?;
-            (size > 0).then(|| f64::from(size.min(100_000)))
+        let selected = crate::browser::picture_sources(self.document, id, self.viewport).next();
+        let dimension = |name| {
+            let attr = selected
+                .and_then(|n| n.attribute(name))
+                .or_else(|| self.document.node(id).attribute(name))?;
+            let size = crate::html::numbers::dimension(attr)?;
+            (!size.percent && size.value > 0.).then(|| size.value.min(100_000.))
         };
         dimension("width").zip(dimension("height"))
     }
@@ -2236,7 +2582,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
         force: Override,
         edges: Edges,
     ) -> (f64, Option<f64>) {
-        let ratio = style.aspect_ratio.or(natural_ratio);
+        let contained_width = style.contained_size(0);
+        let contained_height = style.contained_size(1);
+        let natural_width = contained_width.unwrap_or(natural_width);
+        let natural_height = contained_height.unwrap_or(natural_height);
+        let natural_ratio =
+            natural_ratio.filter(|_| contained_width.is_none() && contained_height.is_none());
+        let ratio = Ratio::new(style, natural_ratio, edges);
         let frame_x = edges.horizontal();
         let frame_y = edges.vertical();
         let explicit_width = force
@@ -2246,12 +2598,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             .height
             .or_else(|| box_dimension(style.height, space.height, frame_y, style.box_sizing));
         let initial_width = explicit_width.unwrap_or_else(|| {
-            explicit_height
-                .zip(ratio)
-                .map_or(natural_width, |(height, ratio)| {
-                    (height - frame_y).max(0.0) * ratio
-                })
-                + frame_x
+            let fallback = natural_width + frame_x;
+            ratio.map_or(fallback, |ratio| {
+                ratio.auto_width(style, edges, space.height, explicit_height, fallback)
+            })
         });
         let width = if force.width.is_some() {
             initial_width.max(frame_x)
@@ -2265,9 +2615,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 style.box_sizing,
             )
         };
-        let initial_height = explicit_height.unwrap_or_else(|| {
-            ratio.map_or(natural_height, |ratio| (width - frame_x).max(0.0) / ratio) + frame_y
-        });
+        let initial_height = explicit_height
+            .unwrap_or_else(|| ratio.map_or(natural_height + frame_y, |ratio| ratio.height(width)));
         let height = if force.height.is_some() {
             initial_height.max(frame_y)
         } else {
@@ -2279,24 +2628,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 frame_y,
                 style.box_sizing,
             )
-        };
-        let auto_width = explicit_width.is_none();
-        let auto_height = explicit_height.is_none();
-        let width = if auto_width
-            && auto_height
-            && (height - initial_height).abs() > 0.0001
-            && let Some(ratio) = ratio
-        {
-            constrain(
-                (height - frame_y).max(0.0) * ratio + frame_x,
-                style.min_width,
-                style.max_width,
-                Some(space.width),
-                frame_x,
-                style.box_sizing,
-            )
-        } else {
-            width
         };
         (width, Some(height))
     }
@@ -2444,11 +2775,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
         for child in self.children(id) {
             self.split_inline_at_blocks(child, depth, &mut children);
         }
-        let positioned_padding = if parent.position != Position::Static || parent.has_transform() {
-            padding
-        } else {
-            [0.0; 4]
-        };
+        let positioned_padding =
+            if parent.position != Position::Static || parent.establishes_containing_block() {
+                padding
+            } else {
+                [0.0; 4]
+            };
         self.flow_children(
             id,
             children,
@@ -2504,6 +2836,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         positioned_padding: [f64; 4],
     ) -> Content {
         let mut line = inline::Inline::new(space.width, Rc::clone(parent));
+        line.omit_strut = self.document.quirks_mode || self.document.limited_quirks_mode;
         if let Some(context) = shared.as_mut() {
             line.exclusions = std::mem::take(context.exclusions);
             line.exclusions.translate_origin(context.x, context.y);
@@ -2538,17 +2871,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 NodeKind::Element { .. }
                     if matches!(style.position, Position::Absolute | Position::Fixed) =>
                 {
-                    positioned.push((id, y));
+                    positioned.push((id, line.position_y()));
                 }
                 NodeKind::Element { .. } if style.float != Float::None => {
-                    let inline = line.take(self.measure);
-                    if inline.height > 0.0 {
-                        push_content(&mut fragments, inline, y + margins.size(), &mut y);
-                        margins = CollapsedMargins::default();
-                    } else {
-                        append_fragments(&mut fragments, inline.fragments, y + margins.size());
-                    }
-                    let top = line.exclusions.clearance(y + margins.size(), style.clear);
                     if let Some(mut child) = self.element(
                         id,
                         space,
@@ -2569,10 +2894,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                             .max(0.0),
                             ..Rect::default()
                         };
-                        let placed =
-                            line.exclusions
-                                .place(top, space.width, margin_box, style.float);
-                        line.exclusions.push(placed, style.float);
+                        let placed = line.place_float(margin_box, &style, self.measure);
                         child.fragment.rect = child.fragment.rect.offset(
                             placed.x + child.edges.margin(3),
                             placed.y + child.edges.margin(0),
@@ -2625,7 +2947,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     // floats as a whole. If its minimum width cannot fit, retry
                     // below the float instead of painting cells behind it.
                     let (left, available, child) =
-                        if matches!(style.display, Display::FlowRoot | Display::Table) {
+                        if matches!(style.display, Display::FlowRoot | Display::Table)
+                            || style.contains_layout()
+                        {
                             loop {
                                 let (left, right) = line.exclusions.bounds(top, 0.0, space.width);
                                 let available = (right - left).max(0.0);
@@ -2653,10 +2977,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         } else {
                             let shared = share_floats.then_some(FloatContext {
                                 exclusions: &mut line.exclusions,
+                                parent,
                                 paint: (style.position == Position::Static
                                     && !style.clips_overflow()
                                     && style.opacity == 1.0
-                                    && !style.has_transform())
+                                    && !style.establishes_containing_block())
                                 .then_some(&mut floated),
                                 x: 0.0,
                                 y: top,
@@ -2671,8 +2996,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                             (0.0, space.width, child)
                         };
                     if let Some(mut child) = child {
-                        let x =
-                            left + block_left(child.edges, child.fragment.rect.width, available);
+                        let x = left
+                            + block_left(child.edges, child.fragment.rect.width, available, parent);
                         child.fragment.rect = child.fragment.rect.offset(x, top);
                         let collapses_through = style.display == Display::Block
                             && style.clear == crate::css::Clear::None
@@ -2694,7 +3019,21 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
         }
         let inline = line.take(self.measure);
-        push_content(&mut fragments, inline, y + margins.size(), &mut y);
+        // When determining the automatic minimum for a preferred ratio,
+        // the final child's collapsible bottom margin is outside the
+        // min-content height. It must not inflate the transferred size.
+        let omit_trailing_margin = inline.height == 0.0
+            && parent.aspect_ratio.preferred(None).is_some()
+            && parent.height == Size::Auto
+            && parent.display == Display::Block
+            && !parent.scrolls_content()
+            && Self::edges(parent, space.width).frame(2) == 0.0;
+        let trailing = if omit_trailing_margin {
+            0.0
+        } else {
+            margins.size()
+        };
+        push_content(&mut fragments, inline, y + trailing, &mut y);
         if let Some(context) = shared {
             line.exclusions.translate_origin(-context.x, -context.y);
             *context.exclusions = line.exclusions;
@@ -2715,13 +3054,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let style = self.style(id);
                 let initial = forms::ancestors(self.document, id).all(|ancestor| {
                     let ancestor = self.style(ancestor);
-                    !ancestor.has_transform()
+                    !ancestor.establishes_containing_block()
                         && (style.position == Position::Fixed
                             || ancestor.position == Position::Static)
                 });
                 let containing_height = if initial {
                     Some(self.viewport.height)
-                } else if parent.position != Position::Static || parent.has_transform() {
+                } else if parent.position != Position::Static
+                    || parent.establishes_containing_block()
+                {
                     space.height.or_else(|| {
                         let edges = Self::edges(parent, space.width);
                         let minimum = box_dimension(
@@ -2743,10 +3084,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 } else {
                     positioned_padding
                 };
-                let containing = Space {
-                    width: space.width + left + right,
-                    height: containing_height.map(|height| height + top + bottom),
-                };
+                let containing = Space::new(
+                    space.width + left + right,
+                    containing_height.map(|height| height + top + bottom),
+                );
                 let mut child =
                     self.positioned_fragment(id, containing, [left, static_y + top], depth)?;
                 child.rect = child.rect.offset(-left, -top);
@@ -2847,8 +3188,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             self.ruby_inline(id, line, space, positioned, depth + 1);
         } else if name == "img"
             && self.image_dimensions(id).is_none()
-            && (style.width == Size::Auto
-                || (style.height == Size::Auto && style.aspect_ratio.is_none()))
+            && ((style.width == Size::Auto && style.height == Size::Auto)
+                || ((style.width == Size::Auto || style.height == Size::Auto)
+                    && style.aspect_ratio.preferred(None).is_none()))
         {
             // A CSS-sized placeholder must keep its box before src is set,
             // including for scripts that wait for an intersection to load it.
@@ -2950,15 +3292,30 @@ impl CollapsedMargins {
     }
 }
 
-fn block_left(edges: Edges, width: f64, available: f64) -> f64 {
-    if edges.margin[3].is_some() {
-        return edges.margin(3);
+fn block_left(edges: Edges, width: f64, available: f64, parent: &ComputedStyle) -> f64 {
+    use crate::css::TextAlign;
+    let left = edges.margin(3);
+    let extra = available - width - left - edges.margin(1);
+    if extra > 0. {
+        // Automatic margins take priority over legacy descendant alignment
+        // (<center>, <div align> and table cell alignment).
+        match (edges.margin[3], edges.margin[1]) {
+            (None, None) => return extra / 2.,
+            (None, _) => return extra,
+            (_, None) => return left,
+            _ => {}
+        }
+        match parent.text_align {
+            TextAlign::WebkitLeft => return left,
+            TextAlign::WebkitCenter => return left + extra / 2.,
+            TextAlign::WebkitRight => return left + extra,
+            _ => {}
+        }
     }
-    let remainder = (available - width - edges.margin(1)).max(0.0);
-    if edges.margin[1].is_none() {
-        remainder / 2.0
+    if parent.right_to_left {
+        left + extra
     } else {
-        remainder
+        left
     }
 }
 

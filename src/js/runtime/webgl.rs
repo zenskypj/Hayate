@@ -1,4 +1,5 @@
 //! WebGL color buffers and the validated GLSL drawing path.
+pub(super) mod attachments;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) mod gpu;
 
@@ -22,7 +23,7 @@ pub(super) enum Method {
     GetAttribLocation,
     GetUniformLocation,
     GetError,
-    CheckFramebufferStatus,
+    Target(attachments::Method),
     GetInfoLog,
     GetActiveInfo,
     IsContextLost,
@@ -48,6 +49,7 @@ pub(super) enum Method {
 pub(super) struct Prototypes {
     pub(super) webgl: ObjectId,
     pub(super) webgl2: ObjectId,
+    pub(super) targets: attachments::Prototypes,
 }
 
 const COLOR_BUFFER_BIT: u32 = 0x4000;
@@ -67,6 +69,7 @@ const UNSIGNED_BYTE: u32 = 0x1401;
 pub(super) struct Context {
     node: NodeId,
     webgl2: bool,
+    pub(super) targets: attachments::State,
     clear_color: [f64; 4],
     color_mask: [bool; 4],
     scissor: [i32; 4],
@@ -467,9 +470,6 @@ impl Realm {
         }
         for (name, length, native) in [
             ("createBuffer", 0u8, Method::Create),
-            ("createTexture", 0u8, Method::Create),
-            ("createFramebuffer", 0u8, Method::Create),
-            ("createRenderbuffer", 0u8, Method::Create),
             ("createVertexArray", 0u8, Method::Create),
             ("createTransformFeedback", 0u8, Method::Create),
             ("createQuery", 0u8, Method::Create),
@@ -481,11 +481,6 @@ impl Realm {
             ("getShaderSource", 1u8, Method::GetInfoLog),
             ("getActiveUniform", 2u8, Method::GetActiveInfo),
             ("getActiveAttrib", 2u8, Method::GetActiveInfo),
-            (
-                "checkFramebufferStatus",
-                1u8,
-                Method::CheckFramebufferStatus,
-            ),
         ] {
             let function = self.function_builtin(name, length, Native::WebGl(native));
             self.install_builtin_method(webgl, name, function);
@@ -515,10 +510,6 @@ impl Realm {
             ("lineWidth", 1),
             ("polygonOffset", 2),
             ("hint", 2),
-            ("activeTexture", 1),
-            ("bindTexture", 2),
-            ("texImage2D", 9),
-            ("texSubImage2D", 9),
             ("texParameteri", 3),
             ("texParameterf", 3),
             ("generateMipmap", 1),
@@ -526,14 +517,6 @@ impl Realm {
             ("bufferData", 3),
             ("bufferSubData", 3),
             ("deleteBuffer", 1),
-            ("deleteTexture", 1),
-            ("bindFramebuffer", 2),
-            ("framebufferTexture2D", 5),
-            ("framebufferRenderbuffer", 4),
-            ("deleteFramebuffer", 1),
-            ("bindRenderbuffer", 2),
-            ("renderbufferStorage", 4),
-            ("deleteRenderbuffer", 1),
             ("shaderSource", 2),
             ("compileShader", 1),
             ("deleteShader", 1),
@@ -579,11 +562,8 @@ impl Realm {
             ("finish", 0),
             ("flush", 0),
             ("isBuffer", 1),
-            ("isTexture", 1),
             ("isProgram", 1),
             ("isShader", 1),
-            ("isFramebuffer", 1),
-            ("isRenderbuffer", 1),
             ("bindAttribLocation", 3),
             ("getUniform", 2),
             ("getVertexAttribOffset", 2),
@@ -624,7 +604,12 @@ impl Realm {
                 .descriptors
                 .insert("canvas".into(), Attributes::getter(Value::Object(canvas)));
         }
-        Prototypes { webgl, webgl2 }
+        let targets = self.install_gl_targets(webgl, webgl2);
+        Prototypes {
+            webgl,
+            webgl2,
+            targets,
+        }
     }
 
     pub(super) fn new_webgl_context(&mut self, node: NodeId, webgl2: bool) -> RuntimeResult<Value> {
@@ -640,6 +625,7 @@ impl Realm {
             node,
             webgl2,
             clear_color: [0.0; 4],
+            targets: Default::default(),
             color_mask: [true; 4],
             scissor: [0, 0, width as i32, height as i32],
             viewport: [0, 0, width as i32, height as i32],
@@ -681,14 +667,17 @@ impl Realm {
         Ok(Value::Undefined)
     }
 
-    fn webgl_clear(&mut self, context: Context) -> bool {
-        let (width, height) = self.webgl_dimensions(context.node);
+    fn webgl_clear(
+        &mut self,
+        context: &Context,
+        target: crate::js::runtime::webgl::attachments::Surface,
+    ) -> bool {
+        let (width, height) = self.gl_dimensions_for(context, target);
         let (x0, y0, x1, y1) = context.clear_bounds(width as usize, height as usize);
         if x0 == x1 || y0 == y1 || !context.color_mask.contains(&true) {
             return true;
         }
-        let document = &mut self.dom.as_mut().unwrap().document;
-        let Some(image) = document.canvas_surface(context.node, width, height, true) else {
+        let Some(image) = self.gl_surface_mut(context, target) else {
             return false;
         };
         let rgba = image
@@ -714,7 +703,6 @@ impl Realm {
                 cairo.copy_from_slice(&argb(pixel[0], pixel[1], pixel[2], pixel[3]));
             }
         }
-        document.revision = document.revision.wrapping_add(1);
         true
     }
 
@@ -726,6 +714,12 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         if matches!(method, Method::Interface) {
             return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
+        }
+        if let Method::Target(attachments::Method::DrawExtension(owner)) = method {
+            return self.gl_draw_buffers(
+                owner,
+                arguments.first().cloned().unwrap_or(Value::Undefined),
+            );
         }
         if matches!(method, Method::Noop) {
             return Ok(Value::Undefined);
@@ -740,6 +734,9 @@ impl Realm {
         if let Method::Gpu(method) = method {
             return self.webgl_gpu_native(method, id, arguments);
         }
+        if let Method::Target(method) = method {
+            return self.gl_target_native(method, id, &arguments);
+        }
         let context = context.as_ref().clone();
         let (width, height) = self.webgl_dimensions(context.node);
         match method {
@@ -752,6 +749,9 @@ impl Realm {
         match method {
             Method::GetParameter => {
                 let pname = super::to_u32(self.as_number(argument)?);
+                if let Some(value) = self.gl_parameter(id, pname) {
+                    return Ok(value);
+                }
                 let mut numbers =
                     |values: &[f64]| self.array_values(values.iter().copied().map(Value::Number));
                 Ok(match pname {
@@ -811,6 +811,7 @@ impl Realm {
             Method::GetExtension => {
                 let name = self.as_string(argument)?.to_string_lossy();
                 match name.to_ascii_lowercase().as_str() {
+                    "webgl_draw_buffers" => self.gl_draw_extension(id),
                     "webgl_debug_renderer_info" => {
                         let extension = self.object(ObjectKind::Ordinary)?;
                         self.set_property(
@@ -844,7 +845,6 @@ impl Realm {
                     | "ext_texture_filter_anisotropic"
                     | "oes_texture_float_linear"
                     | "oes_texture_half_float_linear"
-                    | "webgl_draw_buffers"
                     | "ext_blend_minmax"
                     | "ext_disjoint_timer_query"
                     | "webgl_compressed_texture_s3tc"
@@ -856,7 +856,10 @@ impl Realm {
                 }
             }
             Method::GetSupportedExtensions => {
-                let extensions = ["WEBGL_debug_renderer_info", "WEBGL_lose_context"];
+                let mut extensions = vec!["WEBGL_debug_renderer_info", "WEBGL_lose_context"];
+                if !context.webgl2 {
+                    extensions.push("WEBGL_draw_buffers");
+                }
                 self.array_values(extensions.iter().map(|name| Value::String((*name).into())))
             }
             Method::GetContextAttributes => {
@@ -908,7 +911,6 @@ impl Realm {
             Method::GetError => Ok(Value::Number(f64::from(std::mem::take(
                 &mut self.webgl_state_mut(id).error,
             )))),
-            Method::CheckFramebufferStatus => Ok(Value::Number(f64::from(FRAMEBUFFER_COMPLETE))),
             Method::GetInfoLog => Ok(Value::String("".into())),
             Method::GetActiveInfo => {
                 let info = self.object(ObjectKind::Ordinary)?;
@@ -957,15 +959,9 @@ impl Realm {
             }
             Method::PixelStore => {
                 let name = super::to_u32(self.as_number(argument)?);
-                if name == PACK_ALIGNMENT {
-                    let align = arguments.get(1).cloned().unwrap_or(Value::Undefined);
-                    let align = super::to_u32(self.as_number(align)?);
-                    if !matches!(align, 1 | 2 | 4 | 8) {
-                        return self.webgl_error(id, INVALID_VALUE);
-                    }
-                    self.webgl_state_mut(id).pack_alignment = align as usize;
-                }
-                Ok(Value::Undefined)
+                let param = arguments.get(1).cloned().unwrap_or(Value::Undefined);
+                let param = super::to_u32(self.as_number(param)?);
+                self.gl_pixel_store(id, name, param)
             }
             Method::Enable | Method::Disable | Method::IsEnabled => {
                 let capability = super::to_u32(self.as_number(argument)?);
@@ -985,8 +981,16 @@ impl Realm {
                     return self.webgl_error(id, INVALID_VALUE);
                 }
                 let context = self.webgl_state_mut(id).clone();
-                if mask & COLOR_BUFFER_BIT != 0 && !self.webgl_clear(context) {
-                    return self.webgl_error(id, OUT_OF_MEMORY);
+                let targets = match self.gl_draw_targets(&context) {
+                    Ok(targets) => targets,
+                    Err(error) => return self.webgl_error(id, error),
+                };
+                if mask & COLOR_BUFFER_BIT != 0 {
+                    for target in targets.into_iter().flatten() {
+                        if !self.webgl_clear(&context, target) {
+                            return self.webgl_error(id, OUT_OF_MEMORY);
+                        }
+                    }
                 }
                 Ok(Value::Undefined)
             }
@@ -1018,11 +1022,19 @@ impl Realm {
         if view.element != super::binary::Element::U8 {
             return self.webgl_error(id, INVALID_OPERATION);
         }
+        let offset =
+            if let (true, Some(value)) = (self.webgl_state_mut(id).webgl2, arguments.get(7)) {
+                super::to_u32(self.as_number(value.clone())?) as usize
+            } else {
+                0
+            };
         let context = self.webgl_state_mut(id).clone();
-        let offset = if let (true, Some(value)) = (context.webgl2, arguments.get(7)) {
-            super::to_u32(self.as_number(value.clone())?) as usize
-        } else {
-            0
+        let source = match self.gl_read_target(&context) {
+            Ok(source) => source,
+            Err(error) => return self.webgl_error(id, error),
+        };
+        let Some(view) = self.current_view(view) else {
+            return self.webgl_error(id, INVALID_OPERATION);
         };
         let Some(row_bytes) = (w as usize).checked_mul(4) else {
             return self.webgl_error(id, INVALID_OPERATION);
@@ -1046,15 +1058,8 @@ impl Realm {
         if w == 0 || h == 0 {
             return Ok(Value::Undefined);
         }
-        let (width, height) = self.webgl_dimensions(context.node);
-        let image = self
-            .dom
-            .as_ref()
-            .unwrap()
-            .document
-            .canvas_images
-            .get(&context.node)
-            .cloned();
+        let (width, height) = self.gl_dimensions_for(&context, source);
+        let image = self.gl_image(&context, source).cloned();
         let target = &mut self.byte_view_mut(view)[offset..end];
         for row in target.chunks_mut(stride) {
             row[..row_bytes].fill(0);

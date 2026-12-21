@@ -107,6 +107,7 @@ impl Realm {
         let prototype = self.builtin(ObjectKind::Ordinary);
         let constructor = self.function_builtin("FormData", 0, Native::Form(Method::FormData));
         self.link_constructor(constructor, prototype);
+        self.intrinsics.form_data_prototype = Some(prototype);
         self.define_global("FormData", constructor);
         self.symbol_property(
             prototype,

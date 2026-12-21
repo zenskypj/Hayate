@@ -46,7 +46,7 @@ pub(in crate::js) enum Export {
 
 pub(in crate::js) fn parse(source: &str) -> Result<Module, Error> {
     let mut parser = Parser::new(source);
-    parser.module_goal = true;
+    parser.lexer.module_goal = true;
     // The outermost module grammar allows AwaitExpression and for-await.
     // Nested functions install their own grammar on entry.
     parser.function_kind = FunctionKind::Async;

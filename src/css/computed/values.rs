@@ -1,5 +1,12 @@
 include!("colors.rs");
 
+pub(in crate::css) fn is_named_color(input: &str) -> bool {
+    input.len() <= 32
+        && NAMED
+            .binary_search_by_key(&input.to_ascii_lowercase().as_str(), |(name, _)| *name)
+            .is_ok()
+}
+
 use crate::css::{Component, Token, Viewport};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -47,6 +54,9 @@ pub enum Size {
     MaxContent,
     FitContent,
     FitContentLimit(Length),
+    Content,
+    Stretch,
+    StretchLimit(Length),
     Min(Length, Length),
     Max(Length, Length),
     Clamp(Length, Length, Length),
@@ -70,7 +80,10 @@ impl Size {
             | Self::MinContent
             | Self::MaxContent
             | Self::FitContent
-            | Self::FitContentLimit(_) => None,
+            | Self::FitContentLimit(_)
+            | Self::Stretch
+            | Self::StretchLimit(_)
+            | Self::Content => None,
             Self::Length(value) => resolve(value),
             Self::ZeroPercent => base.map(|_| 0.0),
             Self::Min(a, b) => Some(resolve(a)?.min(resolve(b)?)),
@@ -80,8 +93,8 @@ impl Size {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Units {
+#[derive(Clone, Copy, Debug)]
+pub(in crate::css) struct Units {
     // Only a length-percentage context gives percentages a length hint.
     pub length_percentage: bool,
     pub font: f64,
@@ -560,23 +573,4 @@ pub(super) fn box_shadow(values: &[&Component], current: Color, units: Units) ->
         spread: lengths.get(3).map_or(0.0, |length| length.pixels),
         color: shadow_color.unwrap_or(current),
     })
-}
-
-pub(super) fn aspect_ratio_value(values: &[&Component]) -> Option<f64> {
-    let values = values
-        .iter()
-        .copied()
-        .filter(|value| !matches!(value, Component::Token(Token::Ident(word)) if word.eq_ignore_ascii_case("auto")))
-        .collect::<Vec<_>>();
-    match values.as_slice() {
-        [Component::Token(Token::Number(number))] if number.value > 0.0 => Some(number.value),
-        [
-            Component::Token(Token::Number(numerator)),
-            Component::Token(Token::Delim('/')),
-            Component::Token(Token::Number(denominator)),
-        ] if numerator.value > 0.0 && denominator.value > 0.0 => {
-            Some(numerator.value / denominator.value)
-        }
-        _ => None,
-    }
 }

@@ -12,12 +12,14 @@ pub use worker_protocol::run_stylesheet_worker;
 mod cascade;
 pub(crate) mod cssom;
 pub(crate) mod font_descriptors;
+mod hints;
 mod layers;
 mod media;
 pub(crate) mod nesting;
+mod quirks;
 pub use layers::LayerName;
 pub(crate) use layers::{layer_block, layer_statement};
-pub(crate) use media::{MediaQueries, device_pixel_ratio, image_source_size};
+pub(crate) use media::{ContainerQueries, MediaQueries, device_pixel_ratio, image_source_size};
 mod selectors;
 mod supports;
 pub(crate) use supports::{supports_property, supports_text};
@@ -82,18 +84,18 @@ mod computed;
 pub(crate) use computed::Registration;
 pub(crate) use computed::TextTransform;
 pub use computed::{
-    Alignment, Border, BoxShadow, BoxSizing, Clear, Color, ComputedStyle, Display, FlexDirection,
-    FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Length,
-    LineHeight, LinearGradient, ListStylePosition, ListStyleType, ObjectFit, Overflow,
-    OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth, TransformOp,
-    UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
+    Alignment, AspectRatio, Border, BorderStyle, BoxShadow, BoxSizing, Clear, Color, ComputedStyle,
+    Display, FlexDirection, FlexWrap, Float, Font, GridArea, GridAreas, GridAutoFlow, GridLine,
+    GridPlacement, Length, LineHeight, LinearGradient, ListStylePosition, ListStyleType, ObjectFit,
+    Overflow, OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth,
+    TransformOp, UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
 pub(crate) use computed::{Cursor, PaintAnimation, TransitionState};
 
 pub(crate) use computed::{
     BackgroundBox, CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, Repeat,
-    STYLE_NAMES, ScrollbarWidth, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing,
-    canvas_text_font, css_px, svg_intrinsic_length,
+    STYLE_NAMES, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font,
+    css_px, svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;
 

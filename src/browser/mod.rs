@@ -780,8 +780,13 @@ impl Page {
             .find_map(|id| {
                 let maximum = *regions.get(&id)?;
                 let current = self.element_scroll(id);
-                let next =
-                    [0, 1].map(|axis| (current[axis] + delta[axis]).clamp(0., maximum[axis]));
+                let next = [0, 1].map(|axis| {
+                    if maximum[axis] > 0. {
+                        (current[axis] + delta[axis]).clamp(0., maximum[axis])
+                    } else {
+                        current[axis]
+                    }
+                });
                 (next != current).then_some((id, next))
             })
     }
@@ -915,6 +920,10 @@ impl Page {
         self.document.has_history_changes()
     }
 
+    pub(crate) fn viewport_left(&self) -> f64 {
+        self.document.viewport_scroll_x()
+    }
+
     pub fn scripts(&mut self) -> &mut ScriptPage {
         &mut self.document
     }
@@ -925,8 +934,16 @@ impl Page {
         self.document.forms()
     }
     pub(crate) fn set_viewport(&mut self, viewport: crate::css::Viewport) {
+        self.set_viewports(viewport, Default::default());
+    }
+
+    pub(crate) fn set_viewports(
+        &mut self,
+        viewport: crate::css::Viewport,
+        visual: crate::js::VisualViewport,
+    ) {
         self.viewport = viewport;
-        self.document.set_viewport(viewport);
+        self.document.set_viewports(viewport, visual);
         if let Some(frames) = &mut self.frames {
             frames.set_viewport(viewport);
         }
@@ -949,7 +966,8 @@ impl Page {
         if let Some(resources) = &self.paint_resources {
             resources.resolve(self.document(), &self.url, &mut layout);
         }
-        self.inline_frames.paint(&mut layout, measure);
+        self.inline_frames
+            .paint(&mut layout, measure, &self.document);
         layout
     }
     /// Start the animation clock used by interactive rendering and live page probes.
@@ -985,10 +1003,14 @@ impl Page {
         measure: &mut impl crate::layout::TextMeasurer,
         scale: f64,
     ) -> (crate::layout::LayoutPage, bool) {
-        let (layout, retry) = self.layout_for_render(viewport, measure, scale);
-        self.document
+        let (mut layout, retry) = self.layout_for_render(viewport, measure, scale);
+        self.document.position_viewport(&mut layout, viewport);
+        let visible = self
+            .document
             .sample_viewport_intersections(&layout, viewport);
-        (layout, retry)
+        let activated =
+            self.resources.defer_images && self.activate_lazy_images(Some(&layout), visible);
+        (layout, retry || activated)
     }
 
     pub(crate) fn layout_for_render(
@@ -1001,13 +1023,14 @@ impl Page {
             return (frames.layout(viewport, measure), false);
         }
         let revision = self.document.document().revision;
-        let (mut layout, retry) = self.document.layout_with_resize_observers(
+        let (mut layout, retry) = self.document.layout_before_scroll(
             viewport,
             &self.resources,
             measure,
             scale,
             !self.frame_ancestors.is_empty(),
         );
+        let auto_size_changed = self.update_auto_sizes(&layout);
         if let Some(resources) = &self.paint_resources {
             resources.resolve(self.document(), &self.url, &mut layout);
         }
@@ -1015,10 +1038,17 @@ impl Page {
             &mut layout,
             measure,
             self.document.css_animations_enabled(),
+            &self.document,
         );
+        // The scrollable area of a frame is known only after its document
+        // has been painted. Preserve its offset across later host reflows.
+        self.document.apply_element_scroll(&mut layout);
         (
             layout,
-            retry || frame_retry || self.document.document().revision != revision,
+            retry
+                || auto_size_changed
+                || frame_retry
+                || self.document.document().revision != revision,
         )
     }
 
@@ -1064,8 +1094,8 @@ impl Page {
     }
 
     pub(crate) fn image_url(&self, id: NodeId) -> Option<Url> {
-        if let Some(AssetSource::Image(urls, ..)) = self.asset_sources.get(&id) {
-            return urls.first().cloned();
+        if let Some(url) = self.resources.image_url(id) {
+            return Some(url.clone());
         }
         let document = self.document();
         let node = document.node(id);
@@ -1489,7 +1519,7 @@ impl Network {
     fn inline_markup(&self, parent: &Page, markup: &str, cancel: &AtomicBool) -> Page {
         let url = document_base(parent.document(), &parent.url);
         let mut document = ScriptPage::from_document(
-            crate::html::parse(markup),
+            crate::html::parse_srcdoc(markup),
             Limits::for_browsing(),
             None,
             self.storage_areas(&url),
@@ -1587,8 +1617,12 @@ impl Network {
                 .ok_or(LoadError::InvalidAddress)?;
             return self.load_document(Browse::Address(target), allow_downloads, history, cancel);
         }
+        let internal = |mut page: Page| {
+            page.set_viewport(self.viewport);
+            BrowseResult::Page(page)
+        };
         if url.as_str() == HOME {
-            return Ok(BrowseResult::Page(Page::home(self.preferences())));
+            return Ok(internal(Page::home(self.preferences())));
         }
         if is_module_store(&url) || (is_settings(&url) && url.query() == Some("section=modules")) {
             // Older bookmarks retain their detail fragment. Never interpret
@@ -1599,19 +1633,19 @@ impl Network {
             let html = internal::module_store(&preferences, store.fragment());
             let mut page = Page::internal(store, html);
             page.preferences = preferences;
-            return Ok(BrowseResult::Page(page));
+            return Ok(internal(page));
         }
         if is_settings(&url) {
             if url.query() == Some("clear_data=1") {
-                return Ok(BrowseResult::Page(Page::internal(
+                return Ok(internal(Page::internal(
                     url,
                     internal::SettingsView::for_privacy().html(&self.preferences()),
                 )));
             }
             let mut page = Page::settings(url, initiator.as_ref().is_some_and(is_settings));
+            page.set_viewport(self.viewport);
             // Keep binary resources out of the internal page source.
             if page.is_setup() {
-                page.set_viewport(self.viewport);
                 if self.preferences().modules.setup_sound {
                     page.install_setup_sounds();
                 }
@@ -1620,7 +1654,7 @@ impl Network {
             return Ok(BrowseResult::Page(page));
         }
         if is_licenses(&url) {
-            return Ok(BrowseResult::Page(Page::internal(
+            return Ok(internal(Page::internal(
                 url,
                 internal::licenses_html(&self.preferences()),
             )));
@@ -1640,7 +1674,7 @@ impl Network {
                 .as_ref()
                 .and_then(|rules| rules.profile_directory());
             let trusted_source = initiator.as_ref().is_some_and(is_extensions);
-            return Ok(BrowseResult::Page(internal::extensions_page(
+            return Ok(internal(internal::extensions_page(
                 url,
                 profile,
                 trusted_source,
@@ -1656,11 +1690,7 @@ impl Network {
                     .into(),
                 ));
             }
-            return Ok(BrowseResult::Page(self.apps_page(
-                url,
-                initiator.as_ref(),
-                cancel,
-            )));
+            return Ok(internal(self.apps_page(url, initiator.as_ref(), cancel)));
         }
         validate(url.clone())?;
         let mut loading = Load::new(self, cancel, initiator, true);
@@ -1684,7 +1714,7 @@ impl Network {
             Ok(opened) => opened,
             Err(LoadError::HttpsOnly(target, error)) if frame.is_none() => {
                 crate::diagnostics::record("load-error", "https-only");
-                return self.https.warning(target, &error).map(BrowseResult::Page);
+                return self.https.warning(target, &error).map(internal);
             }
             Err(LoadError::Network(error))
                 if frame.is_none()
@@ -1692,10 +1722,7 @@ impl Network {
                     && matches!(&error, ureq::Error::Tls(_) | ureq::Error::Rustls(_)) =>
             {
                 crate::diagnostics::record("load-error", "tls");
-                return Ok(BrowseResult::Page(https::tls_error(
-                    &attempted,
-                    &error.to_string(),
-                )));
+                return Ok(internal(https::tls_error(&attempted, &error.to_string())));
             }
             Err(error) => {
                 let kind = match &error {
@@ -1808,10 +1835,8 @@ impl Network {
             "application/xhtml+xml" | "application/xml" | "text/xml"
         );
         let scripted_document = scripted_html || xml;
-        resources.defer_images = frame.is_none()
-            && self.progressive_images
-            && scripted_html
-            && matches!(url.scheme(), "http" | "https");
+        resources.defer_images =
+            frame.is_none() && scripted_html && matches!(url.scheme(), "http" | "https");
         let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
         let frame_preview = (inert_frame && response.status == 200)
             .then(|| social_embeds::frame_preview(&mut loading, &url))
@@ -2456,6 +2481,23 @@ impl ParserResources for PageResources<'_, '_> {
             self.pending_fonts,
         );
         self.assets.clone()
+    }
+
+    fn blocking_images(&mut self, document: &Document) -> Option<Resources> {
+        if self.loading.network.progressive_images && !is_settings(self.url) {
+            return None;
+        }
+        self.loading.assets(
+            document,
+            self.url,
+            self.encoding,
+            self.assets,
+            self.sources,
+            true,
+            self.pending_images,
+            self.pending_fonts,
+        );
+        Some(self.assets.clone())
     }
 
     fn styles(&mut self, document: &Document) -> Resources {
@@ -3319,6 +3361,10 @@ impl<'a> Load<'a> {
             .unwrap_or(self.image_referrer);
         let mut stylesheets = 0;
         let mut images = 0;
+        // Rejected URLs don't enter the transport queue. Record them after
+        // reconciling that queue so decode() and error events can settle.
+        let mut unavailable = Vec::new();
+        let image_base = Arc::new(base.clone());
         let mut pending = document
             .walk(Document::ROOT)
             .chain(document.script_images.iter().filter_map(|&id| {
@@ -3369,18 +3415,49 @@ impl<'a> Load<'a> {
                             && (node.name() == Some("img")
                                 || node.attribute("poster").is_some()) =>
                     {
-                        let urls = images::sources(
+                        let generation = document.image_generation(id);
+                        let request_base = assets
+                            .image_requests
+                            .get(&id)
+                            .filter(|old| {
+                                node.name() == Some("img") && old.generation == generation
+                            })
+                            .and_then(|old| old.base.clone())
+                            .unwrap_or_else(|| Arc::clone(&image_base));
+                        let mut request = images::sources(
                             document,
                             id,
-                            &base,
+                            &request_base,
                             self.network.viewport,
                             previous.get(&id),
+                            assets
+                                .image_requests
+                                .get(&id)
+                                .and_then(|old| old.auto_width),
                             |url| self.request_allowed(url, "image", "GET"),
                         );
+                        request.base = Some(request_base);
+                        request.generation = generation;
+                        let urls = Arc::clone(&request.urls);
                         if urls.is_empty() {
-                            assets.failed_images.insert(id, std::time::Instant::now());
+                            if node.attribute("src").is_some()
+                                || node
+                                    .attribute("srcset")
+                                    .is_some_and(|value| !value.is_empty())
+                                || images::picture_sources(document, id, self.network.viewport)
+                                    .next()
+                                    .is_some()
+                            {
+                                unavailable.push(id);
+                            }
                             return None;
                         }
+                        if let Some(old) = assets.image_requests.get(&id)
+                            && old.urls == urls
+                        {
+                            request.selected = old.selected;
+                        }
+                        assets.image_requests.insert(id, request);
                         images += 1;
                         let policy = node
                             .attribute("referrerpolicy")
@@ -3459,6 +3536,9 @@ impl<'a> Load<'a> {
         };
         assets.images.retain(|id, _| same_resource(*id));
         assets
+            .image_requests
+            .retain(|id, _| matches!(current.get(id), Some(AssetSource::Image(..))));
+        assets
             .backgrounds
             .retain(|id, _| previous.get(id) == current.get(id) && current.contains_key(id));
         assets.failed_images.retain(|id, when| {
@@ -3466,6 +3546,10 @@ impl<'a> Load<'a> {
                 && current.contains_key(id)
                 && when.elapsed() < Duration::from_secs(10)
         });
+        let now = Instant::now();
+        assets
+            .failed_images
+            .extend(unavailable.into_iter().map(|id| (id, now)));
         // Start progressive image I/O before the blocking stylesheet joins.
         // The final pass reuses the batch if scripts left the sources intact.
         let progressive_images = self.network.progressive_images && !is_settings(url);
@@ -3561,7 +3645,11 @@ impl<'a> Load<'a> {
                     assets.images.get(&id)
                 };
                 if let Some(image) = existing {
-                    existing_images.push((source, Arc::clone(image)));
+                    let choice = assets
+                        .image_requests
+                        .get(&id)
+                        .map_or(0, |request| request.selected);
+                    existing_images.push((source, (Arc::clone(image), choice)));
                     None
                 } else {
                     Some((source, id, background))
@@ -3576,7 +3664,10 @@ impl<'a> Load<'a> {
         let mut jobs = Vec::new();
         let mut by_urls = HashMap::new();
         for (source, id, background) in destinations {
-            if let Some(image) = known.get(&source) {
+            if let Some((image, choice)) = known.get(&source) {
+                if let Some(request) = assets.image_requests.get_mut(&id) {
+                    request.selected = *choice;
+                }
                 let assets = if background {
                     &mut assets.backgrounds
                 } else {

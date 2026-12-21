@@ -7,6 +7,31 @@ fn check(source: &str) {
 }
 
 #[test]
+fn legacy_script_wrappers_are_line_comments_only_in_the_script_grammar() {
+    check(
+        r#"
+        <!--
+        var count = 2;
+        count++;<!-- old browser fallback
+        if (count-->0) count++;
+        /* markup */ --> end of script
+        count === 3 && '<!--' === '<' + '!--'
+    "#,
+    );
+    check("/*note*/ --> markup\n'use strict'; let ok=true;/*a\nb*/ --> close\nok");
+    check("let n=1\u{2028}--> skip\u{2029}n === 1");
+    for text in [
+        "<!-- html\ntrue",
+        "/* note */ --> hidden\ntrue",
+        "let n=0;\n--> html",
+    ] {
+        assert!(hayate::js::check_script(text).is_ok(), "{text}");
+        assert!(hayate::js::check_module(text).is_err(), "{text}");
+    }
+    assert!(hayate::js::check_module("let n=3; n-->0;").is_ok());
+}
+
+#[test]
 fn annex_b_html_formatters_observe_conversion_order_and_preserve_utf16() {
     check(
         r#"

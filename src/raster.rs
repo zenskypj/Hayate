@@ -1,6 +1,7 @@
 //! Cairo surface output and Pango text shaping for the Rust layout engine.
 
 mod background;
+mod border;
 
 use std::{
     ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
@@ -12,6 +13,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::layout::borders::corner_radii;
 use crate::{
     css::{Color, Font},
     layout::{BoxPaint, Fragment, FragmentKind, LayoutPage, Rect, TextMeasurer, TextMetrics},
@@ -1310,7 +1312,7 @@ pub(crate) unsafe fn draw_selection(
     context: *mut c_void,
     rects: &[Rect],
     scale: f64,
-    scroll: f64,
+    scroll: [f64; 2],
     viewport: Rect,
 ) {
     let context: *mut CairoContext = context.cast();
@@ -1324,7 +1326,7 @@ pub(crate) unsafe fn draw_selection(
             viewport.height,
         );
         cairo_clip(context);
-        cairo_translate(context, 0.0, -scroll);
+        cairo_translate(context, -scroll[0], -scroll[1]);
         cairo_scale(context, scale, scale);
         cairo_set_source_rgba(context, 0.12, 0.42, 0.88, 0.35);
         for rect in rects {
@@ -1341,7 +1343,7 @@ pub(crate) unsafe fn draw_highlights(
     matches: &[Vec<Rect>],
     selected: usize,
     scale: f64,
-    scroll: f64,
+    scroll: [f64; 2],
     viewport: Rect,
 ) {
     let context: *mut CairoContext = context.cast();
@@ -1355,7 +1357,7 @@ pub(crate) unsafe fn draw_highlights(
             viewport.height,
         );
         cairo_clip(context);
-        cairo_translate(context, 0.0, -scroll);
+        cairo_translate(context, -scroll[0], -scroll[1]);
         cairo_scale(context, scale, scale);
         for (index, rects) in matches.iter().enumerate() {
             let color = if index == selected {
@@ -1747,7 +1749,13 @@ impl Frame {
     }
 
     /// The drawing callback must provide a live Cairo context on its UI thread.
-    pub(crate) unsafe fn draw(&self, cairo: *mut c_void, viewport: Rect, scale: f64, scroll: f64) {
+    pub(crate) unsafe fn draw(
+        &self,
+        cairo: *mut c_void,
+        viewport: Rect,
+        scale: f64,
+        scroll: [f64; 2],
+    ) {
         let Some(context) = NonNull::new(unsafe { cairo_reference(cairo.cast()) }) else {
             return;
         };
@@ -1757,7 +1765,7 @@ impl Frame {
         context.rectangle(viewport);
         unsafe {
             cairo_clip(cairo);
-            cairo_translate(cairo, 0.0, -scroll);
+            cairo_translate(cairo, -scroll[0], -scroll[1]);
             cairo_scale(cairo, scale, scale);
         }
         if let Err(error) = paint_page(&self.layout, &context) {
@@ -1785,7 +1793,7 @@ impl Frame {
         scale: f64,
         top: f64,
     ) -> Result<Tile, RasterError> {
-        self.tile_into(width, height, scale, top, Vec::new())
+        self.tile_into(width, height, scale, [0., top], Vec::new())
     }
 
     pub(crate) fn tile_into(
@@ -1793,13 +1801,15 @@ impl Frame {
         width: i32,
         height: i32,
         scale: f64,
-        top: f64,
+        [left, top]: [f64; 2],
         mut pixels: Vec<u8>,
     ) -> Result<Tile, RasterError> {
         if width <= 0
             || height <= 0
             || (width as usize).saturating_mul(height as usize) > MAX_TILE_PIXELS
             || !(crate::desktop::dpi::page(50)..=crate::desktop::dpi::page(300)).contains(&scale)
+            || !left.is_finite()
+            || left < 0.0
             || !top.is_finite()
             || top < 0.0
         {
@@ -1834,7 +1844,7 @@ impl Frame {
             context.color(Color(255, 255, 255, 255));
             unsafe { cairo_paint(context.0.as_ptr()) };
         }
-        unsafe { self.draw(context.0.as_ptr().cast(), rect, scale, top) };
+        unsafe { self.draw(context.0.as_ptr().cast(), rect, scale, [left, top]) };
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
         drop(context);
         unsafe { cairo_surface_flush(surface.0.as_ptr()) };
@@ -1853,18 +1863,19 @@ impl Frame {
         &self,
         width: f64,
         height: f64,
-        top: f64,
+        scroll: [f64; 2],
     ) -> Result<Vec<u8>, RasterError> {
         use image::ImageEncoder;
         if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
             return Err(RasterError("invalid screenshot dimensions".into()));
         }
         let scale = (960.0 / width.max(height)).clamp(0.5, 1.0);
-        let tile = self.tile(
+        let tile = self.tile_into(
             (width * scale).ceil().min(960.0) as i32,
             (height * scale).ceil().min(960.0) as i32,
             scale,
-            top * scale,
+            scroll.map(|v| v * scale),
+            Vec::new(),
         )?;
         let mut rgb = Vec::with_capacity(tile.pixels.len() / 4 * 3);
         for pixel in tile.pixels.chunks_exact(4) {
@@ -2177,31 +2188,10 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             }
             paint_box(rect, style, context);
             if style.clip {
-                let [top, right, bottom, left] = style.border_width;
-                let inner = Rect {
-                    x: rect.x + left,
-                    y: rect.y + top,
-                    width: (rect.width - left - right).max(0.0),
-                    height: (rect.height - top - bottom - style.horizontal_scrollbar).max(0.0),
-                };
+                let inner = style.overflow_clip(rect);
                 unsafe { cairo_save(cairo) };
-                if style
-                    .radius
-                    .iter()
-                    .flatten()
-                    .any(|radius| radius.pixels > 0.0 || radius.percent > 0.0)
-                {
-                    let outer_radii = corner_radii(rect, style.radius);
-                    let radii = std::array::from_fn(|corner| {
-                        let (x, y) = outer_radii[corner];
-                        let horizontal = if corner == 0 || corner == 3 {
-                            left
-                        } else {
-                            right
-                        };
-                        let vertical = if corner < 2 { top } else { bottom };
-                        ((x - horizontal).max(0.0), (y - vertical).max(0.0))
-                    });
+                if style.has_rounded_corners() {
+                    let radii = style.clip_radii(rect, inner);
                     rounded_path(cairo, inner, radii);
                     unsafe { cairo_clip(cairo) };
                 } else {
@@ -2509,94 +2499,11 @@ unsafe fn blit_source(
 fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
     let cairo = context.0.as_ptr();
     let radii = corner_radii(rect, style.radius);
-    let rounded = radii.iter().any(|(x, y)| *x > 0.0 || *y > 0.0);
     for shadow in style.shadows.iter().rev() {
         paint_shadow(cairo, rect, style.radius, shadow);
     }
     background::paint(rect, radii, style, context);
-    let [top, right, bottom, left] = style.border_width;
-    if rounded && style.border_width.iter().any(|width| *width > 0.0) {
-        // Clip to the ring between the outer and inner border edges. Each
-        // side gets its own portion of the curved corners, even when the
-        // adjacent side is transparent.
-        let inner = Rect {
-            x: rect.x + left,
-            y: rect.y + top,
-            width: (rect.width - left - right).max(0.0),
-            height: (rect.height - top - bottom).max(0.0),
-        };
-        let corners = |r: Rect| {
-            [
-                (r.x, r.y),
-                (r.right(), r.y),
-                (r.right(), r.bottom()),
-                (r.x, r.bottom()),
-            ]
-        };
-        unsafe {
-            cairo_save(cairo);
-            rounded_path(cairo, rect, radii);
-            if inner.width > 0.0 && inner.height > 0.0 {
-                let inner_radii = std::array::from_fn(|i| {
-                    let (x, y) = radii[i];
-                    (
-                        (x - if i == 0 || i == 3 { left } else { right }).max(0.0),
-                        (y - if i < 2 { top } else { bottom }).max(0.0),
-                    )
-                });
-                append_rounded_path(cairo, inner, inner_radii);
-            }
-            cairo_set_fill_rule(cairo, 1);
-            cairo_clip(cairo);
-            if style
-                .border_color
-                .iter()
-                .all(|color| *color == style.border_color[0])
-            {
-                context.fill(rect, style.border_color[0]);
-            } else {
-                let outer = corners(rect);
-                let center = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
-                for (i, color) in style.border_color.into_iter().enumerate() {
-                    if color.3 == 0 || style.border_width[i] <= 0.0 {
-                        continue;
-                    }
-                    let j = (i + 1) % 4;
-                    context.color(color);
-                    cairo_move_to(cairo, outer[i].0, outer[i].1);
-                    for (x, y) in [outer[j], center] {
-                        cairo_line_to(cairo, x, y);
-                    }
-                    cairo_fill(cairo);
-                }
-            }
-            cairo_restore(cairo);
-        }
-        return;
-    }
-    let edges = [
-        Rect {
-            height: top,
-            ..rect
-        },
-        Rect {
-            x: rect.right() - right,
-            width: right,
-            ..rect
-        },
-        Rect {
-            y: rect.bottom() - bottom,
-            height: bottom,
-            ..rect
-        },
-        Rect {
-            width: left,
-            ..rect
-        },
-    ];
-    for (edge, color) in edges.into_iter().zip(style.border_color) {
-        context.fill(edge, color);
-    }
+    border::paint(rect, radii, style, context);
 }
 
 fn paint_shadow(
@@ -2671,29 +2578,6 @@ fn paint_shadow(
         }
         cairo_restore(cairo);
     }
-}
-
-fn corner_radii(rect: Rect, values: [[crate::css::Length; 2]; 4]) -> [(f64, f64); 4] {
-    let width = rect.width.max(0.0);
-    let height = rect.height.max(0.0);
-    let mut radii = values.map(|[horizontal, vertical]| {
-        (
-            horizontal.resolve(width).max(0.0),
-            vertical.resolve(height).max(0.0),
-        )
-    });
-    let horizontal = ((radii[0].0 + radii[1].0) / width.max(1.0))
-        .max((radii[2].0 + radii[3].0) / width.max(1.0));
-    let vertical = ((radii[0].1 + radii[3].1) / height.max(1.0))
-        .max((radii[1].1 + radii[2].1) / height.max(1.0));
-    let factor = horizontal.max(vertical);
-    if factor > 1.0 {
-        for radius in &mut radii {
-            radius.0 /= factor;
-            radius.1 /= factor;
-        }
-    }
-    radii
 }
 
 fn rounded_path(cairo: *mut CairoContext, rect: Rect, radii: [(f64, f64); 4]) {
@@ -2893,6 +2777,51 @@ mod viewport_tests {
     }
 
     #[test]
+    fn rounded_replaced_content_and_pointer_hits_respect_the_content_edge() {
+        let doc = crate::html::parse(
+            r#"<!doctype html><style>
+            body{margin:0;background:white}
+            img{display:block;width:64px;height:64px;object-fit:cover;
+                padding:6px;border:2px solid blue;border-radius:50%;background:lime}
+            #square{border-radius:0}
+        </style><img id=avatar><img id=square>"#,
+        );
+        let avatar = doc.element_by_id("avatar").unwrap();
+        let square = doc.element_by_id("square").unwrap();
+        let mut image = crate::resources::RasterImage::transparent(96, 64).unwrap();
+        for pixel in image.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&0xffff0000u32.to_ne_bytes());
+        }
+        let image = Arc::new(image);
+        let mut resources = crate::resources::Resources::default();
+        resources.images.insert(avatar, Arc::clone(&image));
+        resources.images.insert(square, image);
+        let viewport = crate::css::Viewport {
+            width: 100.,
+            height: 180.,
+        };
+        let page = crate::layout::layout_with_resources(
+            &doc,
+            &resources,
+            viewport,
+            &mut RasterMeasurer::new().unwrap(),
+        );
+        assert_ne!(page.node_at(3., 3.), Some(avatar));
+        assert_eq!(page.node_at(40., 6.), Some(avatar));
+        assert_eq!(page.node_at(40., 40.), Some(avatar));
+        assert_eq!(page.node_at(3., 83.), Some(square));
+        let tile = Frame::new(Arc::new(page)).tile(100, 180, 1., 0.).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let index = (100 * y + x) * 4;
+            u32::from_ne_bytes(tile.pixels[index..index + 4].try_into().unwrap())
+        };
+        assert_eq!(pixel(3, 3), 0xffffffff);
+        assert_eq!(pixel(15, 15), 0xff00ff00);
+        assert_eq!(pixel(40, 40), 0xffff0000);
+        assert_eq!(pixel(15, 95), 0xffff0000);
+    }
+
+    #[test]
     fn transparent_sides_preserve_the_curved_border_ring() {
         let document = crate::html::parse(
             r#"<style>body {margin:0;background:white}
@@ -2931,7 +2860,7 @@ mod viewport_tests {
             let frame = Frame::new(Arc::new(page));
             let fresh = frame.tile(49, 37, 1.25, 3.5).unwrap();
             let dirty = vec![0xaa; fresh.pixels.len()];
-            let reused = frame.tile_into(49, 37, 1.25, 3.5, dirty).unwrap();
+            let reused = frame.tile_into(49, 37, 1.25, [0., 3.5], dirty).unwrap();
             assert_eq!(fresh.pixels, reused.pixels);
             assert!(
                 reused
@@ -2961,7 +2890,7 @@ mod viewport_tests {
         let tile = frame.tile(80, 50, 1.0, 0.0).unwrap();
         let dirty = vec![0x88; 80 * 50 * 4];
         let ptr = dirty.as_ptr();
-        let recycled = frame.tile_into(80, 50, 1.0, 0.0, dirty).unwrap();
+        let recycled = frame.tile_into(80, 50, 1.0, [0., 0.], dirty).unwrap();
         assert_eq!(recycled.pixels.as_ptr(), ptr);
         assert_eq!(recycled.pixels, tile.pixels);
         let pixel = |x: usize, y: usize| {
@@ -3167,7 +3096,7 @@ mod viewport_tests {
                     height: 150.0,
                 },
                 1.0,
-                60_050.0,
+                [0., 60_050.0],
             );
         }
         let scratch = tempfile::tempdir().unwrap();

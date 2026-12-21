@@ -44,6 +44,7 @@ pub(super) struct Lexer<'a> {
     offset: usize,
     substitutions: Vec<usize>,
     legacy_literal: bool,
+    pub(super) module_goal: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -53,6 +54,7 @@ impl<'a> Lexer<'a> {
             offset: 0,
             substitutions: Vec::new(),
             legacy_literal: false,
+            module_goal: false,
         }
     }
 
@@ -203,6 +205,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip(&mut self) -> Result<bool, Error> {
+        let first = self.offset == 0;
         let mut newline = false;
         loop {
             match self.peek() {
@@ -213,7 +216,14 @@ impl<'a> Lexer<'a> {
                 Some(ch) if whitespace(ch) => {
                     self.bump();
                 }
-                _ if (self.offset == 0 && self.eat("#!")) || self.eat("//") => {
+                // Annex B.1.1 permits HTML comment delimiters in classic
+                // scripts, including strict scripts. A close delimiter needs
+                // a line boundary, so `x-->0` still decrements and compares.
+                _ if (self.offset == 0 && self.eat("#!"))
+                    || self.eat("//")
+                    || !self.module_goal
+                        && (self.eat("<!--") || (first || newline) && self.eat("-->")) =>
+                {
                     while self.peek().is_some_and(|ch| !line_terminator(ch)) {
                         self.bump();
                     }

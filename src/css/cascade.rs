@@ -9,7 +9,7 @@ use super::{
     Component, Declaration, Rule, Stylesheet, Token,
     layers::{LayerId, Layers, layer_block, layer_statement},
     media::media_matches,
-    nesting, parse_declarations, parse_stylesheet,
+    nesting, parse_stylesheet, quirks,
     selectors::{Selector, Specificity, Subject, class_bit, nested_selectors, parse_selector_list},
     syntax::{group, rules_from_components},
 };
@@ -43,11 +43,16 @@ thread_local! {
 
 #[derive(Default, Debug)]
 pub struct Cascade {
+    quirks: bool,
     rules: Vec<StyleRule>,
     subjects: HashMap<Option<super::PseudoElement>, Subjects>,
     ancestor_classes: HashMap<NodeId, u64>,
-    building_queries: Vec<ContainerQuery>,
+    building_queries: Vec<super::ContainerQueries>,
     pub(crate) has_container_queries: bool,
+    pub(super) has_container_rules: bool,
+    /// Style queries can target any ancestor, including display: contents.
+    /// Keep their computed inputs separately from measured content boxes.
+    pub(super) query_styles: RefCell<HashMap<NodeId, super::computed::QueryStyle>>,
     pub(crate) containers: HashMap<NodeId, QueryContainer>,
     viewport: Option<Viewport>,
     pub(super) web_font_context: Option<u64>,
@@ -91,6 +96,7 @@ impl PartialEq for Source {
 
 #[derive(PartialEq)]
 struct SheetInputs {
+    quirks: bool,
     viewport: Viewport,
     font_context: Option<u64>,
     isolated: bool,
@@ -130,7 +136,7 @@ impl SheetInputs {
                 || !node
                     .attribute("type")
                     .is_none_or(|value| value.is_empty() || value.eq_ignore_ascii_case("text/css"))
-                || !node.attribute("media").is_none_or(|value| {
+                || !document.stylesheet_media(id).is_none_or(|value| {
                     value.trim().is_empty() || media_matches(&group(value), viewport)
                 })
             {
@@ -178,6 +184,7 @@ impl SheetInputs {
         }
         Self {
             viewport,
+            quirks: document.quirks_mode,
             font_context: document
                 .script_fonts
                 .context()
@@ -191,6 +198,7 @@ impl SheetInputs {
     fn build(&self) -> Cascade {
         let mut cascade = Cascade {
             viewport: Some(self.viewport),
+            quirks: self.quirks,
             web_font_context: self.font_context,
             has_container_queries: self.inline_container_units,
             share_styles: std::env::var_os("KAZE_NO_STYLE_CACHE").is_none(),
@@ -295,6 +303,7 @@ impl LayoutCascade {
         let cascade = &mut self.0.as_mut().unwrap().1;
         cascade.style_cache.get_mut().clear();
         cascade.custom_cache.get_mut().clear();
+        cascade.query_styles.get_mut().clear();
         cascade
     }
 }
@@ -330,18 +339,12 @@ impl Cascade {
     /// measured in the previous layout pass, so their styles must be rebuilt.
     pub(crate) fn clear_style_cache(&mut self) {
         self.style_cache.borrow_mut().clear();
+        self.query_styles.borrow_mut().clear();
     }
-}
-
-#[derive(Clone, Debug)]
-struct ContainerQuery {
-    name: Option<String>,
-    prelude: Vec<Component>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct QueryContainer {
-    pub(crate) names: Vec<String>,
     pub(crate) size: Viewport,
     pub(crate) kind: super::ContainerType,
     pub(crate) vertical: bool,
@@ -360,36 +363,6 @@ fn uses_container_units(values: &[Component]) -> bool {
         | Component::Block { values, .. } => uses_container_units(values),
         _ => false,
     })
-}
-
-impl ContainerQuery {
-    fn matches(
-        &self,
-        document: &Document,
-        node: NodeId,
-        containers: &HashMap<NodeId, QueryContainer>,
-    ) -> bool {
-        for ancestor in crate::html::forms::ancestors(document, node) {
-            let Some(container) = containers.get(&ancestor) else {
-                continue;
-            };
-            if self
-                .name
-                .as_ref()
-                .is_some_and(|name| !container.names.contains(name))
-            {
-                continue;
-            }
-            let mut condition = self.prelude.clone();
-            let mut needs_block_axis = false;
-            map_container_axes(&mut condition, container.vertical, &mut needs_block_axis);
-            if needs_block_axis && container.kind != super::ContainerType::Size {
-                continue;
-            }
-            return media_matches(&condition, container.size);
-        }
-        false
-    }
 }
 
 impl Cascade {
@@ -436,38 +409,6 @@ impl Cascade {
         } else {
             [width, height, width, height]
         })
-    }
-}
-
-fn map_container_axes(parts: &mut [Component], vertical: bool, needs_block: &mut bool) {
-    for part in parts {
-        match part {
-            Component::Block { values, .. } => map_container_axes(values, vertical, needs_block),
-            Component::Token(Token::Ident(word)) => {
-                let lower = word.to_ascii_lowercase();
-                let (prefix, feature) = lower
-                    .strip_prefix("min-")
-                    .map(|x| ("min-", x))
-                    .or_else(|| lower.strip_prefix("max-").map(|x| ("max-", x)))
-                    .unwrap_or(("", lower.as_str()));
-                let axis = match feature {
-                    "inline-size" => Some(vertical),
-                    "block-size" => Some(!vertical),
-                    "width" => Some(false),
-                    "height" => Some(true),
-                    "orientation" | "aspect-ratio" => {
-                        *needs_block = true;
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(height) = axis {
-                    *needs_block |= height != vertical;
-                    *word = format!("{prefix}{}", if height { "height" } else { "width" });
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -572,7 +513,7 @@ fn is_group(name: &str) -> bool {
 
 #[derive(Debug)]
 struct StyleRule {
-    queries: Vec<ContainerQuery>,
+    queries: Vec<super::ContainerQueries>,
     origin: Origin,
     layer: LayerId,
     selectors: Arc<[Selector]>,
@@ -764,7 +705,10 @@ impl Cascade {
                             let Rule::Qualified { prelude, block } = rule else {
                                 continue;
                             };
-                            let declarations = parse_declarations(&block);
+                            let declarations = quirks::declarations(
+                                &block,
+                                self.quirks && matches!(origin, Origin::Author),
+                            );
                             for part in
                                 prelude.split(|part| matches!(part, Component::Token(Token::Comma)))
                             {
@@ -841,7 +785,10 @@ impl Cascade {
         for item in nesting::Items(block) {
             match item {
                 nesting::Item::Declarations(values) => {
-                    let declarations = parse_declarations(values);
+                    let declarations = quirks::declarations(
+                        values,
+                        self.quirks && matches!(origin, Origin::Author),
+                    );
                     if declarations.is_empty() {
                         continue;
                     }
@@ -922,27 +869,10 @@ impl Cascade {
                 collect(self, layer);
             }
         } else if name.eq_ignore_ascii_case("container") {
-            let first = prelude
-                .iter()
-                .position(|part| !matches!(part, Component::Token(Token::Whitespace)));
-            if let Some(first) = first {
-                let (name, start) = match &prelude[first] {
-                    Component::Token(Token::Ident(name)) if !name.eq_ignore_ascii_case("not") => {
-                        (Some(name.clone()), first + 1)
-                    }
-                    _ => (None, first),
-                };
-                if !prelude[start..]
-                    .iter()
-                    .any(|part| matches!(part, Component::Block { .. }))
-                {
-                    return;
-                }
-                self.has_container_queries = true;
-                self.building_queries.push(ContainerQuery {
-                    name,
-                    prelude: prelude[start..].to_vec(),
-                });
+            if let Some(queries) = super::ContainerQueries::parse(prelude) {
+                self.has_container_rules = true;
+                self.has_container_queries |= queries.needs_size() || uses_container_units(prelude);
+                self.building_queries.push(queries);
                 collect(self, parent);
                 self.building_queries.pop();
             }
@@ -950,7 +880,8 @@ impl Cascade {
             && self
                 .viewport
                 .is_some_and(|viewport| media_matches(prelude, viewport)))
-            || (name.eq_ignore_ascii_case("supports") && super::supports::matches(prelude))
+            || (name.eq_ignore_ascii_case("supports")
+                && super::supports::matches(prelude, self.quirks))
         {
             collect(self, parent);
         }
@@ -1017,7 +948,6 @@ impl Cascade {
             && pseudo.is_none()
             && (element.namespace() == Some(Namespace::Html) || svg_viewport)
         {
-            let tag = element.name().unwrap_or_default();
             let mut hint = |name: &str, value: &str| {
                 if let Some(declaration) = super::parse_inline_declaration(name, value.trim()) {
                     let mut priority = Priority::new(
@@ -1056,136 +986,8 @@ impl Cascade {
             if let Some(rtl) = super::selectors::own_direction(document, node, forms) {
                 hint("direction", if rtl { "rtl" } else { "ltr" });
             }
-            if matches!(
-                tag,
-                "body" | "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
-            ) && let Some(value) = element.attribute("bgcolor")
-            {
-                hint("background-color", value);
-            }
-            if let Some(value) = match tag {
-                "body" => element.attribute("text"),
-                "font" => element.attribute("color"),
-                _ => None,
-            } {
-                hint("color", value);
-            }
-            if tag == "font" {
-                if let Some(size) = element.attribute("size") {
-                    let size = size.trim_start();
-                    let digits = size
-                        .trim_start_matches(['+', '-'])
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()
-                        .unwrap_or("");
-                    if let Ok(index) = digits.parse::<i32>() {
-                        let index = if size.starts_with('+') {
-                            3i32.saturating_add(index)
-                        } else if size.starts_with('-') {
-                            3 - index
-                        } else {
-                            index
-                        };
-                        let keywords = [
-                            "x-small",
-                            "small",
-                            "medium",
-                            "large",
-                            "x-large",
-                            "xx-large",
-                            "xxx-large",
-                        ];
-                        hint("font-size", keywords[(index.clamp(1, 7) - 1) as usize]);
-                    }
-                }
-                if let Some(face) = element.attribute("face") {
-                    hint("font-family", face);
-                }
-            }
-            if let Some(align) = element.attribute("align") {
-                let align = align.trim().to_ascii_lowercase();
-                if matches!(
-                    tag,
-                    "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "td" | "th"
-                ) && matches!(align.as_str(), "left" | "right" | "center" | "justify")
-                {
-                    hint("text-align", &align);
-                }
-                if tag == "table" && align == "center" {
-                    hint("margin-left", "auto");
-                    hint("margin-right", "auto");
-                }
-                if tag == "img" && matches!(align.as_str(), "left" | "right") {
-                    hint("float", &align);
-                }
-            }
-            if tag == "iframe"
-                && let Some(value) = element.attribute("frameborder")
-            {
-                let value = value.trim_ascii_start();
-                let digits = value
-                    .strip_prefix(['+', '-'])
-                    .unwrap_or(value)
-                    .bytes()
-                    .take_while(u8::is_ascii_digit);
-                if digits.into_iter().all(|digit| digit == b'0') {
-                    hint("border-width", "0");
-                }
-            }
-            if matches!(
-                tag,
-                "table" | "td" | "th" | "col" | "colgroup" | "img" | "iframe" | "video"
-            ) {
-                let picture = (tag == "img")
-                    .then(|| {
-                        crate::browser::picture_sources(
-                            document,
-                            node,
-                            self.viewport.unwrap_or_default(),
-                        )
-                        .next()
-                    })
-                    .flatten();
-                for name in ["width", "height"] {
-                    if let Some(value) = picture
-                        .and_then(|source| source.attribute(name))
-                        .or_else(|| element.attribute(name))
-                        .map(str::trim)
-                    {
-                        let (number, unit) = if tag == "img" {
-                            let digits = value
-                                .as_bytes()
-                                .iter()
-                                .take_while(|byte| byte.is_ascii_digit())
-                                .count();
-                            (&value[..digits], "px")
-                        } else {
-                            value
-                                .strip_suffix('%')
-                                .map_or((value, "px"), |value| (value, "%"))
-                        };
-                        if let Ok(number) = number.parse::<u32>() {
-                            let number = if tag == "img" {
-                                number.min(100_000)
-                            } else {
-                                number
-                            };
-                            hint(name, &format!("{number}{unit}"));
-                        }
-                    }
-                }
-            }
-            if matches!(tag, "source" | "track")
-                || (tag == "audio" && element.attribute("controls").is_none())
-            {
-                hint("display", "none");
-            } else if matches!(tag, "video" | "audio") {
-                hint("display", "inline-block");
-                hint("object-fit", "contain");
-                hint("background-color", "black");
-                if element.attribute("controls").is_some() {
-                    hint("cursor", "pointer");
-                }
+            if !svg_viewport {
+                super::hints::collect(document, node, self.viewport.unwrap_or_default(), &mut hint);
             }
         }
         let match_started = self.trace.then(std::time::Instant::now);
@@ -1212,7 +1014,7 @@ impl Cascade {
             if !rule
                 .queries
                 .iter()
-                .all(|query| query.matches(document, node, &self.containers))
+                .all(|query| query.matches(self, document, node, pseudo.is_some()))
             {
                 continue;
             }
@@ -1267,7 +1069,7 @@ impl Cascade {
                 .inline_styles
                 .get(&node)
                 .map(|parsed| parsed.to_vec())
-                .unwrap_or_else(|| parse_declarations(&group(inline)));
+                .unwrap_or_else(|| quirks::declarations(&group(inline), document.quirks_mode));
             candidates.extend(declarations.into_iter().map(|declaration| {
                 (
                     Priority::new(

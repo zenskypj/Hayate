@@ -31,7 +31,7 @@ impl Pass {
                 Self::ColorScheme => false,
                 Self::FontAndColor => matches!(
                     entry.name,
-                    "font-size" | "color" | "writing-mode" | "direction"
+                    "font-family" | "font-size" | "color" | "writing-mode" | "direction"
                 ),
                 Self::Remainder => !matches!(
                     entry.name,
@@ -62,10 +62,12 @@ impl Pass {
             }
             (Self::FontAndColor, "all") => {
                 target.apply("font-size", value, parent, initial, units);
+                target.apply("font-family", value, parent, initial, units);
                 target.apply("color", value, parent, initial, units);
                 target.apply("writing-mode", value, parent, initial, units);
             }
             (Self::Remainder, "all") => {
+                let size_basis = target.font_size_basis;
                 let (font_size, color, precise_color, writing_mode, color_scheme) = (
                     target.font.size,
                     target.color,
@@ -75,6 +77,7 @@ impl Pass {
                 );
                 target.apply(name, value, parent, initial, units);
                 target.font.size = font_size;
+                target.font_size_basis = size_basis;
                 target.color = color;
                 target.precise_color = precise_color;
                 target.writing_mode = writing_mode;

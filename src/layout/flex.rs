@@ -572,6 +572,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 Subject::Text(..) => Rc::new(ComputedStyle::anonymous(parent)),
             };
             let edges = Self::edges(&style, space.width);
+            let style = edges.resolve_sizes(style, space);
             let frame = if axis.row {
                 edges.horizontal()
             } else {
@@ -583,10 +584,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (style.height, style.min_height, style.max_height)
             };
             let specified = box_dimension(dimension, definite_main, frame, style.box_sizing);
-            let basis = box_dimension(style.flex_basis, definite_main, frame, style.box_sizing)
-                .or(specified);
+            let flex_basis =
+                edges.resolve_stretch(style.flex_basis, definite_main, axis.row, style.box_sizing);
+            let basis = if flex_basis == Size::Auto {
+                specified
+            } else {
+                box_dimension(flex_basis, definite_main, frame, style.box_sizing)
+            };
             let explicit_min = box_dimension(min, definite_main, frame, style.box_sizing);
-            let needs_auto_min = explicit_min.is_none() && !style.scrolls_content();
+            let overflow = if axis.row {
+                style.overflow_x
+            } else {
+                style.overflow_y
+            };
+            let needs_auto_min = explicit_min.is_none() && !overflow.scrollable();
             let intrinsic = if axis.row && (basis.is_none() || needs_auto_min) {
                 match &subject {
                     Subject::Element(child) => self.intrinsic(*child, depth + 1),
@@ -615,8 +626,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                                     style.box_sizing,
                                 )
                                 .map(|height| {
-                                    (height - cross_frame) * style.aspect_ratio.unwrap_or(ratio)
-                                        + frame
+                                    super::Ratio::new(&style, Some(ratio), edges)
+                                        .unwrap()
+                                        .width(height)
                                 })
                                 .or_else(|| {
                                     definite_main.map(|width| {
@@ -627,7 +639,22 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     }
                     _ => None,
                 };
-                svg_base.unwrap_or(intrinsic.max + frame)
+                // Only auto consults the preferred main size. Content-based
+                // bases use the content before width or min/max clamping.
+                let minimum = intrinsic.content_min + frame;
+                let maximum = (intrinsic.content_max + frame).max(minimum);
+                let fit = |limit: f64| {
+                    (limit - edges.margin(1) - edges.margin(3)).clamp(minimum, maximum)
+                };
+                let content = match flex_basis {
+                    Size::MinContent => minimum,
+                    Size::MaxContent | Size::Content => maximum,
+                    Size::FitContent => fit(space.width),
+                    Size::FitContentLimit(limit) => fit(limit.resolve(space.width)),
+                    Size::Auto => intrinsic.max + frame,
+                    _ => maximum,
+                };
+                svg_base.unwrap_or(content)
             } else if matches!(subject, Subject::Text(..)) {
                 let metrics = self.measure.measure(&style.font, "");
                 inline::line_metrics(&style, metrics).1
@@ -682,13 +709,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         };
         match &item.subject {
             Subject::Element(node) => {
-                let space_left = Space {
-                    width: space.width,
-                    height: space.height,
-                };
                 let element = self.element(
                     *node,
-                    space_left,
+                    space,
                     Override {
                         width,
                         height,

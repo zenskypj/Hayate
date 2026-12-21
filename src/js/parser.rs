@@ -291,6 +291,11 @@ pub(super) fn parse_script(source: &str) -> Result<(Arc<[Stmt]>, bool), Error> {
 }
 
 pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc<Function>, Error> {
+    // A function body is parsed inside the surrounding braces. A hashbang
+    // is only permitted at the beginning of a Script or Module source.
+    if body.starts_with("#!") {
+        return Err(Error::syntax(0, "hashbang in function body"));
+    }
     let source: Arc<str> = format!("function anonymous({parameters}\n) {{\n{body}\n}}").into();
     let formal_source = format!("({parameters}\n)");
     let mut formal = Parser::new(&formal_source);
@@ -362,7 +367,6 @@ struct Parser<'a> {
     arguments_references: usize,
     function_kind: FunctionKind,
     new_target_allowed: bool,
-    module_goal: bool,
     private_names: Vec<PrivateContext>,
     forbid_arguments: bool,
     static_block: bool,
@@ -392,7 +396,6 @@ impl<'a> Parser<'a> {
             arguments_references: 0,
             function_kind: FunctionKind::Ordinary,
             new_target_allowed: false,
-            module_goal: false,
             private_names: Vec::new(),
             forbid_arguments: false,
             static_block: false,
@@ -557,7 +560,7 @@ impl<'a> Parser<'a> {
                         FunctionKind::Generator | FunctionKind::AsyncGenerator
                     )))
             && !(name == "await"
-                && (self.module_goal
+                && (self.lexer.module_goal
                     || self.static_block
                     || matches!(
                         self.function_kind,
@@ -2304,7 +2307,7 @@ impl<'a> Parser<'a> {
                     } else if self.eat("defer") {
                         ImportPhase::Deferred
                     } else {
-                        if !self.module_goal {
+                        if !self.lexer.module_goal {
                             return Err(
                                 self.syntax_error(offset, "import.meta is only valid in modules")
                             );

@@ -16,6 +16,38 @@ pub(super) enum Method {
     Height,
     ScrollX,
     ScrollY,
+    VisualViewport,
+    VisualMetric(VisualMetric),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum VisualMetric {
+    Width,
+    Height,
+    OffsetLeft,
+    OffsetTop,
+    PageLeft,
+    PageTop,
+    Scale,
+}
+
+/// The layout viewport continues to control media queries during a pinch.
+/// Zoom is relative to the fitted page. Scale also includes the initial fit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VisualViewport {
+    pub zoom: f64,
+    pub scale: f64,
+    pub offset: [f64; 2],
+}
+
+impl Default for VisualViewport {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            scale: 1.,
+            offset: [0., 0.],
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -23,12 +55,60 @@ pub(super) struct MediaList {
     queries: MediaQueries,
     text: JsString,
     matches: bool,
+    frame: Option<super::NodeId>,
 }
 
 impl Realm {
+    pub(super) fn install_visual_viewport(&mut self, target_prototype: ObjectId) -> ObjectId {
+        let prototype = self.builtin(ObjectKind::Ordinary);
+        self.objects[prototype.0].prototype = Some(target_prototype);
+        let constructor =
+            self.function_builtin("VisualViewport", 0, Native::Media(Method::Interface));
+        self.link_constructor(constructor, prototype);
+        self.define_global("VisualViewport", constructor);
+        self.dom_interface_tag(prototype, "VisualViewport");
+        for (name, metric) in [
+            ("width", VisualMetric::Width),
+            ("height", VisualMetric::Height),
+            ("offsetLeft", VisualMetric::OffsetLeft),
+            ("offsetTop", VisualMetric::OffsetTop),
+            ("pageLeft", VisualMetric::PageLeft),
+            ("pageTop", VisualMetric::PageTop),
+            ("scale", VisualMetric::Scale),
+        ] {
+            let getter = self.function_builtin(
+                &format!("get {name}"),
+                0,
+                Native::Media(Method::VisualMetric(metric)),
+            );
+            self.define_accessor(prototype, name, Value::Object(getter), None, true);
+        }
+        for name in ["onresize", "onscroll", "onscrollend"] {
+            self.objects[prototype.0]
+                .properties
+                .insert(name.into(), Value::Null);
+        }
+        let viewport = self.builtin(ObjectKind::EventTarget);
+        self.objects[viewport.0].prototype = Some(prototype);
+        let getter = self.function_builtin(
+            "get visualViewport",
+            0,
+            Native::Media(Method::VisualViewport),
+        );
+        self.define_accessor(
+            ObjectId::GLOBAL,
+            "visualViewport",
+            Value::Object(getter),
+            None,
+            true,
+        );
+        viewport
+    }
+
     pub(super) fn install_media(&mut self, target_prototype: ObjectId) -> ObjectId {
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[prototype.0].prototype = Some(target_prototype);
+        self.dom_interface_tag(prototype, "MediaQueryList");
         for (name, arity, method) in [
             ("matchMedia", 1, Method::Match),
             ("MediaQueryList", 0, Method::Interface),
@@ -104,11 +184,54 @@ impl Realm {
             }
             Method::ScrollX => return Ok(Value::Number(self.window_scroll[0])),
             Method::ScrollY => return Ok(Value::Number(self.window_scroll[1])),
-            Method::Match | Method::Width | Method::Height => {
-                if !receiver.nullish() && receiver != Value::Object(ObjectId::GLOBAL) {
-                    return Err(Error::new(ErrorKind::Type, "Window receiver required").into());
+            Method::VisualMetric(metric) => {
+                let dom = self.dom.as_ref().unwrap();
+                if receiver != Value::Object(dom.visual_target) {
+                    if let Value::Object(id) = receiver
+                        && let Some(frame) = self.blank_visual_node(id)
+                    {
+                        let viewport = self.blank_viewport(frame)?;
+                        return Ok(Value::Number(match metric {
+                            VisualMetric::Width => viewport.width,
+                            VisualMetric::Height => viewport.height,
+                            VisualMetric::Scale => 1.,
+                            _ => 0.,
+                        }));
+                    }
+                    return Err(
+                        Error::new(ErrorKind::Type, "VisualViewport receiver required").into(),
+                    );
                 }
-                let viewport = self.dom.as_ref().unwrap().viewport;
+                let visual = dom.visual_viewport;
+                return Ok(Value::Number(match metric {
+                    VisualMetric::Width => dom.viewport.width / visual.zoom,
+                    VisualMetric::Height => dom.viewport.height / visual.zoom,
+                    VisualMetric::OffsetLeft => visual.offset[0],
+                    VisualMetric::OffsetTop => visual.offset[1],
+                    VisualMetric::PageLeft => self.window_scroll[0] + visual.offset[0],
+                    VisualMetric::PageTop => self.window_scroll[1] + visual.offset[1],
+                    VisualMetric::Scale => visual.scale,
+                }));
+            }
+            Method::Match | Method::Width | Method::Height | Method::VisualViewport => {
+                let frame = match receiver {
+                    Value::Null | Value::Undefined | Value::Object(ObjectId::GLOBAL) => None,
+                    Value::Object(id) => {
+                        let node = self.blank_window_node(id).ok_or_else(|| {
+                            Error::new(ErrorKind::Type, "Window receiver required")
+                        })?;
+                        self.observe_blank_view(node, id)?;
+                        if matches!(method, Method::VisualViewport) {
+                            return self.blank_visual_viewport(node, id);
+                        }
+                        Some(node)
+                    }
+                    _ => return Err(Error::new(ErrorKind::Type, "Window receiver required").into()),
+                };
+                if matches!(method, Method::VisualViewport) {
+                    return Ok(Value::Object(self.dom.as_ref().unwrap().visual_target));
+                }
+                let viewport = self.media_viewport(frame)?;
                 if matches!(method, Method::Width) {
                     return Ok(Value::Number(viewport.width.trunc()));
                 }
@@ -127,6 +250,7 @@ impl Realm {
                     queries,
                     text: text.as_str().into(),
                     matches,
+                    frame,
                 })))?;
                 let dom = self.dom.as_mut().unwrap();
                 self.objects[id.0].prototype = Some(dom.media_prototype);
@@ -142,9 +266,13 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "MediaQueryList receiver required").into());
         };
         match method {
-            Method::Matches => Ok(Value::Boolean(
-                list.queries.matches(self.dom.as_ref().unwrap().viewport),
-            )),
+            Method::Matches => {
+                let viewport = self.media_viewport(list.frame)?;
+                let ObjectKind::MediaList(list) = &self.objects[id.0].kind else {
+                    unreachable!()
+                };
+                Ok(Value::Boolean(list.queries.matches(viewport)))
+            }
             Method::Media => Ok(Value::String(list.text.clone())),
             Method::AddListener | Method::RemoveListener => {
                 let method = if matches!(method, Method::AddListener) {
@@ -162,21 +290,64 @@ impl Realm {
         }
     }
 
-    pub(super) fn resize_viewport(&mut self, viewport: Viewport) {
+    fn media_viewport(&mut self, frame: Option<super::NodeId>) -> RuntimeResult<Viewport> {
+        if let Some(node) = frame {
+            self.blank_viewport(node)
+        } else {
+            Ok(self.dom.as_ref().unwrap().viewport)
+        }
+    }
+
+    pub(super) fn resize_viewport(&mut self, viewport: Viewport, visual: VisualViewport) {
         let dom = self.dom.as_mut().unwrap();
-        if dom.viewport.width == viewport.width && dom.viewport.height == viewport.height {
+        let old = dom.viewport;
+        let previous = dom.visual_viewport;
+        let resized = old != viewport;
+        if !resized && previous == visual {
             return;
         }
         dom.viewport = viewport;
-        // Listeners can change the document or register additional queries while events fire.
+        dom.visual_viewport = visual;
+        let target = dom.visual_target;
+        // Snapshot before dispatch. A listener can register additional queries.
         let count = dom.media_lists.len();
         self.reset_budget();
-        self.dispatch_event_with(ObjectId::GLOBAL, "resize", false, None, &[]);
+        if resized {
+            self.dispatch_event_with(ObjectId::GLOBAL, "resize", false, None, &[]);
+        }
+        if resized || previous.zoom != visual.zoom || previous.scale != visual.scale {
+            self.dispatch_event_with(target, "resize", false, None, &[]);
+        }
+        // Ordinary page scrolling changes pageLeft/pageTop, not the viewport's
+        // offset within the layout viewport, and must not double-fire scroll.
+        if previous.offset != visual.offset {
+            self.dispatch_event_with(target, "scroll", false, None, &[]);
+        }
+        if (old.width > old.height) != (viewport.width > viewport.height)
+            && let Some(orientation) = self.screen_orientation
+        {
+            self.dispatch_event_with(orientation, "change", false, None, &[]);
+        }
+        if !resized {
+            return;
+        }
+        self.dispatch_media_changes(None, viewport, count);
+    }
+
+    pub(super) fn dispatch_media_changes(
+        &mut self,
+        frame: Option<super::NodeId>,
+        viewport: Viewport,
+        count: usize,
+    ) {
         for index in 0..count {
             let id = self.dom.as_ref().unwrap().media_lists[index];
             let ObjectKind::MediaList(list) = &mut self.objects[id.0].kind else {
                 unreachable!()
             };
+            if list.frame != frame {
+                continue;
+            }
             let matches = list.queries.matches(viewport);
             if list.matches != matches {
                 list.matches = matches;

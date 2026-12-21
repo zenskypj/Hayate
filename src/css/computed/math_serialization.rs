@@ -36,6 +36,7 @@ pub(super) fn math(value: &Component) -> String {
             Numeric::Scalar(v) => number(v),
             Numeric::Percentage(v) => format!("{}%", number(100.0 * v)),
             Numeric::Angle(v) => format!("{}deg", number(v)),
+            Numeric::Resolution(v) => format!("{}dppx", number(v)),
             _ => return raw(value),
         };
         return format!("calc({result})");

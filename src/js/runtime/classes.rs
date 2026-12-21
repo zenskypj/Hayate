@@ -540,7 +540,7 @@ impl Realm {
             }
         }
         if !names.is_empty() {
-            self.scopes[scope].captured = true;
+            self.capture_scope(scope);
             self.private_elements.names.insert(scope, names);
         }
         Ok(())
@@ -733,6 +733,32 @@ fn private_brand_error() -> super::Fault {
 #[cfg(test)]
 mod source_tests {
     use crate::js::{Limits, Realm, Value};
+    #[test]
+    fn classes_with_private_names_retain_factory_bindings_across_calls() {
+        let mut realm = Realm::new(Limits::default());
+        assert_eq!(
+            realm
+                .evaluate(
+                    r#"
+                    function factory(base) {
+                        const step = 2;
+                        return class {
+                            #value;
+                            constructor({count = 1} = {}) { this.#value = base + count; }
+                            next() { return this.#value += step; }
+                        };
+                    }
+                    const First = factory(5);
+                    const Second = factory(40);
+                    const first = new First(), second = new Second({ count: 3 });
+                    first.next() === 8 && second.next() === 45 && first.next() === 10
+                    "#,
+                )
+                .unwrap(),
+            Value::Boolean(true)
+        );
+    }
+
     #[test]
     fn class_source_survives_feature_detection() {
         let mut realm = Realm::new(Limits::default());

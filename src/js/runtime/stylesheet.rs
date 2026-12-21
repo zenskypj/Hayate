@@ -1,3 +1,5 @@
+mod media_list;
+
 use super::{
     Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, PropertyKey, Realm, RuntimeResult,
     Value, array_index, is_ascii, properties::Attributes, to_u32,
@@ -26,11 +28,15 @@ pub(super) struct LiveRule {
     prelude: String,
     pub(super) declarations: Vec<Declaration>,
     style: Option<ObjectId>,
+    media: Option<ObjectId>,
     children: Vec<ObjectId>,
 }
 impl LiveRule {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
         if let Some(List::Rule(id)) = self.parent {
+            mark.object(id)
+        }
+        if let Some(id) = self.media {
             mark.object(id)
         }
         if let Some(id) = self.style {
@@ -39,6 +45,9 @@ impl LiveRule {
         for &child in &self.children {
             mark.object(child)
         }
+    }
+    fn condition_text(&self) -> &str {
+        self.prelude.split_once(' ').map_or("", |(_, text)| text)
     }
     fn grouping(&self) -> bool {
         !matches!(
@@ -65,6 +74,12 @@ pub(super) enum Method {
     Replace,
     ReplaceSync,
     Disabled(bool),
+    Media(bool),
+    MediaText(bool),
+    Length,
+    AppendMedium,
+    DeleteMedium,
+    Condition,
     InsertRule,
     DeleteRule,
     Item,
@@ -99,6 +114,7 @@ impl Realm {
             Attributes::accessor(Value::Object(get), Value::Object(set)),
         );
         let rule_prototype = self.install_css_rule();
+        self.install_media_list(prototype, &rule_prototype);
         (prototype, rule_prototype)
     }
 
@@ -121,6 +137,7 @@ impl Realm {
             ("CSSFontFaceRule", "CSSRule"),
             ("CSSFontPaletteValuesRule", "CSSRule"),
             ("CSSRuleList", ""),
+            ("MediaList", ""),
         ] {
             let prototype = self.builtin(ObjectKind::Ordinary);
             let ctor = self.function_builtin(name, 0, Native::CssSheet(Method::IllegalConstructor));
@@ -139,6 +156,12 @@ impl Realm {
             prototypes.insert(name, prototype);
             constructors.insert(name, ctor);
         }
+        let array = self.intrinsics.array_prototype.unwrap();
+        if let Some(Value::Object(values)) = self.own_property(array, &"values".into()) {
+            for name in ["CSSRuleList", "MediaList"] {
+                self.install_iterator_alias(prototypes[name], values);
+            }
+        }
         let base = prototypes["CSSRule"];
         let base_constructor = constructors["CSSRule"];
         for (class, name, get, set) in [
@@ -149,6 +172,14 @@ impl Realm {
                 Some(Method::Text(true)),
             ),
             ("CSSRule", "parentRule", Method::Parent(false), None),
+            ("CSSConditionRule", "conditionText", Method::Condition, None),
+            ("MediaList", "length", Method::Length, None),
+            (
+                "MediaList",
+                "mediaText",
+                Method::MediaText(false),
+                Some(Method::MediaText(true)),
+            ),
             ("CSSRule", "parentStyleSheet", Method::Parent(true), None),
             (
                 "CSSStyleRule",
@@ -333,7 +364,7 @@ impl Realm {
 
     pub(super) fn validate_adopted_sheet(&mut self, value: &Value) -> RuntimeResult<NodeId> {
         if let Value::Object(id) = value
-            && let ObjectKind::CssSheet(node) = self.objects[id.0].kind
+            && let ObjectKind::CssSheet(node, _) = self.objects[id.0].kind
             && self
                 .dom
                 .as_ref()
@@ -362,7 +393,7 @@ impl Realm {
                 let Value::Object(id) = value else {
                     return None;
                 };
-                let ObjectKind::CssSheet(node) = self.objects[id.0].kind else {
+                let ObjectKind::CssSheet(node, _) = self.objects[id.0].kind else {
                     return None;
                 };
                 self.dom
@@ -393,7 +424,7 @@ impl Realm {
         }
         self.update_sheet_source(node)?;
         let list = self.rule_list(List::Sheet(node))?;
-        let id = self.object(ObjectKind::CssSheet(node))?;
+        let id = self.object(ObjectKind::CssSheet(node, None))?;
         self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().stylesheet_prototype);
         let object = &mut self.objects[id.0];
         for name in ["cssRules", "rules"] {
@@ -424,12 +455,14 @@ impl Realm {
             .filter(|rule| valid_registration(rule))
             .map(cssom_rule)
             .collect();
-        self.dom
-            .as_mut()
-            .unwrap()
-            .document
-            .cssom_sheets
-            .insert(node, CssomSheet { source, rules });
+        self.dom.as_mut().unwrap().document.cssom_sheets.insert(
+            node,
+            CssomSheet {
+                source,
+                rules,
+                media: None,
+            },
+        );
         Ok(())
     }
 
@@ -534,6 +567,7 @@ impl Realm {
             prelude,
             declarations,
             style: None,
+            media: None,
             children: Vec::new(),
         })))?;
         self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().rule_prototypes[kind]);
@@ -565,6 +599,7 @@ impl Realm {
         depth: u8,
         nested: bool,
     ) -> RuntimeResult<ObjectId> {
+        let mut container_queries = None;
         let (kind, prelude, block) = match source {
             Rule::Qualified { prelude, block } => {
                 ("CSSStyleRule", cssom::selector_text(prelude, nested), block)
@@ -627,10 +662,19 @@ impl Realm {
                     "starting-style" => "CSSStartingStyleRule",
                     _ => return self.alloc_rule(owner, "CSSRule", serialize_rule(source), vec![]),
                 };
-                let condition = serialize_components(prelude);
+                let condition = if kind == "CSSMediaRule" {
+                    crate::css::MediaQueries::from_components(prelude).serialized()
+                } else if kind == "CSSContainerRule" {
+                    container_queries = crate::css::ContainerQueries::parse(prelude);
+                    container_queries
+                        .as_ref()
+                        .map_or_else(String::new, crate::css::ContainerQueries::serialized)
+                } else {
+                    serialize_components(prelude)
+                };
                 (
                     kind,
-                    format!("@{name} {}", condition.trim())
+                    format!("@{} {}", name.to_ascii_lowercase(), condition.trim())
                         .trim_end()
                         .to_owned(),
                     block,
@@ -639,6 +683,26 @@ impl Realm {
             _ => return self.alloc_rule(owner, "CSSRule", serialize_rule(source), vec![]),
         };
         let id = self.alloc_rule(owner, kind, prelude, vec![])?;
+        if let Some(queries) = container_queries {
+            let mut conditions = queries.conditions();
+            let (name, query) = if conditions.len() == 1 {
+                conditions.next().unwrap()
+            } else {
+                ("", "")
+            };
+            self.rule_constant(id, "containerName", Value::String(name.into()));
+            self.rule_constant(id, "containerQuery", Value::String(query.into()));
+            let mut list = Vec::new();
+            for (name, query) in queries.conditions() {
+                let entry = self.object(ObjectKind::Ordinary)?;
+                self.rule_constant(entry, "name", Value::String(name.into()));
+                self.rule_constant(entry, "query", Value::String(query.into()));
+                list.push(Value::Object(entry));
+            }
+            let conditions = self.array_values(list.into_iter())?;
+            self.set_integrity(conditions.clone(), super::properties::Method::Freeze)?;
+            self.rule_constant(id, "conditions", conditions);
+        }
         if depth >= 32 {
             return Ok(id);
         }
@@ -648,7 +712,7 @@ impl Realm {
         for item in nesting::Items(block) {
             let child = match item {
                 nesting::Item::Declarations(parts) => {
-                    let declarations = cssom::parse_components(parts);
+                    let declarations = cssom::parse_components(parts, self.css_quirks());
                     if declarations.is_empty() {
                         continue;
                     }
@@ -826,6 +890,14 @@ impl Realm {
                 self.live_rule_mut(id).style = Some(style);
                 Ok(Value::Object(style))
             }
+            Method::Condition
+                if matches!(
+                    self.live_rule(id).kind,
+                    "CSSMediaRule" | "CSSSupportsRule" | "CSSContainerRule"
+                ) =>
+            {
+                Ok(Value::String(self.live_rule(id).condition_text().into()))
+            }
             Method::Text(true) => Ok(Value::Undefined),
             Method::Text(false) => {
                 let text = self.rule_text(id);
@@ -883,7 +955,7 @@ impl Realm {
                         self.build_rule(List::Rule(id), &rules.pop().unwrap(), depth, nested)?
                     } else if nested
                         && rules.is_empty()
-                        && let declarations = cssom::parse(&text)
+                        && let declarations = cssom::parse_in(&text, self.css_quirks())
                         && !declarations.is_empty()
                     {
                         self.alloc_rule(
@@ -924,11 +996,17 @@ impl Realm {
         if matches!(method, Method::IllegalConstructor) {
             return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
         }
+        if let Method::Media(set) = method {
+            return self.sheet_media(id, set, args);
+        }
+        if let ObjectKind::CssMediaList(owner) = self.objects[id.0].kind {
+            return self.media_list_native(owner, method, args);
+        }
         if matches!(self.objects[id.0].kind, ObjectKind::CssRule(_)) {
             return self.rule_native(id, method, args);
         }
         if let Method::Disabled(set) = method
-            && let ObjectKind::CssSheet(node) = self.objects[id.0].kind
+            && let ObjectKind::CssSheet(node, _) = self.objects[id.0].kind
         {
             let document = &mut self.dom.as_mut().unwrap().document;
             if let Some((_, disabled)) = document.constructed_stylesheets.get_mut(&node) {
@@ -957,7 +1035,7 @@ impl Realm {
             let index = to_u32(self.as_number(first)?) as usize;
             return Ok(self.css_rule(node, index)?.unwrap_or(Value::Null));
         }
-        let ObjectKind::CssSheet(node) = self.objects[id.0].kind else {
+        let ObjectKind::CssSheet(node, _) = self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "Stylesheet receiver required").into());
         };
         if matches!(method, Method::Replace | Method::ReplaceSync) {
@@ -1038,6 +1116,7 @@ impl Realm {
         document.cssom_sheets.insert(
             node,
             CssomSheet {
+                media: None,
                 source: String::new(),
                 rules,
             },
@@ -1055,6 +1134,13 @@ fn is_nested_at_rule(name: &str) -> bool {
 }
 fn valid_registration(rule: &Rule) -> bool {
     match rule {
+        Rule::At {
+            name,
+            prelude,
+            block,
+        } if name.eq_ignore_ascii_case("container") => {
+            block.is_some() && crate::css::ContainerQueries::parse(prelude).is_some()
+        }
         Rule::At {
             name,
             prelude,

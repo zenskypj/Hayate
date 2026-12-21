@@ -5,12 +5,12 @@ use super::{
     syntax::{group_with_balance, parse_declaration},
 };
 
-pub(crate) fn matches(values: &[Component]) -> bool {
-    condition(values, 0) == Some(true)
+pub(crate) fn matches(values: &[Component], quirks: bool) -> bool {
+    condition(values, 0, quirks) == Some(true)
 }
 
 pub(crate) fn matches_with_declaration(values: &[Component]) -> bool {
-    matches(values) || declaration(values) == Some(true)
+    matches(values, false) || declaration(values, false) == Some(true)
 }
 
 pub(crate) fn supports_text(text: &str) -> bool {
@@ -39,7 +39,7 @@ pub(crate) fn supports_property(name: &str, value: &str) -> bool {
         })
 }
 
-fn condition(values: &[Component], depth: u8) -> Option<bool> {
+fn condition(values: &[Component], depth: u8, quirks: bool) -> Option<bool> {
     if depth >= 64 {
         return None;
     }
@@ -48,10 +48,10 @@ fn condition(values: &[Component], depth: u8) -> Option<bool> {
         .filter(|part| !matches!(part, Component::Token(Token::Whitespace)));
     let first = values.next()?;
     if keyword(first, "not") {
-        let answer = operand(values.next()?, depth)?;
+        let answer = operand(values.next()?, depth, quirks)?;
         return values.next().is_none().then_some(!answer);
     }
-    let mut answer = operand(first, depth)?;
+    let mut answer = operand(first, depth, quirks)?;
     let Some(operator) = values.next() else {
         return Some(answer);
     };
@@ -63,7 +63,7 @@ fn condition(values: &[Component], depth: u8) -> Option<bool> {
         return None;
     };
     loop {
-        let other = operand(values.next()?, depth)?;
+        let other = operand(values.next()?, depth, quirks)?;
         answer = if conjunction {
             answer && other
         } else {
@@ -78,10 +78,10 @@ fn condition(values: &[Component], depth: u8) -> Option<bool> {
     }
 }
 
-fn operand(value: &Component, depth: u8) -> Option<bool> {
+fn operand(value: &Component, depth: u8, quirks: bool) -> Option<bool> {
     match value {
-        Component::Block { open: '(', values } => condition(values, depth + 1)
-            .or_else(|| declaration(values))
+        Component::Block { open: '(', values } => condition(values, depth + 1, quirks)
+            .or_else(|| declaration(values, quirks))
             .or_else(|| valid_components(values).then_some(false)),
         Component::Function { name, arguments } if name.eq_ignore_ascii_case("selector") => {
             valid_components(arguments).then(|| supports_selector(arguments))
@@ -95,11 +95,14 @@ fn keyword(component: &Component, word: &str) -> bool {
     matches!(component, Component::Token(Token::Ident(text)) if text.eq_ignore_ascii_case(word))
 }
 
-fn declaration(values: &[Component]) -> Option<bool> {
+fn declaration(values: &[Component], quirks: bool) -> Option<bool> {
     if contains_semicolon(values) || !valid_components(values) {
         return None;
     }
-    let declaration = parse_declaration(values)?;
+    let mut declaration = parse_declaration(values)?;
+    if quirks {
+        super::quirks::adjust(&mut declaration);
+    }
     Some(supports_declaration(&declaration.name, &declaration.value))
 }
 

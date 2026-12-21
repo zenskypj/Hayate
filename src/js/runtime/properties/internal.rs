@@ -393,6 +393,7 @@ impl Realm {
                     | ObjectKind::ComputedStyle(_)
                     | ObjectKind::InlineStyle(_)
                     | ObjectKind::CssRuleList(_)
+                    | ObjectKind::CssMediaList(_)
             ) {
                 return Ok(self.property_owner(id, name)?.is_some());
             }

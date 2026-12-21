@@ -40,6 +40,7 @@ internal class Tab(val id: Long, initialWebMode: Boolean = false) {
     var horizontalScroll = 0
     var rendering = false
     var pendingScroll: Float? = null
+    var pendingScrollX: Float? = null
     var zoom by mutableFloatStateOf(1f)
     var desktop by mutableStateOf(false)
     var source by mutableStateOf<String?>(null)
@@ -481,6 +482,7 @@ internal class BrowserState(private val context: Context) {
         tab.horizontalScroll = 0
         tab.scroll = restoreScroll
         tab.pendingScroll = null
+        tab.pendingScrollX = null
         tab.zoom = 1f
         tab.finding = false
         tab.query = ""
@@ -618,10 +620,10 @@ internal class BrowserState(private val context: Context) {
         send(current, request("edit", value).put("submit", submit))
     }
 
-    fun scroll(tab: Tab, top: Float): Boolean {
+    fun scroll(tab: Tab, left: Float, top: Float): Boolean {
         if (tab.rendering) return false
         if (!disposed && tab == current && !tab.loading && tab.frame != null && tab.field == null && tab.media == null)
-            send(tab, request("scroll").put("scroll", top))
+            send(tab, request("scroll").put("scrollX", left).put("scroll", top))
         return true
     }
 
@@ -644,7 +646,7 @@ internal class BrowserState(private val context: Context) {
         val height = tab.height
         body.put("provider", provider)
         body.put("density", context.resources.displayMetrics.density.toDouble())
-        body.put("w", width).put("h", height).put("desktop", tab.desktop)
+        body.put("w", width).put("h", height).put("desktop", tab.desktop).put("zoom", tab.zoom)
         NativeEngine.request(tab.id, body) { meta, frame ->
             upload?.delete()
             if (disposed || tab.revision != ticket) return@request
@@ -697,6 +699,7 @@ internal class BrowserState(private val context: Context) {
                 }
                 tab.url = url
                 tab.title = meta.getString("title")
+                if (meta.has("scrollX")) tab.pendingScrollX = meta.getDouble("scrollX").toFloat()
                 if (meta.has("scroll")) tab.pendingScroll = meta.getDouble("scroll").toFloat()
                 tab.frame = frame
                 if (op == "tap") {

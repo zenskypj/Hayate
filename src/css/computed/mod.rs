@@ -1,18 +1,24 @@
 pub(super) mod alignment;
 mod animation;
+pub(super) mod aspect;
+pub use aspect::AspectRatio;
 mod background;
 pub(crate) use animation::PaintAnimation;
 pub(crate) use background::BackgroundBox;
 mod transition;
 pub(crate) use transition::TransitionState;
+pub(super) mod contain;
 mod filter;
+pub(super) mod flex;
 pub(super) mod font;
 mod grid;
 mod keywords;
 mod math_serialization;
 pub(crate) use filter::ColorFilter;
 mod paint_image;
+mod query;
 mod registration;
+pub(super) use query::QueryStyle;
 mod rollback;
 pub(crate) use registration::Registration;
 mod serialized;
@@ -21,7 +27,7 @@ pub(super) mod typography;
 pub(crate) use serialized::{STYLE_NAMES, css_px};
 use text::{TabSize, TextIndent};
 use values::color_space::{self, FloatColor};
-pub(super) use values::specified_opacity;
+pub(super) use values::{is_named_color, specified_opacity};
 mod values;
 
 use std::{
@@ -41,8 +47,8 @@ pub(crate) use grid::{GridRepeat, MAX_TRACKS};
 pub(crate) use paint_image::{PaintImage, PaintSize, Repeat};
 pub use values::{BoxShadow, Color, Length, LinearGradient, ObjectFit, Size, TransformOp};
 use values::{
-    Units, aspect_ratio_value, box_shadow as box_shadow_value, color, corner_radius, deferred_size,
-    ident, length, non_space, number, opacity, radius, size, transform_ops, transform_origin,
+    box_shadow as box_shadow_value, color, corner_radius, deferred_size, ident, length, non_space,
+    number, opacity, radius, size, transform_ops, transform_origin,
 };
 
 pub(crate) fn svg_intrinsic_length(
@@ -76,7 +82,8 @@ pub(crate) fn svg_intrinsic_length(
 }
 
 macro_rules! keywords {
-    ($name:ident: $($word:literal => $variant:ident),+ $(,)?) => {
+    ($(#[$attr:meta])* $name:ident: $($word:literal => $variant:ident),+ $(,)?) => {
+        $(#[$attr])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $name { $($variant),+ }
         impl $name {
@@ -104,10 +111,11 @@ impl Display {
     fn parse_list(values: &[&Component]) -> Option<Self> {
         let [a, b] = values else {
             let [v] = values else { return None };
-            return if ident(v)?.eq_ignore_ascii_case("flow") {
-                Some(Self::Block)
-            } else {
-                Self::parse(v)
+            return match ident(v)?.to_ascii_lowercase().as_str() {
+                "flow" => Some(Self::Block),
+                "-webkit-flex" => Some(Self::Flex),
+                "-webkit-inline-flex" => Some(Self::InlineFlex),
+                _ => Self::parse(v),
             };
         };
         let a = ident(a)?.to_ascii_lowercase();
@@ -157,7 +165,9 @@ keywords!(Cursor: "auto" => Auto, "default" => Default, "pointer" => Pointer, "t
     "alias" => Alias, "copy" => Copy, "cell" => Cell, "context-menu" => ContextMenu,
     "all-scroll" => AllScroll);
 keywords!(TextAlignLast: "auto" => Auto, "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify, "match-parent" => MatchParent);
-keywords!(TextAlign: "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify);
+keywords!(TextAlign: "start" => Start, "end" => End, "left" => Left, "right" => Right,
+    "center" => Center, "justify" => Justify,
+    "-webkit-center" => WebkitCenter, "-webkit-left" => WebkitLeft, "-webkit-right" => WebkitRight);
 keywords!(FlexDirection: "row" => Row, "row-reverse" => RowReverse, "column" => Column, "column-reverse" => ColumnReverse);
 keywords!(FlexWrap: "nowrap" => NoWrap, "wrap" => Wrap, "wrap-reverse" => WrapReverse);
 keywords!(Alignment: "stretch" => Stretch, "normal" => Normal, "auto" => Auto, "start" => Start, "end" => End,
@@ -167,6 +177,12 @@ keywords!(Alignment: "stretch" => Stretch, "normal" => Normal, "auto" => Auto, "
     "flow-end" => FlowEnd, "legacy" => Legacy);
 keywords!(Position: "static" => Static, "relative" => Relative, "absolute" => Absolute, "fixed" => Fixed, "sticky" => Sticky);
 keywords!(Overflow: "visible" => Visible, "hidden" => Hidden, "clip" => Clip, "auto" => Auto, "scroll" => Scroll);
+impl Overflow {
+    pub(crate) fn scrollable(self) -> bool {
+        !matches!(self, Self::Visible | Self::Clip)
+    }
+}
+
 keywords!(ListStyleType: "none" => None, "disc" => Disc, "circle" => Circle, "square" => Square,
     "disclosure-open" => DisclosureOpen, "disclosure-closed" => DisclosureClosed,
     "decimal" => Decimal, "decimal-leading-zero" => DecimalLeadingZero,
@@ -179,7 +195,36 @@ keywords!(UnicodeBidi: "normal" => Normal, "embed" => Embed, "isolate" => Isolat
 keywords!(WritingMode: "horizontal-tb" => HorizontalTb, "vertical-lr" => VerticalLr, "vertical-rl" => VerticalRl);
 keywords!(Float: "none" => None, "left" => Left, "right" => Right);
 keywords!(Clear: "none" => None, "left" => Left, "right" => Right, "both" => Both);
-keywords!(VerticalAlign: "baseline" => Baseline, "top" => Top, "middle" => Middle, "bottom" => Bottom);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VerticalAlign {
+    Baseline,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Middle,
+    BaselineMiddle,
+    Sub,
+    Super,
+    Shift(Length),
+}
+
+impl VerticalAlign {
+    fn parse(value: &Component, units: Units) -> Option<Self> {
+        Some(match ident(value).map(str::to_ascii_lowercase).as_deref() {
+            Some("baseline") => Self::Baseline,
+            Some("top") => Self::Top,
+            Some("bottom") => Self::Bottom,
+            Some("text-top") => Self::TextTop,
+            Some("text-bottom") => Self::TextBottom,
+            Some("middle") => Self::Middle,
+            Some("-webkit-baseline-middle") => Self::BaselineMiddle,
+            Some("sub") => Self::Sub,
+            Some("super") => Self::Super,
+            _ => Self::Shift(length(value, units)?),
+        })
+    }
+}
 keywords!(CaptionSide: "top" => Top, "bottom" => Bottom);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,18 +243,27 @@ pub(super) fn canvas_color(text: &str) -> Option<Color> {
     }
 }
 
+pub(super) use values::{Numeric, Units, numeric};
+
+pub(super) fn media_math_text(value: &Component) -> String {
+    math_serialization::math(value)
+}
+
 pub(super) fn media_length(value: &Component, viewport: Viewport) -> Option<f64> {
-    let length = length(
-        value,
-        Units {
-            length_percentage: true,
+    let length = length(value, Units::media(viewport))?;
+    (length.percent == 0.0).then_some(length.pixels)
+}
+
+impl Units {
+    pub(super) fn media(viewport: Viewport) -> Self {
+        Self {
+            length_percentage: false,
             font: 16.0,
             root: 16.0,
             container: None,
             viewport,
-        },
-    )?;
-    (length.percent == 0.0).then_some(length.pixels)
+        }
+    }
 }
 
 impl LineHeight {
@@ -239,10 +293,23 @@ pub struct Font {
     pub word_spacing: f64,
 }
 
+keywords!(
+    #[derive(serde::Serialize, serde::Deserialize)]
+    BorderStyle: "none" => None, "hidden" => Hidden, "solid" => Solid, "dashed" => Dashed,
+    "dotted" => Dotted, "double" => Double, "groove" => Groove, "ridge" => Ridge,
+    "inset" => Inset, "outset" => Outset,
+);
+
+impl BorderStyle {
+    pub fn visible(self) -> bool {
+        !matches!(self, Self::None | Self::Hidden)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Border {
     pub width: Length,
-    pub visible: bool,
+    pub style: BorderStyle,
     pub color: Option<Color>,
 }
 
@@ -256,7 +323,7 @@ impl Default for Border {
     fn default() -> Self {
         Self {
             width: Length::px(3.0),
-            visible: false,
+            style: BorderStyle::None,
             color: None,
         }
     }
@@ -371,6 +438,7 @@ pub struct ComputedStyle {
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     pub font: Font,
+    font_size_basis: FontSizeBasis,
     pub color: Color,
     pub(crate) svg_fill: Option<Color>,
     pub(crate) svg_stroke: Option<Color>,
@@ -399,7 +467,7 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformOp>,
     pub transform_origin: [Length; 2],
     pub box_shadows: Vec<BoxShadow>,
-    pub aspect_ratio: Option<f64>,
+    pub aspect_ratio: AspectRatio,
     pub text_transform: TextTransform,
     pub(crate) text_indent: TextIndent,
     pub(crate) tab_size: TabSize,
@@ -431,6 +499,8 @@ pub struct ComputedStyle {
     pub(crate) scroll_margin: [Size; 4],
     pub(crate) scroll_padding: [Size; 4],
     content_visibility: ContentVisibility,
+    contain: contain::Containment,
+    contain_intrinsic: [contain::IntrinsicSize; 2],
     pub padding: [Size; 4],
     pub border: [Border; 4],
     pub box_sizing: BoxSizing,
@@ -479,6 +549,7 @@ pub struct ComputedStyle {
     pub inset: [Size; 4],
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    pub(crate) overflow_clip_margin: (BackgroundBox, f64),
     pub clip_rect: Option<[Option<Length>; 4]>,
     pub(crate) clip_path: Option<ClipPath>,
     pub visible: bool,
@@ -496,6 +567,7 @@ impl Default for ComputedStyle {
             container_type: ContainerType::Normal,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
+            font_size_basis: FontSizeBasis::Keyword(3),
             font: Font {
                 web_context: None,
                 family: "serif".to_string(),
@@ -534,7 +606,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: [Length::percent(0.5), Length::percent(0.5)],
             box_shadows: Vec::new(),
-            aspect_ratio: None,
+            aspect_ratio: AspectRatio::default(),
             text_transform: TextTransform::None,
             text_indent: TextIndent::default(),
             tab_size: TabSize::Spaces(8.0),
@@ -566,6 +638,8 @@ impl Default for ComputedStyle {
             scroll_margin: [Size::Length(Length::ZERO); 4],
             scroll_padding: [Size::Auto; 4],
             content_visibility: ContentVisibility::Visible,
+            contain: Default::default(),
+            contain_intrinsic: Default::default(),
             padding: [Size::Length(Length::ZERO); 4],
             border: [Border::default(); 4],
             box_sizing: BoxSizing::Content,
@@ -614,6 +688,7 @@ impl Default for ComputedStyle {
             inset: [Size::Auto; 4],
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            overflow_clip_margin: (BackgroundBox::Padding, 0.),
             clip_rect: None,
             clip_path: None,
             visible: true,
@@ -653,7 +728,11 @@ impl Cascade {
         let entries = self.with_host_rules(shadow, document, node, forms);
         let style =
             self.compute_entries(entries, document, node, parent, root_font, viewport, None);
-        self.sample_transitions(node, Rc::new(style))
+        let result = self.sample_transitions(node, Rc::new(style));
+        for scope in [self, shadow] {
+            scope.record_query_style(document, node, &result, parent, root_font, viewport);
+        }
+        result
     }
 
     pub(crate) fn computed_shared(
@@ -665,21 +744,21 @@ impl Cascade {
         viewport: Viewport,
         forms: Option<&FormState>,
     ) -> Rc<ComputedStyle> {
+        let finish = |style| {
+            let style = self.sample_transitions(node, style);
+            self.record_query_style(document, node, &style, parent, root_font, viewport);
+            style
+        };
         let entries = self.ordered(document, node, forms);
         if !self.share_styles {
-            return self.sample_transitions(
-                node,
-                Rc::new(
-                    self.compute_entries(
-                        entries, document, node, parent, root_font, viewport, None,
-                    ),
-                ),
-            );
+            return finish(Rc::new(self.compute_entries(
+                entries, document, node, parent, root_font, viewport, None,
+            )));
         }
         let (signature, signature_high) = style_signature(document, node, &entries);
         let key = (Rc::as_ptr(parent) as usize, signature, signature_high);
         if let Some(shared) = self.style_cache.borrow().get(&key) {
-            return self.sample_transitions(node, Rc::clone(shared));
+            return finish(Rc::clone(shared));
         }
         let computed = Rc::new(
             self.compute_entries(entries, document, node, parent, root_font, viewport, None),
@@ -689,7 +768,7 @@ impl Cascade {
             cache.insert(key, Rc::clone(&computed));
         }
         drop(cache);
-        self.sample_transitions(node, computed)
+        finish(computed)
     }
 
     fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
@@ -720,10 +799,13 @@ impl Cascade {
         let entries = self.ordered(document, node, forms);
         let style =
             self.compute_entries(entries, document, node, parent, root_font, viewport, None);
-        if self.transitions.is_none() {
-            return style;
-        }
-        (*self.sample_transitions(node, Rc::new(style))).clone()
+        let style = if self.transitions.is_some() {
+            (*self.sample_transitions(node, Rc::new(style))).clone()
+        } else {
+            style
+        };
+        self.record_query_style(document, node, &style, parent, root_font, viewport);
+        style
     }
 
     pub(crate) fn computed_pseudo(
@@ -910,6 +992,7 @@ impl Cascade {
             },
             rollback::Pass::FontAndColor,
         );
+        result.adjust_generic_font_size(parent);
         let units = Units {
             length_percentage: true,
             font: result.font.size,
@@ -1056,10 +1139,20 @@ impl Cascade {
         if result.background_clip_text {
             result.text_gradient = result.background_image.clone().map(Arc::new);
         }
+        // Legacy HTML alignment places the table wrapper, but does not
+        // change the alignment of ordinary text and blocks inside its cells.
+        if pseudo.is_none()
+            && crate::html::forms::is_html(document.node(node), "table")
+            && matches!(
+                result.text_align,
+                TextAlign::WebkitCenter | TextAlign::WebkitLeft | TextAlign::WebkitRight
+            )
+        {
+            result.text_align = TextAlign::Start;
+        }
         if result.scrolls_content() {
             let compute = |axis| match axis {
                 Overflow::Visible => Overflow::Auto,
-                Overflow::Clip => Overflow::Hidden,
                 value => value,
             };
             result.overflow_x = compute(result.overflow_x);
@@ -1120,6 +1213,9 @@ impl ComputedStyle {
 
     pub(crate) fn physical_text_alignment(&self, rtl: bool) -> TextAlign {
         match self.text_align {
+            TextAlign::WebkitCenter => TextAlign::Center,
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitRight => TextAlign::Right,
             TextAlign::Start if rtl => TextAlign::Right,
             TextAlign::End if rtl => TextAlign::Left,
             TextAlign::Start => TextAlign::Left,
@@ -1134,6 +1230,9 @@ impl ComputedStyle {
 
     pub(crate) fn break_anywhere(&self) -> bool {
         self.typography.get("line-break") == Some("anywhere")
+    }
+    pub(crate) fn text_wrap_style(&self) -> &str {
+        self.typography.get("text-wrap-style").unwrap_or("auto")
     }
     pub(crate) fn allow_break(&self, before: char, after: char) -> bool {
         if self.word_break == WordBreak::KeepAll
@@ -1160,13 +1259,34 @@ impl ComputedStyle {
     }
 
     pub(crate) fn scrolls_content(&self) -> bool {
-        [self.overflow_x, self.overflow_y]
-            .iter()
-            .any(|axis| !matches!(axis, Overflow::Visible | Overflow::Clip))
+        self.overflow_x.scrollable() || self.overflow_y.scrollable()
+    }
+
+    // Only the root's gutter is propagated to the viewport. In particular,
+    // an HTML body can supply viewport overflow without supplying its gutter.
+    pub(crate) fn stable_scrollbar_gutter(&self, viewport: bool) -> [f64; 2] {
+        if self.display == Display::None || (!viewport && !self.overflow_y.scrollable()) {
+            return [0.; 2];
+        }
+        let both = match self.typography.get("scrollbar-gutter") {
+            Some("stable both-edges") => true,
+            Some("stable") => false,
+            _ => return [0.; 2],
+        };
+        let width = self.scrollbar_width.thickness();
+        if both {
+            [width; 2]
+        } else if self.right_to_left && !viewport {
+            [width, 0.]
+        } else {
+            [0., width]
+        }
     }
 
     pub(crate) fn clips_overflow(&self) -> bool {
-        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+        self.contains_paint()
+            || self.overflow_x != Overflow::Visible
+            || self.overflow_y != Overflow::Visible
     }
 
     pub(crate) fn has_transform(&self) -> bool {
@@ -1189,6 +1309,7 @@ impl ComputedStyle {
     pub(crate) fn anonymous(parent: &Self) -> Self {
         Self {
             font: parent.font.clone(),
+            font_size_basis: parent.font_size_basis,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
             color: parent.color,
@@ -1276,15 +1397,20 @@ impl ComputedStyle {
         };
         let word = first.and_then(ident).map(str::to_ascii_lowercase);
         let vertical = self.writing_mode != WritingMode::HorizontalTb;
-        let name = match (name, vertical) {
-            ("inline-size", false) | ("block-size", true) => "width",
-            ("block-size", false) | ("inline-size", true) => "height",
-            ("min-inline-size", false) | ("min-block-size", true) => "min-width",
-            ("min-block-size", false) | ("min-inline-size", true) => "min-height",
-            ("max-inline-size", false) | ("max-block-size", true) => "max-width",
-            ("max-block-size", false) | ("max-inline-size", true) => "max-height",
-            _ => name,
-        };
+        let name =
+            match (name, vertical) {
+                ("contain-intrinsic-inline-size", false)
+                | ("contain-intrinsic-block-size", true) => "contain-intrinsic-width",
+                ("contain-intrinsic-block-size", false)
+                | ("contain-intrinsic-inline-size", true) => "contain-intrinsic-height",
+                ("inline-size", false) | ("block-size", true) => "width",
+                ("block-size", false) | ("inline-size", true) => "height",
+                ("min-inline-size", false) | ("min-block-size", true) => "min-width",
+                ("min-block-size", false) | ("min-inline-size", true) => "min-height",
+                ("max-inline-size", false) | ("max-block-size", true) => "max-width",
+                ("max-block-size", false) | ("max-inline-size", true) => "max-height",
+                _ => name,
+            };
         let wide = |inherited| match word.as_deref() {
             Some("inherit") => Some(parent),
             Some("initial") => Some(initial),
@@ -1356,6 +1482,23 @@ impl ComputedStyle {
                 }
             ),
             "color-scheme" => field!(color_scheme, true, ColorScheme::parse(&values)),
+            "contain" => field!(contain, false, contain::Containment::parse(&values)),
+            "contain-intrinsic-size" => field!(
+                contain_intrinsic,
+                false,
+                contain::IntrinsicSize::pair(&values, units)
+            ),
+            "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                let axis = usize::from(name.ends_with("height"));
+                let Some(value) = wide(false)
+                    .map(|s| s.contain_intrinsic[axis])
+                    .or_else(|| contain::IntrinsicSize::parse(&values, units))
+                else {
+                    return false;
+                };
+                self.contain_intrinsic[axis] = value;
+                return true;
+            }
             "container-name" => field!(container_names, false, container_names(&values)),
             "container-type" => parsed!(container_type, ContainerType),
             "container" => {
@@ -1425,6 +1568,7 @@ impl ComputedStyle {
                 if let Some(style) = wide(true) {
                     self.typography.reset_font(&style.typography);
                     self.set_font(style.font.clone());
+                    self.font_size_basis = style.font_size_basis;
                     self.line_height = style.line_height;
                     return true;
                 }
@@ -1448,11 +1592,20 @@ impl ComputedStyle {
                 }
                 return true;
             }
-            "font-size" => field!(
-                font.size,
-                true,
-                first.and_then(|value| font_size(value, units))
-            ),
+            "font-size" => {
+                if let Some(source) = wide(true) {
+                    self.font.size = source.font.size;
+                    self.font_size_basis = source.font_size_basis;
+                    return true;
+                }
+                if let Some((size, basis)) =
+                    first.and_then(|v| font_size(v, units, parent.font_size_basis))
+                {
+                    self.font.size = size;
+                    self.font_size_basis = basis;
+                    return true;
+                }
+            }
             "fill" | "stroke" => {
                 let paint = match word.as_deref() {
                     Some("none") => Some(Some(Color::TRANSPARENT)),
@@ -1693,14 +1846,10 @@ impl ComputedStyle {
                     self.aspect_ratio = style.aspect_ratio;
                     return true;
                 }
-                if word.as_deref() == Some("auto") {
-                    self.aspect_ratio = None;
-                    return true;
-                }
-                let Some(ratio) = aspect_ratio_value(&non_space(input)) else {
+                let Some(ratio) = AspectRatio::parse(input, units) else {
                     return false;
                 };
-                self.aspect_ratio = Some(ratio);
+                self.aspect_ratio = ratio;
                 return true;
             }
             "border-radius" => {
@@ -1830,6 +1979,9 @@ impl ComputedStyle {
                             Some(parent.physical_text_alignment(parent.right_to_left))
                         }
                         Some("justify-all") if name == "text-align" => Some(TextAlign::Justify),
+                        Some("-moz-center") => Some(TextAlign::WebkitCenter),
+                        Some("-moz-left") => Some(TextAlign::WebkitLeft),
+                        Some("-moz-right") => Some(TextAlign::WebkitRight),
                         _ => first.and_then(TextAlign::parse),
                     });
                 if let Some(align) = align {
@@ -2144,20 +2296,20 @@ impl ComputedStyle {
                     "style" => {
                         if let Some(style) = wide_border {
                             for index in &targets {
-                                self.border[*index].visible = style[*index].visible;
+                                self.border[*index].style = style[*index].style;
                             }
                             return true;
                         }
                         let styles = match values.as_slice() {
-                            [value] => border_visible(value).map(|style| vec![style, style]),
-                            [start, end] => border_visible(start)
-                                .zip(border_visible(end))
+                            [value] => BorderStyle::parse(value).map(|style| vec![style, style]),
+                            [start, end] => BorderStyle::parse(start)
+                                .zip(BorderStyle::parse(end))
                                 .map(|(start, end)| vec![start, end]),
                             _ => None,
                         };
                         if let Some(styles) = styles {
-                            for (index, visible) in targets.iter().zip(&styles) {
-                                self.border[*index].visible = *visible;
+                            for (index, style) in targets.iter().zip(&styles) {
+                                self.border[*index].style = *style;
                             }
                             return true;
                         }
@@ -2285,6 +2437,11 @@ impl ComputedStyle {
             ),
             "overflow-x" => parsed!(overflow_x, Overflow),
             "overflow-y" => parsed!(overflow_y, Overflow),
+            "overflow-clip-margin" => field!(
+                overflow_clip_margin,
+                false,
+                overflow_clip_margin(&values, units)
+            ),
             "overflow" => {
                 let axes = if let Some(style) = wide(false) {
                     Some((style.overflow_x, style.overflow_y))
@@ -2312,7 +2469,11 @@ impl ComputedStyle {
                     _ => None,
                 }
             ),
-            "vertical-align" => field!(vertical_align, false, first.and_then(VerticalAlign::parse)),
+            "vertical-align" => field!(
+                vertical_align,
+                false,
+                first.and_then(|v| VerticalAlign::parse(v, units))
+            ),
             "caption-side" => field!(caption_side, true, first.and_then(CaptionSide::parse)),
             "clip" => field!(
                 clip_rect,
@@ -2355,19 +2516,27 @@ impl ComputedStyle {
                     return true;
                 }
             }
-            "flex-grow" => field!(flex_grow, false, first.and_then(non_negative_number)),
-            "flex-shrink" => field!(flex_shrink, false, first.and_then(non_negative_number)),
+            "flex-grow" => field!(
+                flex_grow,
+                false,
+                first.and_then(|value| flex::factor(value, units))
+            ),
+            "flex-shrink" => field!(
+                flex_shrink,
+                false,
+                first.and_then(|value| flex::factor(value, units))
+            ),
             "flex-basis" => field!(
                 flex_basis,
                 false,
-                first.and_then(|value| non_negative_size(value, units))
+                first.and_then(|value| flex::basis(value, units))
             ),
             "flex" => {
                 if let Some(style) = wide(false) {
                     (self.flex_grow, self.flex_shrink, self.flex_basis) =
                         (style.flex_grow, style.flex_shrink, style.flex_basis);
                     return true;
-                } else if let Some((grow, shrink, basis)) = flex(&values, units) {
+                } else if let Some((grow, shrink, basis)) = flex::computed(&values, units) {
                     (self.flex_grow, self.flex_shrink, self.flex_basis) = (grow, shrink, basis);
                     return true;
                 }
@@ -2595,7 +2764,7 @@ impl ComputedStyle {
                         match name {
                             "border-width" => border.width = source.width,
                             "border-color" => border.color = source.color,
-                            _ => border.visible = source.visible,
+                            _ => border.style = source.style,
                         }
                     }
                     return true;
@@ -2621,9 +2790,9 @@ impl ComputedStyle {
                             }
                         }
                         _ => {
-                            if let Some(visible) = sides(&values, border_visible) {
-                                for (border, visible) in self.border.iter_mut().zip(visible) {
-                                    border.visible = visible;
+                            if let Some(styles) = sides(&values, BorderStyle::parse) {
+                                for (border, style) in self.border.iter_mut().zip(styles) {
+                                    border.style = style;
                                 }
                                 return true;
                             }
@@ -2705,10 +2874,10 @@ impl ComputedStyle {
                             }
                             ("border", "style") => {
                                 if let Some(value) = wide(false)
-                                    .map(|style| style.border[index].visible)
-                                    .or_else(|| first.and_then(border_visible))
+                                    .map(|style| style.border[index].style)
+                                    .or_else(|| first.and_then(BorderStyle::parse))
                                 {
-                                    self.border[index].visible = value;
+                                    self.border[index].style = value;
                                     return true;
                                 }
                             }
@@ -2750,7 +2919,13 @@ impl ComputedStyle {
             _ => None,
         } {
             self.typography.reset_font(&style.typography);
+            let size = self.font.size;
             self.set_font(style.font.clone());
+            if set_size {
+                self.font_size_basis = style.font_size_basis;
+            } else {
+                self.font.size = size;
+            }
             self.line_height = style.line_height;
             return true;
         }
@@ -2770,6 +2945,7 @@ impl ComputedStyle {
             }
             if key == "font-size" && !set_size {
                 next.font.size = self.font.size;
+                next.font_size_basis = self.font_size_basis;
             }
         }
         *self = next;
@@ -2838,10 +3014,8 @@ pub(super) fn specified_color(value: &Component) -> Option<String> {
     color_space::specified(value)
 }
 
-pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
-    let initial = ComputedStyle::default();
-    let mut test = initial.clone();
-    let units = Units {
+fn validation_units() -> Units {
+    Units {
         length_percentage: true,
         font: 16.0,
         root: 16.0,
@@ -2850,7 +3024,13 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
             width: 800.0,
             height: 600.0,
         },
-    };
+    }
+}
+
+pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
+    let initial = ComputedStyle::default();
+    let mut test = initial.clone();
+    let units = validation_units();
     if matches!(non_space(value).as_slice(), [word] if ident(word).is_some_and(|word| {
         word.eq_ignore_ascii_case("revert-layer") || word.eq_ignore_ascii_case("revert")
     })) {
@@ -3002,10 +3182,6 @@ fn sides<T: Copy>(
     })
 }
 
-fn non_negative_number(value: &Component) -> Option<f64> {
-    number(value).filter(|value| *value >= 0.0)
-}
-
 fn non_negative_length(value: &Component, units: Units) -> Option<Length> {
     let measure = length(value, units)?;
     // A mixed calculation may be non-negative after its percentage is resolved.
@@ -3031,16 +3207,22 @@ fn non_negative_size(value: &Component, units: Units) -> Option<Size> {
 
 fn intrinsic_size(value: &Component, units: Units) -> Option<Size> {
     if let Component::Function { name, arguments } = value
-        && name.eq_ignore_ascii_case("fit-content")
+        && (name.eq_ignore_ascii_case("fit-content") || name.eq_ignore_ascii_case("stretch"))
     {
         let args = non_space(arguments);
         let [arg] = args.as_slice() else { return None };
-        return non_negative_length(arg, units).map(Size::FitContentLimit);
+        let limit = non_negative_length(arg, units)?;
+        return Some(if name.eq_ignore_ascii_case("stretch") {
+            Size::StretchLimit(limit)
+        } else {
+            Size::FitContentLimit(limit)
+        });
     }
     match ident(value)?.to_ascii_lowercase().as_str() {
         "min-content" => Some(Size::MinContent),
         "max-content" => Some(Size::MaxContent),
-        "fit-content" => Some(Size::FitContent),
+        "fit-content" | "-webkit-fit-content" => Some(Size::FitContent),
+        "stretch" | "-webkit-fill-available" | "-moz-available" => Some(Size::Stretch),
         _ => None,
     }
 }
@@ -3081,25 +3263,87 @@ impl TextTransform {
     }
 }
 
-fn font_size(value: &Component, units: Units) -> Option<f64> {
-    let result = if let Some(word) = ident(value) {
+// Common UA defaults for proportional and fixed pitch generic families.
+// An explicit pixel/rem size is independent of the choice of generic.
+// Retain that distinction through inheritance and em/percentage scaling.
+#[derive(Clone, Copy, Debug)]
+enum FontSizeBasis {
+    Keyword(usize),
+    Relative,
+    Absolute,
+}
+
+const FONT_SIZES: [[f64; 8]; 2] = [
+    [10., 10., 13., 16., 18., 24., 32., 48.],
+    [10., 10., 12., 13., 16., 20., 26., 39.],
+];
+
+impl ComputedStyle {
+    fn monospace_default(&self) -> bool {
+        self.font.family.eq_ignore_ascii_case("monospace")
+            && self.typography.get("font-family").is_none()
+    }
+
+    fn adjust_generic_font_size(&mut self, parent: &Self) {
+        let fixed = self.monospace_default() as usize;
+        match self.font_size_basis {
+            FontSizeBasis::Absolute => {}
+            FontSizeBasis::Keyword(index) => self.font.size = FONT_SIZES[fixed][index],
+            FontSizeBasis::Relative => {
+                let inherited = parent.monospace_default() as usize;
+                if fixed != inherited {
+                    self.font.size = (self.font.size * FONT_SIZES[fixed][3]
+                        / FONT_SIZES[inherited][3])
+                        .min(4096.);
+                }
+            }
+        }
+    }
+}
+
+fn font_size(
+    value: &Component,
+    units: Units,
+    parent: FontSizeBasis,
+) -> Option<(f64, FontSizeBasis)> {
+    let relative = match parent {
+        FontSizeBasis::Absolute => FontSizeBasis::Absolute,
+        _ => FontSizeBasis::Relative,
+    };
+    let (result, basis) = if let Some(word) = ident(value) {
         match word.to_ascii_lowercase().as_str() {
-            "xx-small" => 9.0,
-            "x-small" => 10.0,
-            "small" => 13.0,
-            "medium" => 16.0,
-            "large" => 18.0,
-            "x-large" => 24.0,
-            "xx-large" => 32.0,
-            "xxx-large" => 48.0,
-            "smaller" => units.font / 1.2,
-            "larger" => units.font * 1.2,
-            _ => return None,
+            "smaller" => (units.font / 1.2, relative),
+            "larger" => (units.font * 1.2, relative),
+            keyword => {
+                let index = [
+                    "xx-small",
+                    "x-small",
+                    "small",
+                    "medium",
+                    "large",
+                    "x-large",
+                    "xx-large",
+                    "xxx-large",
+                ]
+                .iter()
+                .position(|&name| keyword == name)?;
+                (FONT_SIZES[0][index], FontSizeBasis::Keyword(index))
+            }
         }
     } else {
-        non_negative_length(value, units)?.resolve(units.font)
+        let basis = match value {
+            Component::Token(Token::Percentage(_)) => relative,
+            Component::Token(Token::Dimension(_, unit)) if unit.eq_ignore_ascii_case("em") => {
+                relative
+            }
+            _ => FontSizeBasis::Absolute,
+        };
+        (
+            non_negative_length(value, units)?.resolve(units.font),
+            basis,
+        )
     };
-    Some(result.clamp(0.0, 4096.0))
+    Some((result.clamp(0.0, 4096.0), basis))
 }
 
 fn border_width(value: &Component, units: Units) -> Option<Length> {
@@ -3128,32 +3372,22 @@ fn border_color(value: &Component, current: Color) -> Option<Option<Color>> {
     }
 }
 
-fn border_visible(value: &Component) -> Option<bool> {
-    match ident(value)?.to_ascii_lowercase().as_str() {
-        "none" | "hidden" => Some(false),
-        "solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset" => {
-            Some(true)
-        }
-        _ => None,
-    }
-}
-
 fn border_shorthand(values: &[&Component], units: Units, current: Color) -> Option<Border> {
     if values.is_empty() {
         return None;
     }
     let mut width = None;
-    let mut visible = None;
+    let mut style = None;
     let mut color = None;
     for value in values {
         if width.is_none()
             && let Some(parsed) = border_width(value, units)
         {
             width = Some(parsed);
-        } else if visible.is_none()
-            && let Some(parsed) = border_visible(value)
+        } else if style.is_none()
+            && let Some(parsed) = BorderStyle::parse(value)
         {
-            visible = Some(parsed);
+            style = Some(parsed);
         } else if color.is_none()
             && let Some(parsed) = border_color(value, current)
         {
@@ -3164,7 +3398,7 @@ fn border_shorthand(values: &[&Component], units: Units, current: Color) -> Opti
     }
     Some(Border {
         width: width.unwrap_or_else(|| Border::default().width),
-        visible: visible.unwrap_or(false),
+        style: style.unwrap_or(BorderStyle::None),
         color: color.flatten(),
     })
 }
@@ -3234,39 +3468,6 @@ fn flex_flow(values: &[&Component]) -> Option<(FlexDirection, FlexWrap)> {
     Some((
         direction.unwrap_or(FlexDirection::Row),
         wrap.unwrap_or(FlexWrap::NoWrap),
-    ))
-}
-
-fn flex(values: &[&Component], units: Units) -> Option<(f64, f64, Size)> {
-    if let [value] = values {
-        match ident(value).map(str::to_ascii_lowercase).as_deref() {
-            Some("none") => return Some((0.0, 0.0, Size::Auto)),
-            Some("auto") => return Some((1.0, 1.0, Size::Auto)),
-            _ => {}
-        }
-    }
-    if values.is_empty() {
-        return None;
-    }
-    let mut numbers = Vec::new();
-    let mut basis = None;
-    for value in values {
-        if numbers.len() < 2
-            && let Some(number) = non_negative_number(value)
-        {
-            numbers.push(number);
-        } else if basis.is_none()
-            && let Some(size) = non_negative_size(value, units)
-        {
-            basis = Some(size);
-        } else {
-            return None;
-        }
-    }
-    Some((
-        numbers.first().copied().unwrap_or(1.0),
-        numbers.get(1).copied().unwrap_or(1.0),
-        basis.unwrap_or(Size::ZeroPercent),
     ))
 }
 
@@ -3563,6 +3764,36 @@ fn clip_path(value: &Component, units: Units) -> Option<Option<ClipPath>> {
     })))
 }
 
+fn overflow_clip_margin(values: &[&Component], units: Units) -> Option<(BackgroundBox, f64)> {
+    if !(1..=2).contains(&values.len()) {
+        return None;
+    }
+    let mut origin = None;
+    let mut offset = None;
+    for value in values {
+        if let Some(edge) = BackgroundBox::parse(value) {
+            if edge == BackgroundBox::Text || origin.replace(edge).is_some() {
+                return None;
+            }
+        } else {
+            let distance = length(
+                value,
+                Units {
+                    length_percentage: false,
+                    ..units
+                },
+            )?;
+            if distance.percent != 0. || offset.replace(distance.pixels).is_some() {
+                return None;
+            }
+        }
+    }
+    Some((
+        origin.unwrap_or(BackgroundBox::Padding),
+        offset.unwrap_or(0.),
+    ))
+}
+
 fn clip_rect(value: &Component, units: Units) -> Option<Option<[Option<Length>; 4]>> {
     if ident(value).is_some_and(|word| word.eq_ignore_ascii_case("auto")) {
         return Some(None);
@@ -3729,6 +3960,14 @@ pub(crate) enum ScrollbarWidth {
 }
 
 impl ScrollbarWidth {
+    pub(crate) fn thickness(self) -> f64 {
+        match self {
+            Self::Auto => 15.,
+            Self::Thin => 10.,
+            Self::None => 0.,
+        }
+    }
+
     pub(super) fn as_css(self) -> &'static str {
         match self {
             Self::Auto => "auto",

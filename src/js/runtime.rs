@@ -27,6 +27,7 @@ mod iterators;
 mod json;
 mod math;
 mod media;
+pub(crate) use media::VisualViewport;
 mod media_capture;
 mod messaging;
 mod misc;
@@ -321,6 +322,7 @@ enum Native {
     IdleTimeRemaining,
     Worker(worker::Method),
     Window(windows::Method),
+    Table(dom::table::Method),
     Audio(audio::Method),
     InputSizeGet,
     InputSizeSet,
@@ -369,7 +371,8 @@ enum ObjectKind {
     ParamsIterator(url_api::ParamsIterator),
     DomNode(NodeId),
     DomCursor(std::sync::Arc<std::sync::Mutex<crate::html::LiveCursor>>),
-    CssSheet(NodeId),
+    CssSheet(NodeId, Option<ObjectId>),
+    CssMediaList(ObjectId),
     CssRuleList(stylesheet::List),
     CssRule(Box<stylesheet::LiveRule>),
     Canvas2d(NodeId, Option<ObjectId>),
@@ -379,6 +382,7 @@ enum ObjectKind {
     Animation(Box<dom::animation::State>),
     WebSocket(Box<websocket::Socket>),
     WebGl(Box<webgl::Context>),
+    WebGlTarget(Box<webgl::attachments::Resource>),
     #[cfg(any(target_os = "linux", windows))]
     WebGlResource(webgl::gpu::Resource),
     #[cfg(any(target_os = "linux", windows))]
@@ -443,7 +447,8 @@ enum ObjectKind {
     StreamReader(streams::Reader),
     StreamController(ObjectId),
     FetchResponse(fetch::Response),
-    FetchHeaders(ureq::http::HeaderMap),
+    BodyRead(Box<fetch::BodyRead>),
+    FetchHeaders(ureq::http::HeaderMap, fetch::Guard),
     PromiseInternal(promises::Internal),
     Disposable(Box<disposal::Stack>),
     Array(u32),
@@ -1199,20 +1204,26 @@ impl Realm {
         self.objects[prototype.0].descriptors.constructor();
     }
 
-    fn function_object(&mut self, closure: Closure) -> RuntimeResult<Value> {
-        let constructor = closure.function.constructible;
-        let generator = closure.function.kind == parser::FunctionKind::Generator;
-        let mut captured = Some(closure.scope);
-        let id = self.object(ObjectKind::Function(closure))?;
-        // A closure can resolve bindings anywhere along its outer chain.
-        while let Some(scope) = captured {
-            let entry = &mut self.scopes[scope];
+    // Captured scopes must keep their entire outer chain alive. A later
+    // closure (including a class constructor) stops at the first such scope.
+    fn capture_scope(&mut self, scope: ScopeId) {
+        let mut next = Some(scope);
+        while let Some(id) = next {
+            let entry = &mut self.scopes[id];
             if entry.captured {
                 break;
             }
             entry.captured = true;
-            captured = entry.outer;
+            next = entry.outer;
         }
+    }
+
+    fn function_object(&mut self, closure: Closure) -> RuntimeResult<Value> {
+        let constructor = closure.function.constructible;
+        let generator = closure.function.kind == parser::FunctionKind::Generator;
+        let scope = closure.scope;
+        let id = self.object(ObjectKind::Function(closure))?;
+        self.capture_scope(scope);
         if constructor {
             let prototype = self.object(ObjectKind::Ordinary)?;
             self.objects[id.0]
@@ -3797,12 +3808,13 @@ impl Realm {
                 let reactions = if matches!(
                     function,
                     Native::Dom(_)
+                        | Native::Table(_)
                         | Native::Tokens(_)
                         | Native::CssStyle(_)
                         | Native::ScriptProperty(_, true)
                         | Native::InputSizeSet
                         | Native::InputProperty(_, true)
-                        | Native::Window(windows::Method::FrameBorder(true))
+                        | Native::Window(windows::Method::Attribute(_, true))
                         | Native::Image(dom::image::Method::Write(_))
                 ) {
                     self.run_custom_element_reactions()
@@ -4831,6 +4843,7 @@ impl Realm {
             Native::Timer(method) => self.timer_native(method, receiver, arguments),
             Native::Worker(method) => self.worker_native(method, receiver, arguments),
             Native::Window(method) => self.window_native(method, receiver, arguments),
+            Native::Table(method) => self.table_native(method, receiver, arguments),
             Native::Audio(method) => self.audio_native(method, receiver, arguments),
             Native::DialogCloseEvent(target) => {
                 self.fire_event(target, "close", false, None, &[], true);

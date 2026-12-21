@@ -281,12 +281,17 @@ impl Worlds {
             .min()
     }
 
-    pub(super) fn resize_viewport(&mut self, page: &mut DomState, viewport: crate::css::Viewport) {
-        if page.viewport.width == viewport.width && page.viewport.height == viewport.height {
+    pub(super) fn resize_viewport(
+        &mut self,
+        page: &mut DomState,
+        viewport: crate::css::Viewport,
+        visual: super::super::media::VisualViewport,
+    ) {
+        if page.viewport == viewport && page.visual_viewport == visual {
             return;
         }
         for world in &mut self.0 {
-            world.with_document(page, |realm| realm.resize_viewport(viewport));
+            world.with_document(page, |realm| realm.resize_viewport(viewport, visual));
         }
     }
 
@@ -436,6 +441,7 @@ impl World {
         let state = self.realm.dom.as_mut().unwrap();
         state.ready = page.ready;
         state.viewport = page.viewport;
+        state.visual_viewport = page.visual_viewport;
         state.css_resources = page.css_resources.clone();
         state.geometry = None;
         state.location.clone_from(&page.location);

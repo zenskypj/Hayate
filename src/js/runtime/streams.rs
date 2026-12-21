@@ -9,6 +9,7 @@ pub(super) enum Method {
     ReaderConstructor,
     ControllerConstructor,
     GetReader,
+    Tee,
     ReaderClosed,
     Locked,
     StreamCancel,
@@ -48,6 +49,9 @@ pub(super) struct Stream {
     pulling: bool,
     pull_again: bool,
     disturbed: bool,
+    // Only engine-created one-chunk byte streams can transfer their storage
+    // directly. Script chunks can be aliased, offset views or non-byte values.
+    buffered_bytes: bool,
     signal: Option<ObjectId>,
 }
 
@@ -118,6 +122,7 @@ impl Realm {
                 stream,
                 &[
                     ("getReader", 0, Method::GetReader),
+                    ("tee", 0, Method::Tee),
                     ("cancel", 0, Method::StreamCancel),
                 ][..],
             ),
@@ -214,6 +219,7 @@ impl Realm {
             pulling: true,
             pull_again: true,
             disturbed: false,
+            buffered_bytes: false,
             signal: None,
         })))?;
         self.objects[stream.0].prototype = Some(stream_prototype);
@@ -250,7 +256,9 @@ impl Realm {
             }
             Some(value)
         };
-        self.stream_from_chunk(chunk, signal)
+        let id = self.stream_from_chunk(chunk, signal)?;
+        self.stream(id).buffered_bytes = true;
+        Ok(id)
     }
 
     pub(super) fn stream_from_chunk(
@@ -282,6 +290,7 @@ impl Realm {
             pulling: false,
             pull_again: false,
             disturbed: false,
+            buffered_bytes: false,
             signal,
         })))?;
         self.objects[stream.0].prototype = Some(self.intrinsics.stream_prototypes.unwrap()[0]);
@@ -292,13 +301,56 @@ impl Realm {
         matches!(&self.objects[stream.0].kind, ObjectKind::Stream(state) if state.disturbed)
     }
 
-    // Fetch bodies are eagerly buffered in one private chunk. Give the clone
+    pub(super) fn buffered_bytes(&self, id: ObjectId) -> bool {
+        matches!(&self.objects[id.0].kind, ObjectKind::Stream(state) if state.buffered_bytes)
+    }
+
+    pub(super) fn require_unused_stream(&self, id: ObjectId) -> RuntimeResult<()> {
+        match &self.objects[id.0].kind {
+            ObjectKind::Stream(state) if !state.disturbed && state.reader.is_none() => Ok(()),
+            _ => Err(Error::new(ErrorKind::Type, "Body is locked or has been consumed").into()),
+        }
+    }
+
+    pub(super) fn tee_stream(&mut self, stream: ObjectId, copy: bool) -> RuntimeResult<Value> {
+        let reader =
+            self.stream_native(Method::GetReader, Value::Object(stream), Value::Undefined)?;
+        let tree = super::scripts::STREAM_TEE.parse()?;
+        let [super::Stmt::Function(function)] = tree.as_ref() else {
+            unreachable!("expected a stream tee helper");
+        };
+        let helper = self.function_object(super::Closure {
+            function: function.clone(),
+            scope: self.intrinsics.scope,
+        })?;
+        let constructor = self.object(ObjectKind::Native(Native::Stream(Method::Constructor)))?;
+        let clone = if copy {
+            Value::Object(self.object(ObjectKind::Native(Native::Modern(
+                super::modern::Method::StructuredClone,
+            )))?)
+        } else {
+            Value::Undefined
+        };
+        self.call(
+            helper,
+            Value::Undefined,
+            vec![
+                reader,
+                Value::Object(constructor),
+                Value::Object(self.intrinsics.promise_constructor.unwrap()),
+                clone,
+            ],
+        )
+    }
+
+    // Buffered fetch bodies own one private chunk. Give the clone
     // independent storage so cancelling either reader cannot affect the other.
     pub(super) fn clone_buffered_body(&mut self, stream: ObjectId) -> RuntimeResult<ObjectId> {
-        let state = self.stream(stream);
-        if state.disturbed || state.reader.is_some() {
-            return Err(Error::new(ErrorKind::Type, "Body is locked or has been consumed").into());
+        self.require_unused_stream(stream)?;
+        if !self.buffered_bytes(stream) {
+            return Err(stream_receiver());
         }
+        let state = self.stream(stream);
         let signal = state.signal;
         let Some(chunk) = state.queue.front().cloned() else {
             return self.buffered_stream(Vec::new(), signal);
@@ -327,14 +379,12 @@ impl Realm {
         &mut self,
         stream: ObjectId,
     ) -> RuntimeResult<super::fetch::BodyBytes> {
-        let state = self.stream(stream);
-        if state.disturbed || state.reader.is_some() {
-            return Err(Error::new(
-                ErrorKind::Type,
-                "Response body is locked or has been consumed",
-            )
-            .into());
+        self.require_unused_stream(stream)?;
+        if !self.buffered_bytes(stream) {
+            return Err(Error::new(ErrorKind::Type, "This operation needs a buffered body").into());
         }
+        self.stream_native(Method::GetReader, Value::Object(stream), Value::Undefined)?;
+        let state = self.stream(stream);
         state.disturbed = true;
         let signal = state.signal;
         if let Some(reason) = self.abort_reason(signal) {
@@ -582,6 +632,7 @@ impl Realm {
             return Err(stream_receiver());
         };
         match (&self.objects[id.0].kind, method) {
+            (ObjectKind::Stream(_), Method::Tee) => return self.tee_stream(id, false),
             (ObjectKind::Stream(_), Method::Locked) => {
                 return Ok(Value::Boolean(self.stream(id).reader.is_some()));
             }

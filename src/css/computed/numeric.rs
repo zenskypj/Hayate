@@ -2,11 +2,12 @@
 // parser consumes it: a zero length must not silently become a zero number.
 // https://www.w3.org/TR/css-values-4/#math
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Numeric {
+pub(in crate::css) enum Numeric {
     Scalar(f64),
     Percentage(f64),
     Measure(Length),
     Angle(f64),
+    Resolution(f64),
 }
 
 impl Numeric {
@@ -15,6 +16,7 @@ impl Numeric {
             Self::Scalar(value) => Self::Scalar(value * factor),
             Self::Percentage(value) => Self::Percentage(value * factor),
             Self::Angle(value) => Self::Angle(value * factor),
+            Self::Resolution(value) => Self::Resolution(value * factor),
             Self::Measure(value) => Self::Measure(Length {
                 pixels: if value.pixels == 0.0 && value.percent != 0.0 {
                     0.0
@@ -37,6 +39,7 @@ impl Numeric {
             (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(a + b),
             (Self::Percentage(a), Self::Percentage(b)) => Self::Percentage(a + b),
             (Self::Angle(a), Self::Angle(b)) => Self::Angle(a + b),
+            (Self::Resolution(a), Self::Resolution(b)) => Self::Resolution(a + b),
             (Self::Measure(a), Self::Measure(b)) => Self::Measure(a.add(b)),
             (Self::Measure(a), Self::Percentage(b)) | (Self::Percentage(b), Self::Measure(a))
                 if length_percentage =>
@@ -72,7 +75,7 @@ pub(super) fn scalar_units() -> Units {
     }
 }
 
-pub(super) fn numeric(value: &Component, units: Units) -> Option<Numeric> {
+pub(in crate::css) fn numeric(value: &Component, units: Units) -> Option<Numeric> {
     match value {
         Component::Token(Token::Number(number)) if number.value.is_finite() => {
             Some(Numeric::Scalar(number.value))
@@ -101,6 +104,12 @@ pub(super) fn numeric(value: &Component, units: Units) -> Option<Numeric> {
             };
             if let Some(angle) = angle {
                 return Some(Numeric::Angle(angle));
+            }
+            match unit.as_str() {
+                "dppx" | "x" => return Some(Numeric::Resolution(number.value)),
+                "dpi" => return Some(Numeric::Resolution(number.value / 96.0)),
+                "dpcm" => return Some(Numeric::Resolution(number.value * 2.54 / 96.0)),
+                _ => (),
             }
             let factor = match unit.as_str() {
                 "px" => 1.0,
@@ -177,6 +186,7 @@ fn comparison(name: &str, arguments: &[Component], units: Units) -> Option<Numer
         .map(|value| match (first, *value) {
             (Numeric::Scalar(_), Numeric::Scalar(b))
             | (Numeric::Percentage(_), Numeric::Percentage(b))
+            | (Numeric::Resolution(_), Numeric::Resolution(b))
             | (Numeric::Angle(_), Numeric::Angle(b)) => Some(b),
             (Numeric::Measure(a), Numeric::Measure(b)) if a.percent == b.percent => Some(b.pixels),
             _ => None,
@@ -200,6 +210,7 @@ fn comparison(name: &str, arguments: &[Component], units: Units) -> Option<Numer
         Numeric::Scalar(_) => Numeric::Scalar(result),
         Numeric::Percentage(_) => Numeric::Percentage(result),
         Numeric::Angle(_) => Numeric::Angle(result),
+        Numeric::Resolution(_) => Numeric::Resolution(result),
         Numeric::Measure(value) => Numeric::Measure(Length {
             pixels: result,
             percent: value.percent,
@@ -273,6 +284,7 @@ enum Dimension {
     Length,
     Percentage,
     Angle,
+    Resolution,
 }
 
 impl Dimension {
@@ -282,6 +294,7 @@ impl Dimension {
             Self::Length => Numeric::Measure(Length::px(value)),
             Self::Percentage => Numeric::Percentage(value),
             Self::Angle => Numeric::Angle(value),
+            Self::Resolution => Numeric::Resolution(value),
         }
     }
 }
@@ -291,6 +304,7 @@ fn single_dimension(value: Numeric) -> Option<(Dimension, f64)> {
         Numeric::Scalar(value) => (Dimension::Scalar, value),
         Numeric::Percentage(value) => (Dimension::Percentage, value),
         Numeric::Angle(value) => (Dimension::Angle, value),
+        Numeric::Resolution(value) => (Dimension::Resolution, value),
         Numeric::Measure(value) if value.percent == 0.0 => (Dimension::Length, value.pixels),
         _ => return None,
     })
