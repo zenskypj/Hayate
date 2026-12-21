@@ -2247,7 +2247,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
             // margin. A descendant spilling into that padding (negative
             // margins, transforms, absolute positioning) must not inflate it.
             if !forms::is_html(node, "input") {
-                let end = (output.height + edges.vertical()).max(bottom + edges.border[2]);
+                // A transform can move the last in-flow box out of reach.
+                // Its original height must not recreate the discarded overflow.
+                let mut flow_end = output.height + edges.vertical();
+                if output.fragments.iter().any(|child| {
+                    matches!(&child.kind, FragmentKind::Box(paint) if !paint.transform.is_empty())
+                }) {
+                    flow_end = flow_end.min(bottom + edges.padding[2] + edges.border[2]);
+                }
+                let end = flow_end.max(bottom + edges.border[2]);
                 paint.scroll_max[1] = (end - viewport_height).max(0.);
             }
             if classic
