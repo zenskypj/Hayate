@@ -1732,15 +1732,7 @@ impl ComputedStyle {
                 false,
                 match word.as_deref() {
                     Some("none" | "normal") => Some(None),
-                    _ if !values.is_empty() => values
-                        .iter()
-                        .map(|value| match value {
-                            Component::Token(Token::String(text)) => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Option<String>>()
-                        .map(Some),
-                    _ => None,
+                    _ => generated_text(&values).map(Some),
                 }
             ),
             "object-fit" => parsed!(object_fit, ObjectFit),
@@ -3961,6 +3953,10 @@ pub(crate) enum ScrollbarWidth {
 
 impl ScrollbarWidth {
     pub(crate) fn thickness(self) -> f64 {
+        // Android scrolls with overlay indicators, including in desktop site mode.
+        if cfg!(target_os = "android") {
+            return 0.;
+        }
         match self {
             Self::Auto => 15.,
             Self::Thin => 10.,
@@ -3975,6 +3971,32 @@ impl ScrollbarWidth {
             Self::None => "none",
         }
     }
+}
+
+// CSS Content 3: strings after the slash are a text alternative. They
+// must not produce line boxes or contribute to scrollable overflow.
+fn generated_text(values: &[&Component]) -> Option<String> {
+    let mut parts = values.split(|v| matches!(v, Component::Token(Token::Delim('/'))));
+    let visible = parts.next()?;
+    if visible.is_empty() {
+        return None;
+    }
+    if let Some(alt) = parts.next()
+        && (alt.is_empty()
+            || parts.next().is_some()
+            || !alt
+                .iter()
+                .all(|v| matches!(v, Component::Token(Token::String(_)))))
+    {
+        return None;
+    }
+    visible
+        .iter()
+        .map(|v| match v {
+            Component::Token(Token::String(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn clamp_lines(value: &Component) -> Option<Option<usize>> {

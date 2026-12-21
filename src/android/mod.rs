@@ -326,27 +326,15 @@ impl Session {
         if op == "source" {
             return Ok(packet(json!({"source":page.html_source_preview()}), None));
         }
-        if op == "context" {
-            let x = req["x"].as_f64().unwrap_or_default();
-            let y = req["y"].as_f64().unwrap_or_default();
-            let url = tab
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.node_at(x, y))
-                .and_then(|id| page.link(id))
-                .filter(|url| {
-                    matches!(url.scheme(), "http" | "https")
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                });
-            return Ok(packet(json!({"link": url}), None));
-        }
         if !desktop && matches!(op, "load" | "resize") {
             tab.layout_width = crate::layout::mobile::width_hint(page.document(), device.width);
             viewport =
                 crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
         }
-        if op == "scroll" {
+        // A confirmed tap can arrive while the worker still has an older
+        // viewport. Hit test against the position shown by the UI thread.
+        let hit = matches!(op, "tap" | "context") && req["hitViewport"] == true;
+        if op == "scroll" || hit {
             let pan = [
                 req["scrollX"].as_f64().unwrap_or_default(),
                 req["scroll"].as_f64().unwrap_or_default(),
@@ -370,8 +358,26 @@ impl Session {
             page.scripts().set_viewport_position(scroll);
             tab.visual.zoom = zoom;
             tab.visual.offset = offset;
+            if hit && let Some(layout) = &mut tab.layout {
+                layout.position_viewport(viewport, scroll);
+            }
         } else if op == "resize" {
             tab.visual.zoom = req["zoom"].as_f64().unwrap_or(1.).clamp(1., 5.);
+        }
+        if op == "context" {
+            let x = req["x"].as_f64().unwrap_or_default();
+            let y = req["y"].as_f64().unwrap_or_default();
+            let url = tab
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.node_at(x, y))
+                .and_then(|id| page.link(id))
+                .filter(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                });
+            return Ok(packet(json!({"link": url}), None));
         }
         tab.visual.scale = tab.visual.zoom * device.width / viewport.width;
         let revision = page.scripts().visual_revision();
@@ -413,7 +419,7 @@ impl Session {
                     .sample_viewport_intersections(layout, viewport);
                 return Ok(packet(
                     json!({"pending":tab.retry_layout || pending(page), "title":page.title(), "url":page.url(), "height":layout.container.height}),
-                    repaint.then_some(layout),
+                    (repaint && req["localScroll"] != true).then_some(layout),
                 ));
             }
         }

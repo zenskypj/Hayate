@@ -244,9 +244,18 @@ pub(super) struct StickyPosition {
     pub scroller: Option<NodeId>,
     pub inset: [crate::css::Size; 4],
     pub applied: [f64; 2],
+    // Scroll threshold and containing-block limits for a viewport-sticky top edge.
+    pub top_range: Option<[f64; 3]>,
 }
 
 impl BoxPaint {
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn sticky_top_range(&self) -> Option<[f64; 4]> {
+        let sticky = self.sticky.as_ref()?;
+        let [start, min, max] = sticky.top_range?;
+        Some([start, min, max, sticky.applied[1]])
+    }
+
     pub(crate) fn sticky_offset(&self) -> Option<[f64; 2]> {
         self.sticky.as_ref().map(|s| s.applied)
     }
@@ -539,6 +548,7 @@ impl LayoutPage {
         scroll: [f64; 2],
     ) -> bool {
         let mut previous = HashMap::new();
+        let mut needed = std::collections::HashSet::new();
         let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
         while let Some(fragment) = pending.pop() {
             if let FragmentKind::Box(paint) = &mut fragment.kind
@@ -547,26 +557,30 @@ impl LayoutPage {
                 fragment.rect.x -= sticky.applied[0];
                 fragment.rect.y -= sticky.applied[1];
                 previous.insert(sticky.node, sticky.applied);
+                needed.extend(sticky.containing);
+                needed.extend(sticky.scroller);
                 sticky.applied = [0.0; 2];
             }
             pending.extend(fragment.children.iter_mut());
         }
-        let boxes = self
-            .fragments()
-            .filter_map(|(rect, fragment)| match (&fragment.kind, fragment.node) {
-                (FragmentKind::Box(paint), Some(node)) if !paint.generated => {
-                    Some((node, (rect, paint.border_width)))
+        // Only retain geometry referenced by sticky boxes. A long document
+        // often has thousands of boxes and a single sticky header.
+        let mut boxes = HashMap::new();
+        let mut sticky = Vec::new();
+        for (rect, fragment) in self.fragments() {
+            if let FragmentKind::Box(paint) = &fragment.kind {
+                if let Some(node) = fragment.node
+                    && !paint.generated
+                    && needed.contains(&node)
+                {
+                    boxes.insert(node, (rect, paint.border_width));
                 }
-                _ => None,
-            })
-            .collect::<HashMap<_, _>>();
-        let mut sticky = self
-            .fragments()
-            .filter_map(|(rect, fragment)| match &fragment.kind {
-                FragmentKind::Box(paint) => paint.sticky.clone().map(|sticky| (rect, sticky)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+                if let Some(position) = &paint.sticky {
+                    sticky.push((rect, position.clone()));
+                }
+            }
+        }
+        let mut ranges = HashMap::new();
         sticky.sort_by_key(|(_, position)| position.ancestors.len());
         let mut offsets: HashMap<NodeId, [f64; 2]> = HashMap::new();
         // Use DOM ancestry even when z-index moved a fragment to a different
@@ -648,6 +662,24 @@ impl LayoutPage {
                     .min((bound_start + bound_size - size).max(bound_start));
                 target - normal
             };
+            if position.scroller.is_none()
+                && !position
+                    .ancestors
+                    .iter()
+                    .any(|id| previous.contains_key(id))
+                && let Some(top) = position.inset[0].resolve(scrollport.height)
+                && position.inset[1..]
+                    .iter()
+                    .all(|v| *v == crate::css::Size::Auto)
+            {
+                let min = containing.y - normal.y;
+                let max = (containing.bottom() - normal.bottom()).max(min);
+                let start = normal.y - top;
+                let min = 0f64.clamp(min, max);
+                ranges.insert(position.node, [start, min, max]);
+                offsets.insert(position.node, [0., (scroll[1] - start).clamp(min, max)]);
+                continue;
+            }
             offsets.insert(
                 position.node,
                 [
@@ -685,6 +717,7 @@ impl LayoutPage {
             {
                 fragment.rect = fragment.rect.offset(offset[0], offset[1]);
                 sticky.applied = *offset;
+                sticky.top_range = ranges.get(&sticky.node).copied();
             }
             pending.extend(fragment.children.iter_mut());
         }
@@ -1332,6 +1365,31 @@ mod sticky_tests {
     }
 
     #[test]
+    fn generated_text_alternative_does_not_extend_document() {
+        let document = parse(
+            r#"<style>
+            body { margin:0; height:800px; position:relative }
+            body::after { position:absolute; bottom:0; width:16px; height:16px;
+              font:16px/16px sans-serif; content:"X" " long fallback";
+              content:"X" / " a long accessible label" }
+            </style><body></body>"#,
+        );
+        let page = layout(
+            &document,
+            Viewport {
+                width: 360.,
+                height: 610.,
+            },
+            &mut Metrics,
+        );
+        assert_eq!(page.container.height, 800.);
+        assert!(
+            page.fragments()
+                .any(|(_, f)| matches!(&f.kind, FragmentKind::Text(t) if t.text == "X"))
+        );
+    }
+
+    #[test]
     fn sticky_uses_viewport_insets_and_stops_at_its_containing_block() {
         let document = parse(
             "<style>body{margin:0} #parent{height:300px;padding-top:30px} #sticky{position:sticky;top:10px;height:20px;width:50px} #tail{height:1000px}</style><div id=parent><div id=sticky></div></div><div id=tail></div>",
@@ -1346,6 +1404,10 @@ mod sticky_tests {
         assert_eq!(page.box_rect(sticky).unwrap().y, 30.0);
         assert!(page.position_viewport(viewport, [0., 80.0]));
         assert_eq!(page.box_rect(sticky).unwrap().y, 90.0);
+        assert_eq!(
+            page.box_data(sticky).unwrap().1.sticky_top_range(),
+            Some([20., 0., 280., 60.])
+        );
         assert_eq!(page.node_at(10.0, 95.0), Some(sticky));
         assert!(!page.position_viewport(viewport, [0., 80.0]));
         page.position_viewport(viewport, [0., 400.0]);

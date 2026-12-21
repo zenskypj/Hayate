@@ -373,7 +373,7 @@ impl DisplayList {
             }
         }
     }
-    fn fragments(&mut self, items: &[Fragment], depth: usize) {
+    fn fragments(&mut self, items: &[Fragment], depth: usize, can_split: bool, budget: &mut usize) {
         if depth > 256 {
             return;
         }
@@ -395,6 +395,25 @@ impl DisplayList {
                         .is_some_and(|mask| mask.bitmap.is_none())
                     {
                         continue;
+                    }
+                    // Preserve paint order by splitting the recording before and
+                    // after each moving subtree, never through a clip or layer.
+                    let moving = can_split
+                        && *budget > 0
+                        && (b.viewport_fixed || b.sticky_top_range().is_some());
+                    if moving {
+                        *budget -= 1;
+                        if b.viewport_fixed {
+                            self.int(8);
+                        } else if let Some(range) = b.sticky_top_range() {
+                            self.int(9);
+                            for value in range {
+                                self.float(value);
+                            }
+                        }
+                    } else if b.viewport_fixed || b.sticky_offset().is_some() {
+                        // A scroll may still need a replacement recording.
+                        self.int(11);
                     }
                     self.int(1);
                     let m = crate::layout::box_matrix(r, b);
@@ -460,7 +479,14 @@ impl DisplayList {
                             )
                         }
                     }
-                    self.fragments(&f.children, depth + 1);
+                    let plain = !moving
+                        && !b.clip
+                        && b.clip_rect.is_none()
+                        && b.mask_image.is_none()
+                        && b.opacity >= 1.
+                        && b.transform.is_empty()
+                        && b.sticky_offset().is_none();
+                    self.fragments(&f.children, depth + 1, can_split && plain, budget);
                     if let Some(mask) = &b.mask_image
                         && let Some(image) = &mask.bitmap
                     {
@@ -479,6 +505,9 @@ impl DisplayList {
                         self.int(7);
                     }
                     self.int(2);
+                    if moving {
+                        self.int(10);
+                    }
                 }
                 FragmentKind::Text(t) => {
                     self.int(3);
@@ -533,7 +562,11 @@ impl DisplayList {
         }
     }
     pub fn paint(&mut self, layout: &LayoutPage) {
+        for coordinate in layout.viewport_scroll.position {
+            self.float(coordinate);
+        }
         self.color(layout.background);
-        self.fragments(&layout.fragments, 0)
+        let mut budget = 64;
+        self.fragments(&layout.fragments, 0, true, &mut budget)
     }
 }

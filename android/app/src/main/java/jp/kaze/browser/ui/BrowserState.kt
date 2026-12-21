@@ -203,11 +203,16 @@ internal class BrowserState(private val context: Context) {
         if (android.os.Build.VERSION.SDK_INT < 33) toast("コピーしました")
     }
 
-    fun contextMenu(x: Float, y: Float) {
+    private fun hitRequest(op: String, x: Float, y: Float, left: Float, top: Float) =
+        request(op).put("x", x).put("y", y).put("hitViewport", true)
+            .put("scrollX", left).put("scroll", top).put("zoom", current.zoom)
+            .put("w", current.width).put("h", current.height).put("desktop", current.desktop)
+
+    fun contextMenu(x: Float, y: Float, left: Float, top: Float) {
         val tab = current
         if (tab.loading) return
         val url = tab.url
-        NativeEngine.request(tab.id, request("context").put("x", x).put("y", y)) { meta, _ ->
+        NativeEngine.request(tab.id, hitRequest("context", x, y, left, top)) { meta, _ ->
             if (disposed || tab != current || tab.url != url || tab.loading || panel.isNotEmpty()) return@request
             link = meta.opt("link") as? String ?: ""
             panel = if (link.isEmpty()) "ページ操作" else "リンク"
@@ -553,8 +558,8 @@ internal class BrowserState(private val context: Context) {
         current.forward.clear()
         load("", false)
     }
-    fun tap(x: Float, y: Float, scroll: Float) {
-        if (!current.loading) send(current, request("tap").put("checkApps", true).put("x", x).put("y", y).put("scroll", scroll))
+    fun tap(x: Float, y: Float, left: Float, top: Float) {
+        if (!current.loading) send(current, hitRequest("tap", x, y, left, top).put("checkApps", true))
     }
 
     fun choose(indices: List<Int>) {
@@ -623,7 +628,8 @@ internal class BrowserState(private val context: Context) {
     fun scroll(tab: Tab, left: Float, top: Float): Boolean {
         if (tab.rendering) return false
         if (!disposed && tab == current && !tab.loading && tab.frame != null && tab.field == null && tab.media == null)
-            send(tab, request("scroll").put("scrollX", left).put("scroll", top))
+            send(tab, request("scroll").put("scrollX", left).put("scroll", top)
+                .put("localScroll", tab.frame?.localScroll == true && !tab.finding))
         return true
     }
 

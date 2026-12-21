@@ -86,7 +86,8 @@ internal object NativeEngine {
                         }
                     },
                     meta.getJSONArray("userScroll").getBoolean(0),
-                    meta.getJSONArray("userScroll").getBoolean(1)
+                    meta.getJSONArray("userScroll").getBoolean(1),
+                    body.optInt("h").toFloat() / body.optInt("w").coerceAtLeast(1)
                 ) else null
                 if (frame != null && meta.optBoolean("checkBlank")) {
                     meta.put("blank", frame.whiteViewport(body.optInt("w"), body.optInt("h")))
@@ -226,9 +227,34 @@ private fun ByteBuffer.rect() = RectF(float, float, float, float)
 // without parsing HTML, crossing JNI or rebuilding bitmaps on the UI thread.
 internal class Frame(
     data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float,
-    val panels: List<ScrollPanel>, val userScrollX: Boolean, val userScrollY: Boolean
+    val panels: List<ScrollPanel>, val userScrollX: Boolean, val userScrollY: Boolean, viewportRatio: Float
 ) {
-    val picture = Picture()
+    private val recordedX = data.float
+    private val recordedY = data.float
+    private val maxX = max(0f, contentWidth - layoutWidth)
+    private val maxY = max(0f, height - layoutWidth * viewportRatio)
+    private class Layer(val fixed: Boolean = false, val sticky: FloatArray? = null) {
+        val picture = Picture()
+    }
+    private val layers = mutableListOf(Layer())
+    var localScroll = panels.isEmpty()
+        private set
+
+    fun draw(canvas: Canvas, left: Float = recordedX, top: Float = recordedY) {
+        val x = left.coerceIn(0f, maxX)
+        val y = top.coerceIn(0f, maxY)
+        for (layer in layers) {
+            val range = layer.sticky
+            canvas.withSave {
+                if (layer.fixed) canvas.translate(x - recordedX, y - recordedY)
+                if (range != null) {
+                    val offset = (y - range[0]).coerceIn(range[1], range[2])
+                    canvas.translate(0f, offset - range[3])
+                }
+                layer.picture.draw(canvas)
+            }
+        }
+    }
     val text = StringBuilder()
     // Sample the opening viewport on the engine worker. Text can still be
     // present in the display list beneath a white overlay or transparent group.
@@ -238,7 +264,7 @@ internal class Frame(
         return try {
             val canvas = Canvas(sample)
             canvas.scale(96f / layoutWidth, 144f * width / (height * layoutWidth))
-            picture.draw(canvas)
+            draw(canvas)
             val pixels = IntArray(96 * 144)
             sample.getPixels(pixels, 0, 96, 0, 0, 96, 144)
             pixels.all { it == Color.WHITE }
@@ -255,7 +281,24 @@ internal class Frame(
     init {
         val bitmaps = ArrayList<Bitmap>()
         var pixelBuffer = ByteArray(0)
-        val canvas = picture.beginRecording(ceil(contentWidth).toInt().coerceIn(1, 16384), ceil(height).toInt().coerceIn(1, 2_000_000))
+        val w = ceil(contentWidth).toInt().coerceIn(1, 16384)
+        val h = ceil(height).toInt().coerceIn(1, 2_000_000)
+        var canvas = layers.last().picture.beginRecording(w, h)
+        // The encoder only splits under ancestors with plain translations.
+        // Recreate their saves so subsequent siblings retain document coordinates.
+        val origins = FloatArray(2 * 257)
+        var depth = 0
+        fun beginLayer(layer: Layer) {
+            canvas.restoreToCount(1)
+            layers.last().picture.endRecording()
+            layers.add(layer)
+            canvas = layer.picture.beginRecording(w, h)
+            for (i in 0 until depth) {
+                canvas.save()
+                canvas.translate(origins[2 * i], origins[2 * i + 1])
+                canvas.save()
+            }
+        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG)
         val matrix = Matrix()
         canvas.drawColor(Color.WHITE)
@@ -272,7 +315,10 @@ internal class Frame(
                     matrix.setValues(floatArrayOf(a, c, x, b, d, y, 0f, 0f, 1f))
                     canvas.save()
                     canvas.concat(matrix)
-                    canvas.translate(data.float, data.float)
+                    origins[2 * depth] = data.float
+                    origins[2 * depth + 1] = data.float
+                    canvas.translate(origins[2 * depth], origins[2 * depth + 1])
+                    depth++
                     val opacity = data.float.coerceIn(0f, 1f)
                     val box = data.rect()
                     if (data.int != 0) canvas.clipRect(data.rect())
@@ -318,7 +364,11 @@ internal class Frame(
                         } else canvas.clipRect(inner)
                     }
                 }
-                2 -> { canvas.restore(); canvas.restore() }
+                2 -> { depth--; canvas.restore(); canvas.restore() }
+                8 -> beginLayer(Layer(fixed = true))
+                9 -> beginLayer(Layer(sticky = FloatArray(4) { data.float }))
+                10 -> beginLayer(Layer())
+                11 -> localScroll = false
                 3 -> {
                     val r = data.rect()
                     val baseline = data.float
@@ -405,6 +455,6 @@ internal class Frame(
                 else -> error("描画データが不正です")
             }
         }
-        picture.endRecording()
+        layers.last().picture.endRecording()
     }
 }

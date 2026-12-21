@@ -2,11 +2,12 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     fmt::Write,
+    rc::Rc,
     sync::Arc,
 };
 
 use crate::{
-    css::{Color, Viewport, svg_intrinsic_length},
+    css::{Color, ComputedStyle, Viewport, svg_intrinsic_length},
     html::{Document, Namespace, Node, NodeId, NodeKind},
     resources::{RasterImage, Resources},
 };
@@ -155,7 +156,7 @@ impl Sprite {
                 &self.document,
                 root,
                 &mut definitions,
-                None,
+                false,
                 0,
                 References::Sprite(&self.prefix),
             )?;
@@ -166,7 +167,10 @@ impl Sprite {
 
 #[derive(Clone, Copy)]
 enum References<'a> {
-    Inline(&'a crate::browser::svg_use::SvgUses),
+    Inline(
+        &'a crate::browser::svg_use::SvgUses,
+        &'a HashMap<NodeId, Rc<ComputedStyle>>,
+    ),
     Sprite(&'a str),
 }
 
@@ -223,7 +227,7 @@ impl Images {
                 if document.walk(root).any(|(id, _)| id == target) {
                     continue;
                 }
-                serialize(document, target, &mut defs, None, 1, references)?;
+                serialize(document, target, &mut defs, false, 1, references)?;
                 pending.push(target);
             }
         }
@@ -235,7 +239,7 @@ impl Images {
         document: &Document,
         node: NodeId,
         space: Space,
-        style: &crate::css::ComputedStyle,
+        styles: &HashMap<NodeId, Rc<ComputedStyle>>,
         resources: &Resources,
     ) -> Option<Arc<RasterImage>> {
         let isolated = resources.isolate_images;
@@ -253,26 +257,11 @@ impl Images {
         if width > 8192 || height > 8192 || pixels == 0 {
             return None;
         }
-        let Color(r, g, b, _) = style.color;
-        let color = format!("#{r:02x}{g:02x}{b:02x}");
         let mut source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}""#,
         );
-        // External document rules are absent from the standalone SVG.
-        // Reintroduce inherited solid paints without duplicating XML attributes.
-        for (name, paint) in [("fill", style.svg_fill), ("stroke", style.svg_stroke)] {
-            if let Some(Color(r, g, b, a)) = paint
-                && document.node(node).attribute(name).is_none()
-            {
-                if a == 0 {
-                    write!(source, " {name}=\"none\"").ok()?;
-                } else {
-                    write!(source, " {name}=\"#{r:02x}{g:02x}{b:02x}{a:02x}\"").ok()?;
-                }
-            }
-        }
-        let references = References::Inline(&resources.svg_uses);
-        serialize(document, node, &mut source, Some(&color), 0, references)?;
+        let references = References::Inline(&resources.svg_uses, styles);
+        serialize(document, node, &mut source, true, 0, references)?;
         // A sprite can be declared in a separate, hidden SVG on this page.
         // Only copy local targets into the standalone rasterizer input.
         if source.contains("<use") {
@@ -332,7 +321,7 @@ fn serialize(
     document: &Document,
     id: NodeId,
     out: &mut String,
-    root_color: Option<&str>,
+    root: bool,
     depth: usize,
     references: References<'_>,
 ) -> Option<()> {
@@ -349,7 +338,7 @@ fn serialize(
             && (!matches!(references, References::Sprite(_))
                 || !matches!(name.as_str(), "style" | "script" | "foreignObject")) =>
         {
-            if root_color.is_none() {
+            if !root {
                 write!(out, "<{name}").ok()?;
             }
             for attribute in attributes {
@@ -361,13 +350,13 @@ fn serialize(
                 if !xml_name(&attribute.name)
                     || attribute.name == "xmlns"
                     || attribute.name.starts_with("xmlns:")
-                    || root_color.is_some() && matches!(attribute.name.as_str(), "width" | "height")
+                    || root && matches!(attribute.name.as_str(), "width" | "height")
                 {
                     continue;
                 }
                 write!(out, " {}=\"", attribute.name).ok()?;
                 let value = match references {
-                    References::Inline(uses)
+                    References::Inline(uses, _)
                         if matches!(attribute.name.as_str(), "href" | "xlink:href") =>
                     {
                         uses.get(id, node)
@@ -384,12 +373,42 @@ fn serialize(
                 escape(&value, out)?;
                 out.push('"');
             }
-            if let Some(color) = root_color.filter(|_| node.attribute("color").is_none()) {
-                write!(out, " color=\"{color}\"").ok()?;
+            // Standalone SVG rasterization has no access to the page's stylesheets.
+            // Emit only changes from the parent, so inherited CSS does not
+            // override a presentation attribute on an intermediate group.
+            if let References::Inline(_, styles) = references
+                && let Some(style) = styles.get(&id)
+            {
+                let parent = node.parent.filter(|_| !root).and_then(|id| styles.get(&id));
+                if node.attribute("color").is_none()
+                    && parent.is_none_or(|p| p.color != style.color)
+                {
+                    let Color(r, g, b, _) = style.color;
+                    write!(out, " color=\"#{r:02x}{g:02x}{b:02x}\"").ok()?;
+                }
+                for (key, paint, inherited) in [
+                    ("fill", style.svg_fill, parent.and_then(|p| p.svg_fill)),
+                    (
+                        "stroke",
+                        style.svg_stroke,
+                        parent.and_then(|p| p.svg_stroke),
+                    ),
+                ] {
+                    if paint != inherited
+                        && node.attribute(key).is_none()
+                        && let Some(Color(r, g, b, a)) = paint
+                    {
+                        if a == 0 {
+                            write!(out, " {key}=\"none\"").ok()?;
+                        } else {
+                            write!(out, " {key}=\"#{r:02x}{g:02x}{b:02x}{a:02x}\"").ok()?;
+                        }
+                    }
+                }
             }
             out.push('>');
             for &child in &node.children {
-                serialize(document, child, out, None, depth + 1, references)?;
+                serialize(document, child, out, false, depth + 1, references)?;
             }
             write!(out, "</{name}>").ok()?;
         }
@@ -482,6 +501,31 @@ mod tests {
             .unwrap();
         assert_eq!(&image.pixels[..4], &0xff147850_u32.to_ne_bytes());
         assert_eq!(&image.pixels[60..64], &0xffee0000_u32.to_ne_bytes());
+    }
+
+    #[test]
+    fn document_css_colors_individual_svg_paths() {
+        let doc = crate::html::parse(
+            r##"<style>svg{--accent:#55aaff} .mark{fill:var(--accent)} .label{fill:white}</style>
+            <svg width="30" height="10"><path class="mark" d="M0 0H10V10H0Z"/>
+            <path class="label" d="M10 0H20V10H10Z"/>
+            <g fill="#00aa00"><path d="M20 0H30V10H20Z"/></g></svg>"##,
+        );
+        let layout = crate::layout::layout(
+            &doc,
+            Viewport::default(),
+            &mut RasterMeasurer::new().unwrap(),
+        );
+        let image = layout
+            .fragments()
+            .find_map(|(_, f)| match &f.kind {
+                FragmentKind::Image(p) => Some(&p.image),
+                _ => None,
+            })
+            .unwrap();
+        for (x, expected) in [(5, 0xff55aaff_u32), (15, 0xffffffff), (25, 0xff00aa00)] {
+            assert_eq!(&image.pixels[x * 4..x * 4 + 4], &expected.to_ne_bytes());
+        }
     }
 
     #[test]

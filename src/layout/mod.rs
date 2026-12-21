@@ -1823,7 +1823,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .svg
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            image = cache.render(self.document, id, contents, &style, self.resources);
+            image = cache.render(self.document, id, contents, &self.styles, self.resources);
         }
         if controls && image.is_none() {
             let mut blank = crate::resources::RasterImage::transparent(1, 1).unwrap();
@@ -2222,6 +2222,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 scroller,
                 inset: style.inset,
                 applied: [0.0; 2],
+                top_range: None,
             }));
         }
         // The viewport owns document scrolling. CSSOM measures root overflow

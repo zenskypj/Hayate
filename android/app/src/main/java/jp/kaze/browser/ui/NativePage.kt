@@ -85,7 +85,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     private val reportScroll = object : Runnable {
         override fun run() {
             if (isAttachedToWindow && frame != null && !state.scroll(tab, scrollX / scale, scrollY / scale))
-                postDelayed(this, 50)
+                postOnAnimation(this)
             else scrollQueued = false
         }
     }
@@ -103,7 +103,10 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         scrollTo(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
         tab.scroll = scrollY
         tab.horizontalScroll = scrollX
-        if (previousX != scrollX || previousY != scrollY) queueViewport()
+        if (previousX != scrollX || previousY != scrollY) {
+            invalidate()
+            queueViewport()
+        }
     }
 
     private fun drag(dx: Float, dy: Float) {
@@ -114,7 +117,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     private fun queueViewport() {
         if (!scrollQueued && frame != null) {
             scrollQueued = true
-            postDelayed(reportScroll, 50)
+            postOnAnimation(reportScroll)
         }
     }
 
@@ -185,12 +188,12 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
         override fun onLongPress(e: MotionEvent) {
             if (multi || !isAttachedToWindow || tab != state.current || frame == null || tab.loading) return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            state.contextMenu((scrollX + e.x) / scale, (scrollY + e.y) / scale)
+            state.contextMenu((scrollX + e.x) / scale, (scrollY + e.y) / scale, scrollX / scale, scrollY / scale)
             multi = true
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (isAttachedToWindow && state.current == tab && frame != null)
-                state.tap((scrollX + e.x) / scale, (scrollY + e.y) / scale, scrollY / scale)
+                state.tap((scrollX + e.x) / scale, (scrollY + e.y) / scale, scrollX / scale, scrollY / scale)
             return performClick()
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -255,7 +258,7 @@ internal class NativePage(context: Context, private val state: BrowserState, pri
     }
     override fun onDraw(canvas: Canvas) {
         canvas.withScale(scale, scale) {
-            frame?.picture?.draw(canvas)
+            frame?.draw(canvas, scrollX / scale, scrollY / scale)
             matches.forEachIndexed { index, offset ->
                 frame?.boundsAt(offset)?.let {
                     overlay.color = if (index == selected) 0x99ff872d.toInt() else 0x66ffde37

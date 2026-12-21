@@ -28,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.onFocusChanged
@@ -110,11 +111,15 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
     }
     BackHandler(enabled = tab.url.isNotEmpty() || state.tabs.size > 1) { state.goBack() }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding()) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+            .imePadding()
+    ) {
         val submit: (String) -> Unit = { focus.clearFocus(); if (it.isNotBlank()) state.load(it) }
         if (!state.bottomAddress && !tab.finding) AddressBar(state, submit)
         if (state.showStrip && state.tabs.size > 1 && !tab.finding) TabStrip(state)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             when {
                 tab.url.isEmpty() -> HomeScreen(state, state::load)
                 tab.error.isNotEmpty() -> Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {

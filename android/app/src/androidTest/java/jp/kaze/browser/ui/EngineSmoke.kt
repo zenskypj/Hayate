@@ -74,6 +74,12 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             a{display:block;height:80px}svg{color:#008040;fill:currentColor}</style>
                             <section><div style="height:80px"><svg width="60" height="60" viewBox="0 0 10 10">
                             <path d="M0 0H10V10H0Z"/></svg></div><a href="/next">Next</a></section>"""
+                        else if (request.startsWith("GET /sticky ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <style>html{scrollbar-gutter:stable}body{margin:0}
+                            section{height:800px}a{display:block;position:sticky;top:0;height:50px;background:red}
+                            footer{height:400px;background:green}</style>
+                            <section><div style="height:80px"></div><a href="/next"></a></section><footer></footer>"""
                         else if (request.startsWith("GET /wide ")) """
                             <!doctype html><style>body{margin:0}main{width:960px;height:720px}</style><main></main>"""
                         else if (request.startsWith("GET /pan-viewport ")) """
@@ -123,13 +129,14 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             fun send(
                 op: String, value: String = url, width: Int = 360, height: Int = 640,
                 zoom: Int = 1, left: Int = 0, top: Int = 0,
-                x: Int = 12, y: Int = 40,
+                x: Int = 12, y: Int = 40, hitViewport: Boolean = false, localScroll: Boolean = false,
             ): Pair<JSONObject, Frame?> {
                 val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
                 val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
                     .put("submit", op == "edit").put("dy", 80).put("checkApps", op == "tap")
                     .put("density", 3).put("w", width).put("h", height).put("x", x).put("y", y)
                     .put("zoom", zoom).put("scrollX", left).put("scroll", top)
+                    .put("hitViewport", hitViewport).put("localScroll", localScroll)
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
             }
@@ -142,7 +149,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(!frame.whiteViewport(360, 640))
             check(frame.text.contains("Hayate"))
             val bitmap = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
-            frame.picture.draw(Canvas(bitmap))
+            frame.draw(Canvas(bitmap))
             check(bitmap.getPixel(100, 60) == 0xff00aa44.toInt()) { "CSS paint" }
             val context = send("context").first
             check(context.optString("link") == url + "next") { context }
@@ -161,11 +168,11 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(phone.optString("title") == "360-3-5") { phone }
             checkNotNull(mobile)
             check(mobile.layoutWidth == 360f)
-            mobile.picture.draw(Canvas(bitmap))
+            mobile.draw(Canvas(bitmap))
             check(bitmap.getPixel(330, 40) == 0xff00aa44.toInt()) { "touch media queries" }
             val (initial, bordered) = send("load", url + "viewport")
             check(initial.optString("title") == "360-360-640-1-0-0-0-0") { initial }
-            checkNotNull(bordered).picture.draw(Canvas(bitmap))
+            checkNotNull(bordered).draw(Canvas(bitmap))
             check(bitmap.getPixel(42, 1) == 0xff000000.toInt()) { "double outer stroke" }
             check(bitmap.getPixel(42, 4) == 0xffffffff.toInt()) { "double gap" }
             check(bitmap.getPixel(42, 7) == 0xff000000.toInt()) { "double inner stroke" }
@@ -177,16 +184,33 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(position.optInt("scrollX") == 520 && position.optInt("scroll") == 460) { position }
             checkNotNull(wideFrame)
             check(wideFrame.userScrollX && wideFrame.userScrollY && wideFrame.contentWidth == 880f)
-            wideFrame.picture.draw(Canvas(bitmap).apply { translate(-520f, -460f) })
+            wideFrame.draw(Canvas(bitmap).apply { translate(-520f, -460f) })
             check(bitmap.getPixel(310, 590) == 0xff007744.toInt()) { "scroll to far corner" }
             check(bitmap.getPixel(40, 40) == 0xffff0000.toInt()) { "fixed control" }
             check(bitmap.getPixel(2, 2) == 0xffffffff.toInt()) { "rounded SVG" }
             check(send("context", x = 560, y = 500).first.optString("link") == url + "next")
+            // Reuse one recording, with no engine round trip between scroll positions.
+            wideFrame.draw(Canvas(bitmap), 0f, 0f)
+            check(bitmap.getPixel(40, 40) == 0xffff0000.toInt()) { "fixed control after reverse pan" }
+            val sticky = checkNotNull(send("load", url + "sticky").second)
+            check(sticky.height == 1200f)
+            sticky.draw(Canvas(bitmap))
+            check(bitmap.getPixel(359, 90) == 0xffff0000.toInt()) { "overlay gutter" }
+            sticky.draw(Canvas(bitmap).apply { translate(0f, -560f) }, 0f, 560f)
+            check(bitmap.getPixel(359, 1) == 0xffff0000.toInt()) { "synchronous sticky header" }
+            check(bitmap.getPixel(359, 639) == 0xff008000.toInt()) { "footer edge" }
+            sticky.draw(Canvas(bitmap).apply { translate(0f, -20f) }, 0f, 20f)
+            check(bitmap.getPixel(1, 1) == 0xffffffff.toInt()) { "sticky release" }
+            check(sticky.localScroll)
+            check(send("context", top = 560, y = 570, hitViewport = true).first.optString("link") == url + "next")
+            val (scrolled, recording) = send("scroll", top = 420, localScroll = true)
+            check(!scrolled.has("error") && recording == null) { scrolled }
+            check(send("context", y = 430).first.optString("link") == url + "next")
             val locked = checkNotNull(send("load", url + "lock-x").second)
             check(!locked.userScrollX && locked.userScrollY)
             val panel = checkNotNull(send("load", url + "panel").second)
             check(panel.panels.any { it.vertical })
-            panel.picture.draw(Canvas(bitmap))
+            panel.draw(Canvas(bitmap))
             check(bitmap.getPixel(20, 20) == 0xff008040.toInt()) { "SVG fill" }
             check(send("source").first.optString("source").contains("<section>"))
             check(send("pan").second != null)
