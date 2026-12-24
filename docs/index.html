@@ -260,6 +260,37 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 }
 @media(max-width:760px){.sky nav a[href="#contact"]{display:inline;font-size:12px}.sky nav{gap:12px}}
 @media(max-width:365px){.sky nav{gap:8px}.sky nav .pill{padding-inline:10px}.sky .brand{font-size:21px;gap:4px}.sky .brand img{width:28px}}
+#simple .bar-options{max-width:385px;margin-top:22px}
+.bar-options label{display:flex;align-items:center;justify-content:space-between;padding:13px 2px;min-height:52px;border-top:1px solid #c9d7f4;font-weight:700;cursor:pointer}
+.bar-options label:last-child{border-bottom:1px solid #c9d7f4}
+.bar-options input{appearance:none;cursor:pointer;margin:0;width:48px;height:28px;padding:4px;background:#6b7a94;border-radius:30px}
+.bar-options input:checked{background:var(--blue)}
+.bar-options input:before{content:"";display:block;background:white;border-radius:50%;width:20px;height:20px}
+.bar-options input:checked:before{transform:translateX(20px)}
+.bar-options input:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+#simple .where,.sample-caption{font-size:14px;color:#44597b}
+.sample-browser{container-type:inline-size;overflow:hidden;aspect-ratio:1.24;border-radius:16px;background:#fff;border:1px solid #c5d4ee;box-shadow:0 12px 32px #1236691c}
+.sample-browser img{display:block;width:100%}
+.sample-row,.sample-tools{display:flex;align-items:center;gap:3%;font:500 clamp(10px,2.6cqw,15px) Arial,sans-serif;white-space:nowrap;overflow:hidden;padding-inline:3%}
+.sample-row{height:7.6cqw}
+.sample-row.off{height:0}
+#sample-tabs{background:#dce6fc;align-items:flex-end;gap:5%;line-height:6.5cqw}
+#sample-tabs div{background:white;padding:0 4%;border-radius:10px 10px 0 0}
+.sample-tools{height:7.1cqw;font-size:3cqw}
+.sample-tools span{flex:1;background:#eef3fc;border-radius:30px;padding:0 4%;line-height:5.2cqw;font-size:2.6cqw}
+#sample-marks{gap:6%;color:#39506c}
+.sample-caption{text-align:center;margin-top:16px;font-size:clamp(11px,2.6vw,14px)}
+@media(prefers-reduced-motion:no-preference){
+ .sample-row{transition:height .26s ease}
+ .bar-options input:before{transition:transform .2s ease}
+}
+@media(max-width:760px){
+ #simple .bar-options{max-width:none;margin-top:12px}
+ #simple h2{font-size:min(7.5vw,34px)}
+ #simple .where{margin:10px 0 0;font-size:13px}
+ #simple .split{gap:20px}
+ .sample-browser{border-radius:12px}
+}
 </style>
 <div class="sky">
 <svg class="wind" viewBox="0 0 1440 740" preserveAspectRatio="none" aria-hidden="true">
@@ -316,9 +347,27 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 <div class="pair"><figure><figcaption>v0.4.0</figcaption><img src="assets/v050/4.png" alt="以前の表の表示"></figure><figure><figcaption>v0.5.0</figcaption><img src="assets/v050/5.png" alt="罫線と配置を改善した表"></figure></div></div></section>
 <section class="wrap cpu"><div><div class="label">JavaScript</div><h2>CPU時間も短縮。</h2><p>CPU時間は数値3万件を配列に追加して合計する処理で、CLIの起動を含む各版20回の中央値です。</p>
 </div><div class="stats"><div><strong>v0.4.0 比</strong><b>−37.9%</b>52.806 → 32.796 ms</div></div></section>
-<section class="tint"><div class="wrap split">
-<div><div class="label">Truly Simple.</div><h2>使う機能を、自分で選ぶ。</h2></div>
-<div><p>これまでと同じように、設定の「モジュールストア」で使う機能を選べます。タブバーやブックマークバーを外せば、画面に残るのは一段のツールバーと、いま読んでいるページだけ。</p></div>
+<section class="tint" id="simple" aria-labelledby="simple-title">
+<div class="wrap split">
+<div>
+<div class="label">Truly Simple.</div>
+<h2 id="simple-title">使う機能だけ、残せる。</h2>
+<p>バーをオフにすると、ページが広がります。</p>
+<div class="bar-options">
+<label>タブバー<input type="checkbox" role="switch" checked aria-controls="sample-tabs"></label>
+<label>ブックマークバー<input type="checkbox" role="switch" checked aria-controls="sample-marks"></label>
+</div>
+<p class="where">Hayate の設定 → モジュールストア</p>
+</div>
+<div>
+<div class="sample-browser" aria-hidden="true">
+<div class="sample-row" id="sample-tabs"><div><span>海辺の休日</span>　×</div><span>乗換案内　 ×</span> ＋</div>
+<div class="sample-tools">←　→　↻ <span>seaside.example</span> ☰</div>
+<div class="sample-row" id="sample-marks"><div>★ 旅行プラン</div><span>天気予報</span><span>地図</span></div>
+<img src="assets/v050/5.png" alt="">
+</div>
+<div class="sample-caption" aria-live="polite">表示例　ツールバー ＋ タブバー ＋ ブックマークバー</div>
+</div>
 </div></section>
 <section class="end" id="download"><div class="wrap">
 <div class="label">Hayate Browser</div><h2>ダウンロード</h2>
@@ -415,6 +464,22 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 <p>- <a href="https://commons.wikimedia.org/wiki/File:Amarube-tekkyo_bridge-1.JPG">Amarube-tekkyo bridge-1.JPG</a> Fe-Taq、パブリックドメイン。</p>
 <p>ピアノ音源 Salamander Grand Piano V3 © Alexander Holm（<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）。音程、長さ、残響を調整。各サイトの画面は比較用の抜粋です。</p></details></footer>
 
+<script>
+(()=>{
+ const toggles=document.querySelectorAll('#simple input')
+ function preview(){
+   const shown=['ツールバー']
+   for(const toggle of toggles){
+     document.getElementById(toggle.getAttribute('aria-controls')).classList.toggle('off',!toggle.checked)
+     if(toggle.checked)shown.push(toggle.parentElement.textContent.trim())
+   }
+   document.querySelector('.sample-caption').textContent='表示例　'+(shown.length===1?'ツールバーだけ':shown.join(' ＋ '))
+ }
+ toggles.forEach(toggle=>toggle.addEventListener('change',preview))
+ window.addEventListener('pageshow',preview)
+ preview()
+})()
+</script>
 <script>
 const $=s=>document.querySelector(s);
 const sites=[
