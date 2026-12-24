@@ -1720,8 +1720,15 @@ impl Realm {
                 Interface::InputEvent
             } else if matches!(
                 name,
-                "pointerdown" | "pointerup" | "pointermove" | "pointerleave" | "pointercancel"
-                    | "gotpointercapture" | "lostpointercapture" | "click" | "auxclick"
+                "pointerdown"
+                    | "pointerup"
+                    | "pointermove"
+                    | "pointerleave"
+                    | "pointercancel"
+                    | "gotpointercapture"
+                    | "lostpointercapture"
+                    | "click"
+                    | "auxclick"
             ) {
                 Interface::PointerEvent
             } else if matches!(name, "mousedown" | "mouseup") {

@@ -15,11 +15,11 @@ pub(crate) use decorations::{Decoration, LineStyle};
 mod filter;
 pub use filter::InkShadow;
 mod gradient;
-mod shapes;
 mod motion_path;
-pub(crate) use shapes::{ClipPath, ClipShape};
-pub(crate) use gradient::{PaintStop, mix as mix_colors};
+mod shapes;
 pub use gradient::{GradientShape, LinearGradient, RadialSize};
+pub(crate) use gradient::{PaintStop, mix as mix_colors};
+pub(crate) use shapes::{ClipPath, ClipShape};
 pub(super) mod flex;
 pub(super) mod font;
 pub(super) mod grid;
@@ -56,8 +56,8 @@ use crate::html::{Document, NodeId, forms::FormState};
 
 pub use grid::{GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Track, TrackBreadth};
 pub(crate) use grid::{GridRepeat, MAX_TRACKS};
-pub(crate) use playback::MotionEvent;
 pub(crate) use paint_image::{PaintImage, PaintSize, Repeat};
+pub(crate) use playback::MotionEvent;
 pub use values::{BoxShadow, Color, Length, ObjectFit, Outline, Size, TransformOp};
 use values::{
     box_shadow as box_shadow_value, color, corner_radius, deferred_size, ident, length, non_space,
@@ -841,7 +841,9 @@ impl Cascade {
         forms: Option<&FormState>,
     ) -> Rc<ComputedStyle> {
         let entries = self.ordered(document, node, forms);
-        self.share_entries(entries, 0, document, node, parent, root_font, viewport, None)
+        self.share_entries(
+            entries, 0, document, node, parent, root_font, viewport, None,
+        )
     }
 
     fn share_entries(
@@ -856,9 +858,9 @@ impl Cascade {
         pseudo: Option<super::PseudoElement>,
     ) -> Rc<ComputedStyle> {
         if !self.share_styles {
-            return Rc::new(self.compute_entries(
-                entries, document, node, parent, root_font, viewport, pseudo,
-            ));
+            return Rc::new(
+                self.compute_entries(entries, document, node, parent, root_font, viewport, pseudo),
+            );
         }
         let (signature, signature_high) = style_signature(document, node, &entries, host, pseudo);
         let key = (
@@ -876,9 +878,9 @@ impl Cascade {
             return shared;
         }
         self.unshared.set(false);
-        let computed = Rc::new(self.compute_entries(
-            entries, document, node, parent, root_font, viewport, pseudo,
-        ));
+        let computed = Rc::new(
+            self.compute_entries(entries, document, node, parent, root_font, viewport, pseudo),
+        );
         let mut cache = self.style_cache.borrow_mut();
         if cache.len() < 8192 && !self.unshared.get() {
             let moving = computed.animated_by(&self.keyframes);
@@ -895,7 +897,11 @@ impl Cascade {
         computed
     }
 
-    pub(crate) fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+    pub(crate) fn sample_transitions(
+        &self,
+        node: NodeId,
+        style: Rc<ComputedStyle>,
+    ) -> Rc<ComputedStyle> {
         let Some(transitions) = &self.transitions else {
             return style;
         };
@@ -1246,7 +1252,10 @@ impl Cascade {
                 .collect()
         };
         for (current, time) in animations.into_iter().zip(times) {
-            let Some(frames) = current.name.as_ref().and_then(|name| self.keyframes.get(name))
+            let Some(frames) = current
+                .name
+                .as_ref()
+                .and_then(|name| self.keyframes.get(name))
             else {
                 continue;
             };
@@ -1277,22 +1286,17 @@ impl Cascade {
                 && frames
                     .iter()
                     .all(|(_, d)| matches!(d.name.as_str(), "opacity" | "transform")))
-            .then(|| {
-                PaintAnimation::new(current.clone(), time.unwrap_or_default())
-            });
+            .then(|| PaintAnimation::new(current.clone(), time.unwrap_or_default()));
             if animated && paint.is_none() {
                 self.pending_animation.set(true);
             }
             if let Some(progress) = progress {
                 let base = result.clone();
                 for &name in animation::PROPERTIES {
-                    if entries
-                        .iter()
-                        .any(|entry| {
-                            entry.declaration.important
-                                && animation::covers(&entry.declaration.name, name)
-                        })
-                    {
+                    if entries.iter().any(|entry| {
+                        entry.declaration.important
+                            && animation::covers(&entry.declaration.name, name)
+                    }) {
                         continue;
                     }
                     let mut before = None;
@@ -1323,13 +1327,7 @@ impl Cascade {
                                 &mut remaining,
                                 0,
                             ) {
-                                style.apply(
-                                    &declaration.name,
-                                    &value,
-                                    parent,
-                                    &initial,
-                                    units,
-                                );
+                                style.apply(&declaration.name, &value, parent, &initial, units);
                             }
                             offset
                         } else {
@@ -1419,7 +1417,10 @@ impl Cascade {
 }
 
 impl ComputedStyle {
-    pub(super) fn animated_by(&self, keyframes: &HashMap<String, Vec<(f64, super::Declaration)>>) -> bool {
+    pub(super) fn animated_by(
+        &self,
+        keyframes: &HashMap<String, Vec<(f64, super::Declaration)>>,
+    ) -> bool {
         self.animation
             .name
             .as_ref()
@@ -2331,7 +2332,11 @@ impl ComputedStyle {
                 self.radius[corner] = value;
                 return true;
             }
-            "mask" | "-webkit-mask" => field!(mask_image, false, paint_image::mask(&values, self.color, units)),
+            "mask" | "-webkit-mask" => field!(
+                mask_image,
+                false,
+                paint_image::mask(&values, self.color, units)
+            ),
             "mask-image" | "-webkit-mask-image" => {
                 let source = if let Some(style) = wide(false) {
                     Some((

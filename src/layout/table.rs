@@ -410,7 +410,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             {
                 continue;
             }
-            if !fixed && let Size::Length(length) = hint && length.percent > 0.0 {
+            if !fixed
+                && let Size::Length(length) = hint
+                && length.percent > 0.0
+            {
                 track.percent = track.percent.max(length.percent);
                 continue;
             }

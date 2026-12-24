@@ -311,7 +311,10 @@ fn contents(
         || bordered;
     let mut area = (filled && rect.width > 0.0 && rect.height > 0.0).then_some(rect);
     if let Some(outline) = &style.outline {
-        area = join(area, Some(grow(rect, (outline.width + outline.offset).max(0.0))));
+        area = join(
+            area,
+            Some(grow(rect, (outline.width + outline.offset).max(0.0))),
+        );
     }
     let outer = |shadow: &&crate::css::BoxShadow| !shadow.inset && shadow.color.3 != 0;
     for shadow in style.shadows.iter().filter(outer) {

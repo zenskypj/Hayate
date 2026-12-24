@@ -17,8 +17,8 @@ mod reuse;
 mod ruby;
 mod scroll;
 pub(crate) mod search;
-pub(crate) mod space;
 mod shared;
+pub(crate) mod space;
 use ratio::Ratio;
 pub(crate) use scroll::ViewportScroll;
 pub(crate) mod svg;
@@ -32,9 +32,9 @@ use std::{rc::Rc, sync::Arc};
 
 use crate::{
     css::{
-        BoxSizing, Cascade, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-        Float, ListStylePosition, Overflow, Position, PseudoElement, PseudoStyles, Size, StyleRecord, Viewport, WhiteSpace,
-        WritingMode,
+        BoxSizing, Cascade, Color, ComputedStyle, Display, FlexDirection, FlexWrap, Float,
+        ListStylePosition, Overflow, Position, PseudoElement, PseudoStyles, Size, StyleRecord,
+        Viewport, WhiteSpace, WritingMode,
     },
     html::{
         Document, NodeId, NodeKind,
@@ -873,15 +873,7 @@ fn pseudo_styles(
         && !matches!(
             node.name(),
             None | Some(
-                "img"
-                    | "input"
-                    | "textarea"
-                    | "select"
-                    | "br"
-                    | "wbr"
-                    | "hr"
-                    | "iframe"
-                    | "object"
+                "img" | "input" | "textarea" | "select" | "br" | "wbr" | "hr" | "iframe" | "object"
             )
         )
     {
@@ -951,36 +943,28 @@ fn layout_styles(
                     && (is_root || root_size == earlier_root)
             });
         cascade.positional.set(false);
-        let (target, sampled) =
-            if let Some(host) = shadow.and_then(|tree| tree.host(document, id, outer)) {
-                let style = cascade.computed_for_host(
-                    host,
-                    document,
-                    id,
-                    &parent,
-                    root_size,
-                    viewport,
-                    Some(forms),
-                );
-                (Rc::clone(&style), style)
-            } else {
-                let target = record.as_ref().map_or_else(
-                    || {
-                        cascade.computed_target(
-                            document,
-                            id,
-                            &parent,
-                            root_size,
-                            viewport,
-                            Some(forms),
-                        )
-                    },
-                    |record| Rc::clone(&record.target),
-                );
-                let sampled = cascade.sample_transitions(id, Rc::clone(&target));
-                cascade.record_query_style(document, id, &sampled, &parent, root_size, viewport);
-                (target, sampled)
-            };
+        let (target, sampled) = if let Some(host) =
+            shadow.and_then(|tree| tree.host(document, id, outer))
+        {
+            let style = cascade.computed_for_host(
+                host,
+                document,
+                id,
+                &parent,
+                root_size,
+                viewport,
+                Some(forms),
+            );
+            (Rc::clone(&style), style)
+        } else {
+            let target = record.as_ref().map_or_else(
+                || cascade.computed_target(document, id, &parent, root_size, viewport, Some(forms)),
+                |record| Rc::clone(&record.target),
+            );
+            let sampled = cascade.sample_transitions(id, Rc::clone(&target));
+            cascade.record_query_style(document, id, &sampled, &parent, root_size, viewport);
+            (target, sampled)
+        };
         let settled = Rc::ptr_eq(&target, &sampled);
         let reused = record.filter(|_| settled).and_then(|record| {
             let StyleRecord {
@@ -1232,7 +1216,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     self.intrinsic_text(alt, &style)
                 }
             }
-            NodeKind::Element { .. } if controls::is_control(node) && !forms::is_html(node, "button") => {
+            NodeKind::Element { .. }
+                if controls::is_control(node) && !forms::is_html(node, "button") =>
+            {
                 let width = self.control_width(id, &style).unwrap_or(0.0);
                 Intrinsic::new(width, width)
             }
@@ -1878,10 +1864,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let result = self.lay_out_element(id, space, force, depth, Some(part));
                 (result, Some(context))
             }
-            None => (
-                self.lay_out_element(id, space, force, depth, None),
-                None,
-            ),
+            None => (self.lay_out_element(id, space, force, depth, None), None),
         };
         if let Some(attempt) = attempt {
             let exclusions = context.map(|context| &mut *context.exclusions).zip(top);
@@ -2123,9 +2106,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 self.resources,
                 self.measure,
             );
-            regions = image.is_some().then(|| {
-                cache.regions(self.document, id, contents, &self.styles, self.measure)
-            });
+            regions = image
+                .is_some()
+                .then(|| cache.regions(self.document, id, contents, &self.styles, self.measure));
             drop(cache);
             self.boxes.record_artwork(id, contents, image.as_ref());
         }
@@ -3540,7 +3523,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
         }
         if let Some(context) = shared {
-            if adjoin[1] && let Some(trailing) = context.trailing {
+            if adjoin[1]
+                && let Some(trailing) = context.trailing
+            {
                 *trailing = margins;
             }
             line.exclusions.restore_origin(origin);

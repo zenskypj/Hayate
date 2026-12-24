@@ -1,9 +1,9 @@
 //! CSS Backgrounds 3 § 7.1 box shadows, and CSS UI 4 § 3 outlines.
-use super::{Context, append_rounded_path, border, outside_clip, rounded_path};
 use super::{
     CairoContext, cairo_clip, cairo_fill, cairo_new_path, cairo_rectangle, cairo_restore,
     cairo_save, cairo_set_fill_rule, cairo_set_source_rgba,
 };
+use super::{Context, append_rounded_path, border, outside_clip, rounded_path};
 use crate::{
     css::{Border, BorderStyle, BoxShadow, Color, Length, Outline},
     layout::{BoxPaint, Rect, borders::corner_radii},
@@ -88,10 +88,7 @@ fn layer_radii(radii: [(f64, f64); 4], distance: f64, blur: f64) -> [(f64, f64);
 }
 
 fn fitted(rect: Rect, radii: [(f64, f64); 4]) -> [(f64, f64); 4] {
-    corner_radii(
-        rect,
-        radii.map(|(x, y)| [Length::px(x), Length::px(y)]),
-    )
+    corner_radii(rect, radii.map(|(x, y)| [Length::px(x), Length::px(y)]))
 }
 
 pub(super) fn outside(
@@ -151,11 +148,7 @@ pub(super) fn inside(
         width: rect.width - left - right,
         height: rect.height - top - bottom,
     };
-    if area.width <= 0.0
-        || area.height <= 0.0
-        || shadow.color.3 == 0
-        || outside_clip(cairo, area)
-    {
+    if area.width <= 0.0 || area.height <= 0.0 || shadow.color.3 == 0 || outside_clip(cairo, area) {
         return;
     }
     let sides = [(left, top), (right, top), (right, bottom), (left, bottom)];
@@ -190,14 +183,11 @@ pub(super) fn inside(
     }
 }
 
-pub(super) fn outline(
-    rect: Rect,
-    radius: [[Length; 2]; 4],
-    outline: &Outline,
-    context: &Context,
-) {
+pub(super) fn outline(rect: Rect, radius: [[Length; 2]; 4], outline: &Outline, context: &Context) {
     // A negative offset cannot turn the outline inside out.
-    let offset = outline.offset.max(-rect.width.min(rect.height).max(0.0) / 2.0);
+    let offset = outline
+        .offset
+        .max(-rect.width.min(rect.height).max(0.0) / 2.0);
     let by = offset + outline.width;
     let frame = grown(rect, by);
     let mut radii = reach(corner_radii(rect, radius), by);

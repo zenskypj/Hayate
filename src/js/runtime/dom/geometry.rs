@@ -429,7 +429,9 @@ impl Realm {
             .prepare(&dom.document, viewport, &dom.css_resources);
         // Reading a position also settles the styles that later changes in
         // this task start their transitions from.
-        let clock = dom.animation_start.map(|start| start.elapsed().as_secs_f64());
+        let clock = dom
+            .animation_start
+            .map(|start| start.elapsed().as_secs_f64());
         cascade.animation_time = clock;
         cascade.transitions = clock.map(|_| std::rc::Rc::clone(&dom.css_transitions));
         if clock.is_some() {
@@ -543,12 +545,7 @@ impl Realm {
 
 /// Collect the line boxes of an inline element from its contents in order.
 /// `area` holds everything seen before `rect`.
-fn add_to_line(
-    pieces: &mut HashMap<NodeId, Vec<Rect>>,
-    node: NodeId,
-    area: Rect,
-    rect: Rect,
-) {
+fn add_to_line(pieces: &mut HashMap<NodeId, Vec<Rect>>, node: NodeId, area: Rect, rect: Rect) {
     let same_line = |line: &Rect| {
         let shared = line.bottom().min(rect.bottom()) - line.y.max(rect.y);
         shared > 0.5 * line.height.min(rect.height)

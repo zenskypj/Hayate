@@ -3489,8 +3489,11 @@ fn form_controls_have_natural_sizes_and_centered_labels() {
     assert_eq!(field.height, 44.0);
     let mut found = Vec::new();
     texts(&page.fragments, 0.0, &mut found);
-    for (text, control, expected) in [("Go", button, 12.0), ("Press", label, 3.0), ("x", field, 14.0)]
-    {
+    for (text, control, expected) in [
+        ("Go", button, 12.0),
+        ("Press", label, 3.0),
+        ("x", field, 14.0),
+    ] {
         let top = found.iter().find(|(value, _)| value == text).unwrap().1 - control.y;
         assert!((top - expected).abs() < 0.001, "{text}: {top}");
     }

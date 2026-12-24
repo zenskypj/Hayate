@@ -2449,7 +2449,8 @@ fn wait_for_script(network: &Network, page: &mut hayate::browser::Page, conditio
         assert!(
             std::time::Instant::now() < deadline,
             "{condition}: {:?} {:?}",
-            page.scripts().evaluate("JSON.stringify(globalThis.results)"),
+            page.scripts()
+                .evaluate("JSON.stringify(globalThis.results)"),
             page.scripts().errors()
         );
         let changed = page.scripts().poll_fetch() | page.scripts().poll_timer();

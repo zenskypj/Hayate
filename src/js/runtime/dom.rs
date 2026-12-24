@@ -32,8 +32,8 @@ mod geometry;
 mod handlers;
 pub(super) mod image;
 mod interactions;
-mod motion_events;
 pub(super) mod intersection_observer;
+mod motion_events;
 pub(super) mod mutation_observer;
 pub(super) mod parser;
 pub(super) mod path2d;
@@ -44,8 +44,8 @@ pub(super) mod reflection;
 mod rendered_text;
 pub(super) mod resize_observer;
 mod scroll;
-pub(super) mod table;
 mod svg;
+pub(super) mod table;
 mod text_geometry;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
 use crate::hash::{HashMap, HashSet};
@@ -190,15 +190,27 @@ const SVG_INTERFACES: &[(&str, &str, &[&str])] = &[
     ("SVGImageElement", "SVGGraphicsElement", &["image"]),
     ("SVGSwitchElement", "SVGGraphicsElement", &["switch"]),
     ("SVGAElement", "SVGGraphicsElement", &["a"]),
-    ("SVGForeignObjectElement", "SVGGraphicsElement", &["foreignObject"]),
+    (
+        "SVGForeignObjectElement",
+        "SVGGraphicsElement",
+        &["foreignObject"],
+    ),
     ("SVGTextContentElement", "SVGGraphicsElement", &[]),
     ("SVGTextPositioningElement", "SVGTextContentElement", &[]),
     ("SVGTextElement", "SVGTextPositioningElement", &["text"]),
     ("SVGTSpanElement", "SVGTextPositioningElement", &["tspan"]),
     ("SVGTextPathElement", "SVGTextContentElement", &["textPath"]),
     ("SVGGradientElement", "SVGElement", &[]),
-    ("SVGLinearGradientElement", "SVGGradientElement", &["linearGradient"]),
-    ("SVGRadialGradientElement", "SVGGradientElement", &["radialGradient"]),
+    (
+        "SVGLinearGradientElement",
+        "SVGGradientElement",
+        &["linearGradient"],
+    ),
+    (
+        "SVGRadialGradientElement",
+        "SVGGradientElement",
+        &["radialGradient"],
+    ),
     ("SVGStopElement", "SVGElement", &["stop"]),
     ("SVGClipPathElement", "SVGElement", &["clipPath"]),
     ("SVGMaskElement", "SVGElement", &["mask"]),

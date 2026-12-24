@@ -63,9 +63,7 @@ impl Open {
 
     /// Whether the element makes a line even without contents.
     fn edged(&self) -> bool {
-        self.margin[1] != 0.
-            || self.margin[3] != 0.
-            || (0..4).any(|side| self.frame(side) != 0.)
+        self.margin[1] != 0. || self.margin[3] != 0. || (0..4).any(|side| self.frame(side) != 0.)
     }
 
     /// Whether text with this style belongs directly to the element.
@@ -213,7 +211,11 @@ pub(super) fn spans(
                 let inner: f64 = sides.closed[..=index].iter().map(|side| side.end()).sum();
                 inner - open.margin[if open.style.right_to_left { 3 } else { 1 }]
             });
-            let (before, after) = if piece.flipped { (far, near) } else { (near, far) };
+            let (before, after) = if piece.flipped {
+                (far, near)
+            } else {
+                (near, far)
+            };
             let left = rect.x - piece.outside[0] - before;
             let right = rect.right() + piece.outside[1] + after;
             let own = match &piece.fragment.kind {
@@ -352,7 +354,11 @@ impl Inline {
                 self.trailing = Some(' ');
             }
         }
-        if let Some(index) = self.opening.iter().position(|other| Rc::ptr_eq(other, &open)) {
+        if let Some(index) = self
+            .opening
+            .iter()
+            .position(|other| Rc::ptr_eq(other, &open))
+        {
             if edged {
                 self.empty_box(&open, measure);
             } else {
@@ -369,9 +375,9 @@ impl Inline {
     // An element without contents still shows its edges and takes a line.
     fn empty_box(&mut self, open: &Rc<Open>, measure: &mut impl TextMeasurer) {
         let space = self.collapsed.take();
-        let advance = space.as_ref().map_or(0., |space| {
-            measure.measure(&space.style.font, " ").advance
-        });
+        let advance = space
+            .as_ref()
+            .map_or(0., |space| measure.measure(&space.style.font, " ").advance);
         if self.allows_wrapping()
             && !self.line.is_empty()
             && (space.is_some() || self.can_break)
@@ -429,7 +435,12 @@ impl Inline {
         let [.., before, last] = self.line.as_mut_slice() else {
             return;
         };
-        if !last.hangs || last.sides.as_ref().is_some_and(|sides| !sides.opened.is_empty()) {
+        if !last.hangs
+            || last
+                .sides
+                .as_ref()
+                .is_some_and(|sides| !sides.opened.is_empty())
+        {
             return;
         }
         self.used -= last.fragment.rect.width;

@@ -8,8 +8,7 @@ use std::{
 use super::{
     Color, Component, ComputedStyle, Length, LinearGradient, PaintImage, PaintSize, Token, Units,
     color_space::{self, FloatColor},
-    gradient,
-    ident, non_space,
+    gradient, ident, non_space,
     paint_image::{self, Repeat},
     serialized,
 };
@@ -384,7 +383,12 @@ impl ComputedStyle {
                 "background-image" => {
                     let precise = self.precise_color.clone();
                     let color = self.color;
-                    list!(images, |v| image(single(&v)?, color, precise.as_deref(), units))
+                    list!(images, |v| image(
+                        single(&v)?,
+                        color,
+                        precise.as_deref(),
+                        units
+                    ))
                 }
                 "background-size" => list!(sizes, |v| paint_image::dimensions(&v, units)),
                 "background-position" => list!(positions, |v| paint_image::position(&v, units)),

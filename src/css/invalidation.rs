@@ -191,8 +191,7 @@ impl Dependencies {
             }
         };
         let find = |list: &'_ [crate::html::Attribute], name: &str| {
-            list.iter()
-                .position(|attribute| attribute.name == name)
+            list.iter().position(|attribute| attribute.name == name)
         };
         for attribute in old_attributes {
             let new = find(new_attributes, &attribute.name);
@@ -365,8 +364,8 @@ impl Snapshot {
         }
         self.nodes = nodes.clone();
         let interaction = Interaction::new(document, forms);
-        controls |= self.forms != forms.revision
-            || self.selected_options != document.option_selectedness;
+        controls |=
+            self.forms != forms.revision || self.selected_options != document.option_selectedness;
         let interacted = interaction.changed(&self.interaction, controls);
         self.interaction = interaction;
         self.forms = forms.revision;

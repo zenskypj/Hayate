@@ -17,7 +17,7 @@ use crate::{
     css::Viewport,
     html::{Document, NodeId, forms},
     js::PointerClick,
-    layout::{BoxPaint, Fragment, FragmentKind, edit_where, LayoutPage, Rect, TextMeasurer},
+    layout::{BoxPaint, Fragment, FragmentKind, LayoutPage, Rect, TextMeasurer, edit_where},
 };
 
 pub(super) const MAX_INLINE_FRAMES: usize = 128;

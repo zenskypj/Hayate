@@ -12,7 +12,7 @@ pub(crate) const QUOTA: usize = 32 * 1024 * 1024;
 pub(crate) enum Operation {
     List,
     CacheRead,
-    CacheWrite(Option<String>,String),
+    CacheWrite(Option<String>, String),
     Read(Vec<u16>),
     Commit {
         name: Vec<u16>,
@@ -50,14 +50,19 @@ impl Area {
         }
         // IndexedDB names are UTF-16 byte strings. An odd length key
         // keeps Cache Storage separate while sharing quota and site clearing.
-        let (cache,operation) = match operation {
-            Operation::CacheRead => (true,Operation::Read(vec![])),
-            Operation::CacheWrite(generation,data) => (true,Operation::Commit {
-                name:vec![], generation, value:Some((1,data)),
-            }),
-            other => (false,other),
+        let (cache, operation) = match operation {
+            Operation::CacheRead => (true, Operation::Read(vec![])),
+            Operation::CacheWrite(generation, data) => (
+                true,
+                Operation::Commit {
+                    name: vec![],
+                    generation,
+                    value: Some((1, data)),
+                },
+            ),
+            other => (false, other),
         };
-        let key = |name:&[u16]| if cache { vec![1u8] } else { encode(name) };
+        let key = |name: &[u16]| if cache { vec![1u8] } else { encode(name) };
         self.with_connection(|conn,origin|match operation{
             Operation::CacheRead | Operation::CacheWrite(..) => unreachable!(),
             Operation::List=>{
@@ -123,12 +128,23 @@ mod tests {
         let b = area("https://b.example");
         let write = Operation::CacheWrite(None, "snapshot".into());
         assert!(matches!(a.indexed(write), Ok(Answer::Committed(_))));
-        assert!(matches!(b.indexed(Operation::CacheRead), Ok(Answer::Snapshot(None))));
+        assert!(matches!(
+            b.indexed(Operation::CacheRead),
+            Ok(Answer::Snapshot(None))
+        ));
         assert!(matches!(a.indexed(Operation::List), Ok(Answer::Names(names)) if names.is_empty()));
-        assert!(matches!(a.indexed(Operation::Read(vec![])), Ok(Answer::Snapshot(None))));
-        assert!(matches!(a.indexed(Operation::CacheRead), Ok(Answer::Snapshot(Some((_, s)))) if s == "snapshot"));
+        assert!(matches!(
+            a.indexed(Operation::Read(vec![])),
+            Ok(Answer::Snapshot(None))
+        ));
+        assert!(
+            matches!(a.indexed(Operation::CacheRead), Ok(Answer::Snapshot(Some((_, s)))) if s == "snapshot")
+        );
         store.clear_origin("https://a.example").unwrap();
-        assert!(matches!(a.indexed(Operation::CacheRead), Ok(Answer::Snapshot(None))));
+        assert!(matches!(
+            a.indexed(Operation::CacheRead),
+            Ok(Answer::Snapshot(None))
+        ));
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub(crate) use supports::{supports_property, supports_text};
 
 pub(crate) use cascade::{CANDIDATES, MATCH_NANOS, ORDERED_CALLS, ORDERED_NANOS, SELECTORS};
 pub use cascade::{Cascade, Viewport};
-pub(crate) use cascade::{LayoutCascade, PseudoStyles, StyleRecord, ShadowStyles};
+pub(crate) use cascade::{LayoutCascade, PseudoStyles, ShadowStyles, StyleRecord};
 pub(crate) use selectors::PseudoElement;
 pub use selectors::{Selector, Specificity, parse_selector_list};
 
@@ -93,13 +93,15 @@ pub use computed::{
     Overflow, OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth,
     TransformOp, UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
-pub(crate) use computed::{Cursor, MotionEvent, Outline, Decoration, LineStyle, PaintAnimation, TransitionState};
+pub(crate) use computed::{
+    Cursor, Decoration, LineStyle, MotionEvent, Outline, PaintAnimation, TransitionState,
+};
 
 pub(crate) use computed::{
     BackgroundBox, CaptionSide, ClipShape, ColorFilter, GradientShape, InkShadow, MAX_TRACKS,
-    PaintImage, PaintSize, PaintStop, RadialSize, Repeat, mix_colors,
-    STYLE_NAMES, SVG_ATTRIBUTES, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font,
-    css_px, svg_intrinsic_length,
+    PaintImage, PaintSize, PaintStop, RadialSize, Repeat, STYLE_NAMES, SVG_ATTRIBUTES,
+    VerticalAlign, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font, css_px,
+    mix_colors, svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;
 

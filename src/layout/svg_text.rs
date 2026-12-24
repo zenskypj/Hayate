@@ -179,9 +179,9 @@ impl Inherited {
             if same {
                 return None;
             }
-            style.svg_attribute(name).filter(|value| {
-                root || parent.svg_attribute(name).as_ref() != Some(value)
-            })
+            style
+                .svg_attribute(name)
+                .filter(|value| root || parent.svg_attribute(name).as_ref() != Some(value))
         };
         for (name, slot) in [("fill", &mut self.fill), ("stroke", &mut self.stroke)] {
             if let Some(value) = changed(name) {
@@ -219,9 +219,7 @@ impl Inherited {
             ("dominant-baseline", &mut self.baseline),
         ] {
             let value = style.svg_text(name);
-            if value.is_some()
-                && (slot.is_none() || root || value != parent.svg_text(name))
-            {
+            if value.is_some() && (slot.is_none() || root || value != parent.svg_text(name)) {
                 *slot = value.map(Into::into);
             }
         }

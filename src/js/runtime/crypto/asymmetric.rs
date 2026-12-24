@@ -197,7 +197,8 @@ impl Realm {
                         "P-384" => ObjectIdentifier::new_unwrap("1.3.132.0.34"),
                         "P-521" => ObjectIdentifier::new_unwrap("1.3.132.0.35"),
                         _ => {
-                            return self.crypto_failure("NotSupportedError", "Unsupported EC curve");
+                            return self
+                                .crypto_failure("NotSupportedError", "Unsupported EC curve");
                         }
                     };
                     bytes = SubjectPublicKeyInfo {

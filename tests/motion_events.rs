@@ -63,8 +63,5 @@ fn an_animation_added_later_plays_from_its_start() {
         ),
         3,
     );
-    assert_eq!(
-        log,
-        "true,animationstart a fade 0,animationend a fade 0.08"
-    );
+    assert_eq!(log, "true,animationstart a fade 0,animationend a fade 0.08");
 }

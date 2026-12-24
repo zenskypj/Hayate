@@ -380,11 +380,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let options = forms::select_options(self.document, id);
             let selected = self.forms.selection(self.document, id, &options);
             let mut value = String::new();
-            for &option in options
-                .iter()
-                .take(64)
-                .chain(selected.first())
-            {
+            for &option in options.iter().take(64).chain(selected.first()) {
                 value.push(if selected.contains(&option) { '1' } else { '0' });
                 value.push_str(&forms::option_label(self.document, option));
                 value.push('\0');
@@ -668,9 +664,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             shared: shared.is_some(),
         };
         let bars = self.known_bars(id);
-        let floats = shared
-            .as_mut()
-            .map(|context| context.exclusions.watch());
+        let floats = shared.as_mut().map(|context| context.exclusions.watch());
         let pass = self.boxes.pass;
         let style = &self.styles[&id];
         // Collapsed borders replace the styles of table parts after the page

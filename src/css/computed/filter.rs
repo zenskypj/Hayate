@@ -137,15 +137,17 @@ pub(super) fn parse(
                 "opacity" => Some(ColorFilter::Opacity(amount()?.min(1.0))),
                 "blur" => Some(ColorFilter::Blur(match args.as_slice() {
                     [] => 0.0,
-                    [value] => length(
-                        value,
-                        Units {
-                            length_percentage: false,
-                            ..units
-                        },
-                    )
-                    .filter(|size| size.percent == 0.0 && size.pixels >= 0.0)?
-                    .pixels,
+                    [value] => {
+                        length(
+                            value,
+                            Units {
+                                length_percentage: false,
+                                ..units
+                            },
+                        )
+                        .filter(|size| size.percent == 0.0 && size.pixels >= 0.0)?
+                        .pixels
+                    }
                     _ => return None,
                 })),
                 "drop-shadow" => {
@@ -244,9 +246,7 @@ impl ColorFilter {
                 amount,
             ),
             // The painter handles these before asking for a matrix.
-            Self::Opacity(_) | Self::Blur(_) | Self::DropShadow(_) => {
-                toward(LUMINANCE, 0.0)
-            }
+            Self::Opacity(_) | Self::Blur(_) | Self::DropShadow(_) => toward(LUMINANCE, 0.0),
             Self::Brightness(amount) => [
                 [amount, 0.0, 0.0, 0.0],
                 [0.0, amount, 0.0, 0.0],

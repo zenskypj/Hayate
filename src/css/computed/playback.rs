@@ -255,7 +255,10 @@ mod tests {
 
     fn kinds(state: &mut TransitionState) -> Vec<(&'static str, f64)> {
         let events = state.take_events();
-        events.iter().map(|event| (event.kind, event.elapsed)).collect()
+        events
+            .iter()
+            .map(|event| (event.kind, event.elapsed))
+            .collect()
     }
 
     #[test]

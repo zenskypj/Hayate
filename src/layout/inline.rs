@@ -254,7 +254,11 @@ impl Inline {
         }
         let placed = self.exclusions.place(top, self.width, size, style.float);
         let outline = style.float_shape.as_ref().map(|shape| {
-            let base = if self.width.is_finite() { self.width } else { 0.0 };
+            let base = if self.width.is_finite() {
+                self.width
+            } else {
+                0.0
+            };
             let resolve = |size: crate::css::Size| match size {
                 crate::css::Size::Length(length) => length.resolve(base),
                 _ => 0.0,
@@ -424,9 +428,10 @@ impl Inline {
         if breaks.peek().is_some_and(|&end| end < text.len()) {
             let transformed = style.text_transform.transform(text);
             let advance = measure.measure(&style.font, &transformed).advance;
-            let space = self.collapsed.as_ref().map_or(0.0, |space| {
-                measure.measure(&space.style.font, " ").advance
-            });
+            let space = self
+                .collapsed
+                .as_ref()
+                .map_or(0.0, |space| measure.measure(&space.style.font, " ").advance);
             // Keep the same shaping as intrinsic width measurement when
             // the text fits without taking any of its soft wrap opportunities.
             if self.occupied() + space + advance <= self.current_width() + super::LAYOUT_EPSILON {
@@ -471,9 +476,9 @@ impl Inline {
         let metrics = measure.measure(&style.font, text);
         self.clear_for(metrics.advance);
         let pending = self.collapsed.take();
-        let spacing = pending.as_ref().map_or(0.0, |space| {
-            measure.measure(&space.style.font, " ").advance
-        });
+        let spacing = pending
+            .as_ref()
+            .map_or(0.0, |space| measure.measure(&space.style.font, " ").advance);
         if wrap
             && style.word_break != WordBreak::BreakAll
             && !style.break_anywhere()
@@ -550,7 +555,14 @@ impl Inline {
                     upper = mid;
                 }
             }
-            self.glyph(owner, &text[start..ends[last]], style, metrics, true, measure);
+            self.glyph(
+                owner,
+                &text[start..ends[last]],
+                style,
+                metrics,
+                true,
+                measure,
+            );
             start = ends[last];
             first = last + 1;
             if first < ends.len() {
@@ -579,10 +591,7 @@ impl Inline {
         };
         let (baseline, height) = line_metrics(style, metrics);
         // An element with a box of its own paints its background there.
-        let boxed = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.is(style));
+        let boxed = self.open.as_ref().is_some_and(|open| open.is(style));
         let piece = Piece {
             scope: self.scope.clone(),
             open: None,
@@ -687,13 +696,12 @@ impl Inline {
         let width = fragment.rect.width + left + right;
         self.clear_for(width);
         let pending = self.collapsed.take();
-        let spacing = pending.as_ref().map_or(0.0, |space| {
-            measure.measure(&space.style.font, " ").advance
-        });
+        let spacing = pending
+            .as_ref()
+            .map_or(0.0, |space| measure.measure(&space.style.font, " ").advance);
         if self.allows_wrapping()
             && !self.line.is_empty()
-            && self.occupied() + width + spacing
-                > self.current_width() + super::LAYOUT_EPSILON
+            && self.occupied() + width + spacing > self.current_width() + super::LAYOUT_EPSILON
         {
             self.drop_space(pending);
             self.flush(false, false, measure);
@@ -722,9 +730,10 @@ impl Inline {
 
     /// Start a new line for unbreakable contents that do not fit.
     pub(super) fn keep_together(&mut self, width: f64, measure: &mut impl TextMeasurer) {
-        let space = self.collapsed.as_ref().map_or(0.0, |space| {
-            measure.measure(&space.style.font, " ").advance
-        });
+        let space = self
+            .collapsed
+            .as_ref()
+            .map_or(0.0, |space| measure.measure(&space.style.font, " ").advance);
         if !self.line.is_empty()
             && (self.can_break
                 || self.collapsed.is_some()
@@ -1079,9 +1088,10 @@ impl Inline {
 pub(super) fn first_baseline(fragment: &Fragment) -> Option<f64> {
     match &fragment.kind {
         FragmentKind::Text(paint) => Some(paint.baseline),
-        FragmentKind::Box(_) => fragment.children.iter().find_map(|child| {
-            first_baseline(child).map(|baseline| child.rect.y + baseline)
-        }),
+        FragmentKind::Box(_) => fragment
+            .children
+            .iter()
+            .find_map(|child| first_baseline(child).map(|baseline| child.rect.y + baseline)),
         _ => None,
     }
 }

@@ -30,7 +30,8 @@ fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
 /// The worker receives only image bytes and returns native-endian Cairo ARGB pixels.
 pub fn run_image_worker(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
     let bytes = read_worker_input(&mut input, IMAGE_INPUT_LIMIT)?;
-    let image = RasterImage::decode_artwork(&bytes).ok_or_else(|| io::Error::other("invalid image"))?;
+    let image =
+        RasterImage::decode_artwork(&bytes).ok_or_else(|| io::Error::other("invalid image"))?;
     output.write_all(&image.width.to_le_bytes())?;
     output.write_all(&image.height.to_le_bytes())?;
     output.write_all(&image.pixel_width.to_le_bytes())?;

@@ -300,13 +300,18 @@ impl Known {
                 length.percent.to_bits().hash(&mut hasher);
             }
         };
-        [&style.width, &style.height, &style.min_width, &style.min_height]
-            .into_iter()
-            .chain([&style.max_width, &style.max_height])
-            .chain(&style.inset)
-            .chain(&style.margin)
-            .chain(&style.padding)
-            .for_each(&mut size);
+        [
+            &style.width,
+            &style.height,
+            &style.min_width,
+            &style.min_height,
+        ]
+        .into_iter()
+        .chain([&style.max_width, &style.max_height])
+        .chain(&style.inset)
+        .chain(&style.margin)
+        .chain(&style.padding)
+        .for_each(&mut size);
         for color in [style.color, style.background] {
             (color.0, color.1, color.2, color.3).hash(&mut hasher);
         }

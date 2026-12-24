@@ -1,9 +1,8 @@
 use std::fmt::Write;
 
 use super::{
-    BoxShadow, Color, Component, ComputedStyle, ContainerType, GridAutoFlow, Length,
-    LineHeight, LinearGradient, ObjectFit, PaintImage, PaintSize, Size, Token, TransformOp,
-    animation,
+    BoxShadow, Color, Component, ComputedStyle, ContainerType, GridAutoFlow, Length, LineHeight,
+    LinearGradient, ObjectFit, PaintImage, PaintSize, Size, Token, TransformOp, animation,
 };
 
 macro_rules! properties {
@@ -1068,7 +1067,12 @@ fn transform(ops: &[TransformOp]) -> String {
                 m.iter().map(|n| number(*n)).collect::<Vec<_>>().join(", ")
             ),
             TransformOp::Translate3(x, y, z) => {
-                format!("translate3d({}, {}, {})", length(*x), length(*y), css_px(*z))
+                format!(
+                    "translate3d({}, {}, {})",
+                    length(*x),
+                    length(*y),
+                    css_px(*z)
+                )
             }
             TransformOp::Scale3(x, y, z) => {
                 format!("scale3d({}, {}, {})", number(*x), number(*y), number(*z))

@@ -73,14 +73,20 @@ pub(super) fn difference(kept: &LayoutPage, fresh: &LayoutPage) -> Option<String
         for (index, (a, b)) in a.iter().zip(b).enumerate() {
             let (left, right) = (describe(a), describe(b));
             if left != right || !same_pixels(a, b) {
-                return Some(format!("at {path:?}[{index}]\n kept: {left}\nfresh: {right}"));
+                return Some(format!(
+                    "at {path:?}[{index}]\n kept: {left}\nfresh: {right}"
+                ));
             }
             let mut path = path.clone();
             path.push((index, a.node));
             pending.push((&a.children, &b.children, path));
         }
         if a.len() != b.len() {
-            return Some(format!("at {path:?}: {} and {} fragments", a.len(), b.len()));
+            return Some(format!(
+                "at {path:?}: {} and {} fragments",
+                a.len(),
+                b.len()
+            ));
         }
     }
     let (left, right) = (page(kept), page(fresh));

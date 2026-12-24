@@ -4,8 +4,8 @@ mod background;
 mod border;
 mod effects;
 mod gradient;
-mod shadow;
 mod metrics;
+mod shadow;
 
 use std::{
     ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
@@ -1125,9 +1125,9 @@ impl Shaper {
             while !run.is_null() {
                 let item = (*(*run).data.cast::<PangoGlyphItem>()).item;
                 let [ascent, descent] = font_line_extents((*item).font)?;
-                result = Some(result.map_or([ascent, descent], |[a, d]| {
-                    [a.max(ascent), d.max(descent)]
-                }));
+                result = Some(
+                    result.map_or([ascent, descent], |[a, d]| [a.max(ascent), d.max(descent)]),
+                );
                 run = (*run).next;
             }
             if result.is_none() {
@@ -3137,7 +3137,9 @@ fn paint_box(mut rect: Rect, style: &BoxPaint, context: &Context) {
     let cairo = context.0.as_ptr();
     let frame = rect;
     if let Some(legend) = style.legend {
-        let drop = ((legend.height - style.border_width[0]) / 2.0).max(0.0).round();
+        let drop = ((legend.height - style.border_width[0]) / 2.0)
+            .max(0.0)
+            .round();
         rect.y += drop;
         rect.height = (rect.height - drop).max(0.0);
     }

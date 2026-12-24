@@ -3859,7 +3859,10 @@ mod loading_tests {
         let mut measure = crate::raster::RasterMeasurer::new().unwrap();
         let link = page.document().element_by_id("result").unwrap();
         for width in [1920., 1280., 1920.] {
-            let viewport = crate::css::Viewport { width, height: 900. };
+            let viewport = crate::css::Viewport {
+                width,
+                height: 900.,
+            };
             let (layout, _) = page.render_layout(viewport, &mut measure, 1.);
             let rect = layout.box_rect(link).unwrap();
             assert!((320.0..340.).contains(&rect.y), "{rect:?}");

@@ -341,9 +341,7 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
                 0.0 => TransformOp::Translate(Length::ZERO, Length::ZERO),
                 z => TransformOp::Translate3(Length::ZERO, Length::ZERO, z),
             },
-            "scalez" if args.len() == 1 => {
-                TransformOp::Scale3(1.0, 1.0, scale_factor(args[0])?)
-            }
+            "scalez" if args.len() == 1 => TransformOp::Scale3(1.0, 1.0, scale_factor(args[0])?),
             "rotatex" if args.len() == 1 => {
                 TransformOp::Rotate3([1.0, 0.0, 0.0], signed_angle(args[0])?)
             }

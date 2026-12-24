@@ -36,7 +36,8 @@ impl Realm {
             .take_events();
         self.reset_budget();
         for event in events {
-            if self.dom.as_ref().unwrap().tree_root(event.node, true) != crate::html::Document::ROOT {
+            if self.dom.as_ref().unwrap().tree_root(event.node, true) != crate::html::Document::ROOT
+            {
                 continue;
             }
             let Ok(target) = self.dom_wrapper(event.node) else {

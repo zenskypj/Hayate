@@ -129,9 +129,8 @@ pub(crate) fn trace(fragments: &[Fragment], wanted: &impl Fn(&Fragment) -> bool)
             inside: trace(&fragment.children, wanted),
         };
         if step.wanted || step.inside.is_some() {
-            steps
-                .get_or_insert_with(|| fragments.iter().map(|_| Step::default()).collect())[index] =
-                step;
+            steps.get_or_insert_with(|| fragments.iter().map(|_| Step::default()).collect())
+                [index] = step;
         }
     }
     steps

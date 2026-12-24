@@ -72,7 +72,8 @@ pub struct Cascade {
     /// Custom-property maps shared between siblings that declare the same
     /// values on top of the same parent style. The second map is the parent,
     /// whose address in the key must not be reused.
-    pub(super) custom_cache: RefCell<HashMap<(usize, String), [Rc<super::computed::CustomProperties>; 2]>>,
+    pub(super) custom_cache:
+        RefCell<HashMap<(usize, String), [Rc<super::computed::CustomProperties>; 2]>>,
     /// Computed styles shared between elements with identical style inputs,
     /// and with the following layout of the same document.
     pub(super) style_cache: RefCell<HashMap<StyleKey, SharedStyle>>,

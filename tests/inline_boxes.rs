@@ -108,7 +108,10 @@ fn positioned_contents_use_the_box_of_a_relative_inline_element() {
         .find(|(rect, _)| rect.height == 5.0)
         .unwrap()
         .0;
-    assert!((dot.right() - label.right()).abs() < 0.01, "{dot:?} {label:?}");
+    assert!(
+        (dot.right() - label.right()).abs() < 0.01,
+        "{dot:?} {label:?}"
+    );
 }
 
 #[test]
